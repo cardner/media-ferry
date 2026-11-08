@@ -4,7 +4,7 @@
   "excluded_albums": "",
   "copy_workers": 1,
   "auto_detect_drives": true,
-  "active_device": "adb-001045c585006296",
+  "active_device": "78881bfa",
   "devices": {
     "426117e5": {
       "name": "WALKMAN",
@@ -17,6 +17,17 @@
       "internal_max_gb": 0.0,
       "sd_max_gb": 0.0
     },
+    "78881bfa": {
+      "name": "WALKMAN 4",
+      "internal_serial": "78881bfa",
+      "sd_serial": "f85cdf3b",
+      "internal_drive": "D:\\MUSIC",
+      "sd_drive": "E:\\MUSIC",
+      "dest": "auto",
+      "device_kind": "stock",
+      "internal_max_gb": 0.0,
+      "sd_max_gb": 0.0
+    },
     "adb-001045c585006296": {
       "name": "Walkman 3",
       "internal_serial": "adb-001045c585006296",
@@ -25,6 +36,17 @@
       "sd_drive": "adb://001045c585006296/storage/75D7-DC5F/Music",
       "dest": "auto",
       "device_kind": "android-walkman",
+      "internal_max_gb": 0.0,
+      "sd_max_gb": 0.0
+    },
+    "daf707e5": {
+      "name": "Silver Walkman",
+      "internal_serial": "daf707e5",
+      "sd_serial": "882c5dc4",
+      "internal_drive": "D:\\MUSIC",
+      "sd_drive": "E:\\MUSIC",
+      "dest": "auto",
+      "device_kind": "cinder",
       "internal_max_gb": 0.0,
       "sd_max_gb": 0.0
     },

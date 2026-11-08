@@ -1,6 +1,6 @@
 //! Persistent source + dest file catalog.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -117,7 +117,86 @@ impl Catalog {
         let db = Connection::open(&path)?;
         db.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
         db.execute_batch(SCHEMA)?;
-        Ok(Self { path, db })
+        let cat = Self { path, db };
+        cat.migrate_rels()?;
+        Ok(cat)
+    }
+
+    /// Rewrite `rel` / `rel_fold` to the canonical form. Keys, tags, size, and
+    /// mtime stay so an already indexed library is not re-read.
+    fn migrate_rels(&self) -> rusqlite::Result<()> {
+        let done: Option<String> = self
+            .db
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'rel_canonical'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if done.as_deref() == Some("1") {
+            return Ok(());
+        }
+        let mut stmt = self.db.prepare(
+            "SELECT id, volume_id, rel, rel_fold, content_key FROM files",
+        )?;
+        let existing: Vec<(i64, i64, String, String, String)> = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+        drop(stmt);
+        let mut desired: HashMap<(i64, String), Vec<i64>> = HashMap::new();
+        let mut plan: Vec<(i64, String, String, String)> = Vec::new();
+        for (id, volume_id, rel, rel_fold, key) in &existing {
+            let display = storage::display_rel(rel);
+            let fold = storage::fold_rel(rel);
+            desired.entry((*volume_id, fold.clone())).or_default().push(*id);
+            if display != *rel || fold != *rel_fold {
+                plan.push((*id, display, fold, key.clone()));
+            }
+        }
+        let mut skip: HashSet<i64> = HashSet::new();
+        for ids in desired.values() {
+            if ids.len() < 2 {
+                continue;
+            }
+            // Two stored rows already share a canonical path. Moving either one
+            // would violate UNIQUE or drop a key, so leave the group as stored.
+            skip.extend(ids.iter().copied());
+        }
+        let tx = self.db.unchecked_transaction()?;
+        for (id, _, _, _) in &plan {
+            if skip.contains(id) {
+                continue;
+            }
+            tx.execute(
+                "UPDATE files SET rel_fold = ? WHERE id = ?",
+                params![format!("\u{1}{id}"), id],
+            )?;
+        }
+        for (id, display, fold, _) in &plan {
+            if skip.contains(id) {
+                continue;
+            }
+            tx.execute(
+                "UPDATE files SET rel = ?, rel_fold = ? WHERE id = ?",
+                params![display, fold, id],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO meta(key, value) VALUES ('rel_canonical', '1') \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     fn checkpoint(&self) {
@@ -291,7 +370,11 @@ impl Catalog {
         opts: RefreshOpts,
         progress: Option<&mut dyn FnMut(&str, usize, usize)>,
     ) -> RefreshStats {
-        self.refresh(kind, music_path, true, opts, progress)
+        let stats = self.refresh(kind, music_path, true, opts, progress);
+        if storage::isdir(music_path) {
+            walkman::ensure_fat_serial_marker(music_path);
+        }
+        stats
     }
 
     fn refresh(
@@ -325,12 +408,13 @@ impl Catalog {
         let live_list = storage::walk_files(root, dest);
         let mut live_by_fold: HashMap<String, (String, u64, f64)> = HashMap::new();
         for (rel, size, mtime) in live_list {
+            let shown = storage::display_rel(&rel);
             live_by_fold
                 .entry(storage::fold_rel(&rel))
-                .or_insert((rel, size, mtime));
+                .or_insert((shown, size, mtime));
         }
         let live: Vec<(String, u64, f64)> = live_by_fold.into_values().collect();
-        let remote = storage::is_remote(root);
+        let remote = storage::is_network_fs(root);
         let mut existing: HashMap<String, Existing> = HashMap::new();
         if let Ok(mut stmt) = self.db.prepare(
             "SELECT id, rel_fold, size, mtime, content_key, artist, title, album, track_no \
@@ -411,7 +495,7 @@ impl Catalog {
             }
         }
 
-        let remote_src = storage::is_remote(root);
+        let remote_src = storage::is_remote(root) || storage::is_network_fs(root);
         let use_rayon = opts.enrich && !dest && !remote_src && to_enrich.len() > 4;
         let enriched: Vec<(EnrichJob, String, keys::Tags)> = if use_rayon {
             use rayon::prelude::*;
@@ -559,7 +643,7 @@ impl Catalog {
             }
         }
         let total = jobs.len().max(1);
-        let remote = storage::is_remote(root);
+        let remote = storage::is_remote(root) || storage::is_network_fs(root);
         let use_rayon = !dest && !remote && jobs.len() > 4;
         let enriched: Vec<(EnrichJob, String, keys::Tags)> = if use_rayon {
             use rayon::prelude::*;
@@ -621,8 +705,9 @@ impl Catalog {
         let Ok(volume_id) = self.ensure_volume(kind, root) else {
             return;
         };
-        let folded = storage::fold_rel(rel);
-        let suffix = Path::new(rel)
+        let rel = storage::display_rel(rel);
+        let folded = storage::fold_rel(&rel);
+        let suffix = Path::new(&rel)
             .extension()
             .map(|s| format!(".{}", s.to_string_lossy().to_ascii_lowercase()))
             .unwrap_or_default();
@@ -635,7 +720,7 @@ impl Catalog {
              ELSE files.content_key END, suffix = excluded.suffix, seen_at = excluded.seen_at",
             params![
                 volume_id,
-                rel,
+                &rel,
                 folded,
                 size as i64,
                 mtime,
@@ -714,16 +799,24 @@ fn enrich_one(
             if !record.content_key.is_empty() {
                 key = record.content_key.clone();
             }
-        } else if job.suffix == ".flac" && key.is_empty() && !storage::is_remote(&abs) {
+        }
+        if key.is_empty() && !storage::is_remote(&abs) {
             if let Some(local) = storage::local_file(&abs) {
-                if let Some(k) = keys::flac_header_key(&local) {
+                if let Some(k) = keys::content_key(&local) {
                     key = k;
                 }
             }
         }
+    } else if legacy_mp3_key(&key)
+        && job
+            .prev
+            .as_ref()
+            .is_some_and(|prev| prev.size == job.size)
+    {
+        // `mp3-` rows stay until the file size changes.
     } else {
         let audio = storage::AUDIO_EXT.iter().any(|e| job.suffix == *e);
-        if job.suffix == ".flac" || job.suffix == ".mp3" {
+        if audio {
             if let Some(local) = storage::local_file(&abs) {
                 if let Some(e) = keys::enrich(&local) {
                     if !e.key.is_empty() {
@@ -734,11 +827,22 @@ fn enrich_one(
                     }
                 }
             }
-        } else if audio {
-            tags = keys::tags_from_filename(&job.rel);
+        }
+        if audio && tags.best_artist().is_empty() && tags.title.is_empty() {
+            let named = keys::tags_from_filename(&job.rel);
+            if tags.artist.is_empty() {
+                tags.artist = named.artist;
+            }
+            if tags.title.is_empty() {
+                tags.title = named.title;
+            }
         }
     }
     (key, tags)
+}
+
+fn legacy_mp3_key(key: &str) -> bool {
+    key.starts_with("mp3-") && !key.starts_with("mp3h-")
 }
 
 fn row_volume(row: &rusqlite::Row<'_>) -> rusqlite::Result<VolumeInfo> {
@@ -780,4 +884,123 @@ pub fn format_age(scanned_at: f64) -> String {
 #[allow(dead_code)]
 fn import_json_keys(_path: &Path) -> HashMap<String, Value> {
     HashMap::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::File;
+    use std::time::{Duration, SystemTime};
+
+    struct NetworkPrefix;
+    impl NetworkPrefix {
+        fn new(prefix: &str) -> Self {
+            storage::set_network_prefix_for_test(Some(prefix.to_string()));
+            Self
+        }
+    }
+    impl Drop for NetworkPrefix {
+        fn drop(&mut self) {
+            storage::set_network_prefix_for_test(None);
+        }
+    }
+
+    fn tiny_wav() -> Vec<u8> {
+        let mut fmt = Vec::new();
+        fmt.extend_from_slice(&1u16.to_le_bytes());
+        fmt.extend_from_slice(&1u16.to_le_bytes());
+        fmt.extend_from_slice(&44100u32.to_le_bytes());
+        fmt.extend_from_slice(&88200u32.to_le_bytes());
+        fmt.extend_from_slice(&2u16.to_le_bytes());
+        fmt.extend_from_slice(&16u16.to_le_bytes());
+        let mut chunks = Vec::new();
+        chunks.extend_from_slice(b"fmt ");
+        chunks.extend_from_slice(&(fmt.len() as u32).to_le_bytes());
+        chunks.extend_from_slice(&fmt);
+        chunks.extend_from_slice(b"data");
+        chunks.extend_from_slice(&4u32.to_le_bytes());
+        chunks.extend_from_slice(b"abcd");
+        let mut out = b"RIFF".to_vec();
+        out.extend_from_slice(&((chunks.len() + 4) as u32).to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend(chunks);
+        out
+    }
+
+    #[test]
+    fn migrated_row_keeps_key_when_network_mtime_moves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("catalog.sqlite");
+        let src = tmp.path().join("lib");
+        let album = src.join("Artist").join("Album");
+        std::fs::create_dir_all(&album).unwrap();
+        let audio = album.join("01.flac");
+        std::fs::write(&audio, b"not-audio").unwrap();
+        let src_s = src.to_string_lossy().into_owned();
+        let size = std::fs::metadata(&audio).unwrap().len() as i64;
+        {
+            let _ = Catalog::open(Some(&db_path)).unwrap();
+        }
+        let serial = walkman::source_serial(&src_s);
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute(
+                "INSERT INTO volumes(kind, serial, label, last_root, scanned_at) VALUES ('source', ?, 'library', ?, 1)",
+                params![serial, src_s],
+            )
+            .unwrap();
+            let vid = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO files(volume_id, rel, rel_fold, size, mtime, content_key, suffix, seen_at) \
+                 VALUES (?, 'Artist\\Album\\01.flac', 'artist\\album\\01.flac', ?, 1, 'mp3-legacy', '.flac', 1)",
+                params![vid, size],
+            )
+            .unwrap();
+            conn.execute("DELETE FROM meta WHERE key = 'rel_canonical'", [])
+                .unwrap();
+        }
+        let mut cat = Catalog::open(Some(&db_path)).unwrap();
+        let rows = cat.files_for(KIND_SOURCE, Some(&src_s));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].rel, "Artist/Album/01.flac");
+        assert_eq!(rows[0].content_key, "mp3-legacy");
+        let _net = NetworkPrefix::new(&src_s);
+        File::options()
+            .write(true)
+            .open(&audio)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000))
+            .unwrap();
+        let stats = cat.refresh_source(&src_s, RefreshOpts::default(), None);
+        assert_eq!(stats.unchanged, 1, "{stats:?}");
+        assert_eq!(stats.added, 0);
+        assert_eq!(stats.removed, 0);
+        assert_eq!(stats.updated, 0);
+        let rows = cat.files_for(KIND_SOURCE, Some(&src_s));
+        assert_eq!(rows[0].content_key, "mp3-legacy");
+    }
+
+    #[test]
+    fn dest_keeps_manifest_key_and_reads_empty_header() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("catalog.sqlite");
+        let music = tmp.path().join("MUSIC");
+        let artist = music.join("Artist");
+        std::fs::create_dir_all(&artist).unwrap();
+        std::fs::write(artist.join("a.flac"), b"not-flac").unwrap();
+        std::fs::write(artist.join("b.wav"), tiny_wav()).unwrap();
+        let flac_size = std::fs::metadata(artist.join("a.flac")).unwrap().len();
+        let manifest = format!(
+            "# sony-sync manifest\tsource_size\tsource_mtime\tcopy_size\tcontent_key\nArtist\\a.flac\t{flac_size}\t1.000000\t{flac_size}\tmp3-legacy\n"
+        );
+        std::fs::write(music.join(".sony-sync-manifest.tsv"), manifest).unwrap();
+        let music_s = music.to_string_lossy().into_owned();
+        let mut cat = Catalog::open(Some(&db_path)).unwrap();
+        cat.refresh_dest(&music_s, KIND_INTERNAL, RefreshOpts::default(), None);
+        let rows = cat.files_for(KIND_INTERNAL, Some(&music_s));
+        let flac = rows.iter().find(|r| r.rel.ends_with("a.flac")).expect("flac");
+        let wav = rows.iter().find(|r| r.rel.ends_with("b.wav")).expect("wav");
+        assert_eq!(flac.content_key, "mp3-legacy");
+        assert!(wav.content_key.starts_with("wav-"), "{}", wav.content_key);
+    }
 }
