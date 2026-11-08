@@ -5,3 +5,5 @@
 /target
 **/*.rs.bk
 sync.json
+.sony-sync/catalog.sqlite
+.sony-sync/catalog.sqlite-wal

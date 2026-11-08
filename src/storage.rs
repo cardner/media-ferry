@@ -1,11 +1,14 @@
 //! Dest I/O: local filesystem, adb://, or mtp://.
 
+use std::cell::RefCell;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use unicode_normalization::UnicodeNormalization;
 
 use crate::walkman;
 
@@ -130,6 +133,74 @@ pub fn is_remote(path: &str) -> bool {
     path.starts_with("adb://") || path.starts_with("mtp://")
 }
 
+thread_local! {
+    static NETWORK_PREFIX: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Test seam. A path under this prefix is treated as a network mount.
+#[cfg(test)]
+pub(crate) fn set_network_prefix_for_test(prefix: Option<String>) {
+    NETWORK_PREFIX.with(|slot| *slot.borrow_mut() = prefix);
+}
+
+/// SMB, UNC, mapped drives, and adb/mtp. Not the same as [`is_remote`]: a network
+/// library is still a normal filesystem path and can be opened for header reads.
+pub fn is_network_fs(path: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    let forced = NETWORK_PREFIX.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|prefix| !prefix.is_empty() && path.starts_with(prefix.as_str()))
+    });
+    if forced || is_remote(path) {
+        return true;
+    }
+    if path.starts_with("\\\\") || path.starts_with("//") {
+        return true;
+    }
+    platform_network_mount(path)
+}
+
+fn platform_network_mount(path: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+        const DRIVE_REMOTE: u32 = 4;
+        let root = walkman::drive_root_of(path);
+        if root.is_empty() {
+            return false;
+        }
+        let wide: Vec<u16> = std::ffi::OsStr::new(&root)
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        unsafe { GetDriveTypeW(wide.as_ptr()) == DRIVE_REMOTE }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let root = walkman::drive_root_of(path);
+        let bytes = std::ffi::OsStr::new(&root).as_bytes();
+        let Ok(c) = CString::new(bytes) else {
+            return false;
+        };
+        let mut buf: libc::statfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statfs(c.as_ptr(), &mut buf) } != 0 {
+            return false;
+        }
+        buf.f_flags & libc::MNT_LOCAL == 0
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 pub fn scheme(path: &str) -> Scheme {
     if path.starts_with("adb://") {
         Scheme::Adb
@@ -160,16 +231,18 @@ pub fn fold_path(path: &str) -> String {
     }
 }
 
+/// Catalog and manifest display path: NFC, original case, `/` separators.
+pub fn display_rel(rel: &str) -> String {
+    rel.split(['\\', '/'])
+        .filter(|part| !part.is_empty())
+        .map(|part| part.nfc().collect::<String>())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Comparison key shared by Windows and macOS.
 pub fn fold_rel(rel: &str) -> String {
-    let n = rel.replace('/', std::path::MAIN_SEPARATOR_STR);
-    #[cfg(windows)]
-    {
-        n.to_ascii_lowercase()
-    }
-    #[cfg(not(windows))]
-    {
-        n
-    }
+    display_rel(rel).to_ascii_lowercase()
 }
 
 pub fn join(base: &str, parts: &[&str]) -> String {
@@ -1471,5 +1544,25 @@ Filesystem     512-blocks      Used Available Capacity Mounted on
                 .any(|(rel, size, _)| rel.to_ascii_lowercase().contains(".flac") && *size > 1000),
             "expected flacs with sizes under {sample}, got {files:?}"
         );
+    }
+
+    #[test]
+    fn fold_rel_is_nfc_slash_and_casefold() {
+        use unicode_normalization::UnicodeNormalization;
+        let nfd: String = "\u{00c9}".nfd().collect();
+        let composed = fold_rel(&format!("Artist\\Album\\{nfd}.flac"));
+        let other = fold_rel("artist/album/\u{00c9}.flac");
+        assert_eq!(composed, other, "{composed} vs {other}");
+        assert!(composed.contains('/'), "{composed}");
+        assert!(!composed.contains('\\'), "{composed}");
+        assert_eq!(display_rel(r"Artist\Album\01.flac"), "Artist/Album/01.flac");
+    }
+
+    #[test]
+    fn unc_and_device_uris_are_network_filesystems() {
+        assert!(is_network_fs(r"\\server\share\Music"));
+        assert!(is_network_fs("//server/share/Music"));
+        assert!(is_network_fs("adb://001045c585006296/sdcard/Music"));
+        assert!(is_network_fs("mtp://WALKMAN/Music"));
     }
 }

@@ -9,7 +9,6 @@ use crate::manifest::Manifest;
 use crate::storage;
 use crate::walkman::{self, SyncSettings};
 
-const MTIME_TOLERANCE: f64 = 2.0;
 const MANAGED_PLAYLISTS: &[&str] = &["liked songs.m3u8", "liked songs.m3u"];
 
 #[derive(Clone, Debug)]
@@ -922,11 +921,13 @@ pub fn build_copy_jobs(
             if dest_manifest.up_to_date(rel, entry.size, entry.mtime, dest_size, source_key) {
                 continue;
             }
-            if let Some((dst_size, dst_mtime)) = dest_meta {
-                if source_key.is_some() && dest_key == source_key.unwrap_or("") {
+            if let Some((dst_size, _)) = dest_meta {
+                let sk = source_key.unwrap_or("");
+                let both = !sk.is_empty() && !dest_key.is_empty();
+                if both && dest_key == sk && entry.size == dst_size {
                     continue;
                 }
-                if entry.size == dst_size && entry.mtime <= dst_mtime + MTIME_TOLERANCE {
+                if !both && entry.size == dst_size {
                     continue;
                 }
             }
@@ -1982,5 +1983,60 @@ mod tests {
         assert!(!body.contains("/MUSIC/"), "{body}");
         assert!(!dest.join("Mix.m3u8").exists());
         assert!(!tmp.path().join("cinder_playlists").exists());
+    }
+
+    #[test]
+    fn unkeyed_size_match_skips_despite_mtime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("MUSIC");
+        fs::create_dir_all(&dest).unwrap();
+        let dest_s = dest.to_string_lossy().into_owned();
+        let rel = "Keep/a.flac";
+        let mut plan = LibraryPlan::default();
+        plan.assignments.insert("Keep".into(), dest_s.clone());
+        plan.source_files.insert(
+            "Keep".into(),
+            vec![FileEntry {
+                rel_path: rel.into(),
+                size: 10,
+                mtime: 1.0,
+                content_key: String::new(),
+            }],
+        );
+        let mut scan = DeviceScan::default();
+        scan.files.insert(storage::fold_rel(rel), (10, 99_999.0));
+        let mut scans = HashMap::new();
+        scans.insert(dest_s.clone(), scan);
+        let jobs = build_copy_jobs(&test_config(&dest_s, "stock"), &plan, &scans);
+        assert!(jobs.is_empty(), "{jobs:?}");
+    }
+
+    #[test]
+    fn differing_content_keys_recopy_when_size_matches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("MUSIC");
+        fs::create_dir_all(&dest).unwrap();
+        let dest_s = dest.to_string_lossy().into_owned();
+        let rel = "Keep/a.flac";
+        let fold = storage::fold_rel(rel);
+        let mut plan = LibraryPlan::default();
+        plan.assignments.insert("Keep".into(), dest_s.clone());
+        plan.source_files.insert(
+            "Keep".into(),
+            vec![FileEntry {
+                rel_path: rel.into(),
+                size: 10,
+                mtime: 1.0,
+                content_key: "flac-new".into(),
+            }],
+        );
+        let mut scan = DeviceScan::default();
+        scan.files.insert(fold.clone(), (10, 1.0));
+        scan.content_keys.insert(fold, "flac-old".into());
+        let mut scans = HashMap::new();
+        scans.insert(dest_s.clone(), scan);
+        let jobs = build_copy_jobs(&test_config(&dest_s, "stock"), &plan, &scans);
+        assert_eq!(jobs.len(), 1, "{jobs:?}");
+        assert_eq!(jobs[0].op, CopyOp::Replace);
     }
 }

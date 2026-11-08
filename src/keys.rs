@@ -40,15 +40,51 @@ pub fn content_key(path: &Path) -> Option<String> {
 
 pub fn enrich(path: &Path) -> Option<Enrichment> {
     let mut file = File::open(path).ok()?;
-    let mut magic = [0u8; 4];
-    file.read_exact(&mut magic).ok()?;
+    let ext = path
+        .extension()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "flac" => {
+            let (key, tags) = flac_key(&mut file, true)?;
+            Some(Enrichment { key, tags })
+        }
+        "mp3" => mp3_enrich(&mut file),
+        "wav" => wav_key(&mut file).map(|key| Enrichment { key, ..Enrichment::default() }),
+        "aiff" | "aif" => aiff_key(&mut file).map(|key| Enrichment { key, ..Enrichment::default() }),
+        "dsf" => dsf_key(&mut file).map(|key| Enrichment { key, ..Enrichment::default() }),
+        "dff" => dff_key(&mut file).map(|key| Enrichment { key, ..Enrichment::default() }),
+        "m4a" | "alac" => mp4_key(&mut file).map(|key| Enrichment { key, ..Enrichment::default() }),
+        "aac" => aac_key(&mut file).map(|key| Enrichment { key, ..Enrichment::default() }),
+        _ => sniff_enrich(&mut file),
+    }
+}
+
+fn sniff_enrich(file: &mut File) -> Option<Enrichment> {
+    let mut magic = [0u8; 12];
+    let n = file.read(&mut magic).ok()?;
     file.seek(SeekFrom::Start(0)).ok()?;
-    if &magic == b"fLaC" {
-        let (key, tags) = flac_key(&mut file, true)?;
+    if n >= 4 && &magic[..4] == b"fLaC" {
+        let (key, tags) = flac_key(file, true)?;
         return Some(Enrichment { key, tags });
     }
-    if magic.starts_with(b"ID3") || magic[0] == 0xff && (magic[1] & 0xe0) == 0xe0 {
-        return mp3_enrich(&mut file);
+    if n >= 12 && &magic[..4] == b"RIFF" && &magic[8..12] == b"WAVE" {
+        return wav_key(file).map(|key| Enrichment { key, ..Enrichment::default() });
+    }
+    if n >= 12 && &magic[..4] == b"FORM" && (&magic[8..12] == b"AIFF" || &magic[8..12] == b"AIFC") {
+        return aiff_key(file).map(|key| Enrichment { key, ..Enrichment::default() });
+    }
+    if n >= 4 && &magic[..4] == b"DSD " {
+        return dsf_key(file).map(|key| Enrichment { key, ..Enrichment::default() });
+    }
+    if n >= 4 && &magic[..4] == b"FRM8" {
+        return dff_key(file).map(|key| Enrichment { key, ..Enrichment::default() });
+    }
+    if n >= 8 && &magic[4..8] == b"ftyp" {
+        return mp4_key(file).map(|key| Enrichment { key, ..Enrichment::default() });
+    }
+    if n >= 3 && (magic.starts_with(b"ID3") || magic[0] == 0xff && (magic[1] & 0xe0) == 0xe0) {
+        return mp3_enrich(file);
     }
     None
 }
@@ -410,6 +446,334 @@ fn hash_from(file: &mut File, offset: u64, length: u64) -> Option<String> {
     Some(hex::encode(out))
 }
 
+const PREFIX_LIMIT: u64 = 65536;
+
+fn hash_bytes(data: &[u8]) -> Option<String> {
+    use blake2::digest::{Update, VariableOutput};
+    use blake2::Blake2sVar;
+    let mut hasher = Blake2sVar::new(8).ok()?;
+    hasher.update(data);
+    let mut out = [0u8; 8];
+    hasher.finalize_variable(&mut out).ok()?;
+    Some(hex::encode(out))
+}
+
+fn hash_prefix(file: &mut File, offset: u64, available: u64) -> Option<String> {
+    hash_from(file, offset, available.min(PREFIX_LIMIT))
+}
+
+fn wav_key(file: &mut File) -> Option<String> {
+    let mut hdr = [0u8; 12];
+    file.read_exact(&mut hdr).ok()?;
+    if &hdr[0..4] != b"RIFF" || &hdr[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut fmt: Option<Vec<u8>> = None;
+    let mut data_off = 0u64;
+    let mut data_len = 0u64;
+    let end = file.seek(SeekFrom::End(0)).ok()?;
+    let mut pos = 12u64;
+    while pos + 8 <= end {
+        file.seek(SeekFrom::Start(pos)).ok()?;
+        let mut ch = [0u8; 8];
+        if file.read_exact(&mut ch).is_err() {
+            break;
+        }
+        let size = u32::from_le_bytes(ch[4..8].try_into().ok()?) as u64;
+        let body = pos + 8;
+        if &ch[0..4] == b"fmt " && fmt.is_none() {
+            let take = size.min(64) as usize;
+            let mut bytes = vec![0u8; take];
+            file.read_exact(&mut bytes).ok()?;
+            fmt = Some(bytes);
+        } else if &ch[0..4] == b"data" && data_len == 0 && data_off == 0 {
+            data_off = body;
+            data_len = size;
+        }
+        let padded = size + (size & 1);
+        pos = body.saturating_add(padded);
+    }
+    let fmt = fmt?;
+    let fmt_hash = hash_bytes(&fmt)?;
+    let data_hash = hash_prefix(file, data_off, data_len).unwrap_or_else(|| "0".into());
+    Some(format!("wav-{fmt_hash}-{data_len}-{data_hash}"))
+}
+
+fn aiff_key(file: &mut File) -> Option<String> {
+    let mut hdr = [0u8; 12];
+    file.read_exact(&mut hdr).ok()?;
+    if &hdr[0..4] != b"FORM" || (&hdr[8..12] != b"AIFF" && &hdr[8..12] != b"AIFC") {
+        return None;
+    }
+    let mut comm: Option<Vec<u8>> = None;
+    let mut audio_off = 0u64;
+    let mut audio_len = 0u64;
+    let end = file.seek(SeekFrom::End(0)).ok()?;
+    let mut pos = 12u64;
+    while pos + 8 <= end {
+        file.seek(SeekFrom::Start(pos)).ok()?;
+        let mut ch = [0u8; 8];
+        if file.read_exact(&mut ch).is_err() {
+            break;
+        }
+        let size = u32::from_be_bytes(ch[4..8].try_into().ok()?) as u64;
+        let body = pos + 8;
+        let id = &ch[0..4];
+        if id == b"COMM" && comm.is_none() {
+            let take = size.min(64) as usize;
+            let mut bytes = vec![0u8; take];
+            file.read_exact(&mut bytes).ok()?;
+            comm = Some(bytes);
+        } else if id == b"SSND" && audio_off == 0 {
+            file.seek(SeekFrom::Start(body)).ok()?;
+            let mut head = [0u8; 8];
+            if size >= 8 && file.read_exact(&mut head).is_ok() {
+                let offset = u32::from_be_bytes(head[0..4].try_into().ok()?) as u64;
+                audio_off = body + 8 + offset;
+                audio_len = size.saturating_sub(8 + offset);
+            }
+        }
+        let padded = size + (size & 1);
+        pos = body.saturating_add(padded);
+    }
+    let comm = comm?;
+    let comm_hash = hash_bytes(&comm)?;
+    let data_hash = hash_prefix(file, audio_off, audio_len).unwrap_or_else(|| "0".into());
+    Some(format!("aiff-{comm_hash}-{audio_len}-{data_hash}"))
+}
+
+fn dsf_key(file: &mut File) -> Option<String> {
+    let end = file.seek(SeekFrom::End(0)).ok()?;
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic).ok()?;
+    if &magic != b"DSD " {
+        return None;
+    }
+    let mut rate = 0u32;
+    let mut channels = 0u32;
+    let mut bits = 0u32;
+    let mut samples = 0u64;
+    let mut data_off = 0u64;
+    let mut data_len = 0u64;
+    let mut pos = 0u64;
+    while pos + 12 <= end {
+        file.seek(SeekFrom::Start(pos)).ok()?;
+        let mut hdr = [0u8; 12];
+        file.read_exact(&mut hdr).ok()?;
+        let size = u64::from_le_bytes(hdr[4..12].try_into().ok()?);
+        if size < 12 {
+            break;
+        }
+        if &hdr[0..4] == b"fmt " && size >= 52 {
+            let mut body = [0u8; 40];
+            file.read_exact(&mut body).ok()?;
+            channels = u32::from_le_bytes(body[12..16].try_into().ok()?);
+            rate = u32::from_le_bytes(body[16..20].try_into().ok()?);
+            bits = u32::from_le_bytes(body[20..24].try_into().ok()?);
+            samples = u64::from_le_bytes(body[24..32].try_into().ok()?);
+        } else if &hdr[0..4] == b"data" {
+            data_off = pos + 12;
+            data_len = size.saturating_sub(12);
+        }
+        pos = pos.saturating_add(size);
+    }
+    if data_off == 0 {
+        return None;
+    }
+    let digest = hash_prefix(file, data_off, data_len)?;
+    Some(format!("dsf-{rate}-{channels}-{bits}-{samples}-{data_len}-{digest}"))
+}
+
+fn dff_key(file: &mut File) -> Option<String> {
+    let mut hdr = [0u8; 16];
+    file.read_exact(&mut hdr).ok()?;
+    if &hdr[0..4] != b"FRM8" || &hdr[12..16] != b"DSD " {
+        return None;
+    }
+    let form_size = u64::from_be_bytes(hdr[4..12].try_into().ok()?);
+    let local_end = 12 + form_size;
+    let mut pos = 16u64;
+    let mut prop_len = 0u64;
+    let mut prop_hash = String::new();
+    let mut audio_off = 0u64;
+    let mut audio_len = 0u64;
+    while pos + 12 <= local_end {
+        file.seek(SeekFrom::Start(pos)).ok()?;
+        let mut ch = [0u8; 12];
+        if file.read_exact(&mut ch).is_err() {
+            break;
+        }
+        let size = u64::from_be_bytes(ch[4..12].try_into().ok()?);
+        let data_off = pos + 12;
+        let padded = size + (size & 1);
+        let id = &ch[0..4];
+        if id == b"PROP" {
+            prop_len = size;
+            let take = size.min(PREFIX_LIMIT) as usize;
+            let mut body = vec![0u8; take];
+            file.read_exact(&mut body).ok()?;
+            prop_hash = hash_bytes(&body)?;
+        } else if (id == b"DSD " || id == b"DST ") && audio_off == 0 {
+            audio_off = data_off;
+            audio_len = size;
+        }
+        pos = data_off.saturating_add(padded);
+    }
+    if prop_hash.is_empty() || audio_off == 0 {
+        return None;
+    }
+    let digest = hash_prefix(file, audio_off, audio_len)?;
+    Some(format!("dff-{prop_len}-{prop_hash}-{audio_len}-{digest}"))
+}
+
+struct Mp4Box {
+    kind: [u8; 4],
+    payload: u64,
+    payload_len: u64,
+    next: u64,
+}
+
+fn read_mp4_box(file: &mut File, pos: u64, end: u64) -> Option<Mp4Box> {
+    if pos + 8 > end {
+        return None;
+    }
+    file.seek(SeekFrom::Start(pos)).ok()?;
+    let mut hdr = [0u8; 8];
+    file.read_exact(&mut hdr).ok()?;
+    let size32 = u32::from_be_bytes(hdr[0..4].try_into().ok()?);
+    let mut kind = [0u8; 4];
+    kind.copy_from_slice(&hdr[4..8]);
+    let (header, total) = if size32 == 1 {
+        let mut ext = [0u8; 8];
+        file.read_exact(&mut ext).ok()?;
+        let total = u64::from_be_bytes(ext);
+        if total < 16 {
+            return None;
+        }
+        (16u64, total)
+    } else if size32 == 0 {
+        (8u64, end.saturating_sub(pos))
+    } else {
+        if (size32 as u64) < 8 {
+            return None;
+        }
+        (8u64, size32 as u64)
+    };
+    if size32 != 0 && pos.saturating_add(total) > end {
+        return None;
+    }
+    Some(Mp4Box {
+        kind,
+        payload: pos + header,
+        payload_len: total.saturating_sub(header),
+        next: pos + total,
+    })
+}
+
+fn parse_mdhd(file: &mut File, payload: u64, len: u64) -> Option<(u32, u64)> {
+    if len < 20 {
+        return None;
+    }
+    file.seek(SeekFrom::Start(payload)).ok()?;
+    let mut ver = [0u8; 4];
+    file.read_exact(&mut ver).ok()?;
+    if ver[0] == 1 {
+        if len < 32 {
+            return None;
+        }
+        let mut rest = [0u8; 28];
+        file.read_exact(&mut rest).ok()?;
+        let timescale = u32::from_be_bytes(rest[16..20].try_into().ok()?);
+        let duration = u64::from_be_bytes(rest[20..28].try_into().ok()?);
+        Some((timescale, duration))
+    } else {
+        let mut rest = [0u8; 16];
+        file.read_exact(&mut rest).ok()?;
+        let timescale = u32::from_be_bytes(rest[8..12].try_into().ok()?);
+        let duration = u32::from_be_bytes(rest[12..16].try_into().ok()?) as u64;
+        Some((timescale, duration))
+    }
+}
+
+fn find_mdhd(file: &mut File, start: u64, end: u64) -> Option<(u32, u64)> {
+    let mut pos = start;
+    while pos + 8 <= end {
+        let b = read_mp4_box(file, pos, end)?;
+        if &b.kind == b"mdhd" {
+            return parse_mdhd(file, b.payload, b.payload_len);
+        }
+        let dive = b.kind == *b"moov" || b.kind == *b"trak" || b.kind == *b"mdia";
+        let skip = b.kind == *b"meta"
+            || b.kind == *b"udta"
+            || b.kind == *b"free"
+            || b.kind == *b"skip"
+            || b.kind == *b"wide";
+        if dive && !skip {
+            if let Some(found) = find_mdhd(file, b.payload, b.payload + b.payload_len) {
+                return Some(found);
+            }
+        }
+        if b.next <= pos {
+            break;
+        }
+        pos = b.next;
+    }
+    None
+}
+
+fn mp4_key(file: &mut File) -> Option<String> {
+    let end = file.seek(SeekFrom::End(0)).ok()?;
+    let mut pos = 0u64;
+    let mut mdhd = None;
+    let mut mdat_off = 0u64;
+    let mut mdat_len = 0u64;
+    while pos + 8 <= end {
+        let b = read_mp4_box(file, pos, end)?;
+        if &b.kind == b"mdat" && mdat_len == 0 {
+            mdat_off = b.payload;
+            mdat_len = b.payload_len;
+        } else if &b.kind == b"moov" && mdhd.is_none() {
+            mdhd = find_mdhd(file, b.payload, b.payload + b.payload_len);
+        }
+        if b.next <= pos {
+            break;
+        }
+        pos = b.next;
+    }
+    let (timescale, duration) = mdhd?;
+    if mdat_off == 0 {
+        return None;
+    }
+    let digest = hash_prefix(file, mdat_off, mdat_len)?;
+    Some(format!("m4a-{timescale}-{duration}-{mdat_len}-{digest}"))
+}
+
+fn aac_key(file: &mut File) -> Option<String> {
+    let mut magic = [0u8; 12];
+    let n = file.read(&mut magic).ok()?;
+    file.seek(SeekFrom::Start(0)).ok()?;
+    if n >= 8 && &magic[4..8] == b"ftyp" {
+        return mp4_key(file);
+    }
+    let start = id3v2_len(file)?;
+    let total = file.seek(SeekFrom::End(0)).ok()?;
+    let length = total.saturating_sub(start);
+    if length < 7 {
+        return None;
+    }
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut head = [0u8; 7];
+    file.read_exact(&mut head).ok()?;
+    if head[0] != 0xff || (head[1] & 0xf0) != 0xf0 {
+        return None;
+    }
+    let version = (head[1] >> 3) & 0x01;
+    let sr_idx = (head[2] >> 2) & 0x0f;
+    let channels = ((head[2] & 0x01) << 2) | ((head[3] >> 6) & 0x03);
+    Some(format!("aac-0-{length}-{version}-{sr_idx}-{channels}"))
+}
+
 pub fn tags_from_filename(rel: &str) -> Tags {
     let name = Path::new(rel)
         .file_stem()
@@ -466,5 +830,84 @@ mod tests {
         let key = flac_header_key(&path).expect("key");
         assert!(key.starts_with("flac-"), "{key}");
         assert!(key.contains(&hex::encode(md5)));
+    }
+
+    fn chunk_le(id: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut out = id.to_vec();
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(body);
+        if body.len() % 2 == 1 {
+            out.push(0);
+        }
+        out
+    }
+
+    fn wav_bytes(list: &[u8], data: &[u8]) -> Vec<u8> {
+        let mut fmt = Vec::new();
+        fmt.extend_from_slice(&1u16.to_le_bytes());
+        fmt.extend_from_slice(&1u16.to_le_bytes());
+        fmt.extend_from_slice(&44100u32.to_le_bytes());
+        fmt.extend_from_slice(&88200u32.to_le_bytes());
+        fmt.extend_from_slice(&2u16.to_le_bytes());
+        fmt.extend_from_slice(&16u16.to_le_bytes());
+        let mut body = chunk_le(b"fmt ", &fmt);
+        if !list.is_empty() {
+            body.extend(chunk_le(b"LIST", list));
+        }
+        body.extend(chunk_le(b"data", data));
+        let mut out = b"RIFF".to_vec();
+        out.extend_from_slice(&((body.len() + 4) as u32).to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend(body);
+        out
+    }
+
+    fn mp4_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut out = ((8 + body.len()) as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn mp4_bytes(meta: &[u8], audio: &[u8]) -> Vec<u8> {
+        let mut mdhd = vec![0u8; 20];
+        mdhd[12..16].copy_from_slice(&44100u32.to_be_bytes());
+        mdhd[16..20].copy_from_slice(&100u32.to_be_bytes());
+        let mut moov = mp4_box(b"mdhd", &mdhd);
+        moov.extend(mp4_box(b"meta", meta));
+        let mut out = mp4_box(b"ftyp", b"M4A \0\0\0\0M4A ");
+        out.extend(mp4_box(b"moov", &moov));
+        out.extend(mp4_box(b"mdat", audio));
+        out
+    }
+
+    #[test]
+    fn wav_key_ignores_list_chunk() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.wav");
+        let b = dir.path().join("b.wav");
+        let c = dir.path().join("c.wav");
+        std::fs::write(&a, wav_bytes(b"INFO", b"abcd")).unwrap();
+        std::fs::write(&b, wav_bytes(b"INFO!!!!", b"abcd")).unwrap();
+        std::fs::write(&c, wav_bytes(b"INFO", b"abce")).unwrap();
+        let ka = content_key(&a).unwrap();
+        assert!(ka.starts_with("wav-"), "{ka}");
+        assert_eq!(ka, content_key(&b).unwrap());
+        assert_ne!(ka, content_key(&c).unwrap());
+    }
+
+    #[test]
+    fn m4a_key_ignores_meta_box() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.m4a");
+        let b = dir.path().join("b.m4a");
+        let c = dir.path().join("c.m4a");
+        std::fs::write(&a, mp4_bytes(b"tag-a", b"AUDIO")).unwrap();
+        std::fs::write(&b, mp4_bytes(b"tag-bbbb", b"AUDIO")).unwrap();
+        std::fs::write(&c, mp4_bytes(b"tag-a", b"AUDIX")).unwrap();
+        let ka = content_key(&a).unwrap();
+        assert!(ka.starts_with("m4a-"), "{ka}");
+        assert_eq!(ka, content_key(&b).unwrap());
+        assert_ne!(ka, content_key(&c).unwrap());
     }
 }

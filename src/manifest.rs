@@ -4,7 +4,6 @@ use crate::storage;
 
 pub const MANIFEST_NAME: &str = ".sony-sync-manifest.tsv";
 pub const PARTIAL_SUFFIX: &str = ".partial";
-const MTIME_TOLERANCE: f64 = 2.0;
 
 #[derive(Clone, Debug)]
 pub struct Record {
@@ -59,6 +58,7 @@ impl Manifest {
     }
 
     fn insert(&mut self, rel: String, record: Record) {
+        let rel = storage::display_rel(&rel);
         let folded = storage::fold_rel(&rel);
         if !record.content_key.is_empty() {
             self.by_key.insert(record.content_key.clone(), rel.clone());
@@ -88,26 +88,28 @@ impl Manifest {
         dest_size: Option<u64>,
         source_key: Option<&str>,
     ) -> bool {
+        let _ = source_mtime;
         let Some(dest_size) = dest_size else {
             return false;
         };
+        let source_key = source_key.unwrap_or("");
         if let Some(record) = self.lookup(rel) {
-            let source_ok = record.source_size == source_size
-                && source_mtime <= record.source_mtime + MTIME_TOLERANCE;
             let dest_ok = record.copy_size == dest_size;
-            if source_ok && dest_ok {
+            let both = !source_key.is_empty() && !record.content_key.is_empty();
+            if both && record.content_key != source_key {
+                return false;
+            }
+            if both && record.content_key == source_key && dest_ok {
                 return true;
             }
-            if let Some(key) = source_key {
-                if !record.content_key.is_empty() && record.content_key == key && dest_ok {
-                    return true;
-                }
+            if !both && record.source_size == source_size && dest_ok {
+                return true;
             }
         }
-        if let Some(key) = source_key {
-            if let Some(other) = self.rel_for_key(key) {
+        if !source_key.is_empty() {
+            if let Some(other) = self.rel_for_key(source_key) {
                 if let Some(held) = self.records.get(other) {
-                    return held.copy_size == dest_size && held.content_key == key;
+                    return held.content_key == source_key && held.copy_size == dest_size;
                 }
             }
         }
@@ -172,5 +174,51 @@ impl Manifest {
             ));
         }
         storage::write_text(&path, &(lines.join("\n") + "\n"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backslash_row_matches_slash_lookup_without_mtime() {
+        let mut manifest = Manifest::default();
+        manifest.remember(r"Artist\Album\01.flac", 10, 100.0, 10, "mp3h-abc");
+        assert!(manifest.lookup("Artist/Album/01.flac").is_some());
+        assert!(manifest.up_to_date(
+            "Artist/Album/01.flac",
+            10,
+            50_000.0,
+            Some(10),
+            Some("mp3h-abc"),
+        ));
+        assert!(!manifest.up_to_date(
+            "Artist/Album/01.flac",
+            10,
+            50_000.0,
+            Some(10),
+            Some("mp3h-other"),
+        ));
+        assert!(manifest.up_to_date(
+            "Artist/Album/01.flac",
+            10,
+            50_000.0,
+            Some(10),
+            Some(""),
+        ));
+    }
+
+    #[test]
+    fn load_keeps_legacy_backslash_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let music = dir.path().to_string_lossy().into_owned();
+        let body = "# sony-sync manifest\tsource_size\tsource_mtime\tcopy_size\tcontent_key\nArtist\\01.flac\t4\t1.000000\t4\tmp3-old\n";
+        std::fs::write(dir.path().join(MANIFEST_NAME), body).unwrap();
+        let manifest = Manifest::load(&music);
+        let record = manifest.lookup("Artist/01.flac").expect("row");
+        assert_eq!(record.content_key, "mp3-old");
+        assert_eq!(record.source_size, 4);
+        assert!((record.source_mtime - 1.0).abs() < 0.001);
     }
 }

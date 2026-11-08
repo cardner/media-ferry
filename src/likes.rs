@@ -412,7 +412,7 @@ pub struct Entry {
 }
 
 fn rel_key(rel: &str) -> String {
-    rel.replace('\\', "/").trim_start_matches('/').to_ascii_lowercase()
+    storage::fold_rel(rel)
 }
 
 #[derive(Clone, Debug, Default)]

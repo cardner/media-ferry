@@ -27,11 +27,12 @@ MusicBee likes stay Windows-only. Helper scripts `audit_scrobbles.py`, `paste_la
 
 First index is slow if every MP3 is hashed end-to-end. The dashboard is slow if every launch walks the Walkman over USB. The binary:
 
-* **MP3 identity** `mp3h-`: ID3 skip + first MPEG frame + Xing/Info/VBRI (or audio length). Existing `mp3-` rows stay until size/mtime change. Dest MP3 keys come from the copy manifest only. Dest FLAC: STREAMINFO header only.
-* **Enumerate vs enrich:** walk `rel/size/mtime` with no audio open; open headers only for new/changed source files (and dest FLAC missing a key).
+* **Identity** is a canonical relative path plus a content key. The path key is NFC, `/`-separated, and ASCII-lowercased on both Windows and macOS, so a backslash manifest row matches a Mac listing. Display paths keep original case. `flac-` / `flacraw-` / `mp3h-` are unchanged. Legacy `mp3-` rows stay until the file size changes. WAV, AIFF, DSF, DFF, and M4A/ALAC/AAC get a header key (`wav-`, `aiff-`, `dsf-`, `dff-`, `m4a-`, `aac-`) that ignores tags and reads at most the first 64KB of audio. A stored manifest key is kept; the header is read only when that key is empty.
+* **Enumerate vs enrich:** walk `rel/size/mtime` with no audio open; open headers only for new/changed source files and for dest files that still have an empty key. On a UNC path, mapped drive, or other network mount, size alone marks a row unchanged, so SMB timestamps do not re-key an existing library. A copy is skipped when the keys match, or when either key is empty and the size matches. Mtime does not force a recopy.
 * **Dashboard:** walk the **source** library (**audio only**). Nested album playlists, cover art, AppleDouble `._*`, and recycle/`@eaDir` trees are not cataloged. Playlists come from the playlist folder rewrite onto MUSIC root. **Skip dest walk** iff the plugged serial already has a catalog (`volume_for_root(kind, live_path).file_count > 0`). First plug of Walkman B always walks. Card vs `adb://` / `mtp://` stay different serials.
 * **Walk dest** on Index Walkman, Sync, preview, Cleanup, `r` after `i`/`w`. Dest catalog is audio-only. Sync/Cleanup also list leftover nested sidecars (cover art, `.cue`/`.nfo`, nested `.m3u8`, `.partial`) for deletion. Root playlists, `cinder_*`, likes, and scrobble logs stay. After `i`/`w`, the report rebuilds from sqlite.
-* **Parallel enrich:** rayon on a local source disk; serial on UNC/ADB and on dest USB.
+* **Parallel enrich:** rayon on a local source disk; serial on UNC, other network mounts, ADB, and dest USB.
+* **Player id:** FAT/exFAT volumes keep the 8-hex Windows volume serial. macOS reads that serial from the boot sector before a diskutil UUID. `.sony-sync-serial` is written only when missing, and only with that 8-hex id, so an existing `sync.json` device is not replaced. `adb-` and `mtp-` ids are left as they are.
 
 No AcoustID. No dest MP3 hash over USB.
 

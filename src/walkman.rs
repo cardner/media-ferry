@@ -362,6 +362,29 @@ pub fn source_serial(path: &str) -> String {
     hex::encode(&hasher.finalize()[..8])
 }
 
+pub fn is_fat_serial(serial: &str) -> bool {
+    serial.len() == 8 && serial.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+/// 32-bit volume serial from a FAT12/16/32 or exFAT boot sector, matching
+/// Windows `GetVolumeInformation`.
+pub fn boot_serial_from_sector(sector: &[u8]) -> Option<u32> {
+    if sector.len() < 512 {
+        return None;
+    }
+    if &sector[3..11] == b"EXFAT   " {
+        return Some(u32::from_le_bytes(sector[100..104].try_into().ok()?));
+    }
+    if &sector[82..90] == b"FAT32   " {
+        return Some(u32::from_le_bytes(sector[67..71].try_into().ok()?));
+    }
+    let fat16 = &sector[54..62];
+    if fat16 == b"FAT12   " || fat16 == b"FAT16   " || fat16 == b"FAT     " {
+        return Some(u32::from_le_bytes(sector[39..43].try_into().ok()?));
+    }
+    None
+}
+
 pub fn get_volume_serial(path: &str) -> String {
     if path.is_empty() {
         return String::new();
@@ -382,10 +405,92 @@ pub fn get_volume_serial(path: &str) -> String {
     if serial != 0 {
         return format!("{serial:08x}");
     }
+    if let Some(serial) = macos_fat_boot_serial(&root) {
+        return serial;
+    }
     if let Some(uuid) = macos_volume_uuid(&root) {
         return uuid;
     }
     source_serial(path)
+}
+
+/// Write `.sony-sync-serial` only for a real FAT id, and only when the file
+/// is absent. A diskutil UUID or `adb-` / `mtp-` id is never written.
+pub fn ensure_fat_serial_marker(music_path: &str) {
+    if music_path.is_empty() || storage::is_remote(music_path) {
+        return;
+    }
+    if serial_marker(music_path).is_some() {
+        return;
+    }
+    let root = drive_root_of(music_path);
+    if !is_removable_volume(&root) {
+        return;
+    }
+    let serial = get_volume_serial(music_path);
+    let _ = write_fat_serial_marker(&root, &serial);
+}
+
+pub fn write_fat_serial_marker(root: &str, serial: &str) -> bool {
+    if root.is_empty() || !is_fat_serial(serial) {
+        return false;
+    }
+    if serial_marker(root).is_some() {
+        return false;
+    }
+    let path = Path::new(root).join(".sony-sync-serial");
+    if path.exists() {
+        return false;
+    }
+    fs::write(&path, serial).is_ok()
+}
+
+fn is_removable_volume(root: &str) -> bool {
+    if root.is_empty() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+        let wide: Vec<u16> = std::ffi::OsStr::new(root)
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        return unsafe { GetDriveTypeW(wide.as_ptr()) } == DRIVE_REMOVABLE;
+    }
+    #[cfg(not(windows))]
+    {
+        Path::new(root)
+            .parent()
+            .is_some_and(|parent| parent == Path::new("/Volumes"))
+    }
+}
+
+fn macos_fat_boot_serial(root: &str) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("diskutil")
+            .args(["info", root])
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let node = text.lines().find_map(|line| {
+            let rest = line.split("Device Node:").nth(1)?.trim();
+            rest.starts_with("/dev/").then(|| rest.to_string())
+        })?;
+        let raw = node.replacen("/dev/disk", "/dev/rdisk", 1);
+        let mut file = fs::File::open(&raw).or_else(|_| fs::File::open(&node)).ok()?;
+        use std::io::Read;
+        let mut sector = [0u8; 512];
+        file.read_exact(&mut sector).ok()?;
+        boot_serial_from_sector(&sector).map(|serial| format!("{serial:08x}"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = root;
+        None
+    }
 }
 
 pub fn get_volume_label(drive_root: &str) -> String {
@@ -1341,6 +1446,53 @@ mod kind_tests {
         settings.active_device = "wm1a-sd".into();
         bind_live_device(&mut settings, "", &music, KIND_ANDROID);
         assert_eq!(settings.device_kind(), KIND_STOCK);
+    }
+
+    #[test]
+    fn fat_boot_sector_serial_matches_windows_layout() {
+        let mut fat32 = vec![0u8; 512];
+        fat32[82..90].copy_from_slice(b"FAT32   ");
+        fat32[67..71].copy_from_slice(&0x78881bfau32.to_le_bytes());
+        assert_eq!(boot_serial_from_sector(&fat32), Some(0x78881bfa));
+        let mut exfat = vec![0u8; 512];
+        exfat[3..11].copy_from_slice(b"EXFAT   ");
+        exfat[100..104].copy_from_slice(&0xf85cdf3bu32.to_le_bytes());
+        assert_eq!(boot_serial_from_sector(&exfat), Some(0xf85cdf3b));
+    }
+
+    #[test]
+    fn marker_writes_only_a_lowercase_fat_serial() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_string_lossy().into_owned();
+        assert!(!write_fat_serial_marker(&root, "adb-001045c585006296"));
+        assert!(!write_fat_serial_marker(
+            &root,
+            "DAF707E5-0000-0000-0000-000000000000"
+        ));
+        assert!(!tmp.path().join(".sony-sync-serial").exists());
+        assert!(write_fat_serial_marker(&root, "78881bfa"));
+        assert_eq!(
+            fs::read_to_string(tmp.path().join(".sony-sync-serial")).unwrap(),
+            "78881bfa"
+        );
+        assert!(!write_fat_serial_marker(&root, "f85cdf3b"));
+        assert_eq!(get_volume_serial(&root), "78881bfa");
+        assert_eq!(
+            get_volume_serial("adb://001045c585006296/sdcard/Music"),
+            "adb-001045c585006296"
+        );
+        assert_eq!(
+            get_volume_serial("mtp://WALKMAN/Internal shared storage/Music"),
+            "mtp-WALKMAN"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_volume_serial_stays_eight_hex_without_a_marker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let serial = get_volume_serial(&tmp.path().to_string_lossy());
+        assert!(is_fat_serial(&serial), "{serial}");
     }
 }
 
