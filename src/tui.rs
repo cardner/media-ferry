@@ -694,7 +694,7 @@ impl App {
     fn do_audiomuse(&mut self) {
         self.config.pull_listen_credentials();
         if audiomuse::android_blocks_audiomuse(&self.config) {
-            self.toast = "AudioMuse skipped (android-walkman)".into();
+            self.toast = format!("AudioMuse skipped ({})", self.config.settings.device_kind());
             return;
         }
         if !audiomuse::configured(&self.config) {
@@ -789,7 +789,7 @@ impl App {
             }
             "kind" => {
                 let Some(v) = walkman::canonical_device_kind(&answer) else {
-                    self.toast = "use cinder, android-walkman, or stock".into();
+                    self.toast = "use cinder, android-walkman, stock, or ipod".into();
                     self.screen = Screen::Settings;
                     return;
                 };
@@ -1425,7 +1425,7 @@ fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
         ("name", "Walkman name"),
         ("known", "Other Walkmans"),
         ("dest", "Destination (internal/sd/auto)"),
-        ("kind", "Device (cinder / android-walkman / stock)"),
+        ("kind", "Device (cinder / android-walkman / stock / ipod)"),
         ("detect", "Walkman mounts"),
         ("internal", "Internal"),
         ("sd", "SD card"),
@@ -2663,7 +2663,8 @@ fn cinder_only(action: &str) -> bool {
 }
 
 fn action_enabled(config: &AppConfig, action: &str) -> bool {
-    !(cinder_only(action) && config.is_android())
+    // Rockbox writes `.scrobbler.log`, so an iPod keeps scrobbles but not AudioMuse.
+    !(cinder_only(action) && config.is_android()) && !(action == "audiomuse" && config.is_ipod())
 }
 
 fn menu_item_style(selected: bool, enabled: bool) -> Style {

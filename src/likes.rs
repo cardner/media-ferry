@@ -13,7 +13,7 @@ use crate::catalog::{self, Catalog};
 use crate::keys as audio_keys;
 use crate::paths;
 use crate::storage;
-use crate::walkman::{self, KIND_ANDROID, KIND_STOCK};
+use crate::walkman::{self, KIND_ANDROID, KIND_IPOD, KIND_STOCK};
 
 pub const STATE_VERSION: u32 = 2;
 pub const DEVICE_LOVED_TSV: &str = "cinder_loved.tsv";
@@ -363,7 +363,10 @@ impl LikesConfig {
         config.playlist_dir = walkman::resolve_library_path(&config.playlist_dir);
         let settings = walkman::SyncSettings::load();
         config.device_kind = settings.device_kind();
-        if config.device_kind == KIND_ANDROID || config.device_kind == KIND_STOCK {
+        if config.device_kind == KIND_ANDROID
+            || config.device_kind == KIND_STOCK
+            || config.device_kind == KIND_IPOD
+        {
             config.device_import = false;
         }
         if config.dest.is_empty() || config.dest == "auto" {
@@ -584,7 +587,9 @@ pub fn volumes(internal_root: &str, sd_root: &str) -> Vec<DeviceVolume> {
 }
 
 fn volumes_of(internal_root: &str, sd_root: &str, kind: &str) -> Vec<DeviceVolume> {
-    let android = kind == KIND_ANDROID;
+    // An iPod keeps `Music/Liked Songs.m3u8` like an Android Walkman; the
+    // iTunesDB sync then lists it as a playlist.
+    let android = kind == KIND_ANDROID || kind == KIND_IPOD;
     let stock = kind == KIND_STOCK;
     let mut found = Vec::new();
     for (root, label) in [(internal_root, "internal"), (sd_root, "sd")] {

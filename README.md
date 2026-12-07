@@ -190,6 +190,36 @@ reach Channels.
 
 ---
 
+## iPod with Rockbox (Apple iTunesDB)
+
+Settings ▸ **Device** `ipod` (aliases `rockbox`, `ipod-classic`) is an iPod Classic 6G/6.5G/7G that
+dual-boots Rockbox and Apple firmware. A volume with an `iPod_Control/` folder is detected as one.
+
+On `ipod`:
+
+* music goes in **`Music/`** at the iPod root; Rockbox's file browser reads it as is;
+* after the copy, Walkman Sync rebuilds `iPod_Control/iTunes/iTunesDB` and signs it (hash58) for this
+  iPod, so the Apple firmware lists every track under Artists / Albums / Songs, with scroll letters;
+* library playlists and `Liked Songs.m3u8` in `Music/` (and any `.m3u8` in `/Playlists/`) become
+  iPod playlists;
+* plays, skips and ratings made on the Apple side (`Play Counts`) are merged and kept;
+* scrobbles upload from Rockbox's `.scrobbler.log`; AudioMuse is off.
+
+Before the first sync the iPod needs an iTunesDB of its own: restore or set it up once in
+Finder/iTunes. Walkman Sync reads the FireWire GUID from `iPod_Control/Device/SysInfo`
+(or the USB serial on macOS); set `ipod_guid` in the device's `sync.json` entry if neither works.
+Each sync keeps `iTunesDB.bak` (first run) and `iTunesDB.prev` (last run), and refuses to drop more
+than 10 % of known tracks at once. The tag cache lives on the iPod in `.walkman-sync/ipod.sqlite`.
+
+Stock Apple firmware plays MP3, AAC, ALAC and 16-bit WAV. FLAC, Opus and Vorbis files are still
+copied for Rockbox but left out of the Apple menus. Set `"ipod_firmware": "repriseos"` on the
+device for the RepriseOS firmware, which plays them too.
+
+Not done yet: album art in the Apple menus, iPod Video 5G (no hash), and FAT 8.3 short names.
+See [`docs/ipod-rockbox-plan.md`](docs/ipod-rockbox-plan.md).
+
+---
+
 ## The UI
 
 ```
@@ -237,6 +267,6 @@ Walkman Sync is free software under the **GNU General Public License v3.0 or lat
 [`COPYING`](COPYING).
 
 Code written before the switch (up to commit `6aba6d2`) was MIT-licensed. That notice is kept in
-[`LICENSES/MIT.txt`](LICENSES/MIT.txt). The planned iPod database support (`src/ipod/`) will be
+[`LICENSES/MIT.txt`](LICENSES/MIT.txt). The iPod database support (`src/ipod/`) is
 ported from [morgenman/RepriseOS-Sync-Tool](https://github.com/morgenman/RepriseOS-Sync-Tool)
 (GPL-3.0); see [`docs/ipod-rockbox-plan.md`](docs/ipod-rockbox-plan.md).

@@ -83,6 +83,9 @@ impl AppConfig {
     pub fn is_stock(&self) -> bool {
         self.settings.device_kind() == walkman::KIND_STOCK
     }
+    pub fn is_ipod(&self) -> bool {
+        self.settings.device_kind() == walkman::KIND_IPOD
+    }
     pub fn dest_is_connected(&self) -> bool {
         let d = self.dest_drive();
         !d.is_empty() && storage::isdir(&d)
@@ -141,7 +144,8 @@ impl AppConfig {
         if !self.settings.auto_detect_drives {
             return false;
         }
-        let android = self.is_android();
+        // An iPod keeps its music in `Music/`, like an Android Walkman.
+        let android = self.is_android() || self.is_ipod();
         let mut paths = walkman::detect_walkman_paths(android);
         if paths.0.is_empty() && paths.1.is_empty() {
             paths = storage::detect_android_mounts();
@@ -1551,8 +1555,62 @@ pub fn sync_library(
         }
     }
     write_playlist_files(config, plan);
+    if config.is_ipod() {
+        write_ipod_database(config, &mut result, progress);
+    }
     refresh_dest_usage(config);
     result
+}
+
+/// iPod: rebuild and sign the Apple iTunesDB so the copied music shows in the
+/// Apple firmware's menus. Rockbox reads the folders directly and needs nothing.
+pub fn write_ipod_database(
+    config: &AppConfig,
+    result: &mut SyncResult,
+    progress: &mut dyn FnMut(&str, u64, u64),
+) {
+    let dest = config.dest_drive();
+    if dest.is_empty() || storage::is_remote(&dest) {
+        return;
+    }
+    let root = walkman::volume_root(&dest);
+    let root_path = std::path::Path::new(&root);
+    if !crate::ipod::device::is_ipod_root(root_path) {
+        result.log(format!("{root}: no iPod_Control folder, iTunesDB not written"));
+        return;
+    }
+    // Use the folder's on-disk spelling: the iTunesDB stores exact paths.
+    let leaf = std::path::Path::new(&dest)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Music".into());
+    let folder = std::fs::read_dir(root_path)
+        .ok()
+        .and_then(|entries| {
+            entries
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .find(|n| n.eq_ignore_ascii_case(&leaf))
+        })
+        .unwrap_or(leaf);
+    let profile = config.settings.active_profile();
+    let opts = crate::ipod::Options {
+        folders: vec![folder],
+        firmware: crate::ipod::Firmware::parse(
+            profile.map(|p| p.ipod_firmware.as_str()).unwrap_or(""),
+        ),
+        guid: profile
+            .map(|p| p.ipod_guid.trim().to_string())
+            .filter(|g| !g.is_empty()),
+        ..Default::default()
+    };
+    let outcome = crate::ipod::sync_db(root_path, &opts, progress);
+    if !outcome.ok {
+        result.failed += 1;
+    }
+    for line in outcome.logs {
+        result.log(line);
+    }
 }
 
 fn refresh_dest_usage(config: &AppConfig) {
