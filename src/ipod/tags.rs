@@ -1,0 +1,293 @@
+//! Read tags from any supported audio file into one flat record.
+//!
+//! Ported from morgenman/RepriseOS-Sync-Tool `ipodsync/tags.py` @ 477c54f (GPL-3.0),
+//! with `lofty` in place of mutagen.
+//!
+//! Multi-value fields (genre) keep every value in order; values written as a
+//! single "a; b; c" string are split on ';' only (genre names contain commas).
+
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+
+use anyhow::{anyhow, Result};
+use lofty::config::ParseOptions;
+use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::mp4::{Mp4Codec, Mp4File};
+use lofty::tag::{Accessor, ItemKey, Tag};
+use serde::{Deserialize, Serialize};
+
+/// Which firmware plays the music on the Apple side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Firmware {
+    /// Apple's own 1.x/2.x firmware: MP3, AAC, ALAC and 16-bit WAV.
+    Stock,
+    /// The RepriseOS fork, which also decodes Opus, Vorbis, FLAC and hi-res WAV.
+    RepriseOs,
+}
+
+impl Firmware {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "repriseos" | "reprise" | "reprise-os" => Firmware::RepriseOs,
+            _ => Firmware::Stock,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Firmware::Stock => "stock",
+            Firmware::RepriseOs => "repriseos",
+        }
+    }
+}
+
+/// ext -> (iTunesDB filetype marker, kind string, needs the RepriseOS decoders)
+pub const FORMATS: &[(&str, &[u8; 4], &str, bool)] = &[
+    (".mp3", b"MP3 ", "MPEG audio file", false),
+    (".m4a", b"M4A ", "AAC audio file", false),
+    (".m4b", b"M4B ", "AAC audio book file", false),
+    (".aac", b"M4A ", "AAC audio file", false),
+    (".wav", b"WAV ", "WAV audio file", false),
+    (".opus", b"WAV ", "Opus audio file", true),
+    (".ogg", b"WAV ", "Ogg Vorbis audio file", true),
+    (".oga", b"WAV ", "Ogg Vorbis audio file", true),
+    (".flac", b"WAV ", "FLAC audio file", true),
+];
+
+pub fn format(ext: &str) -> Option<(&'static [u8; 4], &'static str, bool)> {
+    FORMATS
+        .iter()
+        .find(|(e, ..)| *e == ext)
+        .map(|(_, marker, kind, reprise)| (*marker, *kind, *reprise))
+}
+
+pub fn is_media(name: &str) -> bool {
+    format(&ext_of(name)).is_some()
+}
+
+/// Lower-case extension with the dot, e.g. ".flac"; empty when there is none.
+pub fn ext_of(name: &str) -> String {
+    let base = name.rsplit('/').next().unwrap_or(name);
+    match base.rfind('.') {
+        Some(i) if i > 0 => base[i..].to_ascii_lowercase(),
+        _ => String::new(),
+    }
+}
+
+/// Whether `firmware` can play this file. Stock firmware plays WAV only up to
+/// 16-bit / 48 kHz stereo.
+pub fn playable(ext: &str, t: &TagInfo, firmware: Firmware) -> bool {
+    let Some((_, _, needs_reprise)) = format(ext) else {
+        return false;
+    };
+    if firmware == Firmware::RepriseOs {
+        return true;
+    }
+    if needs_reprise {
+        return false;
+    }
+    !(ext == ".wav" && (t.bits > 16 || t.samplerate > 48_000 || t.channels > 2))
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TagInfo {
+    pub title: String,
+    pub artist: String,
+    pub artists: Vec<String>,
+    pub album: String,
+    pub album_artist: String,
+    pub genres: Vec<String>,
+    pub composer: String,
+    pub grouping: String,
+    pub comment: String,
+    pub track: u32,
+    pub tracks: u32,
+    pub disc: u32,
+    pub discs: u32,
+    pub year: u32,
+    pub compilation: bool,
+    pub bpm: u32,
+    pub length_ms: u32,
+    /// kbps
+    pub bitrate: u32,
+    pub samplerate: u32,
+    pub channels: u32,
+    pub bits: u32,
+    pub codec: String,
+    pub vbr: bool,
+}
+
+fn split(values: impl Iterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for v in values {
+        for part in v.split(';') {
+            let part = part.trim();
+            if !part.is_empty() && !out.iter().any(|o| o == part) {
+                out.push(part.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn leading_int(s: &str) -> u32 {
+    let digits: String = s.trim().chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().unwrap_or(0)
+}
+
+/// First non-empty value of `key` across the file's tags (primary tag first).
+fn first_string(tags: &[&Tag], key: &ItemKey) -> String {
+    tags.iter()
+        .filter_map(|t| t.get_string(key))
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string()
+}
+
+pub fn read(path: &Path) -> Result<TagInfo> {
+    let ext = ext_of(&path.to_string_lossy());
+    let tagged = lofty::read_from_path(path).map_err(|e| anyhow!("{e}"))?;
+    let mut tags: Vec<&Tag> = Vec::new();
+    if let Some(t) = tagged.primary_tag() {
+        tags.push(t);
+    }
+    for t in tagged.tags() {
+        if !tags.iter().any(|x| std::ptr::eq(*x, t)) {
+            tags.push(t);
+        }
+    }
+
+    let mut out = TagInfo {
+        title: first_string(&tags, &ItemKey::TrackTitle),
+        album: first_string(&tags, &ItemKey::AlbumTitle),
+        album_artist: first_string(&tags, &ItemKey::AlbumArtist),
+        composer: first_string(&tags, &ItemKey::Composer),
+        grouping: {
+            let g = first_string(&tags, &ItemKey::ContentGroup);
+            if g.is_empty() {
+                first_string(&tags, &ItemKey::AppleId3v2ContentGroup)
+            } else {
+                g
+            }
+        },
+        comment: tags
+            .iter()
+            .filter_map(|t| t.comment())
+            .map(|c| c.trim().to_string())
+            .find(|c| !c.is_empty())
+            .unwrap_or_default(),
+        ..Default::default()
+    };
+    if let Some(t) = tags.iter().find(|t| t.get_string(&ItemKey::TrackArtist).is_some()) {
+        out.artists = t
+            .get_strings(&ItemKey::TrackArtist)
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty())
+            .collect();
+    }
+    out.artist = out.artists.join(" & ");
+    if let Some(t) = tags.iter().find(|t| t.get_string(&ItemKey::Genre).is_some()) {
+        out.genres = split(t.get_strings(&ItemKey::Genre).map(str::to_string));
+    }
+    for t in &tags {
+        out.track = if out.track == 0 { t.track().unwrap_or(0) } else { out.track };
+        out.tracks = if out.tracks == 0 { t.track_total().unwrap_or(0) } else { out.tracks };
+        out.disc = if out.disc == 0 { t.disk().unwrap_or(0) } else { out.disc };
+        out.discs = if out.discs == 0 { t.disk_total().unwrap_or(0) } else { out.discs };
+        out.year = if out.year == 0 { t.year().unwrap_or(0) } else { out.year };
+    }
+    if out.year == 0 {
+        for key in [ItemKey::RecordingDate, ItemKey::Year, ItemKey::OriginalReleaseDate] {
+            let y = leading_int(&first_string(&tags, &key));
+            if y > 0 {
+                out.year = y.min(9999);
+                break;
+            }
+        }
+    }
+    let comp = first_string(&tags, &ItemKey::FlagCompilation).to_ascii_lowercase();
+    out.compilation = matches!(comp.as_str(), "1" | "true" | "yes");
+    let bpm = first_string(&tags, &ItemKey::IntegerBpm);
+    let bpm = if bpm.is_empty() { first_string(&tags, &ItemKey::Bpm) } else { bpm };
+    out.bpm = leading_int(&bpm);
+
+    let props = tagged.properties();
+    out.length_ms = props.duration().as_millis().min(u32::MAX as u128) as u32;
+    out.bitrate = props.audio_bitrate().or(props.overall_bitrate()).unwrap_or(0);
+    out.samplerate = props.sample_rate().unwrap_or(0);
+    out.channels = props.channels().unwrap_or(0) as u32;
+    out.bits = props.bit_depth().unwrap_or(0) as u32;
+    if ext == ".opus" {
+        out.samplerate = 48_000; // Opus always decodes at 48 kHz
+    }
+    if matches!(ext.as_str(), ".m4a" | ".m4b") {
+        if let Ok(mut f) = File::open(path) {
+            if let Ok(mp4) = Mp4File::read_from(&mut f, ParseOptions::new().read_tags(false)) {
+                out.codec = match mp4.properties().codec() {
+                    Mp4Codec::ALAC => "alac".into(),
+                    Mp4Codec::AAC => "aac".into(),
+                    _ => String::new(),
+                };
+            }
+        }
+    }
+    if ext == ".mp3" {
+        out.vbr = mp3_is_vbr(path).unwrap_or(false);
+    }
+    Ok(out)
+}
+
+/// A Xing or VBRI header in the first MPEG frame marks a VBR file
+/// ("Info" is the CBR variant of the Xing header).
+fn mp3_is_vbr(path: &Path) -> std::io::Result<bool> {
+    let mut f = File::open(path)?;
+    let mut head = [0u8; 10];
+    f.read_exact(&mut head)?;
+    let mut start = 0u64;
+    if &head[..3] == b"ID3" {
+        let size = head[6..10]
+            .iter()
+            .fold(0u64, |acc, b| (acc << 7) | (*b as u64 & 0x7F));
+        start = 10 + size + if head[5] & 0x10 != 0 { 10 } else { 0 };
+    }
+    f.seek(SeekFrom::Start(start))?;
+    let mut buf = vec![0u8; 4096];
+    let n = f.read(&mut buf)?;
+    let buf = &buf[..n];
+    Ok(buf.windows(4).any(|w| w == b"Xing" || w == b"VBRI"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extensions() {
+        assert_eq!(ext_of("Music/A/B/01 Song.FLAC"), ".flac");
+        assert_eq!(ext_of("Music/.hidden"), "");
+        assert!(is_media("x.mp3"));
+        assert!(!is_media("cover.jpg"));
+    }
+
+    #[test]
+    fn playability_by_firmware() {
+        let cd = TagInfo { bits: 16, samplerate: 44_100, channels: 2, ..Default::default() };
+        let hires = TagInfo { bits: 24, samplerate: 96_000, channels: 2, ..Default::default() };
+        assert!(playable(".mp3", &cd, Firmware::Stock));
+        assert!(playable(".wav", &cd, Firmware::Stock));
+        assert!(!playable(".wav", &hires, Firmware::Stock));
+        assert!(!playable(".flac", &cd, Firmware::Stock));
+        assert!(playable(".flac", &hires, Firmware::RepriseOs));
+        assert!(!playable(".dsf", &cd, Firmware::RepriseOs));
+    }
+
+    #[test]
+    fn genre_split() {
+        assert_eq!(
+            split(["Rock; Pop".to_string(), "Pop".to_string()].into_iter()),
+            vec!["Rock", "Pop"]
+        );
+    }
+}

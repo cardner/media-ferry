@@ -5,6 +5,7 @@ pub mod art;
 pub mod audiomuse;
 pub mod catalog;
 pub mod copy;
+pub mod ipod;
 pub mod keys;
 pub mod launch;
 pub mod likes;

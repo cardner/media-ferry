@@ -19,6 +19,8 @@ pub const DEST_AUTO: &str = "auto";
 pub const KIND_CINDER: &str = "cinder";
 pub const KIND_ANDROID: &str = "android-walkman";
 pub const KIND_STOCK: &str = "stock";
+/// An iPod (Rockbox dual-boot) whose Apple side reads an iTunesDB.
+pub const KIND_IPOD: &str = "ipod";
 pub const PENDING_DEVICE_ID: &str = "pending";
 pub const APP_TITLE: &str = "Walkman Sync";
 
@@ -31,6 +33,7 @@ const CINDER_MARKERS: &[&str] = &[
     "OMGAUDIO",
 ];
 const STOCK_MARKERS: &[&str] = &["DevIcon.fil", "DevLogo.fil"];
+const IPOD_MARKERS: &[&str] = &["iPod_Control"];
 /// Files that identify a Sony volume. `.scrobbler.log` is not one of them: a
 /// WM1A recorder must not be classified as Cinder.
 const DETECT_MARKERS: &[&str] = &[
@@ -42,6 +45,7 @@ const DETECT_MARKERS: &[&str] = &[
     "default-capability.xml",
     "DevIcon.fil",
     "DevLogo.fil",
+    "iPod_Control",
 ];
 const SD_LABELS: &[&str] = &["32 GB", "SD", "SD CARD", "SD_CARD"];
 
@@ -65,6 +69,13 @@ pub struct DeviceProfile {
     pub internal_max_gb: f64,
     #[serde(default)]
     pub sd_max_gb: f64,
+    /// iPod only: `stock` (MP3/AAC/ALAC/16-bit WAV) or `repriseos`
+    /// (also Opus/Vorbis/FLAC/hi-res WAV in the Apple menus).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ipod_firmware: String,
+    /// iPod only: FireWire GUID override (16 hex digits) when SysInfo lacks it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ipod_guid: String,
 }
 
 fn default_dest() -> String {
@@ -86,6 +97,8 @@ impl Default for DeviceProfile {
             device_kind: KIND_CINDER.to_string(),
             internal_max_gb: 0.0,
             sd_max_gb: 0.0,
+            ipod_firmware: String::new(),
+            ipod_guid: String::new(),
         }
     }
 }
@@ -244,6 +257,7 @@ impl SyncSettings {
                     .get("sd_max_gb")
                     .and_then(|v| v.as_f64())
                     .unwrap_or(0.0),
+                ..Default::default()
             },
         );
         self.active_device = key;
@@ -736,6 +750,7 @@ pub fn canonical_device_kind(raw: &str) -> Option<&'static str> {
         "cinder" => Some(KIND_CINDER),
         "android" | "android-walkman" | "zx500" | "a100" => Some(KIND_ANDROID),
         "stock" | "wm1a" => Some(KIND_STOCK),
+        "ipod" | "rockbox" | "ipod-classic" | "rockbox-ipod" => Some(KIND_IPOD),
         _ => None,
     }
 }
@@ -756,6 +771,7 @@ fn kind_for_new_profile(inferred: &str) -> String {
     match inferred {
         KIND_ANDROID => KIND_ANDROID.into(),
         KIND_STOCK => KIND_STOCK.into(),
+        KIND_IPOD => KIND_IPOD.into(),
         _ => KIND_CINDER.into(),
     }
 }
@@ -794,6 +810,8 @@ pub fn evident_device_kind(internal_root: &str, sd_root: &str) -> Option<&'stati
     }
     if mounted.iter().any(|path| has_named_marker(path, CINDER_MARKERS)) {
         Some(KIND_CINDER)
+    } else if mounted.iter().any(|path| has_named_marker(path, IPOD_MARKERS)) {
+        Some(KIND_IPOD)
     } else if mounted.iter().any(|path| has_named_marker(path, STOCK_MARKERS)) {
         Some(KIND_STOCK)
     } else {
@@ -1026,6 +1044,7 @@ fn apply_evident_kind(
 ) {
     match evident_device_kind(internal, sd) {
         Some(KIND_CINDER) => profile.device_kind = KIND_CINDER.into(),
+        Some(KIND_IPOD) => profile.device_kind = KIND_IPOD.into(),
         Some(KIND_STOCK) => {
             if created || profile.device_kind != KIND_CINDER {
                 profile.device_kind = KIND_STOCK.into();
@@ -1386,6 +1405,22 @@ mod kind_tests {
         fs::write(root.join("default-capability.xml"), "<c/>").unwrap();
         let music = root.join("MUSIC").to_string_lossy().into_owned();
         assert_eq!(evident_device_kind(&music, ""), Some(KIND_ANDROID));
+    }
+
+    #[test]
+    fn ipod_control_folder_is_ipod() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("Music")).unwrap();
+        fs::create_dir_all(root.join("iPod_Control/iTunes")).unwrap();
+        fs::create_dir_all(root.join(".rockbox")).unwrap();
+        let music = root.join("Music").to_string_lossy().into_owned();
+        assert!(has_walkman_marker(&music));
+        assert_eq!(evident_device_kind(&music, ""), Some(KIND_IPOD));
+        assert_eq!(canonical_device_kind("Rockbox"), Some(KIND_IPOD));
+        let mut settings = SyncSettings::default();
+        bind_live_device(&mut settings, &music, "", KIND_IPOD);
+        assert_eq!(settings.device_kind(), KIND_IPOD);
     }
 
     #[test]

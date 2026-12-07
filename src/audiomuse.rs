@@ -338,7 +338,7 @@ fn fetch(url: &str, token: &str) -> Result<String, String> {
 }
 
 pub fn android_blocks_audiomuse(config: &AppConfig) -> bool {
-    config.is_android()
+    config.is_android() || config.is_ipod()
 }
 
 pub fn stock_playlist_files(

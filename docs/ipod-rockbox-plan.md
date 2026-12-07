@@ -1,6 +1,18 @@
 # Plan: iPod (Rockbox dual-boot) target with an Apple iTunesDB
 
-Status: proposal, nothing implemented. Revised 2026-12-07.
+Status: **phase 1 implemented** (branch `ipod-itunesdb`, 2026-12-07), not yet tested on hardware.
+Ported from ipodsync @ `477c54f`. What landed, and what differs from §4:
+
+- `src/ipod/{chunk,hash58,playcounts,collate,tags,cache,build,device}.rs` + `mod.rs::sync_db`.
+  hash58 output and collation weights are checked against the Python original in unit tests.
+- Device kind `ipod` (aliases `rockbox`, `ipod-classic`), detected by `iPod_Control/`.
+  `sync_library` calls `sync::write_ipod_database` after copy + playlists.
+- Playlists: the app's existing `.m3u8` files in `Music/` are read (plus `/Playlists/`), so the
+  playlist writer did not change.
+- Per-device `ipod_firmware` (`stock` | `repriseos`) and `ipod_guid` in `sync.json`; no TUI editor yet.
+- The mass-removal guard is inside `sync_db` (iTunesDB only), not in the app's file cleanup.
+- Not done: §6 8.3 short names (long names are written; run the spike on hardware), phase 2 art,
+  Video 5G, podcasts/video/Genius generation (existing Genius Mixes are kept).
 
 Goal: sync albums from the mounted library to an iPod that dual-boots Rockbox and Apple
 firmware, then write the **iTunesDB** (plus ArtworkDB) so the Apple-side firmware lists every
@@ -158,7 +170,7 @@ Each file below is a port of the matching `ipodsync` module (`itunesdb.py` → `
 `artwork.py` → `artwork.rs`). Port their tests in `tests/` alongside them
 (`test_roundtrip`, `test_collate`, `test_artwork`, `test_stream`).
 
-### Phase 1 — Classic 6G/7G, music only, no art
+### Phase 1 — Classic 6G/7G, music only, no art (done)
 
 | File | Job |
 |---|---|
