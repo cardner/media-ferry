@@ -228,3 +228,15 @@ cargo test
 ```
 
 Covered without live hardware: two serials dest-skip vs must-walk, `mp3h-` stability across an ID3-only change, enumerate-only vs enrich, nested `sync.json` migration, `--install-shortcut` IconLocation / macOS `.command` paths (temp dirs), and audio-only walks that skip cover art / nested playlists / AppleDouble while marking leftover dest sidecars stale.
+
+---
+
+## Licence
+
+Walkman Sync is free software under the **GNU General Public License v3.0 or later**. See
+[`COPYING`](COPYING).
+
+Code written before the switch (up to commit `6aba6d2`) was MIT-licensed. That notice is kept in
+[`LICENSES/MIT.txt`](LICENSES/MIT.txt). The planned iPod database support (`src/ipod/`) will be
+ported from [morgenman/RepriseOS-Sync-Tool](https://github.com/morgenman/RepriseOS-Sync-Tool)
+(GPL-3.0); see [`docs/ipod-rockbox-plan.md`](docs/ipod-rockbox-plan.md).
