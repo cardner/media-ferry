@@ -1594,14 +1594,26 @@ pub fn write_ipod_database(
         })
         .unwrap_or(leaf);
     let profile = config.settings.active_profile();
+    let firmware_setting = profile.map(|p| p.ipod_firmware.trim()).unwrap_or("");
+    let firmware = crate::ipod::Firmware::resolve(firmware_setting, root_path);
+    if firmware_setting.is_empty() {
+        result.log(format!(
+            "iPod firmware: {} ({}; set ipod_firmware in sync.json to override)",
+            firmware.name(),
+            if firmware == crate::ipod::Firmware::RepriseOs {
+                "Reprise folder found"
+            } else {
+                "no Reprise folder"
+            }
+        ));
+    }
     let opts = crate::ipod::Options {
         folders: vec![folder],
-        firmware: crate::ipod::Firmware::parse(
-            profile.map(|p| p.ipod_firmware.as_str()).unwrap_or(""),
-        ),
+        firmware,
         guid: profile
             .map(|p| p.ipod_guid.trim().to_string())
             .filter(|g| !g.is_empty()),
+        artwork: profile.map(|p| p.ipod_artwork).unwrap_or(true),
         ..Default::default()
     };
     let outcome = crate::ipod::sync_db(root_path, &opts, progress);
@@ -1611,6 +1623,32 @@ pub fn write_ipod_database(
     for line in outcome.logs {
         result.log(line);
     }
+}
+
+/// Menu "rebuild iTunesDB": rewrite the iPod's database from the music already
+/// on it, without copying anything from the library.
+pub fn rebuild_ipod_database(
+    config: &AppConfig,
+    progress: &mut dyn FnMut(&str, u64, u64),
+) -> SyncResult {
+    let mut result = SyncResult::default();
+    if !config.is_ipod() {
+        result.failed += 1;
+        result.log("the active player is not an iPod");
+        return result;
+    }
+    if !config.dest_is_connected() {
+        result.failed += 1;
+        result.log("iPod not connected");
+        return result;
+    }
+    if !crate::ipod::device::is_ipod_root(std::path::Path::new(&walkman::volume_root(
+        &config.dest_drive(),
+    ))) {
+        result.failed += 1;
+    }
+    write_ipod_database(config, &mut result, progress);
+    result
 }
 
 fn refresh_dest_usage(config: &AppConfig) {
@@ -2096,5 +2134,33 @@ mod tests {
         let jobs = build_copy_jobs(&test_config(&dest_s, "stock"), &plan, &scans);
         assert_eq!(jobs.len(), 1, "{jobs:?}");
         assert_eq!(jobs[0].op, CopyOp::Replace);
+    }
+
+    #[test]
+    fn rebuild_ipod_database_uses_music_already_on_the_ipod() {
+        use crate::ipod::tests::{db_track_ids, fixture_ipod, wav};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fixture_ipod(root, "000A27001234ABCD");
+        std::fs::create_dir_all(root.join("Music/Artist/Album")).unwrap();
+        std::fs::write(root.join("Music/Artist/Album/01 One.wav"), wav(44_100, 16, 200)).unwrap();
+        let music = root.join("Music").to_string_lossy().into_owned();
+
+        let walkman = rebuild_ipod_database(&test_config(&music, "cinder"), &mut |_, _, _| {});
+        assert_eq!(walkman.failed, 1, "only for an iPod: {:?}", walkman.logs);
+
+        let mut config = test_config(&music, walkman::KIND_IPOD);
+        config.settings.active_profile_mut().sd_drive = "/nonexistent/sd".into();
+        config.settings.active_profile_mut().dest = "sd".into();
+        assert_eq!(config.dest_drive(), music, "an iPod has no SD card");
+        let result = rebuild_ipod_database(&config, &mut |_, _, _| {});
+        assert_eq!(result.failed, 0, "{:?}", result.logs);
+        assert_eq!(
+            db_track_ids(root),
+            vec![(1000, ":Music:Artist:Album:01 One.wav".to_string())]
+        );
+
+        let unplugged = test_config(&root.join("gone").to_string_lossy(), walkman::KIND_IPOD);
+        assert_eq!(rebuild_ipod_database(&unplugged, &mut |_, _, _| {}).failed, 1);
     }
 }

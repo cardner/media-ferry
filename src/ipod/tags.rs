@@ -33,6 +33,21 @@ impl Firmware {
             _ => Firmware::Stock,
         }
     }
+    /// `ipod_firmware` from sync.json: "stock" or "repriseos" force a choice; empty
+    /// (the default) means RepriseOS when the iPod has its `Reprise/` folder.
+    pub fn resolve(raw: &str, root: &std::path::Path) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "stock" | "apple" => Firmware::Stock,
+            "" | "auto" => {
+                if super::device::has_repriseos(root) {
+                    Firmware::RepriseOs
+                } else {
+                    Firmware::Stock
+                }
+            }
+            other => Firmware::parse(other),
+        }
+    }
     pub fn name(self) -> &'static str {
         match self {
             Firmware::Stock => "stock",
@@ -279,6 +294,12 @@ mod tests {
         assert!(playable(".wav", &cd, Firmware::Stock));
         assert!(!playable(".wav", &hires, Firmware::Stock));
         assert!(!playable(".flac", &cd, Firmware::Stock));
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(Firmware::resolve("", dir.path()), Firmware::Stock);
+        std::fs::create_dir_all(dir.path().join("Reprise/Firmware")).unwrap();
+        assert_eq!(Firmware::resolve("", dir.path()), Firmware::RepriseOs);
+        assert_eq!(Firmware::resolve("stock", dir.path()), Firmware::Stock);
+        assert_eq!(Firmware::resolve("RepriseOS", Path::new("/nonexistent")), Firmware::RepriseOs);
         assert!(playable(".flac", &hires, Firmware::RepriseOs));
         assert!(!playable(".dsf", &cd, Firmware::RepriseOs));
     }

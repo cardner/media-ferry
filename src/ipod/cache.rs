@@ -6,9 +6,9 @@
 //! and database ID, and play statistics merged back from the device.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::tags::TagInfo;
@@ -61,8 +61,14 @@ impl Row {
     }
 }
 
+/// SQLite runs on a copy in the computer's temp folder, and each commit writes the
+/// whole file back to the iPod (temp file + rename). macOS's FSKit FAT driver
+/// refuses SQLite's rollback journal ("attempt to write a readonly database"),
+/// and one sequential write is also faster over USB than many small ones.
 pub struct Cache {
     db: Connection,
+    device: PathBuf,
+    local: PathBuf,
 }
 
 impl Cache {
@@ -70,20 +76,52 @@ impl Cache {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let db = Connection::open(path)?;
-        db.execute_batch(SCHEMA)?;
-        db.execute_batch("BEGIN")?;
-        Ok(Self { db })
+        let local = local_copy_path();
+        if path.is_file() {
+            std::fs::copy(path, &local)
+                .with_context(|| format!("copying {} to {}", path.display(), local.display()))?;
+        }
+        let opened = (|| -> Result<Connection> {
+            let db = Connection::open(&local)?;
+            db.execute_batch(SCHEMA)?;
+            db.execute_batch("BEGIN")?;
+            Ok(db)
+        })();
+        match opened {
+            Ok(db) => Ok(Self { db, device: path.to_path_buf(), local }),
+            Err(e) => {
+                remove_local(&local);
+                Err(e)
+            }
+        }
     }
 
+    /// Commit, and save the cache to the iPod.
     pub fn commit(&self) -> Result<()> {
-        self.db.execute_batch("COMMIT; BEGIN")?;
-        Ok(())
+        self.db.execute_batch("COMMIT")?;
+        let saved = self.save();
+        self.db.execute_batch("BEGIN")?;
+        saved
     }
 
     pub fn close(self) -> Result<()> {
         self.db.execute_batch("COMMIT")?;
+        self.save()
+    }
+
+    fn save(&self) -> Result<()> {
+        let bytes = std::fs::read(&self.local)?;
+        let tmp = self.device.with_extension("sqlite-new");
+        std::fs::write(&tmp, &bytes)
+            .and_then(|_| std::fs::File::open(&tmp)?.sync_all())
+            .and_then(|_| std::fs::rename(&tmp, &self.device))
+            .with_context(|| format!("saving the iPod cache to {}", self.device.display()))?;
         Ok(())
+    }
+
+    /// The open connection, for other tables kept in the same file (artwork).
+    pub fn conn(&self) -> &Connection {
+        &self.db
     }
 
     pub fn get_meta(&self, key: &str) -> Option<serde_json::Value> {
@@ -168,6 +206,28 @@ impl Cache {
     }
 }
 
+impl Drop for Cache {
+    fn drop(&mut self) {
+        remove_local(&self.local);
+    }
+}
+
+fn local_copy_path() -> PathBuf {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    std::env::temp_dir().join(format!(
+        "walkman-sync-ipod-{}-{}-{}.sqlite",
+        std::process::id(),
+        now(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+fn remove_local(local: &Path) {
+    let _ = std::fs::remove_file(local);
+    let _ = std::fs::remove_file(local.with_extension("sqlite-journal"));
+}
+
 pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -204,5 +264,51 @@ mod tests {
         assert_eq!(cache.get_meta("guid").unwrap(), "000A27001234ABCD");
         cache.delete("Music/A/B/01.mp3").unwrap();
         assert!(cache.rows().unwrap().is_empty());
+    }
+
+    fn row(path: &str, id: u32) -> Row {
+        Row { path: path.into(), size: 1, id, dbid: id as u64, ..Default::default() }
+    }
+
+    fn probe(dir: &Path) {
+        let path = dir.join(".walkman-sync/ipod.sqlite");
+        let cache = Cache::open(&path).unwrap();
+        let local = cache.local.clone();
+        cache.put(&row("Music/a.mp3", 1000)).unwrap();
+        cache.commit().unwrap();
+        cache.put(&row("Music/b.mp3", 1001)).unwrap();
+        drop(cache); // not committed: the iPod keeps the last commit
+        assert!(!local.exists(), "local copy removed");
+        let cache = Cache::open(&path).unwrap();
+        assert_eq!(cache.rows().unwrap().len(), 1);
+        cache.put(&row("Music/b.mp3", 1001)).unwrap();
+        cache.close().unwrap();
+        let cache = Cache::open(&path).unwrap();
+        assert_eq!(cache.rows().unwrap().len(), 2);
+        drop(cache);
+        let names: Vec<String> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| !n.starts_with("._"))
+            .collect();
+        assert_eq!(names, ["ipod.sqlite"], "no journal or temp file on the iPod");
+    }
+
+    #[test]
+    fn commits_reach_the_device_file() {
+        probe(tempfile::tempdir().unwrap().path());
+    }
+
+    /// `WALKMAN_SYNC_PROBE_DIR=/Volumes/IPOD cargo test cache_on_real_volume -- --ignored`
+    /// runs the same check on a real (e.g. FAT) volume, in a scratch folder it removes.
+    #[test]
+    #[ignore]
+    fn cache_on_real_volume() {
+        let base = std::env::var("WALKMAN_SYNC_PROBE_DIR").expect("set WALKMAN_SYNC_PROBE_DIR");
+        let dir = Path::new(&base).join(format!(".walkman-sync-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let result = std::panic::catch_unwind(|| probe(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+        result.unwrap();
     }
 }

@@ -203,7 +203,12 @@ On `ipod`:
 * library playlists and `Liked Songs.m3u8` in `Music/` (and any `.m3u8` in `/Playlists/`) become
   iPod playlists;
 * plays, skips and ratings made on the Apple side (`Play Counts`) are merged and kept;
-* scrobbles upload from Rockbox's `.scrobbler.log`; AudioMuse is off.
+* scrobbles upload from Rockbox's `.scrobbler.log`; AudioMuse is off;
+* there is no SD card: the dashboard and Settings say so, and music always goes to the iPod.
+
+Menu **b — iPod: rebuild iTunesDB from its Music folder** rewrites the database from the music
+already on the iPod, without copying anything from the library: use it after adding files to
+`Music/` by hand or from Rockbox, or if the Apple menus are out of date.
 
 Before the first sync the iPod needs an iTunesDB of its own: restore or set it up once in
 Finder/iTunes. Walkman Sync reads the FireWire GUID from `iPod_Control/Device/SysInfo`
@@ -211,11 +216,18 @@ Finder/iTunes. Walkman Sync reads the FireWire GUID from `iPod_Control/Device/Sy
 Each sync keeps `iTunesDB.bak` (first run) and `iTunesDB.prev` (last run), and refuses to drop more
 than 10 % of known tracks at once. The tag cache lives on the iPod in `.walkman-sync/ipod.sqlite`.
 
-Stock Apple firmware plays MP3, AAC, ALAC and 16-bit WAV. FLAC, Opus and Vorbis files are still
-copied for Rockbox but left out of the Apple menus. Set `"ipod_firmware": "repriseos"` on the
-device for the RepriseOS firmware, which plays them too.
+When the iPod has a `Reprise/` folder (the RepriseOS firmware), FLAC, Opus, Vorbis and hi-res WAV
+are listed in the Apple menus too. Without it, the stock firmware plays MP3, AAC, ALAC and 16-bit
+WAV, and the other files are copied for Rockbox but left out of the Apple menus. Set
+`"ipod_firmware"` to `"stock"` or `"repriseos"` on the device in `sync.json` to override.
 
-Not done yet: album art in the Apple menus, iPod Video 5G (no hash), and FAT 8.3 short names.
+Album art: each album folder's cover (`cover.jpg`, `folder.jpg`, … or else the art embedded in
+its first track) is rendered into `iPod_Control/Artwork` (ArtworkDB and `.ithmb` files) on every
+sync and rebuild. Only new or changed covers are rendered; the first run on a large library takes
+a few minutes. Albums without art are listed in the log. Set `"ipod_artwork": false` on the device
+in `sync.json` to skip it.
+
+Not done yet: iPod Video 5G (no hash) and FAT 8.3 short names.
 See [`docs/ipod-rockbox-plan.md`](docs/ipod-rockbox-plan.md).
 
 ---

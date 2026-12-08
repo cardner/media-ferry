@@ -71,7 +71,7 @@ pub struct Track {
     pub last_skipped: i64,
     pub added: i64,
     pub bpm: u32,
-    /// ArtworkDB image id (0 = no artwork). Phase 2.
+    /// ArtworkDB image id (0 = no artwork); set by `artwork_write::build`.
     pub art_id: u32,
     pub art_size: u32,
     pub bookmark_ms: u32,

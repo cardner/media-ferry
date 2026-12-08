@@ -3,14 +3,16 @@
 //!
 //! A Rust port of morgenman/RepriseOS-Sync-Tool (`ipodsync`) @ 477c54f, GPL-3.0.
 //! This file follows `ipodsync/sync.py` (`sync`, `scan`, `unchanged`, `fits`,
-//! `unify_spellings`, `read_playlists`). Not ported yet: album art (ArtworkDB),
-//! podcasts, videos, Genius, and FAT 8.3 short names.
+//! `unify_spellings`, `read_playlists`); album art is in `artwork_write`. Not
+//! ported yet: podcasts, videos, Genius, and FAT 8.3 short names.
 //!
 //! The music files are not moved: they stay where the copy step put them and
 //! the database points at them. The iPod must already have an iTunesDB signed
 //! for its GUID (restore or initialise it once in Finder/iTunes); every record
 //! this code does not understand is kept byte for byte.
 
+pub mod artwork;
+pub mod artwork_write;
 pub mod build;
 pub mod cache;
 pub mod chunk;
@@ -51,6 +53,8 @@ pub struct Options {
     pub guid: Option<String>,
     pub dry_run: bool,
     pub allow_mass_removal: bool,
+    /// Write album artwork (ArtworkDB + .ithmb files).
+    pub artwork: bool,
 }
 
 impl Default for Options {
@@ -61,6 +65,7 @@ impl Default for Options {
             guid: None,
             dry_run: false,
             allow_mass_removal: false,
+            artwork: true,
         }
     }
 }
@@ -127,8 +132,12 @@ pub fn scan(root: &Path, folders: &[String]) -> BTreeMap<String, (u64, i64)> {
 
 /// FAT stores local time, so a timezone/DST change shifts every mtime by whole hours.
 pub fn unchanged(row: &Row, size: u64, mtime: i64) -> bool {
-    let d = (row.mtime - mtime).abs();
-    row.size == size && (d <= 2 || (d % 3600 <= 2 && d <= 14 * 3600))
+    unchanged_stat(row.size, row.mtime, size, mtime)
+}
+
+pub fn unchanged_stat(old_size: u64, old_mtime: i64, size: u64, mtime: i64) -> bool {
+    let d = (old_mtime - mtime).abs();
+    old_size == size && (d <= 2 || (d % 3600 <= 2 && d <= 14 * 3600))
 }
 
 pub fn fits(rel: &str) -> bool {
@@ -532,6 +541,39 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
     pl_folders.extend(opts.folders.iter().cloned());
     let playlists = read_playlists(root, &pl_folders, &included, &mut out);
 
+    // album art: .ithmb data is appended (and synced) here; the ArtworkDB is
+    // written just before the iTunesDB, so a link never points at a missing image
+    let mut artwork_db: Option<Vec<u8>> = None;
+    if opts.artwork {
+        let dbids: HashMap<u32, u64> = tracks.iter().map(|t| (t.id, t.dbid)).collect();
+        let art_tracks: Vec<artwork_write::ArtTrack> = included
+            .iter()
+            .filter_map(|(p, id)| {
+                Some(artwork_write::ArtTrack { id: *id, dbid: *dbids.get(id)?, path: p.clone() })
+            })
+            .collect();
+        match artwork_write::build(root, &art_tracks, cache.conn(), !opts.dry_run, progress) {
+            Ok(art) => {
+                for t in tracks.iter_mut() {
+                    if let Some((id, size)) = art.links.get(&t.id) {
+                        t.art_id = *id;
+                        t.art_size = *size;
+                    }
+                }
+                out.logs.extend(art.logs);
+                for d in art.without_art.iter().take(20) {
+                    out.log(format!("    no art: {d}"));
+                }
+                if art.without_art.len() > 20 {
+                    out.log(format!("    ... and {} more albums without art", art.without_art.len() - 20));
+                }
+                artwork_db = art.artwork_db;
+            }
+            Err(e) => out.log(format!("  artwork skipped: {e}")),
+        }
+        let _ = cache.commit();
+    }
+
     progress("iPod: building iTunesDB", 0, 0);
     let tracks = match apply_tracks(&mut template, tracks, &mut rng, playlists.as_deref()) {
         Ok(t) => t,
@@ -594,6 +636,11 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
     if let Err(e) = fs::copy(&db_path, itunes.join("iTunesDB.prev")) {
         return out.fail(format!("backup iTunesDB.prev: {e}"));
     }
+    if let Some(art) = &artwork_db {
+        if let Err(e) = artwork_write::write_artwork_db(root, art) {
+            return out.fail(format!("write ArtworkDB: {e}"));
+        }
+    }
     if let Err(e) = write_atomic(&db_path, &signed) {
         return out.fail(format!("write {}: {e}", db_path.display()));
     }
@@ -612,7 +659,7 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -704,8 +751,25 @@ mod tests {
         assert!(!out.ok);
     }
 
+    /// `WALKMAN_SYNC_IPOD_ROOT=/Volumes/IPOD cargo test dry_run_on_real_ipod -- --ignored --nocapture`
+    /// builds and signs the database for a real iPod without writing it (the tag cache
+    /// on the iPod is updated).
+    #[test]
+    #[ignore]
+    fn dry_run_on_real_ipod() {
+        let root = std::env::var("WALKMAN_SYNC_IPOD_ROOT").expect("set WALKMAN_SYNC_IPOD_ROOT");
+        let firmware = Firmware::resolve("", Path::new(&root));
+        let opts = Options { dry_run: true, firmware, ..Default::default() };
+        let out = sync_db(Path::new(&root), &opts, &mut |_, _, _| {});
+        eprintln!("firmware: {}", firmware.name());
+        for line in &out.logs {
+            eprintln!("{line}");
+        }
+        assert!(out.ok);
+    }
+
     /// A PCM WAV file with no tags.
-    fn wav(rate: u32, bits: u16, ms: u32) -> Vec<u8> {
+    pub(crate) fn wav(rate: u32, bits: u16, ms: u32) -> Vec<u8> {
         let ch = 2u16;
         let block = ch * bits / 8;
         let data_len = rate * ms / 1000 * block as u32;
@@ -726,7 +790,7 @@ mod tests {
         b
     }
 
-    fn fixture_ipod(root: &Path, guid: &str) -> [u8; 8] {
+    pub(crate) fn fixture_ipod(root: &Path, guid: &str) -> [u8; 8] {
         fs::create_dir_all(root.join("iPod_Control/iTunes")).unwrap();
         fs::create_dir_all(root.join("iPod_Control/Device")).unwrap();
         fs::write(root.join("iPod_Control/Device/SysInfo"), format!("FirewireGuid: 0x{guid}\n")).unwrap();
@@ -736,7 +800,7 @@ mod tests {
         fwid
     }
 
-    fn db_track_ids(root: &Path) -> Vec<(u32, String)> {
+    pub(crate) fn db_track_ids(root: &Path) -> Vec<(u32, String)> {
         let bytes = fs::read(root.join("iPod_Control/iTunes/iTunesDB")).unwrap();
         let db = ITunesDb::from_bytes(&bytes).unwrap();
         db.tracks()
@@ -747,6 +811,45 @@ mod tests {
                 (m.get_u32(0x10), String::from_utf16_lossy(&units))
             })
             .collect()
+    }
+
+    #[test]
+    fn sync_links_tracks_to_album_art() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fixture_ipod(root, "000A27001234ABCD");
+        let album = root.join("Music/Artist/Album");
+        fs::create_dir_all(&album).unwrap();
+        fs::write(album.join("01 One.wav"), wav(44_100, 16, 200)).unwrap();
+        fs::write(album.join("02 Two.wav"), wav(44_100, 16, 200)).unwrap();
+        let cover = {
+            let img = image::RgbImage::from_pixel(300, 300, image::Rgb([10, 200, 30]));
+            let mut buf = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+            buf.into_inner()
+        };
+        fs::write(album.join("cover.png"), &cover).unwrap();
+        let mut noop = |_: &str, _: u64, _: u64| {};
+        let out = sync_db(root, &Options::default(), &mut noop);
+        assert!(out.ok, "{:?}", out.logs);
+        let bytes = fs::read(root.join("iPod_Control/iTunes/iTunesDB")).unwrap();
+        let db = ITunesDb::from_bytes(&bytes).unwrap();
+        let links: Vec<(u32, u32)> = db.tracks().iter().map(|m| (m.get_u32(0x160), m.get_u32(0x80))).collect();
+        assert_eq!(links, vec![(0x64, cover.len() as u32); 2], "both tracks share one image");
+        let art = fs::read(root.join("iPod_Control/Artwork/ArtworkDB")).unwrap();
+        let (s, _) = artwork::dump_artwork_db(&art).unwrap();
+        assert_eq!(s.images.len(), 1);
+        assert_eq!(s.images[0].0, 0x64);
+        let first_dbid: Vec<u64> = db.tracks().iter().map(|m| m.get_u32(0x70) as u64 | (m.get_u32(0x74) as u64) << 32).collect();
+        assert!(first_dbid.contains(&s.images[0].1), "image names one of the album's tracks");
+
+        // ipod_artwork: false leaves Artwork/ alone and links nothing
+        let opts = Options { artwork: false, ..Default::default() };
+        fs::remove_dir_all(root.join("iPod_Control/Artwork")).unwrap();
+        assert!(sync_db(root, &opts, &mut noop).ok);
+        assert!(!root.join("iPod_Control/Artwork").exists());
+        let db = ITunesDb::from_bytes(&fs::read(root.join("iPod_Control/iTunes/iTunesDB")).unwrap()).unwrap();
+        assert!(db.tracks().iter().all(|m| m.get_u32(0x160) == 0));
     }
 
     #[test]
