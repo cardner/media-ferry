@@ -76,6 +76,13 @@ pub struct DeviceProfile {
     /// iPod only: FireWire GUID override (16 hex digits) when SysInfo lacks it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ipod_guid: String,
+    /// iPod only: write album artwork (ArtworkDB). Set `false` to skip it.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub ipod_artwork: bool,
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
 }
 
 fn default_dest() -> String {
@@ -99,6 +106,7 @@ impl Default for DeviceProfile {
             sd_max_gb: 0.0,
             ipod_firmware: String::new(),
             ipod_guid: String::new(),
+            ipod_artwork: true,
         }
     }
 }
@@ -314,15 +322,23 @@ impl SyncSettings {
             .map(|p| p.internal_drive.clone())
             .unwrap_or_default()
     }
+    /// Empty on an iPod: it has no card slot, so a second volume is never its SD.
     pub fn sd_drive(&self) -> String {
         self.active_profile()
+            .filter(|p| p.device_kind != KIND_IPOD)
             .map(|p| p.sd_drive.clone())
             .unwrap_or_default()
     }
+    /// Always internal on an iPod (no SD card).
     pub fn dest(&self) -> String {
-        self.active_profile()
-            .map(|p| p.dest.clone())
-            .unwrap_or_else(|| DEST_AUTO.into())
+        match self.active_profile() {
+            Some(p) if p.device_kind == KIND_IPOD => DEST_INTERNAL.into(),
+            Some(p) => p.dest.clone(),
+            None => DEST_AUTO.into(),
+        }
+    }
+    pub fn has_sd_slot(&self) -> bool {
+        self.device_kind() != KIND_IPOD
     }
     pub fn device_kind(&self) -> String {
         self.active_profile()
@@ -1421,6 +1437,22 @@ mod kind_tests {
         let mut settings = SyncSettings::default();
         bind_live_device(&mut settings, &music, "", KIND_IPOD);
         assert_eq!(settings.device_kind(), KIND_IPOD);
+    }
+
+    #[test]
+    fn ipod_has_no_sd_card() {
+        let mut settings = SyncSettings::default();
+        let p = settings.active_profile_mut();
+        p.device_kind = KIND_IPOD.into();
+        p.sd_drive = "/Volumes/OTHER/Music".into();
+        p.dest = DEST_SD.into();
+        assert!(!settings.has_sd_slot());
+        assert_eq!(settings.sd_drive(), "");
+        assert_eq!(settings.dest(), DEST_INTERNAL);
+        settings.active_profile_mut().device_kind = KIND_CINDER.into();
+        assert!(settings.has_sd_slot());
+        assert_eq!(settings.sd_drive(), "/Volumes/OTHER/Music");
+        assert_eq!(settings.dest(), DEST_SD);
     }
 
     #[test]

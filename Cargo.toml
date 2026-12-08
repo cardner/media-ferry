@@ -12,7 +12,7 @@ blake2 = "0.10"
 crossterm = "0.28"
 dirs = "5"
 hex = "0.4"
-image = { version = "0.24", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.24", default-features = false, features = ["jpeg", "png", "gif"] }
 md5 = "0.7"
 rayon = "1"
 regex = "1"

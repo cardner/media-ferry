@@ -132,6 +132,7 @@ enum ConfirmAction {
     Scrobbles,
     AudioMuse,
     LikesApply,
+    IpodDb,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -176,6 +177,7 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("9", "Clean up stale files", "cleanup"),
     ("i", "Index library", "index_library"),
     ("w", "Index Walkman", "index_walkman"),
+    ("b", "iPod: rebuild iTunesDB from its Music folder", "ipod_db"),
     ("s", "Settings", "settings"),
     ("l", "Last.fm account", "lastfm"),
     ("q", "Quit", "quit"),
@@ -483,6 +485,7 @@ impl App {
             "cleanup" => self.do_cleanup(),
             "index_library" => self.do_index_library(),
             "index_walkman" => self.do_index_walkman(),
+            "ipod_db" => self.do_ipod_db(),
             "settings" => {
                 self.settings_idx = 0;
                 self.screen = Screen::Settings;
@@ -691,6 +694,27 @@ impl App {
         );
     }
 
+    fn do_ipod_db(&mut self) {
+        let _ = self.config.refresh_drives();
+        let music = self.config.internal_drive();
+        if music.is_empty() || !std::path::Path::new(&music).is_dir() {
+            self.toast = "iPod not connected — plug it in and try again".into();
+            return;
+        }
+        let rows = vec![
+            format!("Music folder: {music}"),
+            String::new(),
+            "Reads the tags of every song in this folder (and .m3u8 playlists in it and".into(),
+            "in /Playlists), then rewrites iPod_Control/iTunes/iTunesDB and signs it.".into(),
+            "Nothing is copied from the library. Plays, ratings and track ids are kept;".into(),
+            "the old database is kept as iTunesDB.prev.".into(),
+            "Album covers (cover.jpg etc., else embedded art) are written to".into(),
+            "iPod_Control/Artwork; only new or changed covers are rendered.".into(),
+        ];
+        self.show_text("Rebuild iTunesDB", rows);
+        self.ask("Rebuild the iPod's iTunesDB now?", ConfirmAction::IpodDb);
+    }
+
     fn do_audiomuse(&mut self) {
         self.config.pull_listen_credentials();
         if audiomuse::android_blocks_audiomuse(&self.config) {
@@ -761,6 +785,22 @@ impl App {
                 });
             }
             ConfirmAction::LikesApply => self.start_likes_apply(false),
+            ConfirmAction::IpodDb => {
+                let mut config = self.config.clone();
+                self.spawn("Rebuilding iTunesDB", move |p| {
+                    let _ = config.refresh_drives();
+                    let result = sync::rebuild_ipod_database(&config, p);
+                    TaskResult::Logs {
+                        title: if result.failed == 0 {
+                            "iTunesDB rebuilt".into()
+                        } else {
+                            "iTunesDB not rebuilt".into()
+                        },
+                        logs: result.logs,
+                        rescan: false,
+                    }
+                });
+            }
             ConfirmAction::None => self.screen = self.overlay_back(),
         }
         self.confirm_action = ConfirmAction::None;
@@ -932,6 +972,9 @@ impl App {
                         };
                     }
                     "known" => {}
+                    "sd" | "sd_max" | "dest" if !self.config.settings.has_sd_slot() => {
+                        self.toast = "an iPod has no SD card — music always goes to the iPod".into();
+                    }
                     _ => self.prompt(label, kind),
                 }
             }
@@ -1450,6 +1493,8 @@ fn settings_value(app: &App, kind: &str) -> String {
                 others.join(", ")
             }
         }
+        "dest" if !app.config.settings.has_sd_slot() => "internal (iPod has no SD card)".into(),
+        "sd" | "sd_max" if !app.config.settings.has_sd_slot() => "none — iPod has no SD card".into(),
         "dest" => app.config.dest_choice(),
         "kind" => app.config.settings.device_kind(),
         "detect" => {
@@ -1843,13 +1888,20 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
             volume_file_count(app, &internal, catalog::KIND_INTERNAL),
             dest_internal,
         ),
-        storage_line(
-            "SD card",
-            sd_used,
-            sd_cap,
-            volume_file_count(app, &sd, catalog::KIND_SD),
-            !dest_internal && !sd.is_empty(),
-        ),
+        if app.config.settings.has_sd_slot() {
+            storage_line(
+                "SD card",
+                sd_used,
+                sd_cap,
+                volume_file_count(app, &sd, catalog::KIND_SD),
+                !dest_internal && !sd.is_empty(),
+            )
+        } else {
+            Line::from(vec![
+                Span::raw(format!("{:<10}", "SD card")),
+                Span::styled("none — an iPod has no card slot", Style::default().fg(Color::DarkGray)),
+            ])
+        },
         Line::from(""),
         Line::from(vec![
             Span::raw("Source    "),
@@ -1958,7 +2010,7 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     );
 
     let footer = if app.toast.is_empty() {
-        " ↑↓ move   ⏎ choose   r refresh plan   / 1-9 i w s l   q quit".to_string()
+        " ↑↓ move   ⏎ choose   r refresh plan   / 1-9 i w b s l   q quit".to_string()
     } else {
         format!(" ↑↓  ⏎  r refresh   q quit   {}", app.toast)
     };
@@ -2663,6 +2715,9 @@ fn cinder_only(action: &str) -> bool {
 }
 
 fn action_enabled(config: &AppConfig, action: &str) -> bool {
+    if action == "ipod_db" {
+        return config.is_ipod();
+    }
     // Rockbox writes `.scrobbler.log`, so an iPod keeps scrobbles but not AudioMuse.
     !(cinder_only(action) && config.is_android()) && !(action == "audiomuse" && config.is_ipod())
 }
@@ -2752,6 +2807,30 @@ mod dest_bar_tests {
     };
     use ratatui::layout::Rect;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn ipod_db_action_only_for_ipods() {
+        use super::{action_enabled, walkman, ACTIONS};
+        let mut config = super::AppConfig {
+            settings: walkman::SyncSettings::default(),
+            lastfm_api_key: String::new(),
+            lastfm_api_secret: String::new(),
+            lastfm_username: String::new(),
+            lastfm_session_key: String::new(),
+            audiomuse_url: String::new(),
+            audiomuse_token: String::new(),
+            new_walkman: String::new(),
+        };
+        config.settings.active_profile_mut().device_kind = walkman::KIND_IPOD.into();
+        assert!(action_enabled(&config, "ipod_db"));
+        assert!(action_enabled(&config, "scrobbles"));
+        assert!(!action_enabled(&config, "audiomuse"));
+        config.settings.active_profile_mut().device_kind = walkman::KIND_CINDER.into();
+        assert!(!action_enabled(&config, "ipod_db"));
+        assert!(ACTIONS.iter().any(|(k, _, a)| *k == "b" && *a == "ipod_db"));
+        let keys: std::collections::HashSet<_> = ACTIONS.iter().map(|(k, _, _)| *k).collect();
+        assert_eq!(keys.len(), ACTIONS.len(), "menu keys are unique");
+    }
 
     #[test]
     fn dest_used_drops_after_planned_removals() {
@@ -3021,6 +3100,37 @@ mod dest_bar_tests {
         assert!(body.contains("Source library"), "{body}");
         assert!(body.contains("D:\\Music\\Library"), "{body}");
         assert!(body.contains("Type"), "{body}");
+    }
+
+    fn render(app: &super::App, w: u16, h: u16) -> String {
+        let backend = ratatui::backend::TestBackend::new(w, h);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| super::draw(f, app)).unwrap();
+        let buf = terminal.backend().buffer();
+        let mut body = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                body.push_str(buf[(x, y)].symbol());
+            }
+            body.push('\n');
+        }
+        body
+    }
+
+    #[test]
+    fn ipod_shows_no_sd_card_and_rebuild_item() {
+        let mut app = super::App::new();
+        let profile = app.config.settings.active_profile_mut();
+        profile.device_kind = crate::walkman::KIND_IPOD.into();
+        profile.sd_drive = "/Volumes/OTHER/Music".into();
+        let body = render(&app, 120, 40);
+        assert!(body.contains("none — an iPod has no card slot"), "{body}");
+        assert!(body.contains("iPod: rebuild iTunesDB"), "{body}");
+        app.screen = super::Screen::Settings;
+        let body = render(&app, 120, 40);
+        assert!(body.contains("none — iPod has no SD card"), "{body}");
+        assert!(body.contains("internal (iPod has no SD card)"), "{body}");
+        assert!(!body.contains("/Volumes/OTHER"), "{body}");
     }
 
     #[test]
