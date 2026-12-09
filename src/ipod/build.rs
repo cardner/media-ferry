@@ -87,8 +87,16 @@ pub struct Track {
 
 impl Track {
     /// iTunesDB location string: ':Music:Artist:Album:file.mp3'.
+    /// The extension is lower-cased: Apple's 2.0.5 firmware (official RepriseOS
+    /// included) skips a track whose location ends in e.g. ".M4A". FAT looks names
+    /// up without regard to case, so the file needs no renaming.
     pub fn ipod_path(&self) -> String {
-        format!(":{}", self.location.trim_matches('/').replace('/', ":"))
+        let path = self.location.trim_matches('/');
+        let path = match path.rsplit_once('.') {
+            Some((stem, ext)) if !ext.contains('/') => format!("{stem}.{}", ext.to_ascii_lowercase()),
+            _ => path.to_string(),
+        };
+        format!(":{}", path.replace('/', ":"))
     }
 }
 
@@ -285,25 +293,146 @@ pub fn mhip(track_id: u32, pos: u32) -> Chunk {
     Chunk::new(b"mhip", h, vec![pos_mhod], Vec::new())
 }
 
-// Jump tables (mhod 53): the scroll letter comes from them. Without one the
-// firmware makes only Latin letters. Positions count tracks in the firmware's
-// own order, which is by the primary field first, so sorting by that field with
-// collate::key gives the same group starts. Sort indexes (mhod 52) are not
-// written: the firmware sorts the library itself on first use.
-const JUMP_FIELDS: [(u32, fn(&Track) -> &str); 5] = [
-    (0x03, |t| &t.title),    // order 5, Songs
-    (0x04, |t| &t.album),    // order 6, Albums
-    (0x05, |t| &t.artist),   // order 7, Artists
-    (0x07, |t| &t.genre),    // order 9, Genres
-    (0x12, |t| &t.composer), // order 24, Composers
+// Sort indexes (mhod 52): each lists every track's position in the track list,
+// in one browse order. Official RepriseOS (Apple 2.0.5) needs them: without
+// them the library browses, but starting playback crashes in the audio engine's
+// end-of-stream task (NULL object at 0x22004FA8). The set, its order and which
+// ones carry a jump table follow what Finder writes for a Classic.
+const SORT_INDEXES: [(u32, bool); 10] = [
+    (0x03, true),  // title
+    (0x05, true),  // artist, album, disc, track
+    (0x04, true),  // album, disc, track
+    (0x07, true),  // genre, artist, album, disc, track
+    (0x12, true),  // composer, album, disc, track
+    (0x23, false), // album artist, album, disc, track
+    (0x24, false), // album artist or artist, album, disc, track
+    (0x1D, true),  // title, ties by album (the three variants Finder writes are identical)
+    (0x1E, false),
+    (0x1F, false),
 ];
 
+/// Text in Finder's index order: leading punctuation is skipped, then names
+/// that start with a digit come after all others and empty ones last; within a
+/// group, the firmware's collation (case- and accent-insensitive).
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct TextKey(u8, collate::Key);
+
+fn text_key(s: &str) -> TextKey {
+    // Unicode dashes and quotes sort as their ASCII forms (before letters),
+    // not by code point (after every Latin letter).
+    let s: String = s
+        .chars()
+        .map(|c| match c {
+            '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
+            '\u{2018}' | '\u{2019}' | '\u{201B}' | '\u{2032}' => '\'',
+            '\u{201C}' | '\u{201D}' | '\u{201F}' | '\u{2033}' => '"',
+            '\u{2026}' => '.',
+            c => c,
+        })
+        .collect();
+    let rest = s.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let group = match rest.chars().next() {
+        None => 2,
+        Some(c) if c.is_numeric() => 1,
+        Some(_) => 0,
+    };
+    TextKey(group, collate::key(rest))
+}
+
+/// Scroll letter, as Finder writes it: A-Z, '0' for anything else (digits,
+/// kana, symbols), 0 for an empty name.
+fn text_letter(k: &TextKey) -> u16 {
+    match k.0 {
+        0 => match collate::jump_letter(&k.1) {
+            l @ 0x41..=0x5A => l,
+            _ => b'0' as u16,
+        },
+        1 => b'0' as u16,
+        _ => 0,
+    }
+}
+
+/// One part of a sort key: text or a number.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Part {
+    N(u32),
+    T(TextKey),
+}
+
+fn sort_key(sort_type: u32, t: &Track) -> Vec<Part> {
+    let txt = |s: &str| Part::T(text_key(s));
+    // Album, disc (0 counts as 1), track, title. Album-first sorts also part an
+    // album name by album artist, one without an album artist last; sorts by an
+    // artist do not.
+    let disc = Part::N(t.disc_nr.max(1));
+    let album: Vec<Part> = if matches!(sort_type, 0x04 | 0x23) {
+        vec![txt(&t.album), txt(&t.album_artist), disc, Part::N(t.track_nr), txt(&t.title)]
+    } else {
+        vec![txt(&t.album), disc, Part::N(t.track_nr), txt(&t.title)]
+    };
+    let mut k = match sort_type {
+        0x03 => vec![txt(&t.title), txt(&t.artist), txt(&t.album)],
+        0x1D..=0x1F => vec![txt(&t.title), txt(&t.album), txt(&t.artist)],
+        0x05 => vec![txt(&t.artist)],
+        0x07 => vec![txt(&t.genre), txt(&t.artist)],
+        0x12 => vec![txt(&t.composer)],
+        0x23 => vec![txt(&t.album_artist)],
+        0x24 => vec![txt(if t.album_artist.is_empty() { &t.artist } else { &t.album_artist })],
+        _ => Vec::new(), // 0x04: album first
+    };
+    if !matches!(sort_type, 0x03 | 0x1D | 0x1E | 0x1F) {
+        k.extend(album);
+    }
+    k
+}
+
+/// Track positions (indexes into `tracks`) in this sort's order.
+fn sort_order(sort_type: u32, tracks: &[Track]) -> Vec<u32> {
+    let mut keyed: Vec<(Vec<Part>, u32)> =
+        tracks.iter().enumerate().map(|(i, t)| (sort_key(sort_type, t), i as u32)).collect();
+    keyed.sort();
+    keyed.into_iter().map(|(_, i)| i).collect()
+}
+
+fn index_mhod(sort_type: u32, tracks: &[Track]) -> Chunk {
+    let order = sort_order(sort_type, tracks);
+    let mut body = Vec::with_capacity(48 + 4 * order.len());
+    body.extend(sort_type.to_le_bytes());
+    body.extend((order.len() as u32).to_le_bytes());
+    body.extend([0u8; 40]);
+    for i in &order {
+        body.extend(i.to_le_bytes());
+    }
+    Chunk::new(b"mhod", mhod_header(24 + body.len(), LIB_INDEX), Vec::new(), body)
+}
+
+// Jump tables (mhod 53): the scroll letter comes from them. Without one the
+// firmware makes only Latin letters. Positions count tracks in the matching
+// sort index's order, which is by the primary field first, so sorting by that
+// field with text_key gives the same group starts.
+fn jump_field(sort_type: u32) -> fn(&Track) -> &str {
+    match sort_type {
+        0x04 => |t| &t.album,
+        0x05 => |t| &t.artist,
+        0x07 => |t| &t.genre,
+        0x12 => |t| &t.composer,
+        _ => |t| &t.title,
+    }
+}
+
 fn jump_mhod(sort_type: u32, field: fn(&Track) -> &str, tracks: &[Track]) -> Chunk {
-    let mut keys: Vec<collate::Key> = tracks.iter().map(|t| collate::key(field(t))).collect();
+    let mut keys: Vec<TextKey> = tracks.iter().map(|t| text_key(field(t))).collect();
     keys.sort();
     let mut entries: Vec<(u16, u32, u32)> = Vec::new();
+    if sort_type == 0x1D {
+        // Finder writes this one as a single group without a letter.
+        keys.clear();
+        if !tracks.is_empty() {
+            entries.push((0, 0, tracks.len() as u32));
+        }
+    }
     for (pos, k) in keys.iter().enumerate() {
-        let letter = collate::jump_letter(k);
+        let letter = text_letter(k);
         match entries.last_mut() {
             Some(e) if e.0 == letter => e.2 += 1,
             _ => entries.push((letter, pos as u32, 1)),
@@ -327,8 +456,8 @@ fn jump_mhod(sort_type: u32, field: fn(&Track) -> &str, tracks: &[Track]) -> Chu
     )
 }
 
-/// Refill a master playlist (mhyp) with every track and fresh jump tables,
-/// keeping its other mhods (name, view settings).
+/// Refill a master playlist (mhyp) with every track, fresh sort indexes and
+/// jump tables, keeping its other mhods (name, view settings).
 fn rebuild_master(pl: &mut Chunk, tracks: &[Track]) {
     let kept: Vec<Chunk> = pl
         .children
@@ -337,8 +466,11 @@ fn rebuild_master(pl: &mut Chunk, tracks: &[Track]) {
         .cloned()
         .collect();
     let mut children = kept;
-    for (st, field) in JUMP_FIELDS {
-        children.push(jump_mhod(st, field, tracks));
+    for (st, jump) in SORT_INDEXES {
+        children.push(index_mhod(st, tracks));
+        if jump {
+            children.push(jump_mhod(st, jump_field(st), tracks));
+        }
     }
     for (pos, t) in tracks.iter().enumerate() {
         children.push(mhip(t.id, pos as u32));
@@ -487,9 +619,10 @@ pub fn apply_tracks(
         let master = list.children[mi].clone();
         let mut mixes: Vec<Chunk> = list.children.iter().filter(|p| is_genius_mix(p)).cloned().collect();
         let mut kept: Vec<Chunk> = match playlists {
-            // the playlists given replace all others
-            Some(pls) if st == 2 => pls.iter().map(|(name, ids)| playlist(&master, name, ids)).collect(),
-            Some(_) => Vec::new(),
+            // the playlists given replace all others, in both lists: the iPod
+            // Classic firmware's Playlists menu reads section 3 (iTunes writes
+            // the same playlists there, with podcasts grouped)
+            Some(pls) => pls.iter().map(|(name, ids)| playlist(&master, name, ids)).collect(),
             // keep user playlists; podcasts are not built yet, so drop that list
             None => list
                 .children
@@ -545,6 +678,14 @@ mod tests {
     }
 
     #[test]
+    fn location_lowercases_only_the_extension() {
+        let t = |loc: &str| Track { location: loc.into(), ..Default::default() };
+        assert_eq!(t("Music/ZZ/TEST1.M4A").ipod_path(), ":Music:ZZ:TEST1.m4a");
+        assert_eq!(t("Music/A.B/Song.Mp3").ipod_path(), ":Music:A.B:Song.mp3");
+        assert_eq!(t("Music/Dir.X/noext").ipod_path(), ":Music:Dir.X:noext");
+    }
+
+    #[test]
     fn writes_sorted_tracks_albums_and_master() {
         let mut db = ITunesDb::from_bytes(&template()).unwrap();
         let mut b = track("Music/B/X/02.mp3", "Two", "B", "X");
@@ -564,11 +705,19 @@ mod tests {
         let albums = &db.root.children[secs[&4]].children[0];
         assert_eq!(albums.children.len(), 2);
         assert_eq!(mhits[1].get_u32(0x120), mhits[2].get_u32(0x120));
-        // Master playlist: kept name, 5 jump tables, 3 items, in both sections.
+        // Master playlist: kept name, 10 sort indexes, 6 jump tables, 3 items, in both sections.
         for st in [2, 3] {
             let master = &db.root.children[secs[&st]].children[0].children[0];
             assert_eq!(strings(master, TITLE), vec!["iPod"]);
-            assert_eq!(master.find(b"mhod").filter(|m| m.get_u32(12) == LIB_JUMPTABLE).count(), 5);
+            let indexes: Vec<&Chunk> = master.find(b"mhod").filter(|m| m.get_u32(12) == LIB_INDEX).collect();
+            assert_eq!(indexes.len(), 10);
+            // Titles "Two", "One", "Uno" sort to positions 1, 0, 2.
+            let title = indexes.iter().find(|m| u32_at(&m.body, 0) == 0x03).unwrap();
+            assert_eq!(u32_at(&title.body, 4), 3);
+            assert_eq!(u32_at(&title.header, 8) as usize, 72 + 4 * 3);
+            let order: Vec<u32> = (0..3).map(|i| u32_at(&title.body, 48 + 4 * i)).collect();
+            assert_eq!(order, vec![1, 0, 2]);
+            assert_eq!(master.find(b"mhod").filter(|m| m.get_u32(12) == LIB_JUMPTABLE).count(), 6);
             assert_eq!(master.find(b"mhip").count(), 3);
             assert_eq!(master.get_u32(16), 3);
         }
@@ -587,6 +736,11 @@ mod tests {
         assert_eq!(list.children.len(), 2);
         assert_eq!(strings(&list.children[1], TITLE), vec!["Mix"]);
         assert_eq!(list.children[1].find(b"mhip").count(), 2);
+        // the Classic firmware lists playlists from section 3: they must be there too
+        let list3 = &db.root.children[secs[&3]].children[0];
+        assert_eq!(list3.children.len(), 2);
+        assert_eq!(strings(&list3.children[1], TITLE), vec!["Mix"]);
+        assert_eq!(list3.children[1].find(b"mhip").count(), 2);
         // Next sync without a playlist folder: playlist kept, removed track pruned.
         let mut other = track("Music/B/Z/01.mp3", "Other", "B", "Z");
         other.id = 2000;
@@ -613,17 +767,23 @@ mod tests {
             track("b", "Avocado", "", ""),
             track("c", "banana", "", ""),
             track("d", "2 Pears", "", ""),
+            track("e", "...Cherries", "", ""),
+            track("f", "", "", ""),
         ];
+        // Finder's order: leading punctuation skipped, digits after letters, empty last.
         let m = jump_mhod(0x03, |t| &t.title, &ts);
         let n = u32_at(&m.body, 4);
-        assert_eq!(n, 3);
+        assert_eq!(n, 5);
         let entry = |i: usize| {
             let o = 16 + 12 * i;
             (u16::from_le_bytes([m.body[o], m.body[o + 1]]), u32_at(&m.body, o + 4), u32_at(&m.body, o + 8))
         };
-        assert_eq!(entry(0), (b'#' as u16, 0, 1));
-        assert_eq!(entry(1), (b'A' as u16, 1, 2));
-        assert_eq!(entry(2), (b'B' as u16, 3, 1));
+        assert_eq!(entry(0), (b'A' as u16, 0, 2));
+        assert_eq!(entry(1), (b'B' as u16, 2, 1));
+        assert_eq!(entry(2), (b'C' as u16, 3, 1));
+        assert_eq!(entry(3), (b'0' as u16, 4, 1));
+        assert_eq!(entry(4), (0, 5, 1));
+        assert_eq!(sort_order(0x03, &ts), vec![0, 1, 2, 4, 3, 5]);
         assert_eq!(u32_at(&m.header, 8) as usize, 24 + m.body.len());
     }
 

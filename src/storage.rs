@@ -75,6 +75,13 @@ pub fn is_preserved_dest(name: &str) -> bool {
     lower.starts_with("cinder_")
         || lower.starts_with("listen_")
         || SKIP_NAMES.contains(&lower.as_str())
+        || is_apple_music_folder(&lower)
+}
+
+/// `F00`..`F49`: songs Finder/iTunes copied into iPod_Control/Music.
+fn is_apple_music_folder(lower: &str) -> bool {
+    let b = lower.as_bytes();
+    b.len() == 3 && b[0] == b'f' && b[1].is_ascii_digit() && b[2].is_ascii_digit()
 }
 
 fn is_ignored_name(name: &str) -> bool {
@@ -95,15 +102,26 @@ fn rel_is_nested(rel: &str) -> bool {
     Path::new(rel).components().count() > 1
 }
 
-fn rel_has_skipped_component(rel: &str, dest: bool) -> bool {
+fn rel_has_skipped_component(rel: &str, dest: bool, keep: FileKeep) -> bool {
     Path::new(rel).components().any(|c| {
         let name = c.as_os_str().to_string_lossy();
-        is_ignored_dir(&name) || (dest && is_preserved_dest(&name))
+        is_ignored_dir(&name) || (dest && skips_dest_dir(&name, keep))
     })
 }
 
+/// A dest folder the walk leaves alone. `F00`..`F49` hold the iPod's music
+/// (ours in `short_path` form, or Finder's): the audio walk must see them or
+/// every synced track looks missing and is copied again; only the leftover
+/// sweep leaves them alone.
+fn skips_dest_dir(name: &str, keep: FileKeep) -> bool {
+    if keep == FileKeep::Audio && is_apple_music_folder(&name.to_ascii_lowercase()) {
+        return false;
+    }
+    is_preserved_dest(name)
+}
+
 fn keep_walk_entry(rel: &str, dest: bool, keep: FileKeep) -> bool {
-    if rel_has_skipped_component(rel, dest) {
+    if rel_has_skipped_component(rel, dest, keep) {
         return false;
     }
     let name = rel_file_name(rel);
@@ -192,7 +210,7 @@ fn platform_network_mount(path: &str) -> bool {
         if unsafe { libc::statfs(c.as_ptr(), &mut buf) } != 0 {
             return false;
         }
-        buf.f_flags & libc::MNT_LOCAL == 0
+        (buf.f_flags as i64) & (libc::MNT_LOCAL as i64) == 0
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -471,7 +489,7 @@ fn walk_fs(root: &str, dest: bool, keep: FileKeep) -> Vec<(String, u64, f64)> {
                 continue;
             };
             if ft.is_dir() {
-                if is_ignored_dir(&name) || (dest && is_preserved_dest(&name)) {
+                if is_ignored_dir(&name) || (dest && skips_dest_dir(&name, keep)) {
                     continue;
                 }
                 stack.push(path);
@@ -570,6 +588,7 @@ fn parse_adb(uri: &str) -> Option<(String, String)> {
 }
 
 fn adb_command() -> Command {
+    #[allow(unused_mut)] // only Windows sets creation flags
     let mut cmd = Command::new(adb_bin());
     #[cfg(windows)]
     {
@@ -1017,6 +1036,8 @@ foreach ($i in $ns.Items()) {
     parse_mtp_listing(&text)
 }
 
+// MTP is driven through PowerShell, so these helpers only run on Windows (and in tests).
+#[cfg(any(windows, test))]
 fn parse_mtp(uri: &str) -> Option<(String, String)> {
     let rest = uri.strip_prefix("mtp://")?;
     let (device, rel) = match rest.split_once('/') {
@@ -1030,6 +1051,7 @@ fn parse_mtp(uri: &str) -> Option<(String, String)> {
     }
 }
 
+#[cfg(windows)]
 fn ps_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
@@ -1088,6 +1110,7 @@ fn mtp_probe(uri: &str) -> bool {
     present
 }
 
+#[cfg(any(windows, test))]
 fn parse_mtp_usage(raw: &str) -> Vec<(String, u64, u64)> {
     let mut rows = Vec::new();
     for line in raw.lines() {
@@ -1109,6 +1132,7 @@ fn parse_mtp_usage(raw: &str) -> Vec<(String, u64, u64)> {
     rows
 }
 
+#[cfg(any(windows, test))]
 fn mtp_storage_name(rel: &str) -> Option<&str> {
     rel.split('/').find(|part| !part.is_empty())
 }
@@ -1354,6 +1378,35 @@ pub fn read_bytes(path: &str) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apple_song_folders_are_preserved() {
+        assert!(is_preserved_dest("F00"));
+        assert!(is_preserved_dest("f49"));
+        assert!(!is_preserved_dest("F1"));
+        assert!(!is_preserved_dest("Foo"));
+        assert!(!is_preserved_dest("F100"));
+    }
+
+    /// iPod music lives in `Fnn/` short names; a dest walk that skipped those
+    /// folders saw none of it, so every playlist sync copied it all again.
+    #[test]
+    fn dest_audio_walk_sees_ipod_song_folders() {
+        let root = std::env::temp_dir().join(format!("ws-fnn-walk-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("F19")).unwrap();
+        fs::write(root.join("F19").join("6W0Q60.flac"), b"abc").unwrap();
+        fs::write(root.join("F19").join("cover.jpg"), b"x").unwrap();
+        let root_s = root.to_string_lossy().into_owned();
+        let audio: Vec<String> = walk_files(&root_s, true)
+            .into_iter()
+            .map(|(rel, _, _)| rel.replace('\\', "/"))
+            .collect();
+        let unwanted = walk_dest_unwanted(&root_s);
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(audio, vec!["F19/6W0Q60.flac".to_string()]);
+        assert!(unwanted.is_empty(), "Fnn leftovers stay untouched: {unwanted:?}");
+    }
     use crate::walkman;
 
     #[test]

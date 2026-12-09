@@ -23,12 +23,16 @@ use ratatui::{Frame, Terminal};
 
 use crate::art::{self, ArtRaster};
 use crate::audiomuse;
+use crate::navidrome;
 use crate::catalog;
+use crate::credentials::Credentials;
+use crate::eject;
 use crate::likes;
-use crate::paths;
+use crate::listenbrainz::ListenBrainz;
 use crate::storage;
+use crate::sprites;
 use crate::sync::{self, AppConfig, ScanReport};
-use crate::walkman;
+use crate::walkman::{self, DetectedDevice};
 
 const AMBER: Color = Color::Rgb(255, 176, 32);
 const DEST_SOLID: Color = Color::Green;
@@ -40,7 +44,7 @@ enum Screen {
     Settings,
     Text,
     Likes,
-    LastFm,
+    Devices,
     Prompt,
     Confirm,
     Loading,
@@ -66,7 +70,10 @@ struct App {
     confirm_action: ConfirmAction,
     likes: Option<likes::Session>,
     likes_plan: Option<likes::Plan>,
+    /// A previewed iPod playlist plan waiting for its confirm.
+    pending_playlists: Option<crate::playlists::IpodPlan>,
     likes_idx: usize,
+    devices_idx: usize,
     progress: Arc<Mutex<Progress>>,
     busy: bool,
     should_quit: bool,
@@ -104,6 +111,14 @@ enum TaskResult {
         report: ScanReport,
     },
     AudioMuse(audiomuse::PullResult),
+    /// The Playlists screen, and which services it can pull from now.
+    Playlists {
+        title: String,
+        rows: Vec<String>,
+        sources: Vec<&'static str>,
+    },
+    /// A fresh iPod pull, to preview before writing.
+    PlaylistsPulled(crate::playlists::Pulled),
     LikesReady {
         session: likes::Session,
         plan: likes::Plan,
@@ -114,13 +129,24 @@ enum TaskResult {
         title: String,
         logs: Vec<String>,
     },
-    SignedIn {
-        session: likes::Session,
+    /// Players found by the Devices screen.
+    Devices(Vec<DetectedDevice>),
+    /// The active player was ejected: rescanned, then the Devices screen opens.
+    Ejected {
         name: String,
+        config: AppConfig,
+        report: ScanReport,
+        devices: Vec<DetectedDevice>,
     },
-    SignedInFailed {
-        session: likes::Session,
-        error: String,
+    /// A ListenBrainz token was checked against the server.
+    TokenChecked {
+        token: String,
+        result: Result<String, String>,
+    },
+    /// A Navidrome API key was checked against the server.
+    NavidromeKeyChecked {
+        key: String,
+        result: Result<String, navidrome::KeyProblem>,
     },
 }
 
@@ -131,8 +157,11 @@ enum ConfirmAction {
     Cleanup,
     Scrobbles,
     AudioMuse,
+    PullPlaylists,
+    ApplyPlaylists,
     LikesApply,
     IpodDb,
+    Eject,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -165,22 +194,25 @@ struct Progress {
     probe_at: Option<Instant>,
 }
 
-const ACTIONS: &[(&str, &str, &str)] = &[
-    ("1", "Sync music to the Walkman", "sync"),
-    ("2", "Plan (added / modified / removed)", "plan"),
-    ("r", "Refresh plan", "refresh"),
-    ("3", "Playlists", "playlists"),
-    ("4", "Duplicates on the Walkman", "duplicates"),
-    ("5", "Likes: device ⇄ Last.fm ⇄ MusicBee", "likes"),
-    ("6", "Scrobbles: upload to Last.fm", "scrobbles"),
-    ("a", "AudioMuse: mixes + scores", "audiomuse"),
-    ("9", "Clean up stale files", "cleanup"),
-    ("i", "Index library", "index_library"),
-    ("w", "Index Walkman", "index_walkman"),
-    ("b", "iPod: rebuild iTunesDB from its Music folder", "ipod_db"),
-    ("s", "Settings", "settings"),
-    ("l", "Last.fm account", "lastfm"),
-    ("q", "Quit", "quit"),
+/// The dashboard menu, grouped by task: (key, label, action, group). Services
+/// (ListenBrainz, AudioMuse, Navidrome, MusicBee) are set up under Accounts and
+/// feed these tasks; the menu names what is done, not who does it.
+const ACTIONS: &[(&str, &str, &str, &str)] = &[
+    ("1", "Sync library to the player", "sync", "Sync"),
+    ("2", "Preview (added / modified / removed)", "plan", "Sync"),
+    ("r", "Refresh the preview", "refresh", "Sync"),
+    ("3", "Playlists (view and pull)", "playlists", "Playlists"),
+    ("5", "Likes", "likes", "Likes & plays"),
+    ("6", "Upload scrobbles", "scrobbles", "Likes & plays"),
+    ("d", "Choose player", "devices", "Player"),
+    ("e", "Eject the player", "eject", "Player"),
+    ("w", "Index the player", "index_walkman", "Player"),
+    ("9", "Clean up stale files", "cleanup", "Player"),
+    ("b", "Rebuild the iPod database", "ipod_db", "Player"),
+    ("i", "Index library", "index_library", "Library"),
+    ("s", "Settings", "settings", "Setup"),
+    ("l", "Accounts", "accounts", "Setup"),
+    ("q", "Quit", "quit", "Setup"),
 ];
 
 impl App {
@@ -206,12 +238,14 @@ impl App {
             confirm_action: ConfirmAction::None,
             likes: None,
             likes_plan: None,
+            pending_playlists: None,
             likes_idx: 0,
+            devices_idx: 0,
             progress: Arc::new(Mutex::new(Progress::default())),
             busy: false,
             should_quit: false,
             task: None,
-            scrobble_note: "open Scrobbles (8) or rescan".into(),
+            scrobble_note: "open Scrobbles (6) or rescan".into(),
             scrobble_pending: 0,
             copy_jobs: 0,
             art: Mutex::new(ArtCache::default()),
@@ -355,18 +389,20 @@ impl App {
             self.screen = self.overlay_back();
         }
         match handle.join() {
-            Ok(TaskResult::Scan { config, report }) => {
-                self.config = config;
-                self.copy_jobs = report
-                    .plan
-                    .as_ref()
-                    .map(|p| sync::build_copy_jobs(&self.config, p, &report.device_scans).len())
-                    .unwrap_or(0);
-                self.report = Some(report);
-                self.refresh_scrobble_cache();
-                if !self.config.new_walkman.is_empty() {
-                    self.toast = format!("new Walkman: {}", self.config.new_walkman);
-                }
+            Ok(TaskResult::Scan { config, report }) => self.apply_scan(config, report),
+            Ok(TaskResult::Ejected {
+                name,
+                config,
+                report,
+                devices,
+            }) => {
+                self.apply_scan(config, report);
+                self.config.detected = devices;
+                self.likes = None;
+                self.likes_plan = None;
+                self.devices_idx = 0;
+                self.screen = Screen::Devices;
+                self.toast = format!("{name} ejected — safe to unplug; choose a player");
             }
             Ok(TaskResult::Logs {
                 title,
@@ -406,9 +442,34 @@ impl App {
                         "AudioMuse preview — nothing written yet",
                         audiomuse::preview_rows(&preview),
                     );
+                    let question = if preview.ipod {
+                        "Write these playlists to the iPod and copy their missing tracks?"
+                    } else {
+                        "Write mixes and scores to the Walkman?"
+                    };
+                    self.ask(question, ConfirmAction::AudioMuse);
+                }
+            }
+            Ok(TaskResult::Playlists { title, rows, sources }) => {
+                self.show_text(&title, rows);
+                if !sources.is_empty() {
+                    let question = if self.config.is_ipod() {
+                        format!("Pull {} now and preview the iPod's playlists?", sources.join(" and "))
+                    } else {
+                        format!("Pull {} now?", sources.join(" and "))
+                    };
+                    self.ask(&question, ConfirmAction::PullPlaylists);
+                }
+            }
+            Ok(TaskResult::PlaylistsPulled(pulled)) => {
+                if !pulled.error.is_empty() {
+                    self.show_text("Playlists", vec![pulled.error]);
+                } else {
+                    self.show_text("Playlists preview — nothing written yet", pulled.rows);
+                    self.pending_playlists = Some(pulled.plan);
                     self.ask(
-                        "Write mixes and scores to the Walkman?",
-                        ConfirmAction::AudioMuse,
+                        "Write these playlists to the iPod and copy their missing tracks?",
+                        ConfirmAction::ApplyPlaylists,
                     );
                 }
             }
@@ -428,18 +489,35 @@ impl App {
                 self.likes_plan = Some(plan);
                 self.show_text(&title, logs);
             }
-            Ok(TaskResult::SignedIn { session, name }) => {
-                self.likes = Some(session);
-                self.config.lastfm_username = name.clone();
-                self.toast = format!("signed in as {name}");
-                self.screen = Screen::LastFm;
+            Ok(TaskResult::Devices(found)) => {
+                self.config.detected = found;
+                let count = device_entries(&self.config).len();
+                self.devices_idx = self.devices_idx.min(count.saturating_sub(1));
+                self.screen = Screen::Devices;
             }
-            Ok(TaskResult::SignedInFailed { session, error }) => {
-                self.likes = Some(session);
-                self.toast = error;
-                self.screen = Screen::LastFm;
+            Ok(TaskResult::TokenChecked { token, result }) => {
+                self.finish_token_check(token, result);
+                self.screen = Screen::Settings;
+            }
+            Ok(TaskResult::NavidromeKeyChecked { key, result }) => {
+                self.finish_navidrome_key(key, result);
+                self.screen = Screen::Settings;
             }
             Err(_) => self.toast = "background task failed".into(),
+        }
+    }
+
+    fn apply_scan(&mut self, config: AppConfig, report: ScanReport) {
+        self.config = config;
+        self.copy_jobs = report
+            .plan
+            .as_ref()
+            .map(|p| sync::build_copy_jobs(&self.config, p, &report.device_scans).len())
+            .unwrap_or(0);
+        self.report = Some(report);
+        self.refresh_scrobble_cache();
+        if !self.config.new_walkman.is_empty() {
+            self.toast = format!("new Walkman: {}", self.config.new_walkman);
         }
     }
 
@@ -447,7 +525,7 @@ impl App {
         let files = sync::list_scrobble_files(&self.config);
         self.scrobble_pending = files.iter().map(|f| f.pending).sum();
         self.scrobble_note = if files.is_empty() {
-            sync::missing_scrobble_message(self.config.is_stock()).into()
+            sync::missing_scrobble_message(&self.config).into()
         } else {
             format!(
                 "{} log(s) · {} play(s) to upload",
@@ -469,7 +547,11 @@ impl App {
 
     fn dispatch(&mut self, action: &str) {
         if !action_enabled(&self.config, action) {
-            self.toast = "not available on this Walkman".into();
+            self.toast = if action == "eject" {
+                "nothing to eject — players over ADB/MTP can just be unplugged".into()
+            } else {
+                "not available on this Walkman".into()
+            };
             return;
         }
         match action {
@@ -478,7 +560,6 @@ impl App {
             "plan" => self.do_plan(),
             "refresh" => self.refresh_plan(),
             "playlists" => self.do_playlists(),
-            "duplicates" => self.show_text("Duplicates", vec!["none".into()]),
             "likes" => self.start_likes_refresh(),
             "scrobbles" => self.do_scrobbles(),
             "audiomuse" => self.do_audiomuse(),
@@ -486,11 +567,19 @@ impl App {
             "index_library" => self.do_index_library(),
             "index_walkman" => self.do_index_walkman(),
             "ipod_db" => self.do_ipod_db(),
+            "eject" => self.do_eject(),
             "settings" => {
                 self.settings_idx = 0;
                 self.screen = Screen::Settings;
             }
-            "lastfm" => self.screen = Screen::LastFm,
+            "devices" => self.open_devices(),
+            "accounts" => {
+                self.settings_idx = settings_fields(&self.config)
+                    .iter()
+                    .position(|(kind, _)| *kind == "lb_token")
+                    .unwrap_or(0);
+                self.screen = Screen::Settings;
+            }
             _ => self.toast = format!("not implemented: {action}"),
         }
     }
@@ -522,6 +611,7 @@ impl App {
             return;
         }
         let mut session = self.likes.take().unwrap_or_else(likes::Session::new);
+        let config = self.config.clone();
         let title = if dry_run {
             "Likes dry run"
         } else {
@@ -530,12 +620,17 @@ impl App {
         self.spawn(title, move |p| {
             let mut status = |msg: &str| p(msg, 0, 0);
             let result = session.apply(dry_run, &mut status);
-            let plan = session.refresh(&mut status);
             let mut logs = result.logs;
-            if !result.lastfm_failed.is_empty() {
+            // iPod: Liked Songs lists liked tracks it lacks; copy them now
+            if !dry_run && config.is_ipod() {
+                logs.extend(sync::sync_playlist_tracks(&config, p).logs);
+            }
+            let mut status = |msg: &str| p(msg, 0, 0);
+            let plan = session.refresh(&mut status);
+            if !result.listenbrainz_failed.is_empty() {
                 logs.push(format!(
-                    "{} Last.fm call(s) failed",
-                    result.lastfm_failed.len()
+                    "{} ListenBrainz call(s) failed",
+                    result.listenbrainz_failed.len()
                 ));
             }
             TaskResult::LikesLogs {
@@ -593,7 +688,13 @@ impl App {
         let mut config = self.config.clone();
         self.spawn("Sync preview", move |p| {
             let report = dest_scan_report(&mut config, p);
-            let preview = sync::sync_library(&config, &report, true, p);
+            let mut preview = sync::sync_library(&config, &report, true, p);
+            if config.is_ipod() {
+                preview.logs.insert(
+                    0,
+                    "iPod playlists (library, plus the services switched on under Settings ▸ Sync) are planned when the sync runs; tracks only new playlists add are not listed here.".into(),
+                );
+            }
             TaskResult::SyncPreview {
                 logs: preview.logs,
                 config,
@@ -657,7 +758,23 @@ impl App {
         self.show_text("Plan", rows);
     }
 
+    /// Playlists on the player. On an iPod: every source planned together,
+    /// then an offer to pull AudioMuse and Navidrome now. On a Walkman: the
+    /// library playlists, then an offer to pull AudioMuse mixes.
     fn do_playlists(&mut self) {
+        let sources = crate::playlists::pull_sources(&self.config);
+        if self.config.is_ipod() && crate::playlists::ipod_target(&self.config).is_some() {
+            let config = self.config.clone();
+            self.spawn("Planning playlists", move |p| {
+                p("Reading playlists...", 0, 0);
+                TaskResult::Playlists {
+                    title: "Playlists — iPod (library, AudioMuse, Navidrome)".into(),
+                    rows: crate::playlists::ipod_listing(&config).unwrap_or_default(),
+                    sources,
+                }
+            });
+            return;
+        }
         let Some(report) = &self.report else {
             self.toast = "no scan data — press r".into();
             return;
@@ -672,6 +789,9 @@ impl App {
             rows.push("no playlists found".into());
         }
         self.show_text("Playlists", rows);
+        if !sources.is_empty() {
+            self.ask(&format!("Pull {} now?", sources.join(" and ")), ConfirmAction::PullPlaylists);
+        }
     }
 
     fn do_scrobbles(&mut self) {
@@ -679,7 +799,7 @@ impl App {
         if files.is_empty() {
             self.show_text(
                 "Scrobbles",
-                vec![sync::missing_scrobble_message(self.config.is_stock()).into()],
+                vec![sync::missing_scrobble_message(&self.config).into()],
             );
             return;
         }
@@ -689,7 +809,7 @@ impl App {
             .collect();
         self.show_text("Scrobbles", rows);
         self.ask(
-            "Upload these plays to Last.fm and clear them?",
+            "Upload these plays to ListenBrainz and clear them?",
             ConfirmAction::Scrobbles,
         );
     }
@@ -715,14 +835,36 @@ impl App {
         self.ask("Rebuild the iPod's iTunesDB now?", ConfirmAction::IpodDb);
     }
 
+    fn do_eject(&mut self) {
+        if self.busy {
+            self.toast = "wait for the current task to finish before ejecting".into();
+            return;
+        }
+        let _ = self.config.refresh_drives();
+        let volumes = match eject::player_volumes(&self.config) {
+            Ok(volumes) => volumes,
+            Err(why) => {
+                self.toast = why;
+                return;
+            }
+        };
+        let name = self.config.device_name();
+        let mut rows = vec![format!("Player: {name}"), String::new()];
+        rows.extend(volumes.iter().map(|v| format!("  {:<8}  {}", v.label, v.root)));
+        rows.push(String::new());
+        rows.push("Unmounts every volume above so the player can be unplugged safely.".into());
+        self.show_text("Eject the player", rows);
+        self.ask(&format!("Eject {name} now?"), ConfirmAction::Eject);
+    }
+
     fn do_audiomuse(&mut self) {
-        self.config.pull_listen_credentials();
+        self.config.import_device_credentials();
         if audiomuse::android_blocks_audiomuse(&self.config) {
             self.toast = format!("AudioMuse skipped ({})", self.config.settings.device_kind());
             return;
         }
         if !audiomuse::configured(&self.config) {
-            self.toast = "AudioMuse not configured".into();
+            self.toast = "AudioMuse not configured — set its URL in Settings".into();
             return;
         }
         let config = self.config.clone();
@@ -736,12 +878,38 @@ impl App {
         match self.confirm_action {
             ConfirmAction::Sync => {
                 let mut config = self.config.clone();
+                // an iPod's likes (5-star ratings) ride along in the same iTunesDB write
+                self.likes = None;
+                self.likes_plan = None;
                 self.spawn("Syncing", move |p| {
+                    // iPod playlists first (library, plus Navidrome / AudioMuse when
+                    // switched on in Settings), so their tracks join the plan
+                    let _ = config.refresh_drives();
+                    let navidrome_logs = {
+                        let mut status = |msg: &str| p(msg, 0, 0);
+                        crate::playlists::sync_step(&config, &mut status)
+                    };
                     let report = dest_scan_report(&mut config, p);
-                    let result = sync::sync_library(&config, &report, false, p);
+                    let sync_likes = config.settings.sync_steps.likes;
+                    let mut likes_step = |result: &mut sync::SyncResult| {
+                        if !sync_likes {
+                            result.log("Likes: switched off in Settings");
+                            return;
+                        }
+                        let mut session = likes::Session::new();
+                        session.refresh(&mut |_| {});
+                        let applied = session.apply(false, &mut |_| {});
+                        result.log("Likes:");
+                        for line in applied.logs {
+                            result.log(format!("  {line}"));
+                        }
+                    };
+                    let result = sync::sync_library_with(&config, &report, false, &mut likes_step, p);
+                    let mut logs = navidrome_logs;
+                    logs.extend(result.logs);
                     TaskResult::Logs {
                         title: "Sync complete".into(),
-                        logs: result.logs,
+                        logs,
                         rescan: true,
                     }
                 });
@@ -761,7 +929,7 @@ impl App {
             ConfirmAction::Scrobbles => {
                 let config = self.config.clone();
                 self.spawn("Uploading scrobbles", move |p| {
-                    p("Uploading to Last.fm...", 0, 0);
+                    p("Uploading to ListenBrainz...", 0, 0);
                     let result = likes::upload_scrobbles(&config, false);
                     TaskResult::Logs {
                         title: "Scrobble upload complete".into(),
@@ -777,10 +945,63 @@ impl App {
                     let mut status = |msg: &str| p(msg, 0, 0);
                     let preview = audiomuse::prepare(&config, &mut status);
                     let result = audiomuse::commit(&preview, false);
+                    let mut logs = audiomuse::preview_rows(&result);
+                    // iPod: copy the mixes' missing tracks and list the mixes in the iTunesDB
+                    let ipod = result.ipod && result.written;
+                    if ipod {
+                        logs.extend(sync::sync_playlist_tracks(&config, p).logs);
+                    }
                     TaskResult::Logs {
                         title: "AudioMuse complete".into(),
-                        logs: audiomuse::preview_rows(&result),
-                        rescan: false,
+                        logs,
+                        rescan: ipod,
+                    }
+                });
+            }
+            ConfirmAction::PullPlaylists => {
+                if !self.config.is_ipod() {
+                    // a Walkman: AudioMuse's own preview and confirm
+                    self.do_audiomuse();
+                    return;
+                }
+                let mut config = self.config.clone();
+                self.spawn("Pulling playlists", move |p| {
+                    let _ = config.refresh_drives();
+                    let mut status = |msg: &str| p(msg, 0, 0);
+                    TaskResult::PlaylistsPulled(crate::playlists::pull_ipod(&config, &mut status))
+                });
+            }
+            ConfirmAction::ApplyPlaylists => {
+                let Some(plan) = self.pending_playlists.take() else {
+                    self.screen = self.overlay_back();
+                    self.confirm_action = ConfirmAction::None;
+                    return;
+                };
+                let mut config = self.config.clone();
+                self.spawn("Writing playlists", move |p| {
+                    let _ = config.refresh_drives();
+                    let mut logs = Vec::new();
+                    let written = match crate::playlists::apply(&plan) {
+                        Ok((written, removed)) => {
+                            logs.push(format!(
+                                "{written} playlist file(s) written, {} unchanged, {removed} removed",
+                                plan.write.len() - written
+                            ));
+                            true
+                        }
+                        Err(e) => {
+                            logs.push(e);
+                            false
+                        }
+                    };
+                    // copy the playlists' missing tracks and list them in the iTunesDB
+                    if written {
+                        logs.extend(sync::sync_playlist_tracks(&config, p).logs);
+                    }
+                    TaskResult::Logs {
+                        title: "Playlists updated".into(),
+                        logs,
+                        rescan: written,
                     }
                 });
             }
@@ -800,6 +1021,45 @@ impl App {
                         rescan: false,
                     }
                 });
+            }
+            ConfirmAction::Eject => {
+                if self.busy {
+                    self.toast = "wait for the current task to finish before ejecting".into();
+                    self.screen = self.overlay_back();
+                } else {
+                    match eject::player_volumes(&self.config) {
+                        Err(why) => {
+                            self.toast = why;
+                            self.screen = self.overlay_back();
+                        }
+                        Ok(volumes) => {
+                            let mut config = self.config.clone();
+                            let name = config.device_name();
+                            self.spawn("Ejecting", move |p| {
+                                let result = eject::eject_volumes(&volumes, p);
+                                if !result.ok {
+                                    return TaskResult::Logs {
+                                        title: "Eject failed".into(),
+                                        logs: result.logs,
+                                        rescan: false,
+                                    };
+                                }
+                                // rescan so the dashboard shows it disconnected, then
+                                // list the players still plugged in to choose from
+                                p("Looking for players...", 0, 0);
+                                let _ = config.refresh_drives();
+                                let devices = config.detect_devices();
+                                let report = sync::build_scan_report(&config, false, p);
+                                TaskResult::Ejected {
+                                    name,
+                                    config,
+                                    report,
+                                    devices,
+                                }
+                            });
+                        }
+                    }
+                }
             }
             ConfirmAction::None => self.screen = self.overlay_back(),
         }
@@ -853,34 +1113,42 @@ impl App {
                 }
             }
             "excluded" => self.config.settings.excluded_albums = answer,
-            "lastfm_user" => {
-                self.config.lastfm_username = answer.clone();
-                paths::save_env_value("LASTFM_USERNAME", &answer);
-            }
-            "lastfm_key" => {
-                self.config.lastfm_api_key = answer.clone();
-                paths::save_env_value("LASTFM_API_KEY", &answer);
-            }
-            "lastfm_secret" => {
-                self.config.lastfm_api_secret = answer.clone();
-                paths::save_env_value("LASTFM_API_SECRET", &answer);
-            }
-            "lastfm_password" => {
+            "lb_token" => {
                 if self.busy {
                     return;
                 }
-                let user = self.config.lastfm_username.clone();
-                let mut session = self.likes.take().unwrap_or_else(likes::Session::new);
-                self.spawn("Signing in", move |p| {
-                    p("Contacting Last.fm...", 0, 0);
-                    match session.sign_in(&user, &answer) {
-                        Ok(name) => TaskResult::SignedIn { session, name },
-                        Err(err) => TaskResult::SignedInFailed {
-                            session,
-                            error: err.to_string(),
-                        },
-                    }
-                });
+                if answer == CLEAR {
+                    self.store_credential("listenbrainz_token", "");
+                    self.store_credential("listenbrainz_user", "");
+                    self.reload_likes_credentials();
+                    self.toast = "ListenBrainz token cleared".into();
+                    self.screen = back;
+                    return;
+                }
+                self.check_token(answer);
+                return;
+            }
+            "nd_key" => {
+                if self.busy {
+                    return;
+                }
+                if answer == CLEAR {
+                    self.store_credential("navidrome_api_key", "");
+                    self.toast = "Navidrome API key cleared".into();
+                    self.screen = back;
+                    return;
+                }
+                self.check_navidrome_key(answer);
+                return;
+            }
+            "lb_url" | "am_url" | "am_token" | "nd_url" | "nd_user" | "nd_password" => {
+                let field = credential_field(&kind);
+                let value = if answer == CLEAR { "" } else { answer.as_str() };
+                if self.store_credential(field, value) {
+                    self.reload_likes_credentials();
+                    self.toast = if value.is_empty() { "cleared".into() } else { "saved".into() };
+                }
+                self.screen = back;
                 return;
             }
             _ => {}
@@ -904,7 +1172,7 @@ impl App {
             Screen::Settings => self.handle_settings(key.code),
             Screen::Text => self.handle_text(key.code),
             Screen::Likes => self.handle_likes(key.code),
-            Screen::LastFm => self.handle_lastfm(key.code),
+            Screen::Devices => self.handle_devices(key.code),
             Screen::Prompt => self.handle_prompt(key),
             Screen::Confirm => self.handle_confirm(key),
             Screen::Loading => {}
@@ -927,7 +1195,7 @@ impl App {
             KeyCode::Char('r') => self.refresh_plan(),
             KeyCode::Esc | KeyCode::Char('q') => self.should_quit = true,
             KeyCode::Char(c) => {
-                if let Some((_, _, action)) = ACTIONS.iter().find(|(k, _, _)| *k == c.to_string()) {
+                if let Some((_, _, action, _)) = ACTIONS.iter().find(|(k, _, _, _)| *k == c.to_string()) {
                     self.dispatch(action);
                 }
             }
@@ -971,9 +1239,23 @@ impl App {
                             )
                         };
                     }
-                    "known" => {}
+                    "known" => self.open_devices(),
+                    "step_likes" | "step_navidrome" | "step_audiomuse" | "step_lb_plays" => {
+                        let on = toggle_sync_step(&mut self.config, kind);
+                        let _ = self.config.persist();
+                        self.toast = format!("{label}: {}", if on { "on" } else { "off" });
+                    }
+                    "creds_file" => {}
                     "sd" | "sd_max" | "dest" if !self.config.settings.has_sd_slot() => {
                         self.toast = "an iPod has no SD card — music always goes to the iPod".into();
+                    }
+                    "lb_user" => {
+                        let token = self.config.credentials.listenbrainz_token.clone();
+                        if token.is_empty() {
+                            self.toast = "set the ListenBrainz token first".into();
+                        } else {
+                            self.check_token(token);
+                        }
                     }
                     _ => self.prompt(label, kind),
                 }
@@ -1008,7 +1290,7 @@ impl App {
             KeyCode::Char('d') => self.start_likes_apply(true),
             KeyCode::Char('a') => {
                 self.ask(
-                    "Apply these likes everywhere (writes to Last.fm and the device)?",
+                    "Apply these likes everywhere (writes to ListenBrainz and the device)?",
                     ConfirmAction::LikesApply,
                 );
             }
@@ -1029,21 +1311,164 @@ impl App {
         }
     }
 
-    fn handle_lastfm(&mut self, code: KeyCode) {
+    fn open_devices(&mut self) {
+        self.devices_idx = device_entries(&self.config)
+            .iter()
+            .position(|e| e.active)
+            .unwrap_or(0);
+        self.screen = Screen::Devices;
+        self.scan_devices();
+    }
+
+    fn scan_devices(&mut self) {
+        let config = self.config.clone();
+        self.spawn("Looking for players", move |p| {
+            p("Detecting Walkmans and iPods...", 0, 0);
+            TaskResult::Devices(config.detect_devices())
+        });
+    }
+
+    fn handle_devices(&mut self, code: KeyCode) {
+        let entries = device_entries(&self.config);
+        let last = entries.len().saturating_sub(1);
         match code {
-            KeyCode::Esc | KeyCode::Char('q') => self.screen = Screen::Dashboard,
-            KeyCode::Char('i') => {
-                if self.config.lastfm_username.is_empty() {
-                    self.prompt("Last.fm username", "lastfm_user");
-                } else {
-                    self.prompt("Last.fm password", "lastfm_password");
-                }
+            KeyCode::Left | KeyCode::Up | KeyCode::Char('h') | KeyCode::Char('k') => {
+                self.devices_idx = self.devices_idx.saturating_sub(1);
             }
-            KeyCode::Char('k') => self.prompt("Last.fm API key", "lastfm_key"),
-            KeyCode::Char('s') => self.prompt("Last.fm API secret", "lastfm_secret"),
-            KeyCode::Char('u') => self.prompt("Last.fm username", "lastfm_user"),
+            KeyCode::Right | KeyCode::Down | KeyCode::Char('l') | KeyCode::Char('j') => {
+                self.devices_idx = (self.devices_idx + 1).min(last);
+            }
+            KeyCode::Char('r') => self.scan_devices(),
+            KeyCode::Esc | KeyCode::Char('q') => self.screen = Screen::Dashboard,
+            KeyCode::Enter => {
+                let Some(entry) = entries.get(self.devices_idx).cloned() else {
+                    return;
+                };
+                self.choose_device(entry);
+            }
             _ => {}
         }
+    }
+
+    fn choose_device(&mut self, entry: DeviceEntry) {
+        self.toast.clear();
+        if let Some(device) = entry.device {
+            // Return to the dashboard once the new player is scanned.
+            self.screen = Screen::Dashboard;
+            let mut config = self.config.clone();
+            self.likes = None;
+            self.likes_plan = None;
+            self.spawn("Switching player", move |p| {
+                p("Binding player...", 0, 0);
+                config.select_device(&device);
+                let report = sync::build_scan_report(&config, false, p);
+                TaskResult::Scan { config, report }
+            });
+        } else if let Some(key) = entry.key {
+            if self.config.select_saved(&key) {
+                self.report = None;
+                self.likes = None;
+                self.likes_plan = None;
+                self.toast = format!("{} selected — not connected", entry.name);
+                self.screen = Screen::Dashboard;
+            }
+        }
+    }
+
+    /// Save one credential to the per-user credentials file. False (with a toast)
+    /// if it could not be written.
+    fn store_credential(&mut self, field: &str, value: &str) -> bool {
+        match self.config.credentials.store(field, value) {
+            Ok(()) => true,
+            Err(err) => {
+                self.toast = format!("could not save credentials: {err}");
+                false
+            }
+        }
+    }
+
+    fn reload_likes_credentials(&mut self) {
+        if let Some(session) = self.likes.as_mut() {
+            session.reload_credentials();
+        }
+        self.likes_plan = None;
+    }
+
+    fn check_token(&mut self, token: String) {
+        let mut creds = self.config.credentials.clone();
+        creds.listenbrainz_token = token.clone();
+        creds.listenbrainz_user.clear();
+        self.spawn("Checking ListenBrainz token", move |p| {
+            p("Contacting ListenBrainz...", 0, 0);
+            let result = match ListenBrainz::new(&creds) {
+                Some(mut lb) => lb.validate_token().map_err(|e| e.to_string()),
+                None => Err("empty token".into()),
+            };
+            TaskResult::TokenChecked { token, result }
+        });
+    }
+
+    fn check_navidrome_key(&mut self, key: String) {
+        let url = self.config.credentials.navidrome_url.clone();
+        if url.trim().is_empty() {
+            self.toast = "set the Navidrome URL first — key not saved".into();
+            return;
+        }
+        self.spawn("Checking Navidrome API key", move |p| {
+            p("Contacting Navidrome...", 0, 0);
+            let result = navidrome::check_api_key(&url, &key);
+            TaskResult::NavidromeKeyChecked { key, result }
+        });
+    }
+
+    fn finish_navidrome_key(&mut self, key: String, result: Result<String, navidrome::KeyProblem>) {
+        use navidrome::KeyProblem;
+        match result {
+            Ok(user) => {
+                if self.store_credential("navidrome_api_key", &key)
+                    && self.store_credential("navidrome_user", &user)
+                {
+                    self.toast = if self.config.credentials.navidrome_password.is_empty() {
+                        format!("Navidrome: key for {user}")
+                    } else {
+                        format!("Navidrome: key for {user} — the saved password is no longer used; - clears it")
+                    };
+                }
+            }
+            Err(KeyProblem::Rejected(err)) => self.toast = format!("{err} — not saved"),
+            Err(KeyProblem::Unsupported(err)) => {
+                self.toast = format!("{err} — not saved; use user + password instead")
+            }
+            // Offline: keep the key, it is checked again on the next pull.
+            Err(KeyProblem::Unreachable(err)) => {
+                if self.store_credential("navidrome_api_key", &key) {
+                    self.toast = format!("saved, not verified: {err}");
+                }
+            }
+        }
+    }
+
+    fn finish_token_check(&mut self, token: String, result: Result<String, String>) {
+        match result {
+            Ok(name) => {
+                if self.store_credential("listenbrainz_token", &token)
+                    && self.store_credential("listenbrainz_user", &name)
+                {
+                    self.toast = format!("ListenBrainz: signed in as {name}");
+                }
+            }
+            // The server answered and refused the token: do not keep it.
+            Err(err) if err.contains(crate::listenbrainz::TOKEN_REJECTED) => {
+                self.toast = format!("{err} — not saved");
+            }
+            // Offline or server trouble: keep the token, check again later.
+            Err(err) => {
+                if self.store_credential("listenbrainz_token", &token) {
+                    self.toast = format!("saved, not verified: {err}");
+                }
+            }
+        }
+        self.reload_likes_credentials();
     }
 
     fn handle_prompt(&mut self, key: KeyEvent) {
@@ -1141,10 +1566,12 @@ fn delete_at(buf: &str, cursor: usize) -> (String, usize) {
 
 fn prompt_seed(app: &App, kind: &str) -> String {
     match kind {
-        "lastfm_user" => app.config.lastfm_username.clone(),
-        "lastfm_key" => app.config.lastfm_api_key.clone(),
-        "lastfm_secret" => app.config.lastfm_api_secret.clone(),
-        "lastfm_password" => String::new(),
+        // Secrets start empty: paste a new one, or type - to clear.
+        "lb_token" | "am_token" | "nd_password" | "nd_key" => String::new(),
+        "lb_url" => app.config.credentials.listenbrainz_url.clone(),
+        "nd_url" => app.config.credentials.navidrome_url.clone(),
+        "nd_user" => app.config.credentials.navidrome_user.clone(),
+        "am_url" => app.config.credentials.audiomuse_url.clone(),
         "internal" => app.config.internal_drive(),
         "sd" => app.config.sd_drive(),
         other => {
@@ -1466,7 +1893,7 @@ fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
         ("source_dir", "Source library"),
         ("playlist_dir", "Playlist folder"),
         ("name", "Walkman name"),
-        ("known", "Other Walkmans"),
+        ("known", "Other players (⏎ choose)"),
         ("dest", "Destination (internal/sd/auto)"),
         ("kind", "Device (cinder / android-walkman / stock / ipod)"),
         ("detect", "Walkman mounts"),
@@ -1476,7 +1903,86 @@ fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
         ("sd_max", "SD limit GB (0=live)"),
         ("workers", "Copy workers"),
         ("excluded", "Excluded albums"),
+        ("lb_token", "ListenBrainz token (- clears)"),
+        ("lb_user", "ListenBrainz user"),
+        ("lb_url", "ListenBrainz API (blank=public)"),
+        ("am_url", "AudioMuse URL (- clears)"),
+        ("am_token", "AudioMuse token (- clears)"),
+        ("nd_url", "Navidrome URL (- clears)"),
+        ("nd_key", "Navidrome API key (- clears)"),
+        ("nd_user", "Navidrome user (- clears)"),
+        ("nd_password", "Navidrome password, servers < 0.65 (- clears)"),
+        ("step_likes", "Sync: likes"),
+        ("step_navidrome", "Sync: Navidrome playlists (iPod)"),
+        ("step_audiomuse", "Sync: AudioMuse mixes (iPod)"),
+        ("step_lb_plays", "Sync: ListenBrainz play counts (iPod)"),
+        ("creds_file", "Credentials saved in"),
     ]
+}
+
+/// Is a Sync switch on? (`step_lb_plays` lives on the player's profile.)
+fn sync_step_on(config: &AppConfig, kind: &str) -> bool {
+    let steps = &config.settings.sync_steps;
+    match kind {
+        "step_likes" => steps.likes,
+        "step_navidrome" => steps.navidrome,
+        "step_audiomuse" => steps.audiomuse,
+        "step_lb_plays" => config.settings.active_profile().is_none_or(|p| p.ipod_listenbrainz_plays),
+        _ => false,
+    }
+}
+
+/// Flip a Sync switch; returns its new state.
+fn toggle_sync_step(config: &mut AppConfig, kind: &str) -> bool {
+    let on = !sync_step_on(config, kind);
+    let steps = &mut config.settings.sync_steps;
+    match kind {
+        "step_likes" => steps.likes = on,
+        "step_navidrome" => steps.navidrome = on,
+        "step_audiomuse" => steps.audiomuse = on,
+        "step_lb_plays" => config.settings.active_profile_mut().ipod_listenbrainz_plays = on,
+        _ => {}
+    }
+    on
+}
+
+/// "on", "off", and why an on switch does nothing right now.
+fn sync_step_value(config: &AppConfig, kind: &str) -> String {
+    if !sync_step_on(config, kind) {
+        return "off — ⏎ turn on".into();
+    }
+    let idle = match kind {
+        "step_navidrome" | "step_audiomuse" | "step_lb_plays" if !config.is_ipod() => Some("not an iPod"),
+        "step_navidrome" if !crate::navidrome::configured(config) => Some("Navidrome not set up"),
+        "step_audiomuse" if !audiomuse::configured(config) => Some("AudioMuse not set up"),
+        "step_lb_plays" if !config.credentials.listenbrainz_ready() => Some("ListenBrainz not set up"),
+        _ => None,
+    };
+    match idle {
+        Some(why) => format!("on ({why}) — ⏎ turn off"),
+        None => "on — ⏎ turn off".into(),
+    }
+}
+
+/// Typed into a credential prompt to clear the saved value.
+const CLEAR: &str = "-";
+
+fn credential_field(kind: &str) -> &'static str {
+    match kind {
+        "lb_token" => "listenbrainz_token",
+        "lb_url" => "listenbrainz_url",
+        "am_url" => "audiomuse_url",
+        "am_token" => "audiomuse_token",
+        "nd_url" => "navidrome_url",
+        "nd_user" => "navidrome_user",
+        "nd_password" => "navidrome_password",
+        "nd_key" => "navidrome_api_key",
+        _ => "",
+    }
+}
+
+fn is_secret_prompt(kind: &str) -> bool {
+    matches!(kind, "lb_token" | "am_token" | "nd_password" | "nd_key")
 }
 
 fn settings_value(app: &App, kind: &str) -> String {
@@ -1497,6 +2003,9 @@ fn settings_value(app: &App, kind: &str) -> String {
         "sd" | "sd_max" if !app.config.settings.has_sd_slot() => "none — iPod has no SD card".into(),
         "dest" => app.config.dest_choice(),
         "kind" => app.config.settings.device_kind(),
+        "step_likes" | "step_navidrome" | "step_audiomuse" | "step_lb_plays" => {
+            sync_step_value(&app.config, kind)
+        }
         "detect" => {
             if app.config.settings.auto_detect_drives {
                 "auto — ⏎ refresh".into()
@@ -1520,13 +2029,53 @@ fn settings_value(app: &App, kind: &str) -> String {
             .unwrap_or_else(|| "0".into()),
         "workers" => app.config.settings.copy_workers.to_string(),
         "excluded" => app.config.settings.excluded_albums.clone(),
+        "lb_token" => mask(&app.config.credentials.listenbrainz_token),
+        "lb_user" => {
+            let creds = &app.config.credentials;
+            if !creds.listenbrainz_user.is_empty() {
+                format!("{} — ⏎ re-check", creds.listenbrainz_user)
+            } else if creds.listenbrainz_ready() {
+                "not verified — ⏎ check".into()
+            } else {
+                "not signed in".into()
+            }
+        }
+        "lb_url" => app.config.credentials.listenbrainz_api(),
+        "am_url" => {
+            let url = &app.config.credentials.audiomuse_url;
+            if url.is_empty() {
+                "(empty)".into()
+            } else {
+                url.clone()
+            }
+        }
+        "am_token" => mask(&app.config.credentials.audiomuse_token),
+        "nd_url" | "nd_user" => {
+            let creds = &app.config.credentials;
+            let value = if kind == "nd_url" { &creds.navidrome_url } else { &creds.navidrome_user };
+            if value.is_empty() {
+                "(empty)".into()
+            } else {
+                value.clone()
+            }
+        }
+        "nd_key" => mask(&app.config.credentials.navidrome_api_key),
+        "nd_password" => {
+            let creds = &app.config.credentials;
+            if creds.navidrome_uses_key() && !creds.navidrome_password.is_empty() {
+                "not used (API key saved) — - clears".into()
+            } else {
+                mask(&creds.navidrome_password)
+            }
+        }
+        "creds_file" => Credentials::path().display().to_string(),
         _ => String::new(),
     }
 }
 
 fn likes_rows(plan: &likes::Plan) -> Vec<String> {
     let mut rows = vec!["Sources".into()];
-    for name in ["device", "lastfm", "musicbee"] {
+    for name in ["device", "listenbrainz", "musicbee"] {
         if let Some(view) = plan.views.get(name) {
             let mark = if view.available { "ok" } else { "--" };
             rows.push(format!(
@@ -1538,7 +2087,7 @@ fn likes_rows(plan: &likes::Plan) -> Vec<String> {
     }
     rows.push(String::new());
     rows.push(format!("Merged list: {} liked track(s)", plan.desired.len()));
-    for name in ["device", "lastfm", "musicbee"] {
+    for name in ["device", "listenbrainz", "musicbee"] {
         if let Some(sink) = plan.sinks.get(name) {
             if !sink.enabled {
                 rows.push(format!("  {name:<10} skipped — {}", sink.note));
@@ -1574,7 +2123,7 @@ fn draw(frame: &mut Frame, app: &App) {
         Screen::Settings => draw_settings(frame, area, app),
         Screen::Text => draw_text(frame, area, app),
         Screen::Likes => draw_likes(frame, area, app),
-        Screen::LastFm => draw_lastfm(frame, area, app),
+        Screen::Devices => draw_devices(frame, area, app),
         Screen::Prompt => {
             draw_parent(frame, area, app);
             draw_prompt(frame, area, app);
@@ -1592,7 +2141,7 @@ fn draw_parent(frame: &mut Frame, area: Rect, app: &App) {
         Screen::Settings => draw_settings(frame, area, app),
         Screen::Text => draw_text(frame, area, app),
         Screen::Likes => draw_likes(frame, area, app),
-        Screen::LastFm => draw_lastfm(frame, area, app),
+        Screen::Devices => draw_devices(frame, area, app),
         _ => draw_dashboard(frame, area, app),
     }
 }
@@ -1615,14 +2164,18 @@ fn header<'a>(app: &'a App) -> Line<'a> {
             Style::default().add_modifier(Modifier::BOLD),
         ),
         Span::styled(format!(" {device}   "), Style::default().fg(color)),
-        Span::raw("last.fm "),
+        Span::raw("listenbrainz "),
         Span::styled(
-            if app.config.lastfm_username.is_empty() {
-                "not signed in"
+            if app.config.credentials.listenbrainz_user.is_empty() {
+                if app.config.credentials.listenbrainz_ready() {
+                    "token set"
+                } else {
+                    "not signed in"
+                }
             } else {
-                app.config.lastfm_username.as_str()
+                app.config.credentials.listenbrainz_user.as_str()
             },
-            if app.config.lastfm_username.is_empty() {
+            if !app.config.credentials.listenbrainz_ready() {
                 Style::default().fg(Color::Yellow)
             } else {
                 Style::default().fg(Color::Cyan)
@@ -1950,7 +2503,7 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
         )),
         Line::from(""),
         Line::from(Span::styled(
-            "6  upload to Last.fm",
+            "6  upload to ListenBrainz",
             Style::default().fg(Color::DarkGray),
         )),
     ];
@@ -1988,19 +2541,27 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
         frame.render_widget(scrobble_p, mid[1]);
     }
 
-    let items: Vec<ListItem> = ACTIONS
-        .iter()
-        .enumerate()
-        .map(|(i, (k, label, action))| {
-            let enabled = action_enabled(&app.config, action);
-            let style = menu_item_style(i == app.menu, enabled);
-            ListItem::new(Line::from(vec![
-                Span::styled(format!(" {k}  {label}"), style),
-            ]))
-        })
-        .collect();
+    // a heading above each group; the selection still counts menu items only
+    let mut items: Vec<ListItem> = Vec::new();
+    let mut selected_row = 0;
+    let mut group = "";
+    for (i, (k, label, action, g)) in ACTIONS.iter().enumerate() {
+        if *g != group {
+            group = g;
+            items.push(ListItem::new(Line::from(Span::styled(
+                format!(" {g}"),
+                Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD),
+            ))));
+        }
+        if i == app.menu {
+            selected_row = items.len();
+        }
+        let enabled = action_enabled(&app.config, action);
+        let style = menu_item_style(i == app.menu, enabled);
+        items.push(ListItem::new(Line::from(vec![Span::styled(format!("   {k}  {label}"), style)])));
+    }
     let mut state = ListState::default();
-    state.select(Some(app.menu));
+    state.select(Some(selected_row));
     frame.render_stateful_widget(
         List::new(items)
             .block(Block::default().borders(Borders::ALL).title(" Menu "))
@@ -2010,7 +2571,7 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     );
 
     let footer = if app.toast.is_empty() {
-        " ↑↓ move   ⏎ choose   r refresh plan   / 1-9 i w b s l   q quit".to_string()
+        " ↑↓ move   ⏎ choose   r refresh preview   or a key: 1 2 3 5 6 9 i w b d e s l   q quit".to_string()
     } else {
         format!(" ↑↓  ⏎  r refresh   q quit   {}", app.toast)
     };
@@ -2139,7 +2700,7 @@ fn likes_summary_lines(app: &App) -> Vec<Line<'static>> {
             )),
             Line::from(""),
             Line::from(Span::styled(
-                "device ⇄ Last.fm ⇄ MusicBee",
+                "device ⇄ ListenBrainz ⇄ MusicBee",
                 Style::default().fg(Color::DarkGray),
             )),
         ];
@@ -2148,7 +2709,7 @@ fn likes_summary_lines(app: &App) -> Vec<Line<'static>> {
         "Merged    {} liked track(s)",
         plan.desired.len()
     ))];
-    for name in ["device", "lastfm", "musicbee"] {
+    for name in ["device", "listenbrainz", "musicbee"] {
         let view = plan.views.get(name);
         let sink = plan.sinks.get(name);
         let available = view.map(|v| v.available).unwrap_or(false);
@@ -2258,7 +2819,7 @@ fn draw_likes(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(
         Paragraph::new(rows[start..].join("\n")).block(
             Block::default()
-                .title(" Likes — device ⇄ Last.fm ⇄ MusicBee ")
+                .title(" Likes — device ⇄ ListenBrainz ⇄ MusicBee ")
                 .borders(Borders::ALL),
         ),
         chunks[1],
@@ -2269,32 +2830,292 @@ fn draw_likes(frame: &mut Frame, area: Rect, app: &App) {
     );
 }
 
-fn draw_lastfm(frame: &mut Frame, area: Rect, app: &App) {
+/// One card on the Devices screen: a plugged-in player, or a saved one that is not.
+#[derive(Clone, Debug)]
+struct DeviceEntry {
+    key: Option<String>,
+    name: String,
+    kind: String,
+    device: Option<DetectedDevice>,
+    active: bool,
+}
+
+/// Plugged-in players first (in detection order), then saved players that are
+/// not connected.
+fn device_entries(config: &AppConfig) -> Vec<DeviceEntry> {
+    let settings = &config.settings;
+    let mut entries = Vec::new();
+    let mut seen = Vec::new();
+    for device in &config.detected {
+        let key = device.profile_key(settings);
+        let profile = key.as_ref().and_then(|k| settings.devices.get(k));
+        let name = profile
+            .map(|p| p.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| device.label.clone());
+        let kind = profile
+            .map(|p| p.device_kind.clone())
+            .unwrap_or_else(|| device.kind.clone());
+        if let Some(k) = &key {
+            seen.push(k.clone());
+        }
+        entries.push(DeviceEntry {
+            active: key.as_deref() == Some(settings.active_device.as_str()),
+            key,
+            name,
+            kind,
+            device: Some(device.clone()),
+        });
+    }
+    for (key, profile) in &settings.devices {
+        if key == walkman::PENDING_DEVICE_ID || seen.contains(key) {
+            continue;
+        }
+        entries.push(DeviceEntry {
+            key: Some(key.clone()),
+            name: if profile.name.is_empty() {
+                key.clone()
+            } else {
+                profile.name.clone()
+            },
+            kind: profile.device_kind.clone(),
+            device: None,
+            active: *key == settings.active_device,
+        });
+    }
+    entries
+}
+
+fn kind_accent(kind: &str) -> Color {
+    match kind {
+        walkman::KIND_IPOD => Color::Rgb(168, 200, 230),
+        walkman::KIND_STOCK => Color::Rgb(120, 180, 255),
+        walkman::KIND_ANDROID => Color::Rgb(60, 220, 190),
+        _ => AMBER,
+    }
+}
+
+const CARD_W: u16 = sprites::MAX_WIDTH as u16 + 4;
+const CARD_H: u16 = 2 + (sprites::HEIGHT as u16 / 2) + 5;
+
+struct SpriteView<'a> {
+    kind: &'a str,
+    connected: bool,
+}
+
+impl Widget for SpriteView<'_> {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        let (width, cells) = sprites::cells(self.kind, self.connected);
+        let w = width as u16;
+        let h = sprites::HEIGHT as u16 / 2;
+        if area.width < w || area.height < h {
+            return;
+        }
+        let ox = area.x + (area.width - w) / 2;
+        for y in 0..h {
+            for x in 0..w {
+                let cell = cells[(y * w + x) as usize];
+                let rgb = |c: sprites::Rgb| Color::Rgb(c.0, c.1, c.2);
+                let (ch, style) = match (cell.top, cell.bottom) {
+                    (None, None) => continue,
+                    (Some(t), None) => ('▀', Style::default().fg(rgb(t))),
+                    (None, Some(b)) => ('▄', Style::default().fg(rgb(b))),
+                    (Some(t), Some(b)) => ('▀', Style::default().fg(rgb(t)).bg(rgb(b))),
+                };
+                let dest = &mut buf[(ox + x, area.y + y)];
+                dest.set_char(ch);
+                dest.set_style(style);
+            }
+        }
+    }
+}
+
+/// Where a player is mounted, short enough for a card: the volume, not the
+/// music folder (`/Volumes/WALKMAN`, `E:\`, `adb 0123456`).
+fn short_mount(path: &str) -> String {
+    for scheme in ["adb://", "mtp://"] {
+        if let Some(rest) = path.strip_prefix(scheme) {
+            let id = rest.split('/').next().unwrap_or(rest);
+            return format!("{} {id}", &scheme[..3]);
+        }
+    }
+    let root = walkman::volume_root(path);
+    if root.is_empty() {
+        path.to_string()
+    } else {
+        root
+    }
+}
+
+fn fit(text: &str, width: usize) -> String {
+    let count = text.chars().count();
+    if count <= width {
+        return text.to_string();
+    }
+    let keep = width.saturating_sub(1);
+    let tail: String = text.chars().skip(count - keep).collect();
+    format!("…{tail}")
+}
+
+fn device_card_lines(entry: &DeviceEntry, width: usize) -> Vec<Line<'static>> {
+    let mut name = entry.name.clone();
+    if entry.active {
+        name.push_str(" ●");
+    }
+    let name_style = if entry.active {
+        Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().add_modifier(Modifier::BOLD)
+    };
+    let (mount, space) = match &entry.device {
+        Some(d) => {
+            let path = if d.internal.is_empty() { &d.sd } else { &d.internal };
+            let mut mount = short_mount(path);
+            if !d.internal.is_empty() && !d.sd.is_empty() {
+                mount.push_str(" + SD");
+            }
+            let space = if d.total > 0 {
+                let used = d.total.saturating_sub(d.free) as f64 / d.total as f64;
+                format!("{} {} free", bar(used, 8), walkman::human_size(d.free))
+            } else {
+                String::new()
+            };
+            (mount, space)
+        }
+        None => ("not connected".to_string(), String::new()),
+    };
+    let dim = if entry.device.is_some() { Color::Gray } else { Color::DarkGray };
+    vec![
+        Line::from(Span::styled(fit(&name, width), name_style)),
+        Line::from(Span::styled(
+            sprites::kind_label(&entry.kind),
+            Style::default().fg(if entry.device.is_some() {
+                kind_accent(&entry.kind)
+            } else {
+                Color::DarkGray
+            }),
+        )),
+        Line::from(Span::styled(fit(&mount, width), Style::default().fg(dim))),
+        Line::from(Span::styled(fit(&space, width), Style::default().fg(dim))),
+    ]
+}
+
+fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(1), Constraint::Min(4), Constraint::Length(1)])
         .split(area);
     frame.render_widget(Paragraph::new(header(app)), chunks[0]);
-    let user = if app.config.lastfm_username.is_empty() {
-        "not signed in".into()
+    let entries = device_entries(&app.config);
+    let plugged = entries.iter().filter(|e| e.device.is_some()).count();
+    let block = Block::default()
+        .title(format!(" Players — {plugged} connected, {} saved ", entries.len() - plugged))
+        .borders(Borders::ALL);
+    let inner = block.inner(chunks[1]);
+    frame.render_widget(block, chunks[1]);
+    let hint = " ←→ move   ⏎ use this player   r rescan   esc back";
+    let hint = if app.toast.is_empty() {
+        Line::from(hint)
     } else {
-        app.config.lastfm_username.clone()
+        Line::from(vec![
+            Span::raw(hint),
+            Span::styled(format!("   {}", app.toast), Style::default().fg(AMBER)),
+        ])
     };
-    let body = format!(
-        "User    {user}\nAPI key {}\nSecret  {}\nSession {}\n\ni sign in   k api key   s api secret   u username   esc back",
-        mask(&app.config.lastfm_api_key),
-        mask(&app.config.lastfm_api_secret),
-        if app.config.lastfm_session_key.is_empty() {
-            "missing"
+    frame.render_widget(Paragraph::new(hint), chunks[2]);
+    if entries.is_empty() {
+        frame.render_widget(
+            Paragraph::new("No players found. Plug in a Walkman or iPod and press r."),
+            inner,
+        );
+        return;
+    }
+    let selected = app.devices_idx.min(entries.len() - 1);
+    if inner.height < CARD_H || inner.width < CARD_W {
+        // Too small for sprites: one line per player.
+        let lines: Vec<Line> = entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let icon = if e.kind == walkman::KIND_IPOD { "◉" } else { "▮" };
+                let marker = if i == selected { "▸ " } else { "  " };
+                Line::from(vec![
+                    Span::raw(marker),
+                    Span::styled(
+                        format!("{icon} "),
+                        Style::default().fg(if e.device.is_some() {
+                            kind_accent(&e.kind)
+                        } else {
+                            Color::DarkGray
+                        }),
+                    ),
+                    Span::styled(
+                        format!("{}{}  ", e.name, if e.active { " ●" } else { "" }),
+                        if i == selected {
+                            Style::default().fg(Color::Cyan)
+                        } else {
+                            Style::default()
+                        },
+                    ),
+                    Span::styled(
+                        sprites::kind_label(&e.kind),
+                        Style::default().fg(Color::DarkGray),
+                    ),
+                ])
+            })
+            .collect();
+        frame.render_widget(Paragraph::new(lines), inner);
+        return;
+    }
+    let cols = (inner.width / CARD_W).max(1) as usize;
+    let rows = (inner.height / CARD_H).max(1) as usize;
+    let page = cols * rows;
+    let start = (selected / page) * page;
+    for (slot, (i, entry)) in entries.iter().enumerate().skip(start).take(page).enumerate() {
+        let col = (slot % cols) as u16;
+        let row = (slot / cols) as u16;
+        let card = Rect {
+            x: inner.x + col * CARD_W,
+            y: inner.y + row * CARD_H,
+            width: CARD_W,
+            height: CARD_H,
+        };
+        let border = if i == selected {
+            Style::default().fg(AMBER)
+        } else if entry.active {
+            Style::default().fg(Color::Green)
         } else {
-            "ready"
-        }
-    );
-    frame.render_widget(
-        Paragraph::new(body).block(Block::default().title(" Last.fm account ").borders(Borders::ALL)),
-        chunks[1],
-    );
-    frame.render_widget(Paragraph::new(" esc back"), chunks[2]);
+            Style::default().fg(Color::DarkGray)
+        };
+        let card_block = Block::default().borders(Borders::ALL).border_style(border);
+        let body = card_block.inner(card);
+        frame.render_widget(card_block, card);
+        let sprite_h = sprites::HEIGHT as u16 / 2;
+        frame.render_widget(
+            SpriteView {
+                kind: &entry.kind,
+                connected: entry.device.is_some(),
+            },
+            Rect { height: sprite_h, ..body },
+        );
+        let text = Rect {
+            y: body.y + sprite_h + 1,
+            height: body.height.saturating_sub(sprite_h + 1),
+            ..body
+        };
+        frame.render_widget(
+            Paragraph::new(device_card_lines(entry, text.width as usize)),
+            text,
+        );
+    }
+    if entries.len() > page {
+        let note = format!(" {}/{} ", selected + 1, entries.len());
+        let x = chunks[1].x + chunks[1].width.saturating_sub(note.len() as u16 + 2);
+        frame.render_widget(
+            Paragraph::new(note),
+            Rect { x, y: chunks[1].y + chunks[1].height - 1, width: 8, height: 1 },
+        );
+    }
 }
 
 fn mask(value: &str) -> String {
@@ -2633,7 +3454,7 @@ fn draw_prompt(frame: &mut Frame, area: Rect, app: &App) {
     let width = area.width.saturating_sub(8).max(42);
     let pop = popup_area(area, width, 9);
     frame.render_widget(Clear, pop);
-    let hidden = app.prompt_kind == "lastfm_password";
+    let hidden = is_secret_prompt(&app.prompt_kind);
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -2715,11 +3536,16 @@ fn cinder_only(action: &str) -> bool {
 }
 
 fn action_enabled(config: &AppConfig, action: &str) -> bool {
-    if action == "ipod_db" {
+    if action == "ipod_db" || action == "navidrome" {
         return config.is_ipod();
     }
-    // Rockbox writes `.scrobbler.log`, so an iPod keeps scrobbles but not AudioMuse.
-    !(cinder_only(action) && config.is_android()) && !(action == "audiomuse" && config.is_ipod())
+    if action == "eject" {
+        // ADB/MTP players are not mounted volumes; there is nothing to eject.
+        return !storage::is_remote(&config.internal_drive())
+            && !storage::is_remote(&config.dest_drive());
+    }
+    // Rockbox writes `.scrobbler.log`; AudioMuse mixes become iPod playlists.
+    !(cinder_only(action) && config.is_android())
 }
 
 fn menu_item_style(selected: bool, enabled: bool) -> Style {
@@ -2813,23 +3639,59 @@ mod dest_bar_tests {
         use super::{action_enabled, walkman, ACTIONS};
         let mut config = super::AppConfig {
             settings: walkman::SyncSettings::default(),
-            lastfm_api_key: String::new(),
-            lastfm_api_secret: String::new(),
-            lastfm_username: String::new(),
-            lastfm_session_key: String::new(),
-            audiomuse_url: String::new(),
-            audiomuse_token: String::new(),
+            credentials: Default::default(),
             new_walkman: String::new(),
+            detected: Vec::new(),
         };
         config.settings.active_profile_mut().device_kind = walkman::KIND_IPOD.into();
         assert!(action_enabled(&config, "ipod_db"));
         assert!(action_enabled(&config, "scrobbles"));
-        assert!(!action_enabled(&config, "audiomuse"));
+        assert!(action_enabled(&config, "audiomuse"));
         config.settings.active_profile_mut().device_kind = walkman::KIND_CINDER.into();
         assert!(!action_enabled(&config, "ipod_db"));
-        assert!(ACTIONS.iter().any(|(k, _, a)| *k == "b" && *a == "ipod_db"));
-        let keys: std::collections::HashSet<_> = ACTIONS.iter().map(|(k, _, _)| *k).collect();
+        assert!(ACTIONS.iter().any(|(k, _, a, _)| *k == "b" && *a == "ipod_db"));
+        assert!(ACTIONS.iter().any(|(k, _, a, _)| *k == "e" && *a == "eject"));
+        assert!(action_enabled(&config, "eject"));
+        let keys: std::collections::HashSet<_> = ACTIONS.iter().map(|(k, _, _, _)| *k).collect();
         assert_eq!(keys.len(), ACTIONS.len(), "menu keys are unique");
+        // each group's items sit together, so each group gets one heading
+        let mut seen: Vec<&str> = Vec::new();
+        for (_, _, _, g) in ACTIONS {
+            if seen.last() != Some(g) {
+                assert!(!seen.contains(g), "group {g} is split");
+                seen.push(g);
+            }
+        }
+        // AudioMuse and Navidrome are pulled from Playlists, not their own items
+        assert!(!ACTIONS.iter().any(|(_, _, a, _)| *a == "audiomuse" || *a == "navidrome"));
+        config.settings.active_profile_mut().device_kind = walkman::KIND_IPOD.into();
+        assert!(crate::playlists::pull_sources(&config).is_empty());
+        config.credentials.audiomuse_url = "http://am".into();
+        assert_eq!(crate::playlists::pull_sources(&config), vec!["AudioMuse"]);
+        config.credentials.navidrome_url = "http://nd".into();
+        config.credentials.navidrome_api_key = "key".into();
+        assert_eq!(crate::playlists::pull_sources(&config), vec!["AudioMuse", "Navidrome"]);
+        config.settings.active_profile_mut().device_kind = walkman::KIND_CINDER.into();
+        assert_eq!(crate::playlists::pull_sources(&config), vec!["AudioMuse"], "Navidrome is iPod-only");
+        // Sync's switches: likes and Navidrome on, AudioMuse off; each flips
+        assert!(super::sync_step_on(&config, "step_likes"));
+        assert!(super::sync_step_on(&config, "step_navidrome"));
+        assert!(!super::sync_step_on(&config, "step_audiomuse"));
+        assert!(super::sync_step_value(&config, "step_navidrome").contains("not an iPod"));
+        for kind in ["step_likes", "step_navidrome", "step_audiomuse", "step_lb_plays"] {
+            let was = super::sync_step_on(&config, kind);
+            assert_eq!(super::toggle_sync_step(&mut config, kind), !was, "{kind}");
+            assert_eq!(super::sync_step_on(&config, kind), !was, "{kind}");
+        }
+        assert!(!config.settings.active_profile().unwrap().ipod_listenbrainz_plays);
+        // the defaults are not written to sync.json; a changed switch is
+        let json = serde_json::to_string(&walkman::SyncSettings::default()).unwrap();
+        assert!(!json.contains("sync_steps"), "{json}");
+        assert!(serde_json::to_string(&config.settings).unwrap().contains("\"audiomuse\":true"));
+        // labels name tasks, not services or one kind of player
+        for (_, label, _, _) in ACTIONS {
+            assert!(!label.contains("Walkman") && !label.contains("ListenBrainz"), "{label}");
+        }
     }
 
     #[test]
@@ -3118,6 +3980,37 @@ mod dest_bar_tests {
     }
 
     #[test]
+    fn settings_show_credentials_masked() {
+        let mut app = super::App::new();
+        app.config.credentials = crate::credentials::Credentials {
+            listenbrainz_token: "abcd1234-secret".into(),
+            listenbrainz_user: "walkfan".into(),
+            audiomuse_url: "http://audiomuse.local:8000".into(),
+            audiomuse_token: "am-secret-token".into(),
+            ..Default::default()
+        };
+        app.screen = super::Screen::Settings;
+        let body = render(&app, 120, 40);
+        assert!(body.contains("ListenBrainz token"), "{body}");
+        assert!(body.contains("abcd…"), "{body}");
+        assert!(!body.contains("secret"), "{body}");
+        assert!(body.contains("walkfan"), "{body}");
+        assert!(body.contains("https://api.listenbrainz.org"), "{body}");
+        assert!(body.contains("http://audiomuse.local:8000"), "{body}");
+        assert!(body.contains("listenbrainz walkfan"), "{body}");
+
+        app.screen = super::Screen::Prompt;
+        app.overlay_parent = super::Screen::Settings;
+        app.prompt_label = "ListenBrainz token (- clears)".into();
+        app.prompt_kind = "lb_token".into();
+        app.prompt_buf = "pasted-token".into();
+        app.prompt_cursor = app.prompt_buf.chars().count();
+        let body = render(&app, 120, 40);
+        assert!(!body.contains("pasted-token"), "{body}");
+        assert!(body.contains("••••"), "{body}");
+    }
+
+    #[test]
     fn ipod_shows_no_sd_card_and_rebuild_item() {
         let mut app = super::App::new();
         let profile = app.config.settings.active_profile_mut();
@@ -3125,12 +4018,87 @@ mod dest_bar_tests {
         profile.sd_drive = "/Volumes/OTHER/Music".into();
         let body = render(&app, 120, 40);
         assert!(body.contains("none — an iPod has no card slot"), "{body}");
-        assert!(body.contains("iPod: rebuild iTunesDB"), "{body}");
+        assert!(body.contains("Rebuild the iPod database"), "{body}");
         app.screen = super::Screen::Settings;
         let body = render(&app, 120, 40);
         assert!(body.contains("none — iPod has no SD card"), "{body}");
         assert!(body.contains("internal (iPod has no SD card)"), "{body}");
         assert!(!body.contains("/Volumes/OTHER"), "{body}");
+    }
+
+    fn devices_app() -> super::App {
+        use crate::walkman::{DetectedDevice, DeviceProfile, KIND_CINDER, KIND_IPOD, KIND_STOCK};
+        let mut app = super::App::new();
+        let settings = &mut app.config.settings;
+        settings.devices.clear();
+        settings.devices.insert(
+            "aaaa0001".into(),
+            DeviceProfile {
+                name: "Black Walkman".into(),
+                internal_serial: "aaaa0001".into(),
+                device_kind: KIND_CINDER.into(),
+                ..DeviceProfile::default()
+            },
+        );
+        settings.devices.insert(
+            "cccc0003".into(),
+            DeviceProfile {
+                name: "WM1A".into(),
+                internal_serial: "cccc0003".into(),
+                device_kind: KIND_STOCK.into(),
+                ..DeviceProfile::default()
+            },
+        );
+        settings.active_device = "aaaa0001".into();
+        app.config.detected = vec![
+            DetectedDevice {
+                internal: "/Volumes/WALKMAN/MUSIC".into(),
+                sd: "/Volumes/SD/MUSIC".into(),
+                kind: KIND_CINDER.into(),
+                label: "WALKMAN".into(),
+                internal_serial: "aaaa0001".into(),
+                sd_serial: "bbbb0002".into(),
+                total: 64 << 30,
+                free: 12 << 30,
+            },
+            DetectedDevice {
+                internal: "/Volumes/IPOD/Music".into(),
+                kind: KIND_IPOD.into(),
+                label: "IPOD".into(),
+                internal_serial: "dddd0004".into(),
+                total: 160 << 30,
+                free: 90 << 30,
+                ..DetectedDevice::default()
+            },
+        ];
+        app.screen = super::Screen::Devices;
+        app
+    }
+
+    #[test]
+    fn devices_screen_lists_plugged_then_saved_players() {
+        let app = devices_app();
+        let entries = super::device_entries(&app.config);
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["Black Walkman", "IPOD", "WM1A"]);
+        assert!(entries[0].active && entries[0].device.is_some());
+        assert!(entries[1].key.is_none(), "new iPod has no saved profile yet");
+        assert!(entries[2].device.is_none(), "saved WM1A is not plugged in");
+
+        let body = render(&app, 90, 30);
+        assert!(body.contains("Players — 2 connected, 1 saved"), "{body}");
+        assert!(body.contains("iPod · Rockbox"), "{body}");
+        assert!(body.contains("NW-A55 · Cinder"), "{body}");
+        assert!(body.contains("not connected"), "{body}");
+        assert!(body.contains("Black Walkman ●"), "{body}");
+        assert!(body.contains("/Volumes/WALKMAN + SD"), "{body}");
+        assert!(body.contains("12.00 GB free"), "{body}");
+        assert!(body.contains("▀"), "sprites drawn: {body}");
+
+        // A short terminal falls back to one line per player.
+        let small = render(&app, 90, 12);
+        assert!(small.contains("◉ IPOD"), "{small}");
+        assert!(small.contains("▮ WM1A"), "{small}");
     }
 
     #[test]

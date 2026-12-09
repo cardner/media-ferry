@@ -5,7 +5,7 @@
 //! Rows keep tag data (so unchanged files are never re-read), the stable track ID
 //! and database ID, and play statistics merged back from the device.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -31,6 +31,13 @@ CREATE TABLE IF NOT EXISTS tracks (
     bookmark INTEGER NOT NULL DEFAULT 0   -- resume position, ms
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+-- plays counted elsewhere (ListenBrainz), by track id; kept apart from the
+-- device's own tally so the two are never added together
+CREATE TABLE IF NOT EXISTS remote_plays (
+    id INTEGER PRIMARY KEY,
+    plays INTEGER NOT NULL DEFAULT 0,
+    last_played INTEGER NOT NULL DEFAULT 0
+);
 ";
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -197,6 +204,25 @@ impl Cache {
                 row.bookmark as i64,
             ],
         )?;
+        Ok(())
+    }
+
+    /// ListenBrainz plays and last-played time by track id.
+    pub fn remote_plays(&self) -> Result<HashMap<u32, (u32, i64)>> {
+        let mut stmt = self.db.prepare("SELECT id,plays,last_played FROM remote_plays")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)? as u32, (r.get::<_, i64>(1)? as u32, r.get::<_, i64>(2)?)))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Replace every stored ListenBrainz figure.
+    pub fn set_remote_plays(&self, plays: &HashMap<u32, (u32, i64)>) -> Result<()> {
+        self.db.execute("DELETE FROM remote_plays", [])?;
+        let mut stmt = self.db.prepare("INSERT INTO remote_plays VALUES (?,?,?)")?;
+        for (id, (n, last)) in plays {
+            stmt.execute(params![*id as i64, *n as i64, last])?;
+        }
         Ok(())
     }
 

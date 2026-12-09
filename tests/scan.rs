@@ -438,12 +438,8 @@ fn test_app_config(src: &Path, music: &Path, playlists: &Path) -> AppConfig {
     );
     AppConfig {
         settings,
-        lastfm_api_key: String::new(),
-        lastfm_api_secret: String::new(),
-        lastfm_username: String::new(),
-        lastfm_session_key: String::new(),
-        audiomuse_url: String::new(),
-        audiomuse_token: String::new(),
+        credentials: Default::default(),
+        detected: Vec::new(),
         new_walkman: String::new(),
     }
 }
