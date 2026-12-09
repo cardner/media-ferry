@@ -19,7 +19,11 @@ pub mod chunk;
 pub mod collate;
 pub mod device;
 pub mod hash58;
+pub mod otg;
 pub mod playcounts;
+pub mod ratings;
+pub mod remote;
+pub mod scrobble;
 pub mod tags;
 
 use std::collections::{BTreeMap, HashMap};
@@ -55,6 +59,21 @@ pub struct Options {
     pub allow_mass_removal: bool,
     /// Write album artwork (ArtworkDB + .ithmb files).
     pub artwork: bool,
+    /// Library album folders to take covers from, by root-relative track
+    /// path (lowercase), for tracks stored under short names.
+    pub cover_dirs: HashMap<String, PathBuf>,
+    /// Show plays counted elsewhere (ListenBrainz): each track's play count is
+    /// the larger of the device's own and the remote one. Off ignores the
+    /// stored remote figures (they are kept).
+    pub remote_plays: bool,
+    /// Where to refresh remote plays from; None keeps the stored figures.
+    pub plays_source: Option<remote::PlaysSource>,
+    /// On-The-Go as a like button: its tracks are rated 5 stars and the
+    /// On-The-Go lists are cleared. Off keeps On-The-Go, pointed at the new track order.
+    pub otg_likes: bool,
+    /// List artists by album artist: a track with an album artist shows under
+    /// it, and its own artist credit moves into the title ('feat. X').
+    pub album_artists: bool,
 }
 
 impl Default for Options {
@@ -66,6 +85,11 @@ impl Default for Options {
             dry_run: false,
             allow_mass_removal: false,
             artwork: true,
+            cover_dirs: HashMap::new(),
+            remote_plays: false,
+            plays_source: None,
+            otg_likes: false,
+            album_artists: true,
         }
     }
 }
@@ -81,6 +105,10 @@ pub struct Outcome {
     pub updated: usize,
     pub removed: usize,
     pub merged_plays: usize,
+    /// Tracks whose play count comes from ListenBrainz.
+    pub remote_tracks: usize,
+    /// Plays from `Play Counts` added to the scrobble log.
+    pub queued_scrobbles: usize,
     /// Refused because too many known tracks vanished.
     pub mass_removal_blocked: bool,
 }
@@ -102,6 +130,129 @@ fn mtime_secs(md: &fs::Metadata) -> i64 {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+const SHORT_NAME_CHARS: &[u8; 36] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+/// Where a file lives inside the iPod's music folder: `F00`..`F49` and a
+/// 6-character name, as Finder and iTunes do. RepriseOS skips tracks once
+/// their paths grow long (the budget shrinks as the library grows), so music
+/// is never stored under its library path. `rel` is the library path (or the
+/// old path on the iPod); the same `rel` always gives the same name.
+pub fn short_path(rel: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    let rel = rel.replace('\\', "/");
+    // macOS and SMB shares hand out decomposed names, playlists composed ones
+    let key: String = rel.trim_matches('/').nfc().collect::<String>().to_lowercase();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in key.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^= h >> 31;
+    let folder = h % 50;
+    let mut n = h / 50;
+    let mut name = String::with_capacity(6);
+    for _ in 0..6 {
+        name.push(SHORT_NAME_CHARS[(n % 36) as usize] as char);
+        n /= 36;
+    }
+    let file = rel.rsplit('/').next().unwrap_or("");
+    match file.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => {
+            format!("F{folder:02}/{name}.{}", ext.to_ascii_lowercase())
+        }
+        _ => format!("F{folder:02}/{name}"),
+    }
+}
+
+/// A path inside the music folder that is already in the `Fnn/` layout.
+pub fn is_short_layout(rel: &str) -> bool {
+    let first = rel.trim_start_matches('/').split('/').next().unwrap_or("").as_bytes();
+    rel.contains('/') && first.len() == 3 && (first[0] | 0x20) == b'f' && first[1].is_ascii_digit() && first[2].is_ascii_digit()
+}
+
+/// Move every media file in `folder` (root-relative, e.g. "iPod_Control/Music")
+/// that is not yet in the `Fnn/` layout to its `short_path`. Files are renamed,
+/// never copied or deleted; the iPod cache follows them so they keep their
+/// track ids and play counts. Returns (old, new) root-relative paths.
+pub fn migrate_to_short_paths(root: &Path, folder: &str, logs: &mut Vec<String>) -> Vec<(String, String)> {
+    let mut moved = Vec::new();
+    let found = scan(root, &[folder.to_string()]);
+    let prefix = format!("{}/", folder.trim_matches('/'));
+    let mut clashes = 0usize;
+    for old in found.keys() {
+        let Some(inner) = old.strip_prefix(&prefix) else { continue };
+        if is_short_layout(inner) {
+            continue;
+        }
+        let new = format!("{prefix}{}", short_path(inner));
+        if root.join(&new).exists() {
+            clashes += 1;
+            continue;
+        }
+        moved.push((old.clone(), new));
+    }
+    let moved = relocate(root, moved);
+    if !moved.is_empty() {
+        logs.push(format!("iPod: moved {} file(s) to short Fnn/ paths", moved.len()));
+    }
+    if clashes > 0 {
+        logs.push(format!("iPod: {clashes} file(s) not moved: their short name is taken"));
+    }
+    moved
+}
+
+/// Rename root-relative files `(old, new)`, dropping macOS's `._` sidecar,
+/// and move their iPod cache rows along so they keep track ids and play
+/// counts. Returns the pairs that moved.
+pub fn relocate(root: &Path, pairs: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut moved = Vec::new();
+    for (old, new) in pairs {
+        let (from, to) = (root.join(&old), root.join(&new));
+        if to.exists() || !from.is_file() {
+            continue;
+        }
+        if let Some(dir) = to.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        if fs::rename(&from, &to).is_err() {
+            continue;
+        }
+        if let (Some(dir), Some(name)) = (from.parent(), from.file_name()) {
+            let side = dir.join(format!("._{}", name.to_string_lossy()));
+            if side.is_file() {
+                let _ = fs::remove_file(side);
+            }
+        }
+        moved.push((old, new));
+    }
+    if !moved.is_empty() {
+        if let Ok(cache) = Cache::open(&root.join(CACHE_PATH)) {
+            if let Ok(mut rows) = cache.rows() {
+                for (old, new) in &moved {
+                    if let Some(mut row) = rows.remove(old) {
+                        let _ = cache.delete(old);
+                        row.path = new.clone();
+                        let _ = cache.put(&row);
+                    }
+                }
+                let _ = cache.commit();
+            }
+            let _ = cache.close();
+        }
+    }
+    moved
+}
+
+/// Loose key for spotting the same song stored twice under different names.
+fn same_song_key(tg: &tags::TagInfo) -> Option<String> {
+    let fold = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let artist = if tg.album_artist.is_empty() { &tg.artist } else { &tg.album_artist };
+    let (a, b, t) = (fold(artist), fold(&tg.album), fold(&tg.title));
+    (!t.is_empty() && !b.is_empty()).then(|| format!("{a}\u{1}{b}\u{1}{t}"))
 }
 
 /// Media files below `folders`, as root-relative '/' paths -> (size, mtime).
@@ -128,6 +279,42 @@ pub fn scan(root: &Path, folders: &[String]) -> BTreeMap<String, (u64, i64)> {
         }
     }
     found
+}
+
+/// Re-key cached rows whose music folder moved (`Music/A/x.m4a` ->
+/// `iPod_Control/Music/A/x.m4a`) when the size matches, so a relocated
+/// library keeps its track ids and needs no tag reads.
+fn relocate_rows(
+    rows: &mut BTreeMap<String, Row>,
+    found: &BTreeMap<String, (u64, i64)>,
+    folders: &[String],
+    cache: &Cache,
+) -> usize {
+    let tail_of_found = |p: &str| {
+        folders.iter().find_map(|f| {
+            let f = f.trim_matches('/');
+            (p.len() > f.len() && p.as_bytes()[f.len()] == b'/' && p[..f.len()].eq_ignore_ascii_case(f))
+                .then(|| p[f.len() + 1..].to_lowercase())
+        })
+    };
+    let by_tail: HashMap<String, &String> =
+        found.keys().filter_map(|p| Some((tail_of_found(p)?, p))).collect();
+    let stale: Vec<String> = rows.keys().filter(|p| !found.contains_key(*p)).cloned().collect();
+    let mut moved = 0;
+    for old in stale {
+        let Some((_, tail)) = old.split_once('/') else { continue };
+        let Some(new) = by_tail.get(&tail.to_lowercase()) else { continue };
+        if rows.contains_key(*new) || found[*new].0 != rows[&old].size {
+            continue;
+        }
+        let mut row = rows.remove(&old).unwrap();
+        let _ = cache.delete(&old);
+        row.path = (*new).clone();
+        let _ = cache.put(&row);
+        rows.insert(row.path.clone(), row);
+        moved += 1;
+    }
+    moved
 }
 
 /// FAT stores local time, so a timezone/DST change shifts every mtime by whole hours.
@@ -214,8 +401,70 @@ pub fn unify_spellings(tracks: &mut [Track]) -> usize {
     changed.iter().filter(|c| **c).count()
 }
 
+/// Artists menu by album artist. The firmware lists every distinct artist
+/// string, so 'Drake feat. Rihanna' was its own entry beside 'Drake'. A track
+/// with an album artist takes it as its artist, and the credit that drops moves
+/// into the title so Now Playing still shows it:
+///
+/// * 'Drake feat. Rihanna' on a Drake album: 'Song (feat. Rihanna)';
+/// * 'Drake & Future' / 'Drake, Future' / 'Drake x Future': 'Song (with Future)';
+/// * 'Drake vs. Future': 'Song (vs. Future)';
+/// * an artist that does not start with the album artist: 'Song [Pharrell Williams]'.
+///
+/// A title already naming the credit is left as it is. Compilations (flag set,
+/// or a 'Various Artists' album artist) keep their track artists. Only the
+/// iTunesDB changes: the files keep their tags. Returns the number of tracks changed.
+pub fn artists_by_album_artist(tracks: &mut [Track]) -> usize {
+    let joiner = regex::Regex::new(
+        r"(?i)^[\s,;/&+(\[]*(?:(?:(feat\.?|ft\.?|featuring)|(vs\.?|versus)|(with|and|x))\s+)?",
+    )
+    .expect("joiner");
+    let alnum = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let mut changed = 0;
+    for t in tracks.iter_mut() {
+        let album_artist = t.album_artist.trim();
+        let artist = t.artist.trim();
+        let aa = alnum(album_artist);
+        if t.compilation || aa.is_empty() || artist.is_empty() || alnum(artist) == aa {
+            continue;
+        }
+        if matches!(aa.as_str(), "variousartists" | "various" | "va") {
+            continue;
+        }
+        // The album artist as a whole-word prefix of the artist, case-insensitive.
+        let n = album_artist.chars().count();
+        let head: String = artist.chars().take(n).collect();
+        let rest: String = artist.chars().skip(n).collect();
+        let prefixed = fold(&head) == fold(album_artist) && !rest.starts_with(char::is_alphanumeric);
+        let credit = if prefixed {
+            let caps = joiner.captures(&rest).expect("joiner matches the empty string");
+            let name = rest[caps.get(0).map_or(0, |m| m.end())..].trim();
+            let name = name.trim_end_matches([')', ']']).trim();
+            if name.is_empty() {
+                None
+            } else if caps.get(1).is_some() {
+                Some((name.to_string(), format!("(feat. {name})")))
+            } else if caps.get(2).is_some() {
+                Some((name.to_string(), format!("(vs. {name})")))
+            } else {
+                Some((name.to_string(), format!("(with {name})")))
+            }
+        } else {
+            Some((artist.to_string(), format!("[{artist}]")))
+        };
+        if let Some((name, suffix)) = credit {
+            if !alnum(&t.title).contains(&alnum(&name)) {
+                t.title = format!("{} {suffix}", t.title.trim_end());
+            }
+        }
+        t.artist = album_artist.to_string();
+        changed += 1;
+    }
+    changed
+}
+
 /// Lexically normalise a '/'-separated path ("a/./b/../c" -> "a/c").
-fn normpath(p: &str) -> String {
+pub(crate) fn normpath(p: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     for part in p.split('/') {
         match part {
@@ -281,7 +530,13 @@ pub fn read_playlists(
                     continue;
                 }
                 let candidates = if let Some(abs) = entry.strip_prefix('/') {
-                    vec![abs.to_string()]
+                    // "/Music/x" from a Rockbox-era playlist: the music may now
+                    // live in another indexed folder (iPod_Control/Music).
+                    let mut c = vec![abs.to_string()];
+                    if let Some((_, rest)) = abs.split_once('/') {
+                        c.extend(folders.iter().map(|f| format!("{f}/{rest}")));
+                    }
+                    c
                 } else {
                     vec![normpath(&format!("{folder}/{entry}")), normpath(&entry)]
                 };
@@ -316,6 +571,90 @@ fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
         f.sync_all()?;
     }
     fs::rename(&tmp, path)
+}
+
+const REMOTE_SEEN_META: &str = "remote_newest_listen";
+/// Unix time of the last iTunesDB this tool wrote.
+const LAST_WRITE_META: &str = "last_db_write";
+
+/// Queue `Play Counts` plays as scrobbles for tracks ListenBrainz has plays of
+/// (any stored remote figure), minus plays a scrobble log already holds.
+fn queue_device_scrobbles(root: &Path, cache: &Cache, plays: &[(Row, u32, i64)], out: &mut Outcome) {
+    let Ok(known) = cache.remote_plays() else { return };
+    let plays: Vec<scrobble::DevicePlay> = plays
+        .iter()
+        .filter(|(r, _, _)| known.contains_key(&r.id))
+        .map(|(row, plays, last_played)| scrobble::DevicePlay { row, plays: *plays, last_played: *last_played })
+        .collect();
+    if plays.is_empty() {
+        return;
+    }
+    let since = cache.get_meta(LAST_WRITE_META).and_then(|v| v.as_i64()).unwrap_or(0);
+    let q = scrobble::queue(&plays, &scrobble::read_logs(root), since);
+    if let Err(e) = scrobble::append(&root.join(scrobble::LOG), scrobble::LOG_HEADER, &q.entries) {
+        out.log(format!("Play Counts: could not add plays to {}: {e}", scrobble::LOG));
+        return;
+    }
+    out.queued_scrobbles = q.entries.len();
+    if !q.entries.is_empty() || q.dropped > 0 {
+        let mut line = format!(
+            "Play Counts: {} plays queued as scrobbles ({} with estimated times; {} already logged)",
+            q.entries.len(),
+            q.approximate,
+            q.already_logged
+        );
+        if q.dropped > 0 {
+            line.push_str(&format!("; {} left out (no room before the last sync)", q.dropped));
+        }
+        out.log(line);
+    }
+}
+
+
+/// Refresh the stored remote plays from `opts.plays_source` (not on a dry run)
+/// and return them by track id. A failed fetch keeps the stored figures.
+fn remote_plays(
+    cache: &Cache,
+    rows: &BTreeMap<String, Row>,
+    opts: &Options,
+    out: &mut Outcome,
+) -> HashMap<u32, (u32, i64)> {
+    let stored = match cache.remote_plays() {
+        Ok(s) => s,
+        Err(e) => {
+            out.log(format!("ListenBrainz play counts: cache unreadable ({e})"));
+            return HashMap::new();
+        }
+    };
+    let Some(source) = opts.plays_source.as_ref().filter(|_| !opts.dry_run) else {
+        return stored;
+    };
+    let since = cache.get_meta(REMOTE_SEEN_META).and_then(|v| v.as_i64()).unwrap_or(0);
+    let fetched = match source.fetch(since) {
+        Ok(f) => f,
+        Err(e) => {
+            out.log(format!("ListenBrainz play counts not updated: {e}"));
+            return stored;
+        }
+    };
+    let (fresh, report) = remote::match_plays(rows.values(), &fetched, &stored);
+    let newest = fetched.recent.iter().map(|l| l.last_played).max().unwrap_or(0).max(since);
+    if cache.set_remote_plays(&fresh).is_err() {
+        out.log("ListenBrainz play counts: could not save them in the iPod cache");
+    }
+    let _ = cache.set_meta(REMOTE_SEEN_META, serde_json::json!(newest));
+    let _ = cache.commit();
+    if fetched.counts.is_empty() {
+        out.log("ListenBrainz play counts: no stats yet (ListenBrainz computes them about once a day)");
+    } else {
+        out.log(format!(
+            "ListenBrainz play counts: {} of {} top recordings matched {} iPod tracks",
+            report.matched,
+            fetched.counts.len(),
+            report.tracks
+        ));
+    }
+    fresh
 }
 
 /// Index the music on a mounted iPod and write its iTunesDB.
@@ -387,8 +726,12 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
                 } else {
                     let ids: Vec<u32> = mhits.iter().map(|m| m.get_u32(0x10)).collect();
                     let by_id: HashMap<u32, String> = rows.values().map(|r| (r.id, r.path.clone())).collect();
+                    let mut device_plays: Vec<(Row, u32, i64)> = Vec::new();
                     for (pc, id) in entries.iter().zip(ids) {
                         let Some(row) = by_id.get(&id).and_then(|p| rows.get_mut(p)) else { continue };
+                        if pc.plays > 0 {
+                            device_plays.push((row.clone(), pc.plays, pc.last_played));
+                        }
                         if pc.plays > 0 || pc.skips > 0 || pc.rating.is_some_and(|r| r != row.rating) {
                             out.merged_plays += 1;
                         }
@@ -406,14 +749,44 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
                         }
                         let _ = cache.put(row);
                     }
+                    if opts.remote_plays {
+                        queue_device_scrobbles(root, &cache, &device_plays, &mut out);
+                    }
                 }
             }
         }
     }
 
+    // 1b. ratings the likes sync queued; after the merge, so Play Counts cannot undo them
+    if !opts.dry_run {
+        match ratings::apply_intents(&cache, &mut rows) {
+            Ok(0) => {}
+            Ok(n) => out.log(format!("Likes: {n} star rating(s) updated")),
+            Err(e) => out.log(format!("Likes: queued ratings not applied: {e}")),
+        }
+    }
+
+    // 1c. On-The-Go lists point at positions in the iTunesDB being replaced
+    let old_ids: Vec<u32> = template.tracks().iter().map(|m| m.get_u32(0x10)).collect();
+    let otg_files = otg::read(&itunes, &old_ids);
+    if opts.otg_likes && !opts.dry_run && !otg_files.is_empty() {
+        let by_id: HashMap<u32, String> = rows.values().map(|r| (r.id, r.path.clone())).collect();
+        let mut rated = 0;
+        for id in otg_files.iter().flat_map(|f| f.ids()) {
+            let Some(row) = by_id.get(&id).and_then(|p| rows.get_mut(p)) else { continue };
+            if row.rating < ratings::LIKED {
+                row.rating = ratings::LIKED;
+                let _ = cache.put(row);
+                rated += 1;
+            }
+        }
+        out.log(format!("On-The-Go: {rated} track(s) rated 5 stars (liked); On-The-Go will be cleared"));
+    }
+
     // 2. scan the disk and work out what changed
     progress("iPod: scanning", 0, 0);
     let found = scan(root, &opts.folders);
+    out.moved += relocate_rows(&mut rows, &found, &opts.folders, &cache);
     let todo: Vec<String> = found
         .iter()
         .filter(|(p, (s, m))| rows.get(*p).map_or(true, |r| !unchanged(r, *s, *m)))
@@ -498,14 +871,37 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
     let _ = cache.set_meta("next_id", serde_json::json!(next_id));
     let _ = cache.commit();
 
+    // 3b. plays counted elsewhere (ListenBrainz), matched now that tags are current
+    let remote = if opts.remote_plays { remote_plays(&cache, &rows, opts, &mut out) } else { HashMap::new() };
+    out.remote_tracks = remote.values().filter(|v| v.0 > 0).count();
+
     // 4. build the track list
     let mut tracks: Vec<Track> = Vec::new();
     let mut skipped_fmt: BTreeMap<String, usize> = BTreeMap::new();
     let mut errors: Vec<(String, String)> = Vec::new();
     let mut too_long: Vec<String> = Vec::new();
     let mut included: HashMap<String, u32> = HashMap::new();
+    // the same song under two names (copied by two tools) is listed once: the
+    // copy with the oldest track id; playlists naming the other still find it
+    let mut keep_copy: HashMap<String, (u32, String)> = HashMap::new();
     for p in found.keys() {
         let r = &rows[p];
+        if let Some(key) = r.tags.as_ref().filter(|tg| tags::playable(&tags::ext_of(p), tg, opts.firmware)).and_then(same_song_key) {
+            let e = keep_copy.entry(key).or_insert((r.id, p.clone()));
+            if r.id < e.0 {
+                *e = (r.id, p.clone());
+            }
+        }
+    }
+    let mut aliases: Vec<(String, String)> = Vec::new();
+    for p in found.keys() {
+        let r = &rows[p];
+        if let Some((_, kept)) = r.tags.as_ref().and_then(same_song_key).and_then(|k| keep_copy.get(&k)) {
+            if kept != p && fits(kept) {
+                aliases.push((p.clone(), kept.clone()));
+                continue;
+            }
+        }
         let Some(tg) = &r.tags else {
             errors.push((p.clone(), r.error.clone().unwrap_or_default()));
             continue;
@@ -523,10 +919,11 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
         t.id = r.id;
         t.dbid = r.dbid;
         t.added = r.added;
-        t.playcount = r.playcount;
+        let (remote_count, remote_last) = remote.get(&r.id).copied().unwrap_or_default();
+        t.playcount = r.playcount.max(remote_count);
         t.skipcount = r.skipcount;
         t.rating = r.rating;
-        t.last_played = r.last_played;
+        t.last_played = r.last_played.max(remote_last);
         t.last_skipped = r.last_skipped;
         t.bookmark_ms = r.bookmark;
         if opts.firmware == Firmware::Stock {
@@ -536,6 +933,15 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
         included.insert(p.clone(), r.id);
         tracks.push(t);
     }
+    for (p, kept) in &aliases {
+        if let Some(id) = included.get(kept).copied() {
+            included.insert(p.clone(), id);
+        }
+    }
+    if !aliases.is_empty() {
+        out.log(format!("  {} duplicate track(s) hidden: same song stored twice", aliases.len()));
+    }
+    let by_album_artist = if opts.album_artists { artists_by_album_artist(&mut tracks) } else { 0 };
     let respelled = unify_spellings(&mut tracks);
     let mut pl_folders = vec![PLAYLISTS.to_string()];
     pl_folders.extend(opts.folders.iter().cloned());
@@ -546,10 +952,22 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
     let mut artwork_db: Option<Vec<u8>> = None;
     if opts.artwork {
         let dbids: HashMap<u32, u64> = tracks.iter().map(|t| (t.id, t.dbid)).collect();
-        let art_tracks: Vec<artwork_write::ArtTrack> = included
+        let listed: HashMap<u32, &String> =
+            included.iter().filter(|(p, id)| rows.get(*p).is_some_and(|r| r.id == **id)).map(|(p, id)| (*id, p)).collect();
+        let art_tracks: Vec<artwork_write::ArtTrack> = listed
             .iter()
-            .filter_map(|(p, id)| {
-                Some(artwork_write::ArtTrack { id: *id, dbid: *dbids.get(id)?, path: p.clone() })
+            .filter_map(|(id, p)| {
+                let mut a = artwork_write::ArtTrack::new(*id, *dbids.get(id)?, p);
+                let inner = opts.folders.iter().find_map(|f| p.strip_prefix(&format!("{f}/")));
+                if inner.is_some_and(is_short_layout) {
+                    // many albums share an Fnn folder: group by album tags
+                    if let Some(tg) = &rows[*p].tags {
+                        let artist = if tg.album_artist.is_empty() { &tg.artist } else { &tg.album_artist };
+                        a.group = format!("album:{}|{}", artist.to_lowercase(), tg.album.to_lowercase());
+                    }
+                    a.cover_dir = opts.cover_dirs.get(&p.to_lowercase()).cloned();
+                }
+                Some(a)
             })
             .collect();
         match artwork_write::build(root, &art_tracks, cache.conn(), !opts.dry_run, progress) {
@@ -595,6 +1013,11 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
         "iPod database: {} tracks (added {}, moved {}, re-read {}, removed {}; play stats merged for {})",
         out.tracks, out.added, out.moved, out.updated, out.removed, out.merged_plays
     ));
+    if by_album_artist > 0 {
+        out.log(format!(
+            "  {by_album_artist} tracks listed under their album artist (credit moved into the title)"
+        ));
+    }
     if respelled > 0 {
         out.log(format!(
             "  {respelled} tracks use another spelling of their artist, album or genre (names that differ only in case)"
@@ -647,6 +1070,23 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
     if pc_path.exists() {
         let _ = fs::remove_file(&pc_path); // merged above; the device starts a fresh one
     }
+    if opts.otg_likes {
+        for f in &otg_files {
+            let _ = fs::remove_file(&f.path);
+        }
+    } else if !otg_files.is_empty() {
+        let new_ids: Vec<u32> = ITunesDb::from_bytes(&signed)
+            .map(|db| db.tracks().iter().map(|m| m.get_u32(0x10)).collect())
+            .unwrap_or_default();
+        for f in &otg_files {
+            if let Err(e) = write_atomic(&f.path, &f.remapped(&new_ids)) {
+                out.log(format!("On-The-Go: could not update {}: {e}", f.path.display()));
+            }
+        }
+    }
+    // the next Play Counts only holds plays after this write
+    let _ = cache.set_meta(LAST_WRITE_META, serde_json::json!(now()));
+    let _ = fs::remove_file(root.join(scrobble::SENT_LOG));
     let _ = cache.close();
     out.log(format!(
         "Wrote {} ({:.1} MB, {:.0} s; previous copy: iTunesDB.prev). Eject the iPod before unplugging.",
@@ -661,6 +1101,7 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn fat_mtime_tolerance() {
@@ -690,6 +1131,53 @@ pub(crate) mod tests {
         ];
         assert_eq!(unify_spellings(&mut ts), 1);
         assert!(ts.iter().all(|t| t.artist == "System of a Down" && t.album == "Toxicity"));
+    }
+
+    #[test]
+    fn artists_follow_album_artist() {
+        let t = |title: &str, artist: &str, album_artist: &str| Track {
+            title: title.into(),
+            artist: artist.into(),
+            album_artist: album_artist.into(),
+            ..Default::default()
+        };
+        let mut ts = vec![
+            t("One", "Drake feat. Rihanna", "Drake"),
+            t("Two", "drake ft Future", "Drake"),
+            t("Three", "Drake & Future", "Drake"),
+            t("Four", "Drake x Future", "Drake"),
+            t("Five", "Drake vs. Future", "Drake"),
+            t("Six", "Drake (featuring Rihanna)", "Drake"),
+            t("Seven (feat. Rihanna)", "Drake feat. Rihanna", "Drake"),
+            t("Eight", "Pharrell Williams", "Daft Punk"),
+            t("Nine", "Drake Xzibit", "Drake"),
+            t("Ten", "Drake", "Drake"),
+            t("Eleven", "Solo", ""),
+            t("Twelve", "Someone", "Various Artists"),
+            t("Thirteen", "DRAKE", "Drake"),
+            Track { compilation: true, ..t("Fourteen", "Someone", "Mixtape DJ") },
+        ];
+        assert_eq!(artists_by_album_artist(&mut ts), 9);
+        let got: Vec<(&str, &str)> = ts.iter().map(|t| (t.title.as_str(), t.artist.as_str())).collect();
+        assert_eq!(
+            got,
+            [
+                ("One (feat. Rihanna)", "Drake"),
+                ("Two (feat. Future)", "Drake"),
+                ("Three (with Future)", "Drake"),
+                ("Four (with Future)", "Drake"),
+                ("Five (vs. Future)", "Drake"),
+                ("Six (feat. Rihanna)", "Drake"),
+                ("Seven (feat. Rihanna)", "Drake"),
+                ("Eight [Pharrell Williams]", "Daft Punk"),
+                ("Nine (with Xzibit)", "Drake"),
+                ("Ten", "Drake"),
+                ("Eleven", "Solo"),
+                ("Twelve", "Someone"),
+                ("Thirteen", "DRAKE"),
+                ("Fourteen", "Someone"),
+            ]
+        );
     }
 
     #[test]
@@ -749,6 +1237,196 @@ pub(crate) mod tests {
         fs::write(root.join("iPod_Control/iTunes/iTunesDB"), other).unwrap();
         let out = sync_db(root, &Options::default(), &mut |_, _, _| {});
         assert!(!out.ok);
+    }
+
+    #[test]
+    fn listenbrainz_counts_show_as_the_larger_play_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fixture_ipod(root, "000A27001234ABCD");
+        fs::create_dir_all(root.join("Music/A")).unwrap();
+        fs::write(root.join("Music/A/01.wav"), wav(44_100, 16, 200)).unwrap();
+        fs::write(root.join("Music/A/02.wav"), wav(44_100, 16, 300)).unwrap();
+        assert!(sync_db(root, &Options::default(), &mut |_, _, _| {}).ok);
+        // the WAVs carry no tags: give the cached rows some, and a device tally
+        {
+            let cache = Cache::open(&root.join(CACHE_PATH)).unwrap();
+            for (i, mut row) in cache.rows().unwrap().into_values().enumerate() {
+                let t = row.tags.get_or_insert_with(Default::default);
+                t.artist = "Queen".into();
+                t.title = format!("Song {i}");
+                t.album = "Opera".into();
+                row.playcount = 9;
+                cache.put(&row).unwrap();
+            }
+            cache.close().unwrap();
+        }
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let source = remote::PlaysSource::new(move |since| {
+            seen.lock().unwrap().push(since);
+            let play = |title: &str, plays, last| remote::RemotePlay {
+                artist: "Queen".into(),
+                title: title.into(),
+                album: "Opera".into(),
+                plays,
+                last_played: last,
+            };
+            Ok(remote::RemotePlays {
+                counts: vec![play("Song 0", 25, 0), play("Song 1", 4, 0)],
+                recent: vec![play("Song 0", 0, 1_700_000_000)],
+            })
+        });
+        let opts = Options { remote_plays: true, plays_source: Some(source.clone()), ..Default::default() };
+        let out = sync_db(root, &opts, &mut |_, _, _| {});
+        assert!(out.ok, "{:?}", out.logs);
+        assert_eq!(out.remote_tracks, 2);
+        assert!(out.logs.iter().any(|l| l.contains("2 of 2 top recordings matched 2 iPod tracks")), "{:?}", out.logs);
+        let counts = |root: &Path| -> Vec<u32> {
+            let db = ITunesDb::from_bytes(&fs::read(root.join("iPod_Control/iTunes/iTunesDB")).unwrap()).unwrap();
+            let mut v: Vec<u32> = db.tracks().iter().map(|m| m.get_u32(0x50)).collect();
+            v.sort();
+            v
+        };
+        // Song 0: ListenBrainz 25 > device 9; Song 1: device 9 > ListenBrainz 4
+        assert_eq!(counts(root), vec![9, 25]);
+
+        // the next pull starts after the newest listen seen; switched off, the
+        // device's own tally is shown again
+        assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
+        assert_eq!(*calls.lock().unwrap(), vec![0, 1_700_000_000]);
+        assert!(sync_db(root, &Options::default(), &mut |_, _, _| {}).ok);
+        assert_eq!(counts(root), vec![9, 9]);
+
+        // a failed fetch keeps the stored counts
+        let failing = remote::PlaysSource::new(|_| Err("offline".into()));
+        let opts = Options { remote_plays: true, plays_source: Some(failing), ..Default::default() };
+        let out = sync_db(root, &opts, &mut |_, _, _| {});
+        assert!(out.logs.iter().any(|l| l.contains("not updated: offline")), "{:?}", out.logs);
+        assert_eq!(counts(root), vec![9, 25]);
+    }
+
+    #[test]
+    fn play_counts_become_scrobbles_for_tracks_listenbrainz_knows() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fixture_ipod(root, "000A27001234ABCD");
+        fs::create_dir_all(root.join("Music/A")).unwrap();
+        for n in 1..=3 {
+            fs::write(root.join(format!("Music/A/0{n}.wav")), wav(44_100, 16, 100 * n)).unwrap();
+        }
+        assert!(sync_db(root, &Options::default(), &mut |_, _, _| {}).ok);
+        let t = now() - 1_000;
+        let mut titles: HashMap<u32, String> = HashMap::new();
+        {
+            let cache = Cache::open(&root.join(CACHE_PATH)).unwrap();
+            for (i, mut row) in cache.rows().unwrap().into_values().enumerate() {
+                let tg = row.tags.get_or_insert_with(Default::default);
+                tg.artist = "Queen".into();
+                tg.title = format!("Song {i}");
+                tg.album = "Opera".into();
+                tg.length_ms = 100_000;
+                titles.insert(row.id, tg.title.clone());
+                cache.put(&row).unwrap();
+            }
+            // ListenBrainz knows Song 0 and Song 1, not Song 2
+            let ids: HashMap<&str, u32> = titles.iter().map(|(id, t)| (t.as_str(), *id)).collect();
+            cache
+                .set_remote_plays(&HashMap::from([(ids["Song 0"], (5, 0)), (ids["Song 1"], (0, t - 50_000))]))
+                .unwrap();
+            cache.set_meta(LAST_WRITE_META, serde_json::json!(t - 10_000)).unwrap();
+            cache.close().unwrap();
+        }
+        // RepriseOS logged one Song 0 play; one Song 1 play was already uploaded
+        fs::write(root.join(scrobble::LOG), format!("#AUDIOSCROBBLER/1.1\n#CLIENT/RepriseOS\nQueen\tOpera\tSong 0\t\t100\tL\t{}\n", t - 500)).unwrap();
+        fs::create_dir_all(root.join(".walkman-sync")).unwrap();
+        fs::write(root.join(scrobble::SENT_LOG), format!("Queen\tOpera\tSong 1\t\t100\tL\t{}\n", t - 300)).unwrap();
+        // Play Counts in iTunesDB order: Song 0 ×3, Song 1 ×1, Song 2 ×2
+        let order: Vec<u32> = db_track_ids(root).into_iter().map(|(id, _)| id).collect();
+        let (hlen, elen) = (0x60usize, 0x1Cusize);
+        let mut pc = vec![0u8; hlen + order.len() * elen];
+        pc[..4].copy_from_slice(b"mhdp");
+        pc[4..8].copy_from_slice(&(hlen as u32).to_le_bytes());
+        pc[8..12].copy_from_slice(&(elen as u32).to_le_bytes());
+        pc[12..16].copy_from_slice(&(order.len() as u32).to_le_bytes());
+        for (i, id) in order.iter().enumerate() {
+            let plays: u32 = match titles[id].as_str() { "Song 0" => 3, "Song 1" => 1, _ => 2 };
+            let o = hlen + i * elen;
+            pc[o..o + 4].copy_from_slice(&plays.to_le_bytes());
+            pc[o + 4..o + 8].copy_from_slice(&((t + MAC_EPOCH_OFFSET) as u32).to_le_bytes());
+            pc[o + 12..o + 16].copy_from_slice(&u32::MAX.to_le_bytes());
+        }
+        fs::write(root.join("iPod_Control/iTunes/Play Counts"), &pc).unwrap();
+
+        let opts = Options { remote_plays: true, ..Default::default() };
+        let out = sync_db(root, &opts, &mut |_, _, _| {});
+        assert!(out.ok, "{:?}", out.logs);
+        assert_eq!(out.queued_scrobbles, 2, "{:?}", out.logs);
+        let (header, entries) = crate::likes::parse_scrobbler_log(&fs::read_to_string(root.join(scrobble::LOG)).unwrap());
+        assert_eq!(header[1], "#CLIENT/RepriseOS");
+        let queued: Vec<(&str, i64)> = entries.iter().skip(1).map(|e| (e.track.as_str(), e.timestamp)).collect();
+        assert_eq!(queued, vec![("Song 0", t - 100), ("Song 0", t)]);
+        assert!(!root.join("iPod_Control/iTunes/Play Counts").exists());
+        assert!(!root.join(scrobble::SENT_LOG).exists());
+        let cache = Cache::open(&root.join(CACHE_PATH)).unwrap();
+        assert!(cache.get_meta(LAST_WRITE_META).and_then(|v| v.as_i64()).unwrap() >= t + 1_000);
+    }
+
+    fn otg_fixture() -> (tempfile::TempDir, Vec<u32>) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fixture_ipod(root, "000A27001234ABCD");
+        fs::create_dir_all(root.join("Music/A")).unwrap();
+        for n in 0..3u32 {
+            fs::write(root.join(format!("Music/A/0{n}.wav")), wav(44_100, 16, 100 + n)).unwrap();
+        }
+        assert!(sync_db(root, &Options::default(), &mut |_, _, _| {}).ok);
+        let order: Vec<u32> = db_track_ids(root).into_iter().map(|(id, _)| id).collect();
+        // On-The-Go holds the 2nd and 3rd tracks
+        fs::write(root.join("iPod_Control/iTunes/OTGPlaylistInfo"), otg::tests::otg_file(&[1, 2])).unwrap();
+        (dir, order)
+    }
+
+    fn otg_ids(root: &Path) -> Vec<u32> {
+        let order: Vec<u32> = db_track_ids(root).into_iter().map(|(id, _)| id).collect();
+        otg::read(&root.join("iPod_Control/iTunes"), &order).iter().flat_map(|f| f.ids().collect::<Vec<_>>()).collect()
+    }
+
+    #[test]
+    fn on_the_go_follows_its_tracks_through_a_rewrite() {
+        let (dir, order) = otg_fixture();
+        let root = dir.path();
+        let path_of = |id: u32| db_track_ids(root).into_iter().find(|(i, _)| *i == id).unwrap().1;
+        // remove the first track: every later track moves up one place
+        let first = path_of(order[0]).trim_start_matches(':').replace(':', "/");
+        fs::remove_file(root.join(first)).unwrap();
+        assert!(sync_db(root, &Options::default(), &mut |_, _, _| {}).ok);
+        assert_eq!(db_track_ids(root).len(), 2);
+        assert_eq!(otg_ids(root), vec![order[1], order[2]]);
+        let cache = Cache::open(&root.join(CACHE_PATH)).unwrap();
+        assert!(cache.rows().unwrap().values().all(|r| r.rating == 0), "not liked when the setting is off");
+    }
+
+    #[test]
+    fn on_the_go_as_likes_rates_five_stars_and_clears() {
+        let (dir, order) = otg_fixture();
+        let root = dir.path();
+        let pending = ratings::read(root, true).unwrap();
+        let liked: Vec<u32> = pending.iter().filter(|t| t.rating == ratings::LIKED).map(|t| t.row.id).collect();
+        assert_eq!(liked.len(), 2, "pending On-The-Go counts as 5 stars");
+        assert!(ratings::read(root, false).unwrap().iter().all(|t| t.rating == 0));
+
+        let opts = Options { otg_likes: true, ..Default::default() };
+        let out = sync_db(root, &opts, &mut |_, _, _| {});
+        assert!(out.logs.iter().any(|l| l.contains("On-The-Go: 2 track(s) rated 5 stars")), "{:?}", out.logs);
+        assert!(!root.join("iPod_Control/iTunes/OTGPlaylistInfo").exists());
+        let cache = Cache::open(&root.join(CACHE_PATH)).unwrap();
+        let mut five: Vec<u32> =
+            cache.rows().unwrap().values().filter(|r| r.rating == ratings::LIKED).map(|r| r.id).collect();
+        five.sort();
+        let mut want = vec![order[1], order[2]];
+        want.sort();
+        assert_eq!(five, want);
     }
 
     /// `WALKMAN_SYNC_IPOD_ROOT=/Volumes/IPOD cargo test dry_run_on_real_ipod -- --ignored --nocapture`
@@ -898,6 +1576,115 @@ pub(crate) mod tests {
         let opts = Options { firmware: Firmware::RepriseOs, ..Default::default() };
         let out = sync_db(root, &opts, &mut |_, _, _| {});
         assert_eq!(out.tracks, 3, "{:?}", out.logs);
+    }
+
+    #[test]
+    fn moved_music_folder_keeps_track_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fixture_ipod(root, "000A27001234ABCD");
+        fs::create_dir_all(root.join("Music/A")).unwrap();
+        for n in ["1", "2"] {
+            fs::write(root.join(format!("Music/A/{n}.wav")), wav(44_100, 16, 200)).unwrap();
+        }
+        let out = sync_db(root, &Options::default(), &mut |_, _, _| {});
+        assert!(out.ok, "{:?}", out.logs);
+        let before: Vec<u32> = db_track_ids(root).into_iter().map(|(id, _)| id).collect();
+
+        fs::create_dir_all(root.join("iPod_Control/Music")).unwrap();
+        fs::rename(root.join("Music/A"), root.join("iPod_Control/Music/A")).unwrap();
+        let opts = Options { folders: vec!["iPod_Control/Music".into()], ..Default::default() };
+        let out = sync_db(root, &opts, &mut |_, _, _| {});
+        assert!(out.ok, "{:?}", out.logs);
+        assert_eq!((out.moved, out.added, out.removed), (2, 0, 0), "{:?}", out.logs);
+        let after = db_track_ids(root);
+        assert_eq!(after.iter().map(|(id, _)| *id).collect::<Vec<_>>(), before);
+        assert_eq!(after[0].1, ":iPod_Control:Music:A:1.wav");
+    }
+
+    /// `wav()` with RIFF INFO tags (title, artist, album).
+    fn tagged_wav(title: &str, artist: &str, album: &str) -> Vec<u8> {
+        let mut v = wav(44_100, 16, 200);
+        let mut info = b"INFO".to_vec();
+        for (id, text) in [(b"INAM", title), (b"IART", artist), (b"IPRD", album)] {
+            let mut t = text.as_bytes().to_vec();
+            t.push(0);
+            if t.len() % 2 == 1 {
+                t.push(0);
+            }
+            info.extend_from_slice(id);
+            info.extend_from_slice(&(t.len() as u32).to_le_bytes());
+            info.extend_from_slice(&t);
+        }
+        v.extend_from_slice(b"LIST");
+        v.extend_from_slice(&(info.len() as u32).to_le_bytes());
+        v.extend_from_slice(&info);
+        let riff = (v.len() - 8) as u32;
+        v[4..8].copy_from_slice(&riff.to_le_bytes());
+        v
+    }
+
+    #[test]
+    fn short_paths_are_short_stable_and_apple_style() {
+        let p = short_path("Anti-Flag/The Bright Lights of America/01 Good and Ready.MP3");
+        assert!(is_short_layout(&p), "{p}");
+        assert_eq!(p.len(), "F00/ABCDEF.mp3".len());
+        assert!(p.ends_with(".mp3"));
+        assert_eq!(p, short_path("anti-flag/the bright lights of america/01 good and ready.mp3"));
+        assert_ne!(p, short_path("Anti-Flag/The Bright Lights of America/02 Vices.mp3"));
+        // the longest location the iTunesDB gets stays far inside RepriseOS's budget
+        assert!(format!(":iPod_Control:Music:{p}").len() <= 36);
+        assert!(is_short_layout("F49/GOZS.m4a") && !is_short_layout("Fugazi/13 Songs/x.flac"));
+        // composed and decomposed spellings of a name are one file
+        assert_eq!(short_path("Spanish Love Songs/07 El Ni\u{f1}o.flac"), short_path("Spanish Love Songs/07 El Nin\u{303}o.flac"));
+    }
+
+    #[test]
+    fn long_paths_move_to_short_names_and_keep_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fixture_ipod(root, "000A27001234ABCD");
+        let music = root.join("iPod_Control/Music");
+        fs::create_dir_all(music.join("Artist/Album")).unwrap();
+        fs::write(music.join("Artist/Album/01 One.wav"), wav(44_100, 16, 200)).unwrap();
+        fs::write(music.join("Artist/Album/._01 One.wav"), b"appledouble").unwrap();
+        let opts = Options { folders: vec!["iPod_Control/Music".into()], ..Default::default() };
+        assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
+        let before = db_track_ids(root);
+
+        let mut logs = Vec::new();
+        let moved = migrate_to_short_paths(root, "iPod_Control/Music", &mut logs);
+        let short = short_path("Artist/Album/01 One.wav");
+        assert_eq!(moved, [("iPod_Control/Music/Artist/Album/01 One.wav".to_string(), format!("iPod_Control/Music/{short}"))]);
+        assert!(music.join(&short).is_file());
+        assert!(!music.join("Artist/Album/._01 One.wav").exists());
+        assert!(migrate_to_short_paths(root, "iPod_Control/Music", &mut logs).is_empty(), "already moved");
+
+        let out = sync_db(root, &opts, &mut |_, _, _| {});
+        assert!(out.ok, "{:?}", out.logs);
+        assert_eq!(out.updated + out.added, 0, "the cache followed the move: {:?}", out.logs);
+        let after = db_track_ids(root);
+        assert_eq!(after[0].0, before[0].0);
+        assert_eq!(after[0].1, format!(":iPod_Control:Music:{}", short.replace('/', ":")));
+    }
+
+    #[test]
+    fn the_same_song_twice_is_listed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fixture_ipod(root, "000A27001234ABCD");
+        let music = root.join("Music");
+        fs::create_dir_all(music.join("A")).unwrap();
+        fs::write(music.join("A/08 Fall Victim.wav"), tagged_wav("Fall Victim", "Alkaline Trio", "Crimson")).unwrap();
+        fs::write(music.join("A/1-08 Fall Victim.wav"), tagged_wav("Fall Victim", "Alkaline Trio", "Crimson")).unwrap();
+        fs::write(music.join("A/09 Prayer.wav"), tagged_wav("I Was a Prayer", "Alkaline Trio", "Crimson")).unwrap();
+        fs::write(music.join("Mix.m3u8"), "A/1-08 Fall Victim.wav\nA/09 Prayer.wav\n").unwrap();
+        let out = sync_db(root, &Options::default(), &mut |_, _, _| {});
+        assert!(out.ok, "{:?}", out.logs);
+        assert_eq!(out.tracks, 2, "{:?}", out.logs);
+        assert!(out.logs.iter().any(|l| l.contains("1 duplicate track(s) hidden")), "{:?}", out.logs);
+        // the playlist naming the hidden copy still gets the song
+        assert!(out.logs.iter().any(|l| l.contains("playlist \"Mix\": 2 tracks")), "{:?}", out.logs);
     }
 
     #[test]

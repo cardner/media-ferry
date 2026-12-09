@@ -438,6 +438,19 @@ pub struct ArtTrack {
     pub id: u32,
     pub dbid: u64,
     pub path: String,
+    /// Tracks sharing a group share one cover: the album folder, or an
+    /// album key when tracks of many albums share a folder (`F00`..`F49`).
+    pub group: String,
+    /// Folder to look in for `cover.jpg` etc. (the library's album folder);
+    /// the track's own folder when None.
+    pub cover_dir: Option<PathBuf>,
+}
+
+impl ArtTrack {
+    /// A track whose album is its folder.
+    pub fn new(id: u32, dbid: u64, path: &str) -> Self {
+        Self { id, dbid, path: path.into(), group: dir_of(path).into(), cover_dir: None }
+    }
 }
 
 /// The result of `build`.
@@ -534,10 +547,10 @@ pub fn build(
         }
     }
 
-    // 1. one source per album folder
+    // 1. one source per album (folder or album key)
     let mut by_dir: BTreeMap<&str, Vec<&ArtTrack>> = BTreeMap::new();
     for t in tracks {
-        by_dir.entry(dir_of(&t.path)).or_default().push(t);
+        by_dir.entry(t.group.as_str()).or_default().push(t);
     }
     for members in by_dir.values_mut() {
         members.sort_by(|a, b| a.path.cmp(&b.path)); // [0] is the album's first track
@@ -548,7 +561,8 @@ pub fn build(
     let total_dirs = by_dir.len() as u64;
     for (n, (dir, members)) in by_dir.iter().enumerate() {
         progress("iPod: finding album art", n as u64, total_dirs);
-        let src = match folder_image(&root.join(dir)) {
+        let cover_dir = members[0].cover_dir.clone().unwrap_or_else(|| root.join(dir_of(&members[0].path)));
+        let src = match folder_image(&cover_dir) {
             Some(img) => {
                 let rel = img.strip_prefix(root).unwrap_or(&img).to_string_lossy().replace('\\', "/");
                 format!("file:{rel}")
@@ -823,7 +837,7 @@ mod tests {
     }
 
     fn track(id: u32, path: &str) -> ArtTrack {
-        ArtTrack { id, dbid: id as u64 * 10, path: path.into() }
+        ArtTrack::new(id, id as u64 * 10, path)
     }
 
     #[test]
@@ -921,7 +935,7 @@ mod library_sample {
         let tracks: Vec<ArtTrack> = found
             .keys()
             .enumerate()
-            .map(|(i, p)| ArtTrack { id: 1000 + i as u32, dbid: 1 + i as u64, path: p.clone() })
+            .map(|(i, p)| ArtTrack::new(1000 + i as u32, 1 + i as u64, p))
             .collect();
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);").unwrap();

@@ -79,10 +79,42 @@ pub struct DeviceProfile {
     /// iPod only: write album artwork (ArtworkDB). Set `false` to skip it.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub ipod_artwork: bool,
+    /// iPod only: show ListenBrainz play counts on the iPod (each track gets the
+    /// larger of its own count and ListenBrainz's). Set `false` to skip it.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub ipod_listenbrainz_plays: bool,
+    /// iPod only: On-The-Go as a like button. Tracks added to On-The-Go are
+    /// rated 5 stars (liked) on the next sync and On-The-Go is cleared.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ipod_on_the_go_likes: bool,
+    /// iPod only: list artists by album artist, so 'X feat. Y' tracks show
+    /// under X with '(feat. Y)' in the title. Set `false` to list track artists.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub ipod_album_artists: bool,
+    /// Sync a random sample of albums totalling this many GB instead of the
+    /// whole library (0 = whole library).
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub sample_gb: f64,
+    /// Fixes which albums the sample holds; 0 derives one from the player id.
+    /// Change it to draw a different sample.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub sample_seed: u64,
+    /// Never remove or move files on the player: a sync only adds and updates.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keep_existing: bool,
 }
 
 fn is_true(v: &bool) -> bool {
     *v
+}
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+fn is_zero_f64(v: &f64) -> bool {
+    *v == 0.0
+}
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 
 fn default_dest() -> String {
@@ -107,6 +139,12 @@ impl Default for DeviceProfile {
             ipod_firmware: String::new(),
             ipod_guid: String::new(),
             ipod_artwork: true,
+            ipod_listenbrainz_plays: true,
+            ipod_on_the_go_likes: false,
+            ipod_album_artists: true,
+            sample_gb: 0.0,
+            sample_seed: 0,
+            keep_existing: false,
         }
     }
 }
@@ -151,6 +189,36 @@ pub struct SyncSettings {
     pub active_device: String,
     #[serde(default)]
     pub devices: BTreeMap<String, DeviceProfile>,
+    /// What **Sync library** does besides copying music, one switch per
+    /// service. A service that is not set up is skipped either way.
+    #[serde(default, skip_serializing_if = "SyncSteps::is_default")]
+    pub sync_steps: SyncSteps,
+}
+
+/// Sync's per-service switches (Settings ▸ Sync: …).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct SyncSteps {
+    /// Likes: device ⇄ ListenBrainz ⇄ MusicBee.
+    #[serde(default = "default_true")]
+    pub likes: bool,
+    /// iPod: pull Navidrome playlists.
+    #[serde(default = "default_true")]
+    pub navidrome: bool,
+    /// iPod: pull AudioMuse mixes (off by default: Playlists pulls them).
+    #[serde(default)]
+    pub audiomuse: bool,
+}
+
+impl Default for SyncSteps {
+    fn default() -> Self {
+        Self { likes: true, navidrome: true, audiomuse: false }
+    }
+}
+
+impl SyncSteps {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 fn default_source() -> String {
@@ -173,6 +241,7 @@ impl Default for SyncSettings {
             auto_detect_drives: true,
             active_device: String::new(),
             devices: BTreeMap::new(),
+            sync_steps: SyncSteps::default(),
         }
     }
 }
@@ -318,9 +387,11 @@ impl SyncSettings {
     }
 
     pub fn internal_drive(&self) -> String {
-        self.active_profile()
-            .map(|p| p.internal_drive.clone())
-            .unwrap_or_default()
+        match self.active_profile() {
+            Some(p) if p.device_kind == KIND_IPOD => ipod_music_path(&p.internal_drive),
+            Some(p) => p.internal_drive.clone(),
+            None => String::new(),
+        }
     }
     /// Empty on an iPod: it has no card slot, so a second volume is never its SD.
     pub fn sd_drive(&self) -> String {
@@ -711,6 +782,9 @@ pub fn resolve_music_path(drive_root: &str, android: bool) -> String {
         }
         return storage::join(drive_root, &[names[0]]);
     }
+    if let Some(music) = ipod_music_dir(Path::new(drive_root)) {
+        return music.to_string_lossy().into_owned();
+    }
     for name in names {
         let c = Path::new(drive_root).join(name);
         if c.is_dir() {
@@ -723,6 +797,47 @@ pub fn resolve_music_path(drive_root: &str, android: bool) -> String {
         .into_owned()
 }
 
+/// Child of `dir` named `name`, ignoring case, in its on-disk spelling.
+pub fn child_named(dir: &Path, name: &str) -> Option<PathBuf> {
+    // read the directory even when `dir/name` exists: a case-insensitive
+    // filesystem answers for any spelling
+    fs::read_dir(dir).ok()?.flatten().find_map(|e| {
+        let leaf = e.file_name();
+        (leaf.to_str()?.eq_ignore_ascii_case(name) && e.path().is_dir()).then(|| e.path())
+    })
+}
+
+/// `iPod_Control/Music` on an iPod volume. Apple's firmware (and RepriseOS)
+/// plays only files there; Rockbox plays them too.
+pub fn ipod_music_dir(drive_root: &Path) -> Option<PathBuf> {
+    let control = child_named(drive_root, "iPod_Control")?;
+    Some(child_named(&control, "Music").unwrap_or_else(|| control.join("Music")))
+}
+
+/// An iPod's music folder: a saved `<volume>/Music` (where Rockbox-era
+/// versions synced) moves to `<volume>/iPod_Control/Music`.
+pub fn ipod_music_path(saved: &str) -> String {
+    let path = Path::new(saved.trim_end_matches(['/', '\\']));
+    if storage::is_remote(saved) || ipod_music_volume(path).is_some() {
+        return saved.to_string();
+    }
+    let leaf = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    let root = if leaf.eq_ignore_ascii_case("music") { path.parent() } else { Some(path) };
+    root.and_then(ipod_music_dir)
+        .map(|m| m.to_string_lossy().into_owned())
+        .unwrap_or_else(|| saved.to_string())
+}
+
+/// `.../iPod_Control/Music` -> the volume root above it.
+fn ipod_music_volume(music_path: &Path) -> Option<&Path> {
+    let leaf = music_path.file_name()?.to_str()?;
+    let parent = music_path.parent()?;
+    let control = parent.file_name()?.to_str()?;
+    (leaf.eq_ignore_ascii_case("music") && control.eq_ignore_ascii_case("ipod_control"))
+        .then(|| parent.parent())
+        .flatten()
+}
+
 pub fn volume_root(music_path: &str) -> String {
     if music_path.starts_with("adb://") || music_path.starts_with("mtp://") {
         let folded = music_path.replace('\\', "/");
@@ -732,8 +847,11 @@ pub fn volume_root(music_path: &str) -> String {
         }
         return folded.to_string();
     }
-    Path::new(music_path)
-        .parent()
+    let path = Path::new(music_path.trim_end_matches(['/', '\\']));
+    if let Some(root) = ipod_music_volume(path) {
+        return root.to_string_lossy().into_owned();
+    }
+    path.parent()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|| drive_root_of(music_path))
 }
@@ -798,7 +916,9 @@ fn marker_dirs(path: &str) -> Vec<String> {
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("");
-    if leaf.eq_ignore_ascii_case("music") {
+    if let Some(root) = ipod_music_volume(Path::new(path)) {
+        dirs.push(root.to_string_lossy().into_owned());
+    } else if leaf.eq_ignore_ascii_case("music") {
         let parent = storage::parent(path);
         if !parent.is_empty() && storage::fold_path(&parent) != storage::fold_path(path) {
             dirs.push(parent);
@@ -992,6 +1112,93 @@ pub fn detect_walkman_paths(android: bool) -> (String, String) {
         resolve_music_path(&sd_root, android)
     };
     (internal, sd)
+}
+
+/// One player found on this computer right now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DetectedDevice {
+    /// Music folder on the internal volume (or an `adb://` / `mtp://` URI).
+    pub internal: String,
+    /// Music folder on its SD card, if one was paired.
+    pub sd: String,
+    pub kind: String,
+    /// Volume label (or MTP device name), for a player with no saved profile.
+    pub label: String,
+    pub internal_serial: String,
+    pub sd_serial: String,
+    /// Bytes on the internal (or only) volume, read at detection time.
+    pub total: u64,
+    pub free: u64,
+}
+
+impl DetectedDevice {
+    pub fn new(internal: &str, sd: &str, kind: &str) -> Self {
+        let (internal_serial, sd_serial) = live_serials(internal, sd);
+        let main = if internal.is_empty() { sd } else { internal };
+        let (total, free) = storage::disk_usage(main).unwrap_or((0, 0));
+        Self {
+            internal: internal.to_string(),
+            sd: sd.to_string(),
+            kind: kind.to_string(),
+            label: default_device_name(internal, sd, &[]),
+            internal_serial,
+            sd_serial,
+            total,
+            free,
+        }
+    }
+
+    /// Saved profile key for this player, if it has been seen before.
+    pub fn profile_key(&self, settings: &SyncSettings) -> Option<String> {
+        settings
+            .devices
+            .iter()
+            .find(|(_, p)| p.matches(&self.internal_serial, &self.sd_serial))
+            .map(|(k, _)| k.clone())
+    }
+}
+
+/// Every volume that carries a player marker (Cinder, stock Sony, iPod, …).
+pub fn marked_volumes() -> Vec<VolumeCandidate> {
+    collect_candidates().into_iter().filter(is_walkman).collect()
+}
+
+/// Players when more than one marked volume is mounted. An SD card is paired
+/// with a player only through a saved profile (its card serial), since nothing
+/// on an unmarked card says which player it belongs to.
+pub fn detect_marked_devices(settings: &SyncSettings) -> Vec<DetectedDevice> {
+    let candidates = collect_candidates();
+    let marked: Vec<&VolumeCandidate> = candidates.iter().filter(|c| is_walkman(c)).collect();
+    let unmarked: Vec<(String, String)> = candidates
+        .iter()
+        .filter(|c| !is_walkman(c) && c.drive_type == DRIVE_REMOVABLE)
+        .map(|c| {
+            let music = resolve_music_path(&c.root, false);
+            let serial = get_volume_serial(&music);
+            (music, serial)
+        })
+        .collect();
+    let mut found = Vec::new();
+    for volume in marked {
+        let kind = infer_device_kind(&volume.root, "");
+        let android = kind == KIND_ANDROID || kind == KIND_IPOD;
+        let internal = resolve_music_path(&volume.root, android);
+        let mut device = DetectedDevice::new(&internal, "", &kind);
+        let card_serial = settings
+            .devices
+            .values()
+            .find(|p| !p.internal_serial.is_empty() && p.internal_serial == device.internal_serial)
+            .map(|p| p.sd_serial.clone())
+            .unwrap_or_default();
+        if !card_serial.is_empty() {
+            if let Some((music, serial)) = unmarked.iter().find(|(_, s)| *s == card_serial) {
+                device.sd = music.clone();
+                device.sd_serial = serial.clone();
+            }
+        }
+        found.push(device);
+    }
+    found
 }
 
 pub fn live_serials(internal_drive: &str, sd_drive: &str) -> (String, String) {
@@ -1220,16 +1427,10 @@ pub fn pick_dest(dest: &str, internal_drive: &str, sd_drive: &str) -> String {
     }
 }
 
-pub fn apply_listen_credentials(internal: &str, sd: &str) -> Vec<String> {
-    let keys = [
-        ("lastfm_user", "LASTFM_USERNAME"),
-        ("lastfm_api_key", "LASTFM_API_KEY"),
-        ("lastfm_api_secret", "LASTFM_API_SECRET"),
-        ("lastfm_session_key", "LASTFM_SESSION_KEY"),
-        ("audiomuse_url", "AUDIOMUSE_URL"),
-        ("audiomuse_token", "AUDIOMUSE_TOKEN"),
-    ];
-    let mut applied = Vec::new();
+/// Values from a `listen_sources.conf` on the Walkman (music folder first, then
+/// the volume root). Read only to seed the computer's credentials file on first
+/// run — see `credentials::import_first_run`.
+pub fn read_listen_sources(internal: &str, sd: &str) -> BTreeMap<String, String> {
     for root in [internal, sd] {
         if root.is_empty() {
             continue;
@@ -1243,21 +1444,12 @@ pub fn apply_listen_credentials(internal: &str, sd: &str) -> Vec<String> {
                 continue;
             };
             let parsed = parse_listen_sources(&text);
-            if parsed.is_empty() {
-                continue;
+            if !parsed.is_empty() {
+                return parsed;
             }
-            for (src, env) in keys {
-                if let Some(value) = parsed.get(src) {
-                    if !value.is_empty() {
-                        std::env::set_var(env, value);
-                        applied.push(env.to_string());
-                    }
-                }
-            }
-            return applied;
         }
     }
-    applied
+    BTreeMap::new()
 }
 
 pub fn parse_listen_sources(text: &str) -> BTreeMap<String, String> {
@@ -1368,6 +1560,29 @@ pub fn human_eta_display(secs: f64) -> String {
 #[cfg(test)]
 mod kind_tests {
     use super::*;
+
+    #[test]
+    fn ipod_music_lives_in_ipod_control() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("IPOD_CONTROL").join("music")).unwrap();
+        fs::create_dir_all(root.join("Music")).unwrap();
+        let drive = root.to_string_lossy().into_owned();
+        let music = resolve_music_path(&drive, true);
+        assert_eq!(Path::new(&music), root.join("IPOD_CONTROL").join("music"));
+        assert_eq!(volume_root(&music), drive);
+        assert_eq!(volume_root(&format!("{music}/")), drive);
+        assert_eq!(evident_device_kind(&music, ""), Some(KIND_IPOD));
+        // a plain Music folder still resolves to its parent
+        let plain = root.join("Music").to_string_lossy().into_owned();
+        assert_eq!(volume_root(&plain), drive);
+        // a profile saved before the move follows the music
+        assert_eq!(ipod_music_path(&plain), music);
+        assert_eq!(ipod_music_path(&drive), music);
+        assert_eq!(ipod_music_path(&music), music);
+        let other = tmp.path().join("missing").join("Music").to_string_lossy().into_owned();
+        assert_eq!(ipod_music_path(&other), other);
+    }
 
     #[test]
     fn mounted_music_without_cinder_files_is_android() {

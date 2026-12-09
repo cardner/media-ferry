@@ -1,17 +1,23 @@
-//! Walkman Sync — library copy, likes, and scrobbles for Sony Walkmans.
+//! Walkman Sync — library copy, likes, and ListenBrainz scrobbles for Sony Walkmans.
 
 pub mod adb;
 pub mod art;
 pub mod audiomuse;
 pub mod catalog;
 pub mod copy;
+pub mod credentials;
+pub mod eject;
 pub mod ipod;
 pub mod keys;
 pub mod launch;
 pub mod likes;
+pub mod listenbrainz;
 pub mod manifest;
+pub mod navidrome;
 pub mod paths;
+pub mod playlists;
 pub mod storage;
+pub mod sprites;
 pub mod sync;
 pub mod tui;
 pub mod walkman;
