@@ -427,9 +427,10 @@ impl Catalog {
             };
             let walk = storage::walk_source_dirs(root, &prev_dirs);
             let mut list = walk.files;
-            if !walk.unchanged.is_empty() || !walk.failed.is_empty() {
+            if !walk.unchanged.is_empty() || !walk.failed.is_empty() || !walk.unreadable.is_empty() {
                 let unchanged: HashSet<String> = walk.unchanged.into_iter().collect();
-                list.extend(self.files_in_dirs(volume_id, &unchanged, &walk.failed));
+                let unreadable: HashSet<String> = walk.unreadable.into_iter().collect();
+                list.extend(self.files_in_dirs(volume_id, &unchanged, &walk.failed, &unreadable));
             }
             walked_dirs = Some(walk.dirs);
             list
@@ -655,13 +656,14 @@ impl Catalog {
         map
     }
 
-    /// Catalog files directly inside `dirs`, or anywhere under `subtrees`
-    /// (folded rels), as walk entries, so they count as seen.
+    /// Catalog files directly inside `dirs`, anywhere under `subtrees`, or
+    /// named in `files` (folded rels), as walk entries, so they count as seen.
     fn files_in_dirs(
         &self,
         volume_id: i64,
         dirs: &HashSet<String>,
         subtrees: &[String],
+        files: &HashSet<String>,
     ) -> Vec<(String, u64, f64)> {
         let mut out = Vec::new();
         if let Ok(mut stmt) = self
@@ -684,7 +686,7 @@ impl Catalog {
                                 .strip_prefix(tree.as_str())
                                 .is_some_and(|rest| rest.starts_with('/'))
                     };
-                    if dirs.contains(parent) || subtrees.iter().any(under) {
+                    if dirs.contains(parent) || files.contains(&folded) || subtrees.iter().any(under) {
                         out.push((rel, size, mtime));
                     }
                 }

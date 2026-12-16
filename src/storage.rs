@@ -533,12 +533,19 @@ pub struct DirWalk {
     /// dropping a request). Its files and subfolders are the catalog's: a
     /// failed listing must never read as deleted files.
     pub failed: Vec<String>,
+    /// Folded rel of each audio file that was listed but could not be read
+    /// (on SMB, a name ending in a dot). It keeps its catalog row, if any.
+    pub unreadable: Vec<String>,
 }
 
 /// List a folder whole, or not at all: an error part way through would drop
-/// entries. Tried twice, since a busy share can refuse one request.
+/// entries. A busy share refuses requests in bursts, so it is tried again
+/// after a short and then a longer pause.
 fn list_dir(path: &Path) -> Option<Vec<fs::DirEntry>> {
-    for _ in 0..2 {
+    for pause_ms in [0, 100, 500] {
+        if pause_ms > 0 {
+            std::thread::sleep(Duration::from_millis(pause_ms));
+        }
         if let Ok(read) = fs::read_dir(path) {
             let listed: Result<Vec<_>, _> = read.collect();
             if let Ok(items) = listed {
@@ -585,13 +592,31 @@ pub fn walk_source_dirs(root: &str, prev_dirs: &std::collections::HashMap<String
     let mut level = vec![(root_path.to_path_buf(), String::new(), mtime_secs(&root_meta))];
     // A share answers a few requests at once; more only queue on the server.
     let threads = if is_network_fs(root) { 8 } else { 0 };
-    let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(threads).build() else {
+    let Ok(mut pool) = rayon::ThreadPoolBuilder::new().num_threads(threads).build() else {
         return out;
     };
-    while !level.is_empty() {
-        type Visit = (Vec<(String, u64, f64)>, Vec<(PathBuf, String, f64)>, bool);
+    // A share refuses some listings while busy that it answers when asked
+    // alone: those folders get one more pass, one at a time, at the end.
+    let mut retry: Vec<(PathBuf, String, f64)> = Vec::new();
+    let mut last_pass = false;
+    loop {
+        if level.is_empty() {
+            if last_pass || retry.is_empty() {
+                break;
+            }
+            last_pass = true;
+            level = std::mem::take(&mut retry);
+            match rayon::ThreadPoolBuilder::new().num_threads(1).build() {
+                Ok(single) => pool = single,
+                Err(_) => {
+                    out.failed.extend(level.into_iter().map(|(_, folded, _)| folded));
+                    break;
+                }
+            }
+        }
+        type Visit = (Vec<(String, u64, f64)>, Vec<(PathBuf, String, f64)>, Vec<String>, bool);
         let batch = std::mem::take(&mut level);
-        let visits: Vec<(String, f64, bool, Visit)> = pool.install(|| batch
+        let visits: Vec<(PathBuf, String, f64, bool, Visit)> = pool.install(|| batch
             .into_par_iter()
             .map(|(path, folded, mtime)| {
                 let same = mtime > 0.0
@@ -600,6 +625,7 @@ pub fn walk_source_dirs(root: &str, prev_dirs: &std::collections::HashMap<String
                         .is_some_and(|prev| (prev - mtime).abs() < 1e-6);
                 let mut files = Vec::new();
                 let mut subdirs = Vec::new();
+                let mut unreadable = Vec::new();
                 let listed = list_dir(&path);
                 let failed = listed.is_none();
                 if let Some(items) = listed {
@@ -631,18 +657,22 @@ pub fn walk_source_dirs(root: &str, prev_dirs: &std::collections::HashMap<String
                             }
                             match item.metadata() {
                                 Ok(meta) => files.push((rel, meta.len(), mtime_secs(&meta))),
-                                // keep the catalog's row rather than drop the file
-                                Err(_) => return (folded, 0.0, false, (Vec::new(), Vec::new(), true)),
+                                Err(_) => unreadable.push(fold_rel(&rel)),
                             }
                         }
                     }
                 }
-                (folded, mtime, same, (files, subdirs, failed))
+                (path, folded, mtime, same, (files, subdirs, unreadable, failed))
             })
             .collect());
-        for (folded, mtime, same, (files, subdirs, failed)) in visits {
+        for (path, folded, mtime, same, (files, subdirs, unreadable, failed)) in visits {
+            out.unreadable.extend(unreadable);
             if failed {
-                out.failed.push(folded);
+                if last_pass {
+                    out.failed.push(folded);
+                } else {
+                    retry.push((path, folded, mtime));
+                }
                 continue;
             }
             if same {
