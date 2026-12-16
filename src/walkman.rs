@@ -1048,6 +1048,11 @@ fn collect_macos() -> Vec<VolumeCandidate> {
             continue;
         }
         let root = path.to_string_lossy().into_owned();
+        // A network share (an SMB music library, say) is never a player or
+        // its SD card, however big it is or whatever folders it holds.
+        if storage::is_network_fs(&root) {
+            continue;
+        }
         let Some((total, free)) = storage::disk_usage(&root) else {
             continue;
         };
@@ -1067,9 +1072,17 @@ fn is_walkman(c: &VolumeCandidate) -> bool {
 }
 
 pub fn detect_walkman_roots() -> (String, String) {
-    let candidates = collect_candidates();
+    pick_walkman_roots(&collect_candidates())
+}
+
+/// `(player volume, SD card volume)` among mounted `candidates`.
+fn pick_walkman_roots(candidates: &[VolumeCandidate]) -> (String, String) {
     let walkman = candidates.iter().find(|c| is_walkman(c));
     let internal = walkman.map(|c| c.root.clone()).unwrap_or_default();
+    // An iPod has no card slot: never pair another volume with it.
+    if !internal.is_empty() && has_named_marker(&internal, IPOD_MARKERS) {
+        return (internal, String::new());
+    }
     let others: Vec<&VolumeCandidate> = candidates
         .iter()
         .filter(|c| internal.is_empty() || storage::fold_path(&c.root) != storage::fold_path(&internal))
@@ -1189,6 +1202,11 @@ pub fn detect_marked_devices(settings: &SyncSettings) -> Vec<DetectedDevice> {
         let android = kind == KIND_ANDROID || kind == KIND_IPOD;
         let internal = resolve_music_path(&volume.root, android);
         let mut device = DetectedDevice::new(&internal, "", &kind);
+        if kind == KIND_IPOD {
+            // No card slot on an iPod.
+            found.push(device);
+            continue;
+        }
         let card_serial = settings
             .devices
             .values()
@@ -1278,9 +1296,12 @@ fn apply_evident_kind(
                 profile.device_kind = KIND_STOCK.into();
             }
         }
+        // "Android" only means no marker was found, so it never overrides a
+        // kind that markers once proved (a Cinder, stock or iPod player seen
+        // through an unmarked volume, such as a share mistaken for its card).
         Some(KIND_ANDROID) => {
             if created
-                || (profile.device_kind != KIND_STOCK && profile.device_kind != KIND_CINDER)
+                || ![KIND_STOCK, KIND_CINDER, KIND_IPOD].contains(&profile.device_kind.as_str())
             {
                 profile.device_kind = KIND_ANDROID.into();
             }
@@ -1657,6 +1678,48 @@ mod kind_tests {
         let mut settings = SyncSettings::default();
         bind_live_device(&mut settings, &music, "", KIND_IPOD);
         assert_eq!(settings.device_kind(), KIND_IPOD);
+    }
+
+    /// A saved iPod stays an iPod when it is bound through an unmarked
+    /// volume (a music share once mistaken for its SD card), and the
+    /// share's own "no marker, so Android" verdict doesn't stick.
+    #[test]
+    fn unmarked_volume_never_turns_an_ipod_into_android() {
+        let tmp = tempfile::tempdir().unwrap();
+        let share = tmp.path().join("share");
+        fs::create_dir_all(share.join("MUSIC")).unwrap();
+        let music = share.join("MUSIC").to_string_lossy().into_owned();
+        assert_eq!(evident_device_kind("", &music), Some(KIND_ANDROID));
+        let mut profile = DeviceProfile { device_kind: KIND_IPOD.into(), ..DeviceProfile::default() };
+        apply_evident_kind(&mut profile, "", &music, false, KIND_ANDROID);
+        assert_eq!(profile.device_kind, KIND_IPOD);
+        // A new profile still takes the guess, and a saved Android stays Android.
+        let mut fresh = DeviceProfile::default();
+        apply_evident_kind(&mut fresh, "", &music, true, KIND_ANDROID);
+        assert_eq!(fresh.device_kind, KIND_ANDROID);
+    }
+
+    /// With an iPod plugged in, another big removable volume holding music
+    /// is not taken for its SD card: an iPod has no card slot.
+    #[test]
+    fn ipod_is_not_paired_with_another_volume() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ipod = tmp.path().join("SKINNY-BOY");
+        fs::create_dir_all(ipod.join("iPod_Control/iTunes")).unwrap();
+        fs::create_dir_all(ipod.join("Music")).unwrap();
+        let other = tmp.path().join("Music");
+        fs::create_dir_all(other.join("MUSIC")).unwrap();
+        let volume = |root: &Path, label: &str, total: u64| VolumeCandidate {
+            root: root.to_string_lossy().into_owned(),
+            label: label.into(),
+            total,
+            free: 0,
+            drive_type: DRIVE_REMOVABLE,
+        };
+        let candidates = [volume(&ipod, "SKINNY-BOY", 1 << 30), volume(&other, "SD", 8 << 40)];
+        let (internal, sd) = pick_walkman_roots(&candidates);
+        assert_eq!(internal, ipod.to_string_lossy());
+        assert_eq!(sd, "");
     }
 
     #[test]

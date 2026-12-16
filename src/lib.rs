@@ -21,6 +21,7 @@ pub mod selection;
 pub mod storage;
 pub mod sprites;
 pub mod sync;
+pub mod termimg;
 pub mod tui;
 pub mod walkman;
 
