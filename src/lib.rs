@@ -22,6 +22,7 @@ pub mod storage;
 pub mod sprites;
 pub mod sync;
 pub mod termimg;
+pub mod theme;
 pub mod tui;
 pub mod walkman;
 

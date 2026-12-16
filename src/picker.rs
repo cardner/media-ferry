@@ -27,15 +27,17 @@ use crate::playlists::{Origin, RemoteCache};
 use crate::selection::{self, LibraryPlaylist, Mode, Rule, Selection};
 use crate::storage;
 use crate::sync::{self, AppConfig, FileEntry, ScanReport};
+use crate::theme;
 use crate::walkman::human_size;
 
-const AMBER: Color = Color::Rgb(255, 176, 32);
-const AMBER_SOFT: Color = Color::Rgb(255, 207, 115);
-const DIM: Color = Color::Rgb(139, 148, 158);
-const MUTED: Color = Color::Rgb(110, 118, 129);
-const RED: Color = Color::Rgb(255, 138, 138);
-const GREEN: Color = Color::Rgb(74, 222, 128);
-const CURSOR_BG: Color = Color::Rgb(43, 36, 18);
+// The shared palette (`theme.rs`).
+const AMBER: Color = theme::AMBER;
+const AMBER_SOFT: Color = theme::AMBER_SOFT;
+const DIM: Color = theme::GROUP;
+const MUTED: Color = theme::FAINT;
+const RED: Color = theme::RED;
+const GREEN: Color = theme::GREEN;
+const CURSOR_BG: Color = theme::CURSOR;
 const MARK_BG: Color = Color::Rgb(30, 40, 58);
 const MARK_FG: Color = Color::Rgb(121, 192, 255);
 
@@ -558,7 +560,9 @@ impl Picker {
     }
 
     pub fn load(config: &AppConfig, held: &HashSet<String>, budget: u64) -> Self {
-        let mut p = Picker::new(Tree::load(config, held), config.selection(), budget, config.device_name());
+        // the title names the model and firmware, as the status names the player
+        let kind = config.settings.active_profile().map(|p| p.device_kind.clone()).unwrap_or_default();
+        let mut p = Picker::new(Tree::load(config, held), config.selection(), budget, crate::sprites::kind_label(&kind).to_string());
         p.ipod = config.is_ipod();
         p.resolve();
         p
@@ -1067,11 +1071,11 @@ impl Picker {
 // ---------------------------------------------------------------- drawing
 
 fn kbd(k: &str) -> Span<'static> {
-    Span::styled(format!(" {k} "), Style::default().fg(AMBER).bg(Color::Rgb(22, 27, 34)).add_modifier(Modifier::BOLD))
+    theme::keycap(k)
 }
 
 fn hint(k: &str, label: &str) -> Vec<Span<'static>> {
-    vec![kbd(k), Span::styled(format!(" {label}   "), Style::default().fg(DIM))]
+    theme::hint(k, label)
 }
 
 fn box_for(chosen: usize, total: usize, mode: Mode) -> (&'static str, Color) {
@@ -1272,39 +1276,34 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1), // title
+            Constraint::Length(1), // gap
             Constraint::Length(1), // mode
             Constraint::Min(6),    // list box
             Constraint::Length(1), // totals
             Constraint::Length(1), // bar
-            Constraint::Length(1), // keys
+            Constraint::Length(1), // budget note
+            Constraint::Length(2), // keys
         ])
         .split(area);
+    let rows = [rows[0], rows[2], rows[3], rows[4], rows[5], rows[7], rows[6]];
 
-    let dirty = if p.dirty() {
-        Span::styled("● unsaved changes", Style::default().fg(AMBER))
-    } else if p.saved_note {
-        Span::styled("✓ saved · preview refreshed", Style::default().fg(GREEN))
-    } else {
-        Span::raw("")
-    };
-    let mut title = vec![kbd("esc"), Span::styled(" ‹ Menu   ", Style::default().fg(DIM))];
-    title.push(Span::styled("CHOOSE MUSIC ", Style::default().fg(AMBER).add_modifier(Modifier::BOLD)));
-    title.push(Span::styled(format!("· {}   ", p.device_name), Style::default().fg(DIM)));
-    title.push(dirty);
-    frame.render_widget(Paragraph::new(Line::from(title)), rows[0]);
+    frame.render_widget(Paragraph::new(theme::page_title("Choose music", &p.device_name)), rows[0]);
 
     let all = p.sel.mode == Mode::All;
-    let on = Style::default().fg(Color::Black).bg(AMBER);
-    let off = Style::default().fg(DIM);
+    let on = Style::default().fg(theme::INK).bg(AMBER).add_modifier(Modifier::BOLD);
+    let off = Style::default().fg(theme::TEXT);
+    let edge = Style::default().fg(theme::LINE);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            kbd("m"),
-            Span::styled(" Music on this player  ", Style::default().fg(DIM)),
-            Span::styled(" Whole library ", if all { on } else { off }),
             Span::raw(" "),
+            kbd("m"),
+            Span::styled(" Music on this player  ", Style::default().fg(theme::MUTED)),
+            Span::styled("▕", edge),
+            Span::styled(" Whole library ", if all { on } else { off }),
             Span::styled(" Only chosen music ", if all { off } else { on }),
+            Span::styled("▏", edge),
             Span::styled(
-                if all { "   everything except [-] items   " } else { "   nothing except [x] items   " },
+                if all { "  everything except [-] items   " } else { "  nothing except [x] items   " },
                 Style::default().fg(DIM),
             ),
             kbd("L"),
@@ -1319,9 +1318,20 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
         ])),
         rows[1],
     );
+    let state = if p.dirty() {
+        Span::styled("● unsaved changes   ", Style::default().fg(AMBER))
+    } else if p.saved_note {
+        Span::styled("✓ saved · preview refreshed   ", Style::default().fg(GREEN))
+    } else {
+        Span::raw("")
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![state, kbd("s"), Span::raw(" Save ")])).alignment(ratatui::layout::Alignment::Right),
+        rows[1],
+    );
 
     // the list box: tabs, crumbs + filter, header, rows
-    let block = Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Rgb(58, 65, 75)));
+    let block = Block::default().borders(Borders::ALL).border_style(Style::default().fg(theme::LINE));
     let inner = block.inner(rows[2]);
     frame.render_widget(block, rows[2]);
     let parts = Layout::default()
@@ -1330,21 +1340,33 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
         .split(inner);
     let mut tabs: Vec<Span> = Vec::new();
     for (i, v) in VIEWS.iter().enumerate() {
-        let style = if *v == p.view { Style::default().fg(Color::Black).bg(AMBER).add_modifier(Modifier::BOLD) } else { Style::default() };
-        tabs.push(Span::styled(format!(" {} {} ", i + 1, v.label()), style));
-        tabs.push(Span::raw(" "));
+        let here = *v == p.view;
+        let style = if here { Style::default().fg(theme::INK).bg(AMBER).add_modifier(Modifier::BOLD) } else { Style::default().add_modifier(Modifier::BOLD) };
+        let num = if here { style } else { Style::default().fg(AMBER).add_modifier(Modifier::BOLD) };
+        tabs.push(Span::styled(format!(" {} ", i + 1), num));
+        tabs.push(Span::styled(format!("{} ", v.label()), style));
+        tabs.push(Span::styled("│", Style::default().fg(theme::LINE)));
     }
-    tabs.push(Span::styled(format!("  tab ⇥   {}", p.crumbs()), Style::default().fg(DIM)));
+    tabs.push(Span::styled("  tab ⇥  ", Style::default().fg(DIM)));
+    tabs.push(Span::styled(p.crumbs(), Style::default().fg(theme::MUTED)));
     frame.render_widget(Paragraph::new(Line::from(tabs)), parts[0]);
 
     let filter_line = if p.filtering {
         Line::from(vec![kbd("/"), Span::raw(format!(" {}", p.filter)), Span::styled("▏", Style::default().fg(AMBER)), Span::styled("   ⏎ or ↓ back to the list · esc clears", Style::default().fg(DIM))])
     } else if p.filter.is_empty() {
-        Line::from(vec![kbd("/"), Span::styled(" filter", Style::default().fg(DIM))])
+        Line::from(vec![kbd("/"), Span::styled(" filter — type to narrow, ⏎ or ↓ back to the list, esc clears", Style::default().fg(DIM))])
     } else {
         Line::from(vec![kbd("/"), Span::raw(format!(" {}", p.filter)), Span::styled("   / edit · esc in the filter clears", Style::default().fg(DIM))])
     };
     frame.render_widget(Paragraph::new(filter_line), parts[1]);
+    if !p.filter.is_empty() {
+        let n = p.items().len();
+        frame.render_widget(
+            Paragraph::new(Span::styled(format!("{n} match{} ", if n == 1 { "" } else { "es" }), Style::default().fg(DIM)))
+                .alignment(ratatui::layout::Alignment::Right),
+            parts[1],
+        );
+    }
 
     let width = parts[3].width as usize;
     let (w_count, w_size, w_dev) = (7usize, 10usize, 11usize);
@@ -1424,34 +1446,50 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
     let budget = if p.budget > 0 { format!(" of {} budget", human_size(p.budget)) } else { String::new() };
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::raw(" Chosen "),
+            Span::raw(" Selected "),
             Span::styled(p.chosen_tracks().to_string(), Style::default().fg(AMBER).add_modifier(Modifier::BOLD)),
-            Span::raw(format!(" tracks · {}{budget}   ", human_size(sel))),
-            Span::styled(format!("+{} to copy", human_size(add)), Style::default().fg(GREEN)),
-            Span::raw("   "),
-            Span::styled(format!("−{} to remove", human_size(rm)), Style::default().fg(RED)),
+            Span::raw(" tracks · "),
+            Span::styled(human_size(sel), Style::default().add_modifier(Modifier::BOLD)),
+            Span::raw(budget),
         ])),
         rows[3],
     );
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(format!("+{} to copy", human_size(add)), Style::default().fg(GREEN)),
+            Span::raw("   "),
+            Span::styled(format!("−{} to remove ", human_size(rm)), Style::default().fg(RED)),
+        ]))
+        .alignment(ratatui::layout::Alignment::Right),
+        rows[3],
+    );
     let ratio = if p.budget > 0 { sel as f64 / p.budget as f64 } else { 0.0 };
-    let bar_color = if ratio > 1.0 { RED } else if ratio > 0.9 { Color::Rgb(255, 159, 67) } else { AMBER };
-    let note = if ratio > 1.0 {
-        format!("  {} won't fit: the broadest choices are cut first", human_size(sel - p.budget))
-    } else {
-        String::new()
-    };
-    // the bar gives way to the note, so the warning is always readable
-    let bar_w = (rows[4].width as usize).saturating_sub(2 + note.chars().count());
+    let bar_color = if ratio > 1.0 { Color::Rgb(255, 107, 107) } else if ratio > 0.9 { Color::Rgb(255, 159, 67) } else { AMBER };
+    let bar_w = (rows[4].width as usize).saturating_sub(2);
     let filled = ((ratio.min(1.0)) * bar_w as f64).round() as usize;
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::raw(" "),
             Span::styled("█".repeat(filled), Style::default().fg(bar_color)),
             Span::styled("░".repeat(bar_w.saturating_sub(filled)), Style::default().fg(Color::Rgb(48, 54, 61))),
-            Span::styled(note, Style::default().fg(RED)),
         ])),
         rows[4],
     );
+    let note = if ratio > 1.0 {
+        Span::styled(
+            format!(" {} won't fit: the broadest choices are cut first", human_size(sel - p.budget)),
+            Style::default().fg(RED),
+        )
+    } else {
+        Span::styled(
+            format!(
+                " If space runs out: tracks › playlists › albums › artists{} keep priority",
+                if all { " › rest of library" } else { "" }
+            ),
+            Style::default().fg(DIM),
+        )
+    };
+    frame.render_widget(Paragraph::new(note), rows[6]);
 
     let mut keys = Vec::new();
     if p.marks.is_empty() {
@@ -1494,7 +1532,8 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
             keys.extend(hint(k, l));
         }
     }
-    frame.render_widget(Paragraph::new(Line::from(keys)), rows[5]);
+    let rule = Line::from(Span::styled("─".repeat(rows[5].width as usize), Style::default().fg(theme::RULE)));
+    frame.render_widget(Paragraph::new(vec![rule, Line::from(keys)]), rows[5]);
 
     match p.overlay {
         Overlay::None => {}
@@ -1511,10 +1550,7 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
 }
 
 fn overlay_block(title: &str) -> Block<'static> {
-    Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(AMBER))
-        .title(Span::styled(format!(" {title} "), Style::default().fg(AMBER).add_modifier(Modifier::BOLD)))
+    theme::popup(title, AMBER)
 }
 
 fn draw_help(frame: &mut Frame, area: Rect) {
@@ -1562,18 +1598,39 @@ fn draw_leave(frame: &mut Frame, area: Rect) {
 }
 
 fn draw_rules(frame: &mut Frame, area: Rect, p: &Picker) {
-    let r = centered(area, area.width.saturating_sub(8).min(110), area.height.saturating_sub(4));
+    // a page of its own over the picker, under the title row
+    let r = Rect { y: area.y + 2, height: area.height.saturating_sub(2), ..area };
     frame.render_widget(Clear, r);
     let resolved = p.resolver.resolve(&p.sel);
     let unresolved: HashSet<&Rule> = resolved.unresolved.iter().collect();
     let counts: HashMap<&Rule, usize> = resolved.counts.iter().map(|(r, n)| (r, *n)).collect();
-    let mut lines = vec![Line::from(Span::styled(
-        format!("Saved in sync.json for this player · mode: {}", if p.sel.mode == Mode::All { "whole library" } else { "only chosen music" }),
-        Style::default().fg(DIM),
-    ))];
+    let inner_w = r.width.saturating_sub(4) as usize;
+    let (w_mark, w_kind, w_res) = (8usize, 10usize, (inner_w / 3).clamp(20, 44));
+    let w_value = inner_w.saturating_sub(w_mark + w_kind + w_res).max(10);
+    let head = Style::default().fg(DIM);
+    let mut lines = vec![
+        Line::from(Span::styled(
+            format!(
+                "What is saved in sync.json for this player · mode: {}.",
+                if p.sel.mode == Mode::All { "whole library" } else { "only chosen music" }
+            ),
+            Style::default().fg(theme::MUTED),
+        )),
+        Line::from(Span::styled(
+            "Rules are live: an artist rule picks up albums added later; a playlist follows its source.",
+            Style::default().fg(theme::MUTED),
+        )),
+        Line::raw(""),
+        Line::from(vec![
+            Span::styled(pad("  rule", w_mark), head),
+            Span::styled(pad("kind", w_kind), head),
+            Span::styled(pad("value", w_value), head),
+            Span::styled("resolves to", head),
+        ]),
+        Line::from(Span::styled("─".repeat(inner_w), Style::default().fg(theme::RULE))),
+    ];
     let mut i = 0usize;
     for (title, rules, sign, color) in [("Include", &p.sel.include, "+", GREEN), ("Exclude", &p.sel.exclude, "−", RED)] {
-        lines.push(Line::raw(""));
         lines.push(Line::from(Span::styled(title, Style::default().fg(AMBER).add_modifier(Modifier::BOLD))));
         if rules.is_empty() {
             lines.push(Line::from(Span::styled("  none", Style::default().fg(DIM))));
@@ -1581,34 +1638,59 @@ fn draw_rules(frame: &mut Frame, area: Rect, p: &Picker) {
         for rule in rules.iter() {
             let here = i == p.rules_cursor;
             let base = Style::default().bg(if here { CURSOR_BG } else { Color::Reset });
+            let (kind, value) = match rule {
+                Rule::Track { track, .. } => ("track", track.clone()),
+                Rule::Album { album } => ("album", album.clone()),
+                Rule::Artist { artist } => ("artist", artist.clone()),
+                Rule::Playlist { playlist, name, .. } => ("playlist", format!("{playlist} · {name}")),
+            };
             let (mark, note, nc) = if unresolved.contains(rule) {
-                ("!", "matches nothing (moved or deleted?)".to_string(), RED)
+                ("!", "matches nothing — moved or deleted?".to_string(), RED)
             } else {
-                (sign, counts.get(rule).map(|n| format!("{n} track(s)")).unwrap_or_default(), DIM)
+                let n = counts.get(rule).copied().unwrap_or(0);
+                (sign, format!("{n} track{}", if n == 1 { "" } else { "s" }), theme::MUTED)
             };
             lines.push(Line::from(vec![
-                Span::styled(if here { "▸ " } else { "  " }, base.fg(AMBER)),
-                Span::styled(format!("{mark} "), base.fg(if mark == "!" { RED } else { color })),
-                Span::styled(pad(&rule.describe(), 60), base),
-                Span::styled(note, base.fg(nc)),
+                Span::styled(if here { "▸ " } else { "  " }, base.fg(AMBER).add_modifier(Modifier::BOLD)),
+                Span::styled(pad(mark, w_mark - 2), base.fg(if mark == "!" { RED } else { color }).add_modifier(Modifier::BOLD)),
+                Span::styled(pad(kind, w_kind), base),
+                Span::styled(pad(&value, w_value), base),
+                Span::styled(pad(&note, w_res), base.fg(nc)),
             ]));
             i += 1;
         }
+        lines.push(Line::raw(""));
     }
     if p.sel.likes {
-        lines.push(Line::raw(""));
         lines.push(Line::from(vec![
-            Span::styled("♥ ", Style::default().fg(GREEN)),
-            Span::raw(format!("liked songs always on: {} found in the library (L turns it off)", p.tree.liked.len())),
+            Span::styled(pad("  ♥", w_mark), Style::default().fg(GREEN)),
+            Span::styled(pad("likes", w_kind), Style::default()),
+            Span::styled(pad("liked songs always on", w_value), Style::default()),
+            Span::styled(format!("{} found in the library (L turns it off)", p.tree.liked.len()), Style::default().fg(theme::MUTED)),
         ]));
+        lines.push(Line::raw(""));
+    }
+    // the notes and keys sit at the bottom
+    let notes = [
+        "Most specific wins: track › playlist › album › artist › mode. On a tie, exclude wins.",
+        "A chosen playlist brings its tracks even from an excluded artist or album, so no playlist points at a missing file.",
+    ];
+    let body_h = r.height.saturating_sub(2) as usize;
+    let tail = notes.len() + 3;
+    while lines.len() + tail < body_h {
+        lines.push(Line::raw(""));
+    }
+    lines.push(Line::from(Span::styled("─".repeat(inner_w), Style::default().fg(theme::RULE))));
+    for n in notes {
+        lines.push(Line::from(Span::styled(n, Style::default().fg(theme::MUTED))));
+    }
+    let mut keys = Vec::new();
+    for (k, l) in [("↑↓", "move"), ("d", "delete rule"), ("esc", "back to the picker")] {
+        keys.extend(hint(k, l));
     }
     lines.push(Line::raw(""));
-    lines.push(Line::from(Span::styled(
-        "Most specific wins: track › playlist › album › artist › mode; on a tie, exclude wins.",
-        Style::default().fg(DIM),
-    )));
-    lines.push(Line::from(vec![kbd("↑↓"), Span::raw(" move   "), kbd("d"), Span::raw(" delete rule   "), kbd("esc"), Span::raw(" back")]));
-    frame.render_widget(Paragraph::new(lines).block(overlay_block("Rules")), r);
+    lines.push(Line::from(keys));
+    frame.render_widget(Paragraph::new(lines).block(overlay_block("Choose music ▸ Rules")), r);
 }
 
 #[cfg(test)]
