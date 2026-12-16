@@ -517,6 +517,7 @@ fn plan_diff_buckets_add_modify_remove_unchanged() {
         dest,
         &jobs,
         &stale,
+        &std::collections::HashMap::new(),
     );
 
     assert_eq!(diff.added.len(), 1);
