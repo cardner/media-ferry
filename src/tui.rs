@@ -3194,6 +3194,14 @@ fn preview_from(diff: &sync::PlanDiff, why: &HashMap<String, String>, sel: &crat
         count: String::new(),
         why: String::new(),
     });
+    if diff.moved > 0 {
+        kept.push(PreviewRow {
+            sign: "·",
+            name: format!("{} moved or renamed in the library: renamed on the player, not copied again", tracks_word(diff.moved)),
+            count: String::new(),
+            why: String::new(),
+        });
+    }
     page.groups.push(PreviewGroup { title: "Kept / not copied".into(), color: UI_MUTED, rows: kept });
     page
 }
