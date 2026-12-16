@@ -580,7 +580,7 @@ pub fn ipod_listing(config: &AppConfig) -> Option<Vec<String>> {
         notes.push("The library is not indexed yet (Index library first): library playlists shown as on the iPod".to_string());
         Vec::new()
     } else {
-        match library_source(&config.playlist_dir(), &config.source_dir(), &index) {
+        match chosen_library_source(config, &index) {
             Some(s) => vec![s],
             None => {
                 notes.push("Playlist folder not reachable: library playlists shown as on the iPod".to_string());
@@ -653,6 +653,16 @@ pub fn library_source(playlist_dir: &str, source_dir: &str, index: &LibraryIndex
     Some(Source { origin: Origin::Library, playlists })
 }
 
+/// The library playlists chosen for the active player (all of them unless its
+/// selection leaves some out). A playlist left out is not offered, so the plan
+/// removes the copy this app wrote earlier.
+pub fn chosen_library_source(config: &AppConfig, index: &LibraryIndex) -> Option<Source> {
+    let mut source = library_source(&config.playlist_dir(), &config.source_dir(), index)?;
+    let sel = config.selection();
+    source.playlists.retain(|p| sel.wants_library_playlist(&p.name));
+    Some(source)
+}
+
 /// AudioMuse mixes, matched to library files by artist and title.
 pub fn audiomuse_source(mixes: &[crate::audiomuse::Playlist], index: &LibraryIndex) -> Source {
     let playlists = mixes
@@ -721,7 +731,7 @@ pub fn sync_step(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Vec<Stri
     }
     let mut notes = Vec::new();
     let mut sources = Vec::new();
-    match library_source(&config.playlist_dir(), &config.source_dir(), &index) {
+    match chosen_library_source(config, &index) {
         Some(s) => sources.push(s),
         None => notes.push("playlist folder not reachable; library playlists on the iPod kept".to_string()),
     }
@@ -838,7 +848,7 @@ pub fn pull_ipod(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Pulled {
     }
     let mut sources = Vec::new();
     let mut notes = Vec::new();
-    match library_source(&config.playlist_dir(), &config.source_dir(), &index) {
+    match chosen_library_source(config, &index) {
         Some(s) => {
             pulled.rows.push(format!("Library: {} playlist(s)", s.playlists.len()));
             sources.push(s);

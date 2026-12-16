@@ -45,6 +45,8 @@ enum Screen {
     Text,
     Likes,
     Devices,
+    /// Choose music for this player (`picker.rs`).
+    Picker,
     Prompt,
     Confirm,
     Loading,
@@ -72,6 +74,8 @@ struct App {
     likes_plan: Option<likes::Plan>,
     /// A previewed iPod playlist plan waiting for its confirm.
     pending_playlists: Option<crate::playlists::IpodPlan>,
+    /// The Choose music screen, while it is open.
+    picker: Option<crate::picker::Picker>,
     likes_idx: usize,
     devices_idx: usize,
     progress: Arc<Mutex<Progress>>,
@@ -119,6 +123,8 @@ enum TaskResult {
     },
     /// A fresh iPod pull, to preview before writing.
     PlaylistsPulled(crate::playlists::Pulled),
+    /// The Choose music screen, loaded.
+    Picker(Box<crate::picker::Picker>),
     LikesReady {
         session: likes::Session,
         plan: likes::Plan,
@@ -154,6 +160,8 @@ enum TaskResult {
 enum ConfirmAction {
     None,
     Sync,
+    /// A sync that removes a large share of the player's music: needs "yes".
+    SyncLarge,
     Cleanup,
     Scrobbles,
     AudioMuse,
@@ -200,6 +208,7 @@ struct Progress {
 const ACTIONS: &[(&str, &str, &str, &str)] = &[
     ("1", "Sync library to the player", "sync", "Sync"),
     ("2", "Preview (added / modified / removed)", "plan", "Sync"),
+    ("4", "Choose music for this player", "choose", "Sync"),
     ("r", "Refresh the preview", "refresh", "Sync"),
     ("3", "Playlists (view and pull)", "playlists", "Playlists"),
     ("5", "Likes", "likes", "Likes & plays"),
@@ -209,7 +218,8 @@ const ACTIONS: &[(&str, &str, &str, &str)] = &[
     ("w", "Index the player", "index_walkman", "Player"),
     ("9", "Clean up stale files", "cleanup", "Player"),
     ("b", "Rebuild the iPod database", "ipod_db", "Player"),
-    ("i", "Index library", "index_library", "Library"),
+    ("i", "Index library (changed folders)", "index_library", "Library"),
+    ("I", "Re-index whole library", "index_library_full", "Library"),
     ("s", "Settings", "settings", "Setup"),
     ("l", "Accounts", "accounts", "Setup"),
     ("q", "Quit", "quit", "Setup"),
@@ -239,6 +249,7 @@ impl App {
             likes: None,
             likes_plan: None,
             pending_playlists: None,
+            picker: None,
             likes_idx: 0,
             devices_idx: 0,
             progress: Arc::new(Mutex::new(Progress::default())),
@@ -419,9 +430,18 @@ impl App {
                 config,
                 report,
             }) => {
+                let dest = config.dest_drive();
+                let held = report.device_scans.get(&dest).map(|s| s.files.len()).unwrap_or(0);
+                let removing = report.stale_files.len();
                 self.apply_dest_report(config, report);
                 self.show_text("Sync preview — nothing written yet", logs);
-                self.ask("Run the real sync now?", ConfirmAction::Sync);
+                match large_removal(removing, held) {
+                    Some(pct) => self.ask(
+                        &format!("This removes {removing} of {held} files on the player ({pct}%). Type yes to sync"),
+                        ConfirmAction::SyncLarge,
+                    ),
+                    None => self.ask("Run the real sync now?", ConfirmAction::Sync),
+                }
             }
             Ok(TaskResult::CleanupPreview {
                 logs,
@@ -472,6 +492,10 @@ impl App {
                         ConfirmAction::ApplyPlaylists,
                     );
                 }
+            }
+            Ok(TaskResult::Picker(picker)) => {
+                self.picker = Some(*picker);
+                self.screen = Screen::Picker;
             }
             Ok(TaskResult::LikesReady { session, plan }) => {
                 self.likes = Some(session);
@@ -540,7 +564,7 @@ impl App {
         self.spawn("Scanning", move |p| {
             p("Detecting Walkman...", 0, 0);
             let _ = config.refresh_drives();
-            let report = sync::build_scan_report(&config, false, p);
+            let report = sync::build_scan_report(&config, sync::ScanOpts::CATALOG, p);
             TaskResult::Scan { config, report }
         });
     }
@@ -558,13 +582,15 @@ impl App {
             "quit" => self.should_quit = true,
             "sync" => self.do_sync(),
             "plan" => self.do_plan(),
+            "choose" => self.open_picker(),
             "refresh" => self.refresh_plan(),
             "playlists" => self.do_playlists(),
             "likes" => self.start_likes_refresh(),
             "scrobbles" => self.do_scrobbles(),
             "audiomuse" => self.do_audiomuse(),
             "cleanup" => self.do_cleanup(),
-            "index_library" => self.do_index_library(),
+            "index_library" => self.do_index_library(false),
+            "index_library_full" => self.do_index_library(true),
             "index_walkman" => self.do_index_walkman(),
             "ipod_db" => self.do_ipod_db(),
             "eject" => self.do_eject(),
@@ -646,10 +672,10 @@ impl App {
         });
     }
 
-    fn do_index_library(&mut self) {
+    fn do_index_library(&mut self, full: bool) {
         let config = self.config.clone();
         self.spawn("Indexing library", move |p| {
-            let result = sync::index_library(&config, p);
+            let result = sync::index_library(&config, full, p);
             TaskResult::Logs {
                 title: "Library index".into(),
                 logs: result.logs,
@@ -718,6 +744,47 @@ impl App {
                 report,
             }
         });
+    }
+
+    fn open_picker(&mut self) {
+        let (held, budget) = crate::picker::Picker::inputs(&self.config, self.report.as_ref());
+        let config = self.config.clone();
+        self.spawn("Loading library", move |progress| {
+            progress("Reading the library index", 0, 0);
+            TaskResult::Picker(Box::new(crate::picker::Picker::load(&config, &held, budget)))
+        });
+    }
+
+    fn handle_picker(&mut self, key: KeyEvent) {
+        let Some(picker) = self.picker.as_mut() else {
+            self.screen = Screen::Dashboard;
+            return;
+        };
+        match picker.key(key) {
+            crate::picker::Outcome::Stay => {}
+            crate::picker::Outcome::Save { leave } => {
+                let sel = picker.sel.clone();
+                let summary = sel.summary();
+                self.config.settings.active_profile_mut().selection = sel;
+                match self.config.persist() {
+                    Ok(_) => {
+                        picker.mark_saved();
+                        self.toast = format!("music on this player: {summary}");
+                        if leave {
+                            self.picker = None;
+                            self.screen = Screen::Dashboard;
+                        }
+                        // the preview and This sync follow the new choice
+                        self.refresh_plan();
+                    }
+                    Err(e) => self.toast = format!("could not save sync.json: {e}"),
+                }
+            }
+            crate::picker::Outcome::Leave => {
+                self.picker = None;
+                self.screen = Screen::Dashboard;
+            }
+        }
     }
 
     fn refresh_plan(&mut self) {
@@ -876,7 +943,7 @@ impl App {
 
     fn finish_confirm(&mut self) {
         match self.confirm_action {
-            ConfirmAction::Sync => {
+            ConfirmAction::Sync | ConfirmAction::SyncLarge => {
                 let mut config = self.config.clone();
                 // an iPod's likes (5-star ratings) ride along in the same iTunesDB write
                 self.likes = None;
@@ -1049,7 +1116,7 @@ impl App {
                                 p("Looking for players...", 0, 0);
                                 let _ = config.refresh_drives();
                                 let devices = config.detect_devices();
-                                let report = sync::build_scan_report(&config, false, p);
+                                let report = sync::build_scan_report(&config, sync::ScanOpts::CATALOG, p);
                                 TaskResult::Ejected {
                                     name,
                                     config,
@@ -1173,6 +1240,7 @@ impl App {
             Screen::Text => self.handle_text(key.code),
             Screen::Likes => self.handle_likes(key.code),
             Screen::Devices => self.handle_devices(key.code),
+            Screen::Picker => self.handle_picker(key),
             Screen::Prompt => self.handle_prompt(key),
             Screen::Confirm => self.handle_confirm(key),
             Screen::Loading => {}
@@ -1220,7 +1288,8 @@ impl App {
             KeyCode::Enter => {
                 let (kind, label) = fields[self.settings_idx];
                 match kind {
-                    "index_library" => self.do_index_library(),
+                    "index_library" => self.do_index_library(false),
+                    "index_library_full" => self.do_index_library(true),
                     "index_walkman" => self.do_index_walkman(),
                     "detect" => {
                         self.config.settings.auto_detect_drives = true;
@@ -1240,6 +1309,7 @@ impl App {
                         };
                     }
                     "known" => self.open_devices(),
+                    "selection" => self.open_picker(),
                     "step_likes" | "step_navidrome" | "step_audiomuse" | "step_lb_plays" => {
                         let on = toggle_sync_step(&mut self.config, kind);
                         let _ = self.config.persist();
@@ -1361,7 +1431,7 @@ impl App {
             self.spawn("Switching player", move |p| {
                 p("Binding player...", 0, 0);
                 config.select_device(&device);
-                let report = sync::build_scan_report(&config, false, p);
+                let report = sync::build_scan_report(&config, sync::ScanOpts::CATALOG, p);
                 TaskResult::Scan { config, report }
             });
         } else if let Some(key) = entry.key {
@@ -1511,6 +1581,15 @@ impl App {
 
     fn submit_confirm(&mut self) {
         let answer = self.confirm_buf.trim().to_ascii_lowercase();
+        if self.confirm_action == ConfirmAction::SyncLarge {
+            // a large removal needs the whole word, not a stray y
+            match answer.as_str() {
+                "yes" => self.finish_confirm(),
+                "n" | "no" | "" => self.cancel_confirm(),
+                _ => {}
+            }
+            return;
+        }
         match answer.as_str() {
             "y" | "yes" => self.finish_confirm(),
             "n" | "no" | "" => self.cancel_confirm(),
@@ -1525,7 +1604,9 @@ impl App {
             KeyCode::Backspace => {
                 self.confirm_buf.pop();
             }
-            KeyCode::Char('y') | KeyCode::Char('Y') if self.confirm_buf.is_empty() => {
+            KeyCode::Char('y') | KeyCode::Char('Y')
+                if self.confirm_buf.is_empty() && self.confirm_action != ConfirmAction::SyncLarge =>
+            {
                 self.confirm_buf = "y".into();
                 self.finish_confirm();
             }
@@ -1882,13 +1963,14 @@ fn dest_scan_report(
 ) -> ScanReport {
     progress("Detecting Walkman...", 0, 0);
     let _ = config.refresh_drives();
-    sync::build_scan_report(config, true, progress)
+    sync::build_scan_report(config, sync::ScanOpts::BEFORE_SYNC, progress)
 }
 
 fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
     let _ = config;
     vec![
         ("index_library", "Index library"),
+        ("index_library_full", "Re-index whole library"),
         ("index_walkman", "Index Walkman"),
         ("source_dir", "Source library"),
         ("playlist_dir", "Playlist folder"),
@@ -1903,6 +1985,7 @@ fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
         ("sd_max", "SD limit GB (0=live)"),
         ("workers", "Copy workers"),
         ("excluded", "Excluded albums"),
+        ("selection", "Music on this player (⏎ choose)"),
         ("lb_token", "ListenBrainz token (- clears)"),
         ("lb_user", "ListenBrainz user"),
         ("lb_url", "ListenBrainz API (blank=public)"),
@@ -1987,7 +2070,7 @@ fn is_secret_prompt(kind: &str) -> bool {
 
 fn settings_value(app: &App, kind: &str) -> String {
     match kind {
-        "index_library" | "index_walkman" => "⏎ run".into(),
+        "index_library" | "index_library_full" | "index_walkman" => "⏎ run".into(),
         "source_dir" => app.config.source_dir(),
         "playlist_dir" => app.config.playlist_dir(),
         "name" => app.config.device_name(),
@@ -2029,6 +2112,7 @@ fn settings_value(app: &App, kind: &str) -> String {
             .unwrap_or_else(|| "0".into()),
         "workers" => app.config.settings.copy_workers.to_string(),
         "excluded" => app.config.settings.excluded_albums.clone(),
+        "selection" => app.config.selection().summary(),
         "lb_token" => mask(&app.config.credentials.listenbrainz_token),
         "lb_user" => {
             let creds = &app.config.credentials;
@@ -2124,6 +2208,7 @@ fn draw(frame: &mut Frame, app: &App) {
         Screen::Text => draw_text(frame, area, app),
         Screen::Likes => draw_likes(frame, area, app),
         Screen::Devices => draw_devices(frame, area, app),
+        Screen::Picker => draw_picker(frame, area, app),
         Screen::Prompt => {
             draw_parent(frame, area, app);
             draw_prompt(frame, area, app);
@@ -2142,6 +2227,7 @@ fn draw_parent(frame: &mut Frame, area: Rect, app: &App) {
         Screen::Text => draw_text(frame, area, app),
         Screen::Likes => draw_likes(frame, area, app),
         Screen::Devices => draw_devices(frame, area, app),
+        Screen::Picker => draw_picker(frame, area, app),
         _ => draw_dashboard(frame, area, app),
     }
 }
@@ -2455,7 +2541,18 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
                 Span::styled("none — an iPod has no card slot", Style::default().fg(Color::DarkGray)),
             ])
         },
-        Line::from(""),
+        Line::from(vec![
+            Span::raw("Music     "),
+            Span::styled(
+                app.config.selection().summary(),
+                if app.config.selection().is_default() {
+                    Style::default().fg(Color::DarkGray)
+                } else {
+                    Style::default().fg(AMBER)
+                },
+            ),
+            Span::styled("   4 choose", Style::default().fg(Color::DarkGray)),
+        ]),
         Line::from(vec![
             Span::raw("Source    "),
             Span::styled(
@@ -2688,7 +2785,9 @@ fn source_planned_bytes(plan: &sync::LibraryPlan) -> u64 {
                 .map(|v| v.iter().map(|e| e.size).sum::<u64>())
                 .unwrap_or(0)
         })
-        .sum()
+        .sum::<u64>()
+        // files chosen one by one (selection, sample, playlist tracks)
+        + plan.extra_files.iter().map(|e| e.size).sum::<u64>()
 }
 
 fn likes_summary_lines(app: &App) -> Vec<Line<'static>> {
@@ -2802,6 +2901,20 @@ fn draw_text(frame: &mut Frame, area: Rect, app: &App) {
         chunks[1],
     );
     frame.render_widget(Paragraph::new(" ↑↓ scroll   esc back"), chunks[2]);
+}
+
+fn draw_picker(frame: &mut Frame, area: Rect, app: &App) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(8)])
+        .split(area);
+    frame.render_widget(
+        Paragraph::new(header(app)).style(Style::default().bg(Color::Rgb(36, 36, 36))),
+        chunks[0],
+    );
+    if let Some(picker) = &app.picker {
+        crate::picker::draw(frame, chunks[1], picker);
+    }
 }
 
 fn draw_likes(frame: &mut Frame, area: Rect, app: &App) {
@@ -2920,6 +3033,10 @@ impl Widget for SpriteView<'_> {
                     (None, None) => continue,
                     (Some(t), None) => ('▀', Style::default().fg(rgb(t))),
                     (None, Some(b)) => ('▄', Style::default().fg(rgb(b))),
+                    // Same colour top and bottom: a space on that background
+                    // fills the whole cell, where `▀` leaves a stripe in
+                    // terminals with extra line spacing.
+                    (Some(t), Some(b)) if t == b => (' ', Style::default().bg(rgb(t))),
                     (Some(t), Some(b)) => ('▀', Style::default().fg(rgb(t)).bg(rgb(b))),
                 };
                 let dest = &mut buf[(ox + x, area.y + y)];
@@ -3535,6 +3652,12 @@ fn cinder_only(action: &str) -> bool {
     matches!(action, "audiomuse" | "scrobbles")
 }
 
+/// Removing more than 10 % of the files on the player (and more than a few)
+/// asks for a typed "yes": the share removed, in percent.
+fn large_removal(removing: usize, held: usize) -> Option<usize> {
+    (held > 0 && removing > 20 && removing * 10 > held).then(|| (removing * 100).div_ceil(held))
+}
+
 fn action_enabled(config: &AppConfig, action: &str) -> bool {
     if action == "ipod_db" || action == "navidrome" {
         return config.is_ipod();
@@ -4101,6 +4224,38 @@ mod dest_bar_tests {
         assert!(small.contains("▮ WM1A"), "{small}");
     }
 
+    /// The saved WM1A (third card) is drawn whole, in greys bright enough to
+    /// stand out from a dark terminal: no near-black rims that hide its shape.
+    #[test]
+    fn unplugged_player_sprite_is_whole_and_visible() {
+        use ratatui::style::Color;
+        let app = devices_app();
+        let backend = ratatui::backend::TestBackend::new(90, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| super::draw(f, &app)).unwrap();
+        let buf = terminal.backend().buffer();
+        let card_x = 1 + 2 * super::CARD_W;
+        let mut columns = std::collections::BTreeSet::new();
+        for y in 0..buf.area.height {
+            for x in card_x..card_x + super::CARD_W {
+                let cell = &buf[(x, y)];
+                let sprite = matches!(cell.symbol(), "▀" | "▄") || matches!(cell.bg, Color::Rgb(..));
+                if !sprite {
+                    continue;
+                }
+                columns.insert(x);
+                for colour in [cell.fg, cell.bg] {
+                    if let Color::Rgb(r, g, b) = colour {
+                        assert!(r == g && g == b, "({x},{y}) not grey: {colour:?}");
+                        assert!(r >= 40, "({x},{y}) too dark: {colour:?}");
+                    }
+                }
+            }
+        }
+        let width = crate::sprites::sprite_for(crate::walkman::KIND_STOCK).width();
+        assert_eq!(columns.len(), width, "columns drawn: {columns:?}");
+    }
+
     #[test]
     fn loading_screen_shows_spinner_and_title() {
         let mut app = super::App::new();
@@ -4125,5 +4280,28 @@ mod dest_bar_tests {
         assert!(body.contains("Loading"), "{body}");
         assert!(body.contains("Scanning"), "{body}");
         assert!(body.contains("Detecting Walkman"), "{body}");
+    }
+
+    #[test]
+    fn large_removals_need_a_typed_yes() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        assert_eq!(super::large_removal(10, 50), None, "a few files never ask");
+        assert_eq!(super::large_removal(30, 1000), None, "3 % is not large");
+        assert_eq!(super::large_removal(120, 1000), Some(12));
+        let mut app = super::App::new();
+        app.ask("This removes …", super::ConfirmAction::SyncLarge);
+        app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert!(app.screen == super::Screen::Confirm && !app.busy, "a lone y does not start the sync");
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.screen == super::Screen::Confirm, "y is not yes");
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.screen != super::Screen::Confirm);
+    }
+
+    #[test]
+    fn menu_offers_choose_music_on_key_4() {
+        assert!(super::ACTIONS.iter().any(|(k, _, a, g)| *k == "4" && *a == "choose" && *g == "Sync"));
+        let fields = super::settings_fields(&super::App::new().config);
+        assert!(fields.iter().any(|(k, _)| *k == "selection"));
     }
 }

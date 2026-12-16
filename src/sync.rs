@@ -256,6 +256,11 @@ impl AppConfig {
         self.settings.active_profile().is_some_and(|p| p.keep_existing)
     }
 
+    /// What goes on the active player (the whole library by default).
+    pub fn selection(&self) -> crate::selection::Selection {
+        self.settings.active_profile().map(|p| p.selection.clone()).unwrap_or_default()
+    }
+
     pub fn excluded_albums(&self) -> Vec<String> {
         self.settings
             .excluded_albums
@@ -316,6 +321,9 @@ pub struct LibraryPlan {
     pub playlist_refs: HashSet<String>,
     /// iPod: files are stored under short `Fnn/NAME` paths, not library paths.
     pub short_names: bool,
+    /// Why each file chosen by a selection is on the player (folded rel ->
+    /// the rule), for Preview. Empty for a whole-library sync.
+    pub why: HashMap<String, String>,
 }
 
 impl LibraryPlan {
@@ -419,6 +427,8 @@ pub struct ScanReport {
     pub result: SyncResult,
     pub device_scans: HashMap<String, DeviceScan>,
     pub dest_walked: bool,
+    /// The library was walked for this report (not only read from the catalog).
+    pub library_walked: bool,
     pub source_total_bytes: u64,
     pub catalog_coverage: HashMap<String, Option<catalog::VolumeInfo>>,
     pub stale_files: Vec<String>,
@@ -522,7 +532,13 @@ pub fn resolve_source_folders(source_dir: &str) -> HashSet<String> {
     folders
 }
 
-pub fn index_library(config: &AppConfig, progress: &mut dyn FnMut(&str, u64, u64)) -> SyncResult {
+/// Re-index the library. `full` reads every file; otherwise files are read only
+/// in folders whose modified time changed since the last walk.
+pub fn index_library(
+    config: &AppConfig,
+    full: bool,
+    progress: &mut dyn FnMut(&str, u64, u64),
+) -> SyncResult {
     let mut result = SyncResult::default();
     let src = config.source_dir();
     if !Path::new(&src).is_dir() {
@@ -535,13 +551,15 @@ pub fn index_library(config: &AppConfig, progress: &mut dyn FnMut(&str, u64, u64
         RefreshOpts {
             walk: true,
             enrich: true,
+            fast: !full,
         },
         Some(&mut |folder, i, t| {
             progress(&format!("library: {folder}"), i as u64, t as u64);
         }),
     );
     result.log(format!(
-        "Library index: +{} updated {} unchanged {} removed {} keyed {}",
+        "Library index{}: +{} updated {} unchanged {} removed {} keyed {}",
+        if full { " (full)" } else { "" },
         stats.added, stats.updated, stats.unchanged, stats.removed, stats.keyed
     ));
     result
@@ -571,6 +589,7 @@ pub fn index_walkman(config: &AppConfig, progress: &mut dyn FnMut(&str, u64, u64
             RefreshOpts {
                 walk: true,
                 enrich: true,
+                fast: false,
             },
             Some(&mut |folder, i, t| {
                 progress(&format!("{label}: {folder}"), i as u64, t as u64);
@@ -587,11 +606,35 @@ pub fn index_walkman(config: &AppConfig, progress: &mut dyn FnMut(&str, u64, u64
     result
 }
 
+/// What [`build_scan_report`] walks before planning from the catalog.
+#[derive(Clone, Copy, Debug)]
+pub struct ScanOpts {
+    /// Walk the library (fast: only folders that changed). Without it the
+    /// library walk happens only when the catalog has no library yet.
+    pub library: bool,
+    /// Walk the player even when the catalog already has it.
+    pub dest: bool,
+}
+
+impl ScanOpts {
+    /// Open from the catalog: what the app does on launch.
+    pub const CATALOG: Self = Self {
+        library: false,
+        dest: false,
+    };
+    /// Before copying: the plan must match the disk.
+    pub const BEFORE_SYNC: Self = Self {
+        library: true,
+        dest: true,
+    };
+}
+
 pub fn build_scan_report(
     config: &AppConfig,
-    dest_walk: bool,
+    opts: ScanOpts,
     progress: &mut dyn FnMut(&str, u64, u64),
 ) -> ScanReport {
+    let dest_walk = opts.dest;
     let mut report = ScanReport::default();
     let mut cat = match Catalog::open(None) {
         Ok(c) => c,
@@ -601,17 +644,26 @@ pub fn build_scan_report(
         }
     };
     let src = config.source_dir();
-    progress("Indexing library...", 0, 0);
-    let _ = cat.refresh_source(
-        &src,
-        RefreshOpts {
-            walk: true,
-            enrich: false,
-        },
-        Some(&mut |folder, i, t| {
-            progress(&format!("library: {folder}"), i as u64, t as u64);
-        }),
-    );
+    let library_known = cat
+        .volume_for_root(catalog::KIND_SOURCE, &src)
+        .is_some_and(|v| v.file_count > 0);
+    if opts.library || !library_known {
+        progress("Indexing library...", 0, 0);
+        let _ = cat.refresh_source(
+            &src,
+            RefreshOpts {
+                walk: true,
+                enrich: false,
+                fast: true,
+            },
+            Some(&mut |folder, i, t| {
+                progress(&format!("library: {folder}"), i as u64, t as u64);
+            }),
+        );
+        report.library_walked = true;
+    } else {
+        progress("library: using catalog", 0, 0);
+    }
 
     let mut dest_walked = false;
     let mut dest_refreshed = false;
@@ -639,6 +691,7 @@ pub fn build_scan_report(
             RefreshOpts {
                 walk: true,
                 enrich: false,
+                fast: false,
             },
             Some(&mut |folder, i, t| {
                 progress(&format!("{label}: {folder}"), i as u64, t as u64);
@@ -676,7 +729,20 @@ pub fn build_scan_report(
             .sum();
         let dest = config.dest_drive();
         if let Some(scan) = report.device_scans.get(&dest) {
-            collect_stale_files(plan, scan, &mut report.stale_files, progress);
+            // iPod: a short-named file is this app's when the manifest records
+            // copying it, or it is the short name of a library file
+            let (manifest, short_names) = if config.is_ipod() {
+                let shorts: HashSet<String> = cat
+                    .files_for(catalog::KIND_SOURCE, Some(&src))
+                    .iter()
+                    .map(|r| storage::fold_rel(&crate::ipod::short_path(&r.rel)))
+                    .collect();
+                (Manifest::load(&dest), shorts)
+            } else {
+                (Manifest::default(), HashSet::new())
+            };
+            let owned = |folded: &str| short_names.contains(folded) || manifest.lookup(folded).is_some();
+            collect_stale_files(plan, scan, &owned, &mut report.stale_files, progress);
         }
         if dest_refreshed && !dest.is_empty() {
             let already: HashSet<String> = report
@@ -702,9 +768,12 @@ pub fn build_scan_report(
     report
 }
 
+/// `app_owned` says whether an iPod `Fnn/` file was copied there by this app
+/// (others, such as Finder's, are never swept).
 fn collect_stale_files(
     plan: &LibraryPlan,
     scan: &DeviceScan,
+    app_owned: &dyn Fn(&str) -> bool,
     stale: &mut Vec<String>,
     progress: &mut dyn FnMut(&str, u64, u64),
 ) {
@@ -735,8 +804,8 @@ fn collect_stale_files(
         if desired_fold.contains(folded) || plan.playlist_refs.contains(folded) {
             continue;
         }
-        // `Fnn/` songs may be Finder's; they were never swept, keep it so
-        if crate::ipod::is_short_layout(&folded.replace('\\', "/")) {
+        // `Fnn/` songs may be Finder's: only sweep the ones this app copied
+        if crate::ipod::is_short_layout(&folded.replace('\\', "/")) && !app_owned(folded) {
             continue;
         }
         let orig = orig_by_fold
@@ -776,10 +845,23 @@ pub fn catalog_index_line(config: &AppConfig, report: &ScanReport) -> String {
     } else {
         "unplugged"
     };
-    let stale = if report.dest_walked {
-        ""
+    let mut hints = Vec::new();
+    // Say so once the library index is a day old: it is no longer walked on launch.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    let lib_old = src.is_none_or(|s| now - s.scanned_at > 24.0 * 3600.0);
+    if !report.library_walked && lib_old {
+        hints.push("i to re-index library");
+    }
+    if !report.dest_walked {
+        hints.push("w to re-index Walkman");
+    }
+    let stale = if hints.is_empty() {
+        String::new()
     } else {
-        " — press w to refresh Walkman"
+        format!(" — press {}", hints.join(", "))
     };
     format!(
         "Library index {lib_age} ({lib_cov} keys) · Walkman index {wm_age} ({wm_cov}) {plugged}{stale}"
@@ -861,11 +943,18 @@ pub fn build_library_plan(
         .collect();
     folder_sizes.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
     let sample = config.sample_bytes();
-    if sample > 0 {
+    let selection = config.selection();
+    let selecting = !selection.is_default();
+    if selecting {
+        if sample > 0 {
+            result.log("sample_gb is not used while music is chosen for this player");
+        }
+        add_selection(&selection, &source_files, &playlists, &src, config.is_ipod(), budget, &mut used, &mut plan, result);
+    } else if sample > 0 {
         let cap = if budget > 0 { sample.min(budget) } else { sample };
         add_album_sample(&source_files, cap, config.sample_seed(), &mut used, &mut plan, result);
     }
-    for (folder, size) in folder_sizes.into_iter().filter(|_| sample == 0) {
+    for (folder, size) in folder_sizes.into_iter().filter(|_| sample == 0 && !selecting) {
         if used + size > budget && budget > 0 {
             result.artists_skipped += 1;
             result.log(format!(
@@ -892,7 +981,7 @@ pub fn build_library_plan(
         }
     }
     if config.is_ipod() {
-        add_playlist_tracks(cat, &src, &playlists, &dest_drive, budget, &mut used, &mut plan, result);
+        add_playlist_tracks(&selection, cat, &src, &playlists, &dest_drive, budget, &mut used, &mut plan, result);
     }
     let desired_fold: HashSet<String> = plan
         .desired_files
@@ -908,7 +997,9 @@ pub fn build_library_plan(
             .filter(|entry| {
                 let name = entry.file_name();
                 let lower = name.to_string_lossy().to_ascii_lowercase();
-                storage::is_playlist(&lower) && !MANAGED_PLAYLISTS.contains(&lower.as_str())
+                storage::is_playlist(&lower)
+                    && !MANAGED_PLAYLISTS.contains(&lower.as_str())
+                    && selection.wants_library_playlist(&name.to_string_lossy())
             })
             .collect();
         let total = playlist_files.len() as u64;
@@ -996,6 +1087,90 @@ fn add_album_sample(
     ));
 }
 
+/// The music chosen for this player (`selection` in its profile), most specific
+/// choices first so a budget cuts whole-artist choices before single tracks.
+#[allow(clippy::too_many_arguments)]
+fn add_selection(
+    sel: &crate::selection::Selection,
+    source_files: &HashMap<String, Vec<FileEntry>>,
+    playlist_dir: &str,
+    src: &str,
+    ipod: bool,
+    budget: u64,
+    used: &mut u64,
+    plan: &mut LibraryPlan,
+    result: &mut SyncResult,
+) {
+    use crate::selection::{resolve, LibraryPlaylist, Reason};
+    let library: Vec<FileEntry> = source_files.values().flatten().cloned().collect();
+    let lists: Vec<LibraryPlaylist> = if Path::new(playlist_dir).is_dir() {
+        library_playlist_files(playlist_dir)
+            .into_iter()
+            .map(|f| LibraryPlaylist {
+                name: f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                tracks: playlist_tracks(&f, src),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let resolved = resolve(sel, &library, &lists);
+    let (mut files, mut bytes) = (0usize, 0u64);
+    let mut cut: Vec<(String, usize)> = Vec::new();
+    for (entry, reason) in resolved.files {
+        if budget > 0 && *used + entry.size > budget {
+            let label = reason.describe();
+            match cut.iter_mut().find(|(l, _)| *l == label) {
+                Some((_, n)) => *n += 1,
+                None => cut.push((label, 1)),
+            }
+            continue;
+        }
+        *used += entry.size;
+        bytes += entry.size;
+        files += 1;
+        if reason != Reason::Library {
+            plan.why.insert(storage::fold_rel(&entry.rel_path), reason.describe());
+        }
+        plan.desired_files.insert(entry.rel_path.clone());
+        plan.extra_files.push(entry);
+    }
+    result.log(format!(
+        "Music on this player: {} — {files} file(s), {}",
+        sel.summary(),
+        walkman::human_size(bytes)
+    ));
+    for (rule, n) in &resolved.counts {
+        if *n > 0 {
+            result.log(format!("  + {}: {n} file(s)", rule.describe()));
+        }
+    }
+    for rule in &resolved.unresolved {
+        result.log(format!("  ! {}: matches nothing in the library (moved or deleted?)", rule.describe()));
+    }
+    for rule in &resolved.deferred {
+        result.log(if ipod {
+            format!("  ~ {}: not applied yet; the iPod's AudioMuse and Navidrome playlists are planned as before", rule.describe())
+        } else {
+            format!("  ~ {}: only library playlists can be chosen on this player", rule.describe())
+        });
+    }
+    for (label, n) in &cut {
+        result.artists_skipped += 1;
+        result.log(format!("  over budget: {n} file(s) from {label} left out"));
+    }
+}
+
+/// A playlist file name without its extension, case folded.
+fn playlist_stem(name: &str) -> String {
+    let lower = name.to_lowercase();
+    lower
+        .strip_suffix(".m3u8")
+        .or_else(|| lower.strip_suffix(".m3u"))
+        .unwrap_or(&lower)
+        .to_string()
+}
+
 /// Library playlists (`playlist_dir`), excluding the ones the likes sync manages.
 pub(crate) fn library_playlist_files(playlist_dir: &str) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = fs::read_dir(playlist_dir)
@@ -1019,6 +1194,7 @@ pub(crate) fn library_playlist_files(playlist_dir: &str) -> Vec<PathBuf> {
 /// excluded or did not fit, so no playlist points at a missing file.
 #[allow(clippy::too_many_arguments)]
 fn add_playlist_tracks(
+    selection: &crate::selection::Selection,
     cat: &Catalog,
     src: &str,
     playlist_dir: &str,
@@ -1029,13 +1205,25 @@ fn add_playlist_tracks(
     result: &mut SyncResult,
 ) {
     let mut refs: Vec<String> = Vec::new();
+    // library playlists left out of this player's selection, by name: their
+    // tracks are not pulled in, and their old copy on the iPod is removed
+    let mut left_out: HashSet<String> = HashSet::new();
     if Path::new(playlist_dir).is_dir() {
         for file in library_playlist_files(playlist_dir) {
-            refs.extend(playlist_tracks(&file, src));
+            let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if selection.wants_library_playlist(&name) {
+                refs.extend(playlist_tracks(&file, src));
+            } else {
+                left_out.insert(playlist_stem(&name));
+            }
         }
     }
     if let Some((root, folder)) = ipod_layout(dest) {
-        refs.extend(device_playlist_refs(&root, &folder));
+        let skip = |file: &Path| {
+            let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            left_out.contains(&playlist_stem(&name))
+        };
+        refs.extend(device_playlist_refs(&root, &folder, &skip));
     }
     if refs.is_empty() {
         return;
@@ -1178,10 +1366,13 @@ fn ipod_playlist_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Tracks the playlists already on an iPod reference, relative to its music folder.
-fn device_playlist_refs(root: &Path, folder: &str) -> Vec<String> {
+fn device_playlist_refs(root: &Path, folder: &str, skip: &dyn Fn(&Path) -> bool) -> Vec<String> {
     let mut refs = Vec::new();
     for base in [crate::ipod::PLAYLISTS, folder] {
         for file in ipod_playlist_files(&root.join(base)) {
+            if skip(&file) {
+                continue;
+            }
             let raw = fs::read(&file).unwrap_or_default();
             for line in String::from_utf8_lossy(&raw).lines() {
                 refs.extend(ipod_entry_rel(line, folder, base));
@@ -1537,11 +1728,15 @@ pub fn classify_plan_diff(
 ) -> PlanDiff {
     let dest_fold = storage::fold_path(dest_root);
     let dest_scan = dest_scan.cloned().unwrap_or_default();
+    // top-level folders with music planned: whole assigned folders, plus the
+    // folders of files chosen one by one (selection, sample, playlists)
     let planned: HashMap<String, String> = plan
         .map(|p| {
             p.assignments
                 .keys()
-                .map(|name| (storage::fold_rel(name), name.clone()))
+                .cloned()
+                .chain(p.extra_files.iter().map(|e| album_folder(&e.rel_path)))
+                .map(|name| (storage::fold_rel(&name), name))
                 .collect()
         })
         .unwrap_or_default();
@@ -2030,7 +2225,7 @@ pub fn sync_library_with(
     if config.is_ipod() {
         progress("iPod: syncing likes", 0, 0);
         before_ipod_db(&mut result);
-        write_ipod_database(config, &mut result, progress);
+        write_ipod_database(config, &mut result, &report.stale_files, progress);
     }
     refresh_dest_usage(config);
     result
@@ -2041,6 +2236,7 @@ pub fn sync_library_with(
 pub fn write_ipod_database(
     config: &AppConfig,
     result: &mut SyncResult,
+    removed: &[String],
     progress: &mut dyn FnMut(&str, u64, u64),
 ) {
     let dest = config.dest_drive();
@@ -2083,7 +2279,7 @@ pub fn write_ipod_database(
     }
     let remote_plays = profile.map(|p| p.ipod_listenbrainz_plays).unwrap_or(true);
     let opts = crate::ipod::Options {
-        folders: vec![folder],
+        folders: vec![folder.clone()],
         firmware,
         guid: profile
             .map(|p| p.ipod_guid.trim().to_string())
@@ -2094,6 +2290,11 @@ pub fn write_ipod_database(
         plays_source: if remote_plays { listenbrainz_plays_source(config) } else { None },
         otg_likes: profile.map(|p| p.ipod_on_the_go_likes).unwrap_or(false),
         album_artists: profile.map(|p| p.ipod_album_artists).unwrap_or(true),
+        // files this sync removed on purpose, root-relative like the cache
+        expected_removed: removed
+            .iter()
+            .map(|rel| format!("{folder}/{}", rel.replace('\\', "/")).to_lowercase())
+            .collect(),
         ..Default::default()
     };
     let outcome = crate::ipod::sync_db(root_path, &opts, progress);
@@ -2117,7 +2318,7 @@ pub fn sync_playlist_tracks(
         return result;
     }
     migrate_ipod_layout(&config.dest_drive(), &mut result);
-    let report = build_scan_report(config, true, progress);
+    let report = build_scan_report(config, ScanOpts::BEFORE_SYNC, progress);
     let Some(plan) = &report.plan else {
         result.failed += 1;
         result.log("Playlists: no plan, tracks not copied");
@@ -2136,7 +2337,7 @@ pub fn sync_playlist_tracks(
         result.log(format!("Playlists: copied {} track(s) to the iPod", copies.copied));
         result.logs.extend(copies.logs);
     }
-    write_ipod_database(config, &mut result, progress);
+    write_ipod_database(config, &mut result, &[], progress);
     refresh_dest_usage(config);
     result
 }
@@ -2190,7 +2391,7 @@ pub fn rebuild_ipod_database(
     ))) {
         result.failed += 1;
     }
-    write_ipod_database(config, &mut result, progress);
+    write_ipod_database(config, &mut result, &[], progress);
     result
 }
 
@@ -2278,7 +2479,7 @@ mod tests {
             .insert("Playlists".into(), vec![playlist.clone()]);
         let mut stale = Vec::new();
         let mut notes = Vec::new();
-        collect_stale_files(&plan, &scan, &mut stale, &mut |s, _, _| notes.push(s.to_string()));
+        collect_stale_files(&plan, &scan, &|_| false, &mut stale, &mut |s, _, _| notes.push(s.to_string()));
         let stale_set: HashSet<String> = stale.into_iter().collect();
         assert_eq!(
             stale_set,
@@ -2630,6 +2831,58 @@ mod tests {
     }
 
     #[test]
+    fn chosen_music_plans_only_the_selection_and_its_playlists() {
+        use crate::selection::{Mode, Rule, Selection};
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        for rel in ["Radiohead/OK/1.flac", "Radiohead/OK/2.flac", "Radiohead/KidA/1.flac", "Bjork/Post/1.flac", "Other/X/1.flac"] {
+            fs::create_dir_all(lib.join(rel).parent().unwrap()).unwrap();
+            fs::write(lib.join(rel), b"fLaC").unwrap();
+        }
+        let lists = tmp.path().join("lists");
+        fs::create_dir_all(&lists).unwrap();
+        fs::write(lists.join("Road.m3u8"), format!("#EXTM3U\n{}\n", lib.join("Bjork/Post/1.flac").display())).unwrap();
+        fs::write(lists.join("Gym.m3u8"), format!("#EXTM3U\n{}\n", lib.join("Radiohead/OK/1.flac").display())).unwrap();
+        let dest = tmp.path().join("MUSIC");
+        fs::create_dir_all(&dest).unwrap();
+        let dest_s = dest.to_string_lossy().into_owned();
+        let mut config = test_config(&dest_s, crate::walkman::KIND_CINDER);
+        config.settings.source_dir = lib.to_string_lossy().into_owned();
+        config.settings.playlist_dir = lists.to_string_lossy().into_owned();
+        config.settings.active_profile_mut().selection = Selection {
+            mode: Mode::Chosen,
+            include: vec![
+                Rule::Artist { artist: "Radiohead".into() },
+                Rule::Playlist { playlist: "library".into(), name: "Road".into(), id: String::new() },
+            ],
+            exclude: vec![Rule::Track { track: "Radiohead/OK/2.flac".into(), key: String::new() }],
+        };
+        let cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
+        let mut result = SyncResult::default();
+        let plan = build_library_plan(&config, &mut result, &HashMap::new(), &cat, None).unwrap();
+
+        let mut chosen: Vec<String> = plan.desired_files.iter().map(|d| d.replace('\\', "/")).collect();
+        chosen.sort();
+        assert_eq!(chosen, ["Bjork/Post/1.flac", "Radiohead/KidA/1.flac", "Radiohead/OK/1.flac"], "{:?}", result.logs);
+        assert!(plan.assignments.is_empty(), "nothing is planned by whole folder");
+        assert_eq!(build_copy_jobs(&config, &plan, &HashMap::new()).len(), 3);
+        // only the chosen playlist is written
+        let mut names: Vec<&String> = plan.playlist.keys().collect();
+        names.sort();
+        assert_eq!(names, ["Road.m3u8"]);
+        assert_eq!(plan.why.get("bjork/post/1.flac").map(String::as_str), Some("library playlist “Road”"));
+        assert!(result.logs.iter().any(|l| l.starts_with("Music on this player: chosen")), "{:?}", result.logs);
+
+        // the preview counts the chosen folders as planned, not removed
+        let diff = classify_plan_diff(Some(&plan), None, &dest_s, &[], &[]);
+        assert!(diff.removed.is_empty());
+
+        // a default selection is not written to sync.json
+        let json = serde_json::to_string(&crate::walkman::DeviceProfile::default()).unwrap();
+        assert!(!json.contains("selection"), "{json}");
+    }
+
+    #[test]
     fn ipod_entries_map_old_and_new_music_folders() {
         let f = "iPod_Control/Music";
         assert_eq!(ipod_entry_rel("/Music/A/1.flac", f, "Playlists").as_deref(), Some("A/1.flac"));
@@ -2714,8 +2967,20 @@ mod tests {
         let mut plan = again;
         plan.desired_files.remove("Skip/B/3.flac");
         let mut stale = Vec::new();
-        collect_stale_files(&plan, &scan, &mut stale, &mut |_, _, _| {});
+        collect_stale_files(&plan, &scan, &|_| false, &mut stale, &mut |_, _, _| {});
         assert_eq!(stale, ["other/x.flac"]);
+        // once it is no longer wanted, a short-named file this app copied is
+        // swept; one it did not copy (Finder's) is kept
+        plan.playlist_refs.clear();
+        let finder = "F07/ABCD.mp3";
+        scan.files.insert(storage::fold_rel(finder), (4, 1.0));
+        let mut stale = Vec::new();
+        let ours = storage::fold_rel(&short3);
+        collect_stale_files(&plan, &scan, &|f| f == ours, &mut stale, &mut |_, _, _| {});
+        stale.sort();
+        let mut want = vec!["other/x.flac".to_string(), storage::fold_rel(&short3)];
+        want.sort();
+        assert_eq!(stale, want);
     }
 
     #[test]

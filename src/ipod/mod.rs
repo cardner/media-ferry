@@ -57,6 +57,9 @@ pub struct Options {
     pub guid: Option<String>,
     pub dry_run: bool,
     pub allow_mass_removal: bool,
+    /// Files the sync just removed on purpose (root-relative, '/'-separated,
+    /// lowercase): they do not count towards the mass-removal guard.
+    pub expected_removed: std::collections::HashSet<String>,
     /// Write album artwork (ArtworkDB + .ithmb files).
     pub artwork: bool,
     /// Library album folders to take covers from, by root-relative track
@@ -84,6 +87,7 @@ impl Default for Options {
             guid: None,
             dry_run: false,
             allow_mass_removal: false,
+            expected_removed: std::collections::HashSet::new(),
             artwork: true,
             cover_dirs: HashMap::new(),
             remote_plays: false,
@@ -811,12 +815,17 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
         .collect();
     // A drive that vanishes or remounts mid-scan looks like mass deletion; never
     // act on that without being told to.
-    if gone.len() > 200usize.max(rows.len() / 10) && !opts.allow_mass_removal {
+    // Files the sync removed on purpose (a narrower selection) are expected.
+    let unexpected = gone
+        .keys()
+        .filter(|p| !opts.expected_removed.contains(&p.replace('\\', "/").to_lowercase()))
+        .count();
+    if unexpected > 200usize.max(rows.len() / 10) && !opts.allow_mass_removal {
         out.mass_removal_blocked = true;
         let _ = cache.close();
         return out.fail(format!(
             "{} of {} known iPod tracks are missing; refusing to remove them (was the iPod unplugged?).",
-            gone.len(),
+            unexpected,
             rows.len()
         ));
     }
@@ -1704,6 +1713,26 @@ pub(crate) mod tests {
         let opts = Options { allow_mass_removal: true, ..Default::default() };
         let out = sync_db(root, &opts, &mut |_, _, _| {});
         assert!(out.ok, "{:?}", out.logs);
+        assert_eq!(out.removed, 250);
+    }
+
+    #[test]
+    fn removals_the_sync_made_are_not_a_mass_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fixture_ipod(root, "000A27001234ABCD");
+        let cache = Cache::open(&root.join(CACHE_PATH)).unwrap();
+        for i in 0..250u32 {
+            cache
+                .put(&Row { path: format!("Music/F01/T{i}.wav"), id: 1000 + i, dbid: 1 + i as u64, ..Default::default() })
+                .unwrap();
+        }
+        cache.close().unwrap();
+        // the sync removed 240 of them on purpose; 10 vanished unexplained
+        let expected = (0..240u32).map(|i| format!("music/f01/t{i}.wav")).collect();
+        let opts = Options { expected_removed: expected, ..Default::default() };
+        let out = sync_db(root, &opts, &mut |_, _, _| {});
+        assert!(out.ok && !out.mass_removal_blocked, "{:?}", out.logs);
         assert_eq!(out.removed, 250);
     }
 }

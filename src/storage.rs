@@ -518,6 +518,146 @@ fn walk_fs(root: &str, dest: bool, keep: FileKeep) -> Vec<(String, u64, f64)> {
     entries
 }
 
+/// What [`walk_source_dirs`] found.
+#[derive(Debug, Default)]
+pub struct DirWalk {
+    /// Audio files in folders that changed (or that had no saved time).
+    pub files: Vec<(String, u64, f64)>,
+    /// Folded rel of each folder whose files were not read: its modified time
+    /// matches the saved one, so its files are the catalog's.
+    pub unchanged: Vec<String>,
+    /// Folded rel → modified time of every folder seen, to save for next time.
+    /// A time too close to the walk is left out so the folder is read again.
+    pub dirs: Vec<(String, f64)>,
+    /// Folded rel of each folder that could not be listed (a network share
+    /// dropping a request). Its files and subfolders are the catalog's: a
+    /// failed listing must never read as deleted files.
+    pub failed: Vec<String>,
+}
+
+/// List a folder whole, or not at all: an error part way through would drop
+/// entries. Tried twice, since a busy share can refuse one request.
+fn list_dir(path: &Path) -> Option<Vec<fs::DirEntry>> {
+    for _ in 0..2 {
+        if let Ok(read) = fs::read_dir(path) {
+            let listed: Result<Vec<_>, _> = read.collect();
+            if let Ok(items) = listed {
+                return Some(items);
+            }
+        }
+    }
+    None
+}
+
+fn mtime_secs(meta: &fs::Metadata) -> f64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+/// Seconds a folder's time must be older than the walk to be saved. FAT and
+/// SMB keep times to 2 s, so a file added just after the folder was read
+/// could leave the time unchanged.
+const DIR_SETTLE_SECS: f64 = 3.0;
+
+/// Walk a local library, reading files only in folders whose modified time
+/// differs from `prev_dirs` (folded rel → time). Adding, removing or renaming
+/// a file changes its folder's time; editing a file in place does not, so a
+/// full walk is still needed now and then. Every folder is still listed, one
+/// directory level at a time in parallel, to find new and removed subfolders.
+pub fn walk_source_dirs(root: &str, prev_dirs: &std::collections::HashMap<String, f64>) -> DirWalk {
+    use rayon::prelude::*;
+    let mut out = DirWalk::default();
+    let root_path = Path::new(root);
+    let Ok(root_meta) = fs::metadata(root_path) else {
+        return out;
+    };
+    if !root_meta.is_dir() {
+        return out;
+    }
+    let started = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    // (path, folded rel, modified time)
+    let mut level = vec![(root_path.to_path_buf(), String::new(), mtime_secs(&root_meta))];
+    // A share answers a few requests at once; more only queue on the server.
+    let threads = if is_network_fs(root) { 8 } else { 0 };
+    let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(threads).build() else {
+        return out;
+    };
+    while !level.is_empty() {
+        type Visit = (Vec<(String, u64, f64)>, Vec<(PathBuf, String, f64)>, bool);
+        let batch = std::mem::take(&mut level);
+        let visits: Vec<(String, f64, bool, Visit)> = pool.install(|| batch
+            .into_par_iter()
+            .map(|(path, folded, mtime)| {
+                let same = mtime > 0.0
+                    && prev_dirs
+                        .get(&folded)
+                        .is_some_and(|prev| (prev - mtime).abs() < 1e-6);
+                let mut files = Vec::new();
+                let mut subdirs = Vec::new();
+                let listed = list_dir(&path);
+                let failed = listed.is_none();
+                if let Some(items) = listed {
+                    for item in items {
+                        let Ok(ft) = item.file_type() else {
+                            continue;
+                        };
+                        let name = item.file_name().to_string_lossy().into_owned();
+                        if ft.is_dir() {
+                            if is_ignored_dir(&name) {
+                                continue;
+                            }
+                            let child = if folded.is_empty() {
+                                fold_rel(&name)
+                            } else {
+                                format!("{folded}/{}", fold_rel(&name))
+                            };
+                            let child_mtime = item.metadata().map(|m| mtime_secs(&m)).unwrap_or(0.0);
+                            subdirs.push((item.path(), child, child_mtime));
+                        } else if ft.is_file() && !same {
+                            let full = item.path();
+                            let rel = full
+                                .strip_prefix(root_path)
+                                .unwrap_or(&full)
+                                .to_string_lossy()
+                                .into_owned();
+                            if !keep_walk_entry(&rel, false, FileKeep::Audio) {
+                                continue;
+                            }
+                            match item.metadata() {
+                                Ok(meta) => files.push((rel, meta.len(), mtime_secs(&meta))),
+                                // keep the catalog's row rather than drop the file
+                                Err(_) => return (folded, 0.0, false, (Vec::new(), Vec::new(), true)),
+                            }
+                        }
+                    }
+                }
+                (folded, mtime, same, (files, subdirs, failed))
+            })
+            .collect());
+        for (folded, mtime, same, (files, subdirs, failed)) in visits {
+            if failed {
+                out.failed.push(folded);
+                continue;
+            }
+            if same {
+                out.unchanged.push(folded.clone());
+            }
+            if mtime > 0.0 && started - mtime > DIR_SETTLE_SECS {
+                out.dirs.push((folded, mtime));
+            }
+            out.files.extend(files);
+            level.extend(subdirs);
+        }
+    }
+    out
+}
+
 pub fn read_text(path: &str) -> io::Result<String> {
     match scheme(path) {
         Scheme::Fs => fs::read_to_string(path),
