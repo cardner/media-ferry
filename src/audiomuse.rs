@@ -67,6 +67,8 @@ pub struct PullResult {
     pub ipod_root: String,
     pub ipod_folder: String,
     pub playlist_dir: String,
+    /// The player's selection: playlists it leaves out are not written.
+    pub selection: crate::selection::Selection,
 }
 
 impl PullResult {
@@ -454,6 +456,7 @@ fn prepare_stock(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> PullResu
         result.stock_dir = dest;
     }
     result.source_dir = config.source_dir();
+    result.selection = config.selection();
     let base = normalize_base(&config.credentials.audiomuse_url);
     progress("Fetching AudioMuse playlists...");
     match fetch(&format!("{base}/api/playlists"), &config.credentials.audiomuse_token) {
@@ -470,6 +473,9 @@ fn prepare_stock(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> PullResu
         // preview the shared plan: the mixes with the player's other playlists
         let index = crate::likes::LibraryIndex::from_catalog(&result.source_dir);
         if !index.entries.is_empty() {
+            let mut notes = Vec::new();
+            crate::playlists::remember(config, &[crate::playlists::audiomuse_source(&result.mixes, &index)], &mut notes);
+            result.logs.extend(notes);
             let plan = ipod_plan(&result, &index);
             result.logs.extend(crate::playlists::summary(&plan.0));
             result.logs.extend(plan.1);
@@ -488,17 +494,27 @@ fn prepare_stock(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> PullResu
 fn ipod_plan(result: &PullResult, index: &crate::likes::LibraryIndex) -> (crate::playlists::IpodPlan, Vec<String>) {
     use crate::playlists;
     let mut notes = Vec::new();
-    let mut sources = vec![playlists::audiomuse_source(&result.mixes, index)];
+    let sel = &result.selection;
+    let mut mixes = playlists::audiomuse_source(&result.mixes, index);
+    mixes.playlists.retain(|p| sel.wants_playlist("audiomuse", &p.name, &p.id, true));
+    let mut sources = vec![mixes];
+    let left_out = |origin: playlists::Origin, name: &str| match origin {
+        playlists::Origin::Navidrome => false,
+        _ => !sel.wants_playlist(origin.as_str(), name, "", true),
+    };
     if !result.ipod {
         let dev = playlists::Device::stock(std::path::Path::new(&result.stock_dir));
-        return (playlists::plan_device(&dev, sources), notes);
+        return (playlists::plan_device_with(&dev, sources, &left_out), notes);
     }
     match playlists::library_source(&result.playlist_dir, &result.source_dir, index) {
-        Some(s) => sources.push(s),
+        Some(mut s) => {
+            s.playlists.retain(|p| sel.wants_library_playlist(&p.name));
+            sources.push(s)
+        }
         None => notes.push("playlist folder not reachable; library playlists on the iPod kept".to_string()),
     }
-    let plan = playlists::plan_ipod(std::path::Path::new(&result.ipod_root), &result.ipod_folder, sources);
-    (plan, notes)
+    let dev = playlists::Device::ipod(std::path::Path::new(&result.ipod_root), &result.ipod_folder);
+    (playlists::plan_device_with(&dev, sources, &left_out), notes)
 }
 
 pub fn commit(preview: &PullResult, dry_run: bool) -> PullResult {

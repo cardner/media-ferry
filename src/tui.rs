@@ -125,6 +125,11 @@ enum TaskResult {
     PlaylistsPulled(crate::playlists::Pulled),
     /// The Choose music screen, loaded.
     Picker(Box<crate::picker::Picker>),
+    /// Navidrome and AudioMuse read again for the Choose music screen.
+    PickerPlaylists {
+        notes: Vec<String>,
+        cache: crate::playlists::RemoteCache,
+    },
     LikesReady {
         session: likes::Session,
         plan: likes::Plan,
@@ -497,6 +502,13 @@ impl App {
                 self.picker = Some(*picker);
                 self.screen = Screen::Picker;
             }
+            Ok(TaskResult::PickerPlaylists { notes, cache }) => {
+                if let Some(picker) = self.picker.as_mut() {
+                    picker.set_remote(&cache);
+                    self.screen = Screen::Picker;
+                }
+                self.toast = notes.join(" · ");
+            }
             Ok(TaskResult::LikesReady { session, plan }) => {
                 self.likes = Some(session);
                 self.likes_plan = Some(plan);
@@ -783,6 +795,15 @@ impl App {
             crate::picker::Outcome::Leave => {
                 self.picker = None;
                 self.screen = Screen::Dashboard;
+            }
+            crate::picker::Outcome::PullPlaylists => {
+                let config = self.config.clone();
+                self.spawn("Pulling playlists", move |progress| {
+                    let mut status = |msg: &str| progress(msg, 0, 0);
+                    let notes = crate::playlists::refresh_remote(&config, &mut status);
+                    let cache = crate::playlists::RemoteCache::load(&config.source_dir());
+                    TaskResult::PickerPlaylists { notes, cache }
+                });
             }
         }
     }

@@ -4,7 +4,11 @@ Status: Phase 1 built (selection in `sync.json`, resolver in `src/selection.rs`,
 integration, iPod sweep of app-copied files, expected removals exempt from the iPod guard).
 Phase 2 built (keyboard-first picker in `src/picker.rs` on dashboard key 4 and in Settings,
 music summary on the dashboard, typed "yes" for syncs removing over 10 % of the player).
-Phases 3–4 not started. Covers what the engine (`src/sync.rs`, `src/playlists.rs`,
+Phase 3 built: remote playlist cache (`.sony-sync/remote_playlists.json`, `playlists::RemoteCache`),
+Navidrome/AudioMuse playlists in the picker with `p` to pull, selection-aware playlist plans that
+remove left-out playlists even when their source is unreachable, chosen Navidrome playlists written
+to every Walkman kind with their tracks. Decided for open question 4: Cinder keeps its AudioMuse
+import; Navidrome playlists are written as `.m3u8` when chosen. Phase 4 not started. Covers what the engine (`src/sync.rs`, `src/playlists.rs`,
 `src/catalog.rs`, `src/walkman.rs`) and the TUI (`src/tui.rs`) need so a user can pick
 exactly what goes on each player, from the library and from playlist sources (library
 `.m3u8` folder, Navidrome, AudioMuse).

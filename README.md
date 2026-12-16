@@ -411,6 +411,19 @@ the dashboard (or Settings ▸ Music on this player) to choose:
 - `[x]` all chosen, `[~]` some, `[ ]` none; in whole-library mode `[-]` marks what is left out. The
   bottom line shows what the next sync copies and removes, and the space budget.
 
+The Playlists view (`4`) lists library playlists and the Navidrome and AudioMuse playlists from
+their last pull, with when that was; `p` pulls them again. Every pull (the sync's playlist step, the
+Playlists screen, the AudioMuse pull, `p`) is kept in `.sony-sync/remote_playlists.json`, so the
+list works offline.
+
+- **iPod:** every playlist goes on unless you leave it out (in "only chosen music" mode, only the
+  chosen ones). A playlist left out is removed from the iPod even when its server can't be reached.
+- **Walkman (stock, Cinder, Android):** a Navidrome playlist goes on only when you choose it. The
+  sync writes it as `<name>.m3u8` beside the library playlists (Cinder: also in
+  `cinder_playlists/`), with its tracks, and removes it once you unchoose it. AudioMuse mixes keep
+  their own way onto a Walkman (Cinder's import, the stock Walkman's AudioMuse pull); choosing one
+  there brings its tracks.
+
 A sync that would remove more than 10 % of the files on the player asks you to type `yes`.
 
 The choice is saved in the device's `sync.json` entry, so it can also be written by hand:
@@ -422,7 +435,8 @@ The choice is saved in the device's `sync.json` entry, so it can also be written
     { "artist": "Radiohead" },
     { "album": "Portishead/Dummy" },
     { "track": "Bjork/Homogenic/01 Hunter.flac" },
-    { "playlist": "library", "name": "Road Trip" }
+    { "playlist": "library", "name": "Road Trip" },
+    { "playlist": "navidrome", "name": "Late Night", "id": "3b1f…" }
   ],
   "exclude": [
     { "album": "Radiohead/Amnesiac" },
@@ -438,8 +452,10 @@ The choice is saved in the device's `sync.json` entry, so it can also be written
 * Rules stay live: a new album of a chosen artist is synced next time.
 * The most specific rule wins (track › playlist › album › artist), and on a tie `exclude` wins. A
   chosen playlist brings its tracks even from an excluded artist, so it never points at a missing file.
-* Only the chosen library playlists are written (in `"all"` mode, all but the excluded ones). On an
-  iPod, AudioMuse and Navidrome playlists are still planned as before.
+* `playlist` is `library`, `navidrome` or `audiomuse`; a Navidrome `id` finds the playlist again
+  after it is renamed. Only the chosen library playlists are written (in `"all"` mode, all but the
+  excluded ones). A Navidrome or AudioMuse playlist rule needs a pull first; until then the sync log
+  says it has nothing cached for it.
 * When the budget is too small, whole-artist choices are cut before albums, playlists and single
   tracks; the sync log says what was left out, and names any rule that matches nothing.
 * Global *excluded albums* (Settings) apply first. `sample_gb` is not used while music is chosen.
