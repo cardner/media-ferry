@@ -15,10 +15,10 @@ use crossterm::terminal::{
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::buffer::Buffer;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Gauge, List, ListItem, ListState, Paragraph, Widget, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, Gauge, List, ListItem, ListState, Padding, Paragraph, Widget, Wrap};
 use ratatui::{Frame, Terminal};
 
 use crate::art::{self, ArtRaster};
@@ -32,9 +32,19 @@ use crate::listenbrainz::ListenBrainz;
 use crate::storage;
 use crate::sprites;
 use crate::sync::{self, AppConfig, ScanReport};
+use crate::theme::{self, keycap};
+use std::collections::{BTreeMap, HashMap};
 use crate::walkman::{self, DetectedDevice};
 
 const AMBER: Color = Color::Rgb(255, 176, 32);
+// The palette every screen shares (`theme.rs`, from the design mockup).
+const UI_TEXT: Color = theme::TEXT;
+const UI_MUTED: Color = theme::MUTED;
+const UI_GROUP: Color = theme::GROUP;
+const UI_LINE: Color = theme::LINE;
+const UI_GREEN: Color = theme::GREEN;
+const UI_RED: Color = theme::RED;
+const UI_YELLOW: Color = theme::YELLOW;
 const DEST_SOLID: Color = Color::Green;
 const DEST_GHOST: Color = Color::Rgb(48, 120, 64);
 
@@ -47,6 +57,8 @@ enum Screen {
     Devices,
     /// Choose music for this player (`picker.rs`).
     Picker,
+    /// What a sync would change, grouped by why (`PreviewPage`).
+    Preview,
     Prompt,
     Confirm,
     Loading,
@@ -55,6 +67,13 @@ enum Screen {
 struct App {
     config: AppConfig,
     report: Option<ScanReport>,
+    /// This sync shows the plan's changes only once the user asked for them:
+    /// a preview (r, 2) or a change to this player's music. Not at launch.
+    plan_shown: bool,
+    /// The Preview screen, rebuilt whenever the plan is.
+    preview: Option<PreviewPage>,
+    /// More words under a confirm's question (the shrink confirm's why).
+    confirm_note: String,
     toast: String,
     screen: Screen,
     menu: usize,
@@ -240,6 +259,9 @@ impl App {
         Self {
             config,
             report: None,
+            plan_shown: false,
+            preview: None,
+            confirm_note: String::new(),
             toast: String::new(),
             screen: Screen::Dashboard,
             menu: 0,
@@ -299,6 +321,7 @@ impl App {
     fn ask(&mut self, question: &str, action: ConfirmAction) {
         self.remember_parent();
         self.confirm_q = question.into();
+        self.confirm_note.clear();
         self.confirm_buf.clear();
         self.confirm_action = action;
         self.screen = Screen::Confirm;
@@ -446,10 +469,15 @@ impl App {
                 self.apply_dest_report(config, report);
                 self.show_text("Sync preview — nothing written yet", logs);
                 match large_removal(removing, held) {
-                    Some(pct) => self.ask(
-                        &format!("This removes {removing} of {held} files on the player ({pct}%). Type yes to sync"),
-                        ConfirmAction::SyncLarge,
-                    ),
+                    Some(pct) => {
+                        // the shrink confirm sits over the preview by reason
+                        self.do_plan();
+                        self.ask(
+                            &format!("Remove {removing} of {held} files ({pct}% of the player's music)?"),
+                            ConfirmAction::SyncLarge,
+                        );
+                        self.confirm_note = shrink_note(self.config.is_ipod());
+                    }
                     None => self.ask("Run the real sync now?", ConfirmAction::Sync),
                 }
             }
@@ -556,6 +584,7 @@ impl App {
             .map(|p| sync::build_copy_jobs(&self.config, p, &report.device_scans).len())
             .unwrap_or(0);
         self.report = Some(report);
+        self.rebuild_preview();
         self.refresh_scrobble_cache();
         if !self.config.new_walkman.is_empty() {
             self.toast = format!("new Walkman: {}", self.config.new_walkman);
@@ -721,6 +750,7 @@ impl App {
             .unwrap_or(0);
         self.config = config;
         self.report = Some(report);
+        self.rebuild_preview();
     }
 
     fn do_sync(&mut self) {
@@ -815,6 +845,7 @@ impl App {
     }
 
     fn refresh_plan(&mut self) {
+        self.plan_shown = true;
         let mut config = self.config.clone();
         self.spawn("Refreshing plan", move |p| {
             let report = dest_scan_report(&mut config, p);
@@ -823,33 +854,36 @@ impl App {
     }
 
     fn do_plan(&mut self) {
+        self.plan_shown = true;
         let Some(report) = &self.report else {
             self.toast = "no scan data — press r".into();
             return;
         };
-        let diff = sync::plan_diff(&self.config, report);
-        let mut rows = Vec::new();
-        rows.push(plan_section_header("+", "Added", &diff.added));
-        for album in &diff.added {
-            rows.push(plan_change_row("+", album));
+        self.preview = Some(preview_page(&self.config, report));
+        self.scroll = 0;
+        self.screen = Screen::Preview;
+    }
+
+    fn rebuild_preview(&mut self) {
+        if self.preview.is_some() {
+            if let Some(report) = &self.report {
+                self.preview = Some(preview_page(&self.config, report));
+            }
         }
-        rows.push(String::new());
-        rows.push(plan_section_header("~", "Modified", &diff.modified));
-        for album in &diff.modified {
-            rows.push(plan_change_row("~", album));
+    }
+
+    fn handle_preview(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Up | KeyCode::Char('k') => self.scroll = self.scroll.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => self.scroll = self.scroll.saturating_add(1),
+            KeyCode::Char('1') => self.dispatch("sync"),
+            KeyCode::Char('r') => self.refresh_plan(),
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter | KeyCode::Backspace => {
+                self.preview = None;
+                self.screen = Screen::Dashboard;
+            }
+            _ => {}
         }
-        rows.push(String::new());
-        rows.push(plan_section_header("-", "Removed", &diff.removed));
-        for album in &diff.removed {
-            rows.push(plan_change_row("-", album));
-        }
-        rows.push(String::new());
-        rows.push(format!(
-            "{} unchanged · {}",
-            diff.unchanged,
-            walkman::human_size(diff.unchanged_bytes)
-        ));
-        self.show_text("Plan", rows);
     }
 
     /// Playlists on the player. On an iPod: every source planned together,
@@ -1269,6 +1303,7 @@ impl App {
             Screen::Dashboard => self.handle_dashboard(key.code),
             Screen::Settings => self.handle_settings(key.code),
             Screen::Text => self.handle_text(key.code),
+            Screen::Preview => self.handle_preview(key.code),
             Screen::Likes => self.handle_likes(key.code),
             Screen::Devices => self.handle_devices(key.code),
             Screen::Picker => self.handle_picker(key),
@@ -1508,6 +1543,7 @@ impl App {
         if let Some(device) = entry.device {
             // Return to the dashboard once the new player is scanned.
             self.screen = Screen::Dashboard;
+            self.plan_shown = false;
             let mut config = self.config.clone();
             self.likes = None;
             self.likes_plan = None;
@@ -1520,6 +1556,7 @@ impl App {
         } else if let Some(key) = entry.key {
             if self.config.select_saved(&key) {
                 self.report = None;
+                self.plan_shown = false;
                 self.likes = None;
                 self.likes_plan = None;
                 self.toast = format!("{} selected — not connected", entry.name);
@@ -1979,11 +2016,11 @@ fn meter_label(p: &Progress) -> String {
 
 fn tagged_line(raw: &str) -> Line<'static> {
     let (mark, rest, color) = if let Some(rest) = raw.strip_prefix("+ ") {
-        ("+", rest, Color::Green)
+        ("+", rest, UI_GREEN)
     } else if let Some(rest) = raw.strip_prefix("- ") {
-        ("-", rest, Color::Red)
+        ("-", rest, UI_RED)
     } else if let Some(rest) = raw.strip_prefix("~ ") {
-        ("~", rest, Color::Yellow)
+        ("~", rest, UI_YELLOW)
     } else {
         return Line::from(raw.to_string());
     };
@@ -1994,46 +2031,6 @@ fn tagged_line(raw: &str) -> Line<'static> {
         ),
         Span::raw(rest.to_string()),
     ])
-}
-
-fn signed_size(delta: i64) -> String {
-    if delta > 0 {
-        format!("+{}", walkman::human_size(delta as u64))
-    } else if delta < 0 {
-        format!("-{}", walkman::human_size(delta.unsigned_abs()))
-    } else {
-        "0 B".into()
-    }
-}
-
-fn files_label(add: u32, remove: u32) -> String {
-    match (add, remove) {
-        (0, 0) => "0 files".into(),
-        (a, 0) => format!("+{a} files"),
-        (0, r) => format!("-{r} files"),
-        (a, r) => format!("+{a} / -{r} files"),
-    }
-}
-
-fn plan_section_header(mark: &str, title: &str, rows: &[sync::AlbumChange]) -> String {
-    let add: u32 = rows.iter().map(|a| a.add_files).sum();
-    let remove: u32 = rows.iter().map(|a| a.remove_files).sum();
-    let net: i64 = rows.iter().map(|a| a.net_bytes()).sum();
-    format!(
-        "{mark} {title:<9} {} albums   {}   {}",
-        rows.len(),
-        signed_size(net),
-        files_label(add, remove)
-    )
-}
-
-fn plan_change_row(mark: &str, album: &sync::AlbumChange) -> String {
-    format!(
-        "{mark} {}  {}  {}",
-        album.name,
-        signed_size(album.net_bytes()),
-        files_label(album.add_files, album.remove_files)
-    )
 }
 
 fn is_internal(path: &str, internal: &str) -> bool {
@@ -2281,6 +2278,13 @@ fn likes_rows(plan: &likes::Plan) -> Vec<String> {
 
 fn draw(frame: &mut Frame, app: &App) {
     let area = frame.area();
+    // the ink background under every screen but Devices, whose sprites and
+    // pictures are drawn on the terminal's own background
+    let devices = app.screen == Screen::Devices
+        || (matches!(app.screen, Screen::Prompt | Screen::Confirm) && app.overlay_parent == Screen::Devices);
+    if !devices {
+        theme::paint(frame, area);
+    }
     if app.busy || app.screen == Screen::Loading {
         draw_progress(frame, area, app);
         return;
@@ -2289,6 +2293,7 @@ fn draw(frame: &mut Frame, app: &App) {
         Screen::Dashboard => draw_dashboard(frame, area, app),
         Screen::Settings => draw_settings(frame, area, app),
         Screen::Text => draw_text(frame, area, app),
+        Screen::Preview => draw_preview(frame, area, app),
         Screen::Likes => draw_likes(frame, area, app),
         Screen::Devices => draw_devices(frame, area, app),
         Screen::Picker => draw_picker(frame, area, app),
@@ -2308,6 +2313,7 @@ fn draw_parent(frame: &mut Frame, area: Rect, app: &App) {
     match app.overlay_parent {
         Screen::Settings => draw_settings(frame, area, app),
         Screen::Text => draw_text(frame, area, app),
+        Screen::Preview => draw_preview(frame, area, app),
         Screen::Likes => draw_likes(frame, area, app),
         Screen::Devices => draw_devices(frame, area, app),
         Screen::Picker => draw_picker(frame, area, app),
@@ -2315,42 +2321,53 @@ fn draw_parent(frame: &mut Frame, area: Rect, app: &App) {
     }
 }
 
+/// The app title, drawn on the left of the header row.
+fn header_title() -> Line<'static> {
+    Line::from(Span::styled(
+        " WALKMAN SYNC",
+        Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+    ))
+}
+
+/// Player and ListenBrainz status, drawn on the right of the header row.
 fn header<'a>(app: &'a App) -> Line<'a> {
     let connected = app.config.dest_is_connected();
-    let device = if connected { "connected" } else { "not connected" };
-    let color = if connected { Color::Green } else { Color::DarkGray };
+    let lb_ready = app.config.credentials.listenbrainz_ready();
+    let lb_user = app.config.credentials.listenbrainz_user.as_str();
+    let (lb_text, lb_style) = match (lb_ready, lb_user.is_empty()) {
+        (true, false) => (format!("{lb_user} ✓"), Style::default().fg(UI_MUTED)),
+        (true, true) => ("token set ✓".to_string(), Style::default().fg(UI_MUTED)),
+        (false, _) => ("not signed in".to_string(), Style::default().fg(UI_YELLOW)),
+    };
     Line::from(vec![
         Span::styled(
-            " WALKMAN SYNC ",
-            Style::default()
-                .fg(Color::Black)
-                .bg(AMBER)
-                .add_modifier(Modifier::BOLD),
+            if connected { "● " } else { "○ " },
+            Style::default().fg(if connected { UI_GREEN } else { UI_MUTED }),
         ),
-        Span::raw("  walkman "),
         Span::styled(
             app.config.device_name(),
-            Style::default().add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(if connected { UI_GREEN } else { UI_MUTED })
+                .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(format!(" {device}   "), Style::default().fg(color)),
-        Span::raw("listenbrainz "),
         Span::styled(
-            if app.config.credentials.listenbrainz_user.is_empty() {
-                if app.config.credentials.listenbrainz_ready() {
-                    "token set"
-                } else {
-                    "not signed in"
-                }
-            } else {
-                app.config.credentials.listenbrainz_user.as_str()
-            },
-            if !app.config.credentials.listenbrainz_ready() {
-                Style::default().fg(Color::Yellow)
-            } else {
-                Style::default().fg(Color::Cyan)
-            },
+            if connected { " connected" } else { " not connected" },
+            Style::default().fg(if connected { UI_GREEN } else { UI_MUTED }),
         ),
+        Span::styled("    listenbrainz ", Style::default().fg(UI_MUTED)),
+        Span::styled(lb_text, lb_style),
+        Span::raw(" "),
     ])
+}
+
+/// The header row on every screen: title left, status right.
+fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
+    frame.render_widget(Paragraph::new(header_title()), area);
+    let status = header(app);
+    // on a narrow screen the status gives way to the title
+    if status.width() as u16 + 14 <= area.width {
+        frame.render_widget(Paragraph::new(status).alignment(Alignment::Right), area);
+    }
 }
 
 fn bar(fraction: f64, width: usize) -> String {
@@ -2543,31 +2560,61 @@ fn storage_line<'a>(
     ])
 }
 
-fn panel_block(title: &str, accent: Color) -> Block<'_> {
-    Block::default()
-        .title(format!(" {title} "))
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(accent))
+/// A dashboard panel (see `theme::panel`).
+fn panel_block(title: &str, accent: Color) -> Block<'static> {
+    theme::panel(title, accent)
+}
+
+/// The dashboard footer: a rule, then the keys as keycaps with muted labels
+/// (and the latest note, in yellow, when there is one).
+fn draw_dashboard_footer(frame: &mut Frame, area: Rect, app: &App) {
+    if app.toast.is_empty() {
+        theme::footer(
+            frame,
+            area,
+            &[("↑↓", "move"), ("⏎", "choose"), ("1–9", "or a letter: jump straight there"), ("r", "refresh preview"), ("q", "quit")],
+            "",
+        );
+    } else {
+        theme::footer(frame, area, &[("↑↓", "move"), ("⏎", "choose"), ("q", "quit")], &app.toast);
+    }
+}
+
+/// The "This player" panel: which player, its limit, the other players.
+fn player_lines(app: &App) -> Vec<Line<'static>> {
+    let profile = app.config.settings.active_profile();
+    let kind = profile.map(|p| p.device_kind.clone()).unwrap_or_default();
+    let max = profile.map(|p| p.internal_max_gb).unwrap_or(0.0);
+    let saved = app.config.settings.devices.len();
+    let row = |label: &str, value: Span<'static>, hint: &str| {
+        let mut spans = vec![Span::styled(format!("{label:<10}"), Style::default().fg(UI_MUTED)), value];
+        if !hint.is_empty() {
+            spans.push(Span::styled(format!("   {hint}"), Style::default().fg(UI_MUTED)));
+        }
+        Line::from(spans)
+    };
+    vec![
+        row(
+            "Device",
+            Span::raw(format!("{} · {}", app.config.device_name(), sprites::kind_label(&kind))),
+            "",
+        ),
+        row(
+            "Max",
+            Span::raw(if max > 0.0 { format!("{max:.1} GB internal") } else { "no limit".to_string() }),
+            "s settings",
+        ),
+        row(
+            "Players",
+            Span::raw(format!("{saved} saved")),
+            "d choose · c copies music",
+        ),
+    ]
 }
 
 fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     let narrow = area.width < 72;
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Length(if narrow { 16 } else { 8 }),
-            Constraint::Length(if narrow { 14 } else { 7 }),
-            Constraint::Min(8),
-            Constraint::Length(2),
-        ])
-        .split(area);
-
-    frame.render_widget(
-        Paragraph::new(header(app)).style(Style::default().bg(Color::Rgb(36, 36, 36))),
-        chunks[0],
-    );
-
+    let header_h = 1 + u16::from(area.height >= 30);
     let dest = app.config.dest_drive();
     let internal = app.config.internal_drive();
     let sd = app.config.sd_drive();
@@ -2625,22 +2672,10 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
             ])
         },
         Line::from(vec![
-            Span::raw("Music     "),
-            Span::styled(
-                app.config.selection().summary(),
-                if app.config.selection().is_default() {
-                    Style::default().fg(Color::DarkGray)
-                } else {
-                    Style::default().fg(AMBER)
-                },
-            ),
-            Span::styled("   4 choose", Style::default().fg(Color::DarkGray)),
-        ]),
-        Line::from(vec![
             Span::raw("Source    "),
             Span::styled(
                 walkman::human_size(source_bytes),
-                Style::default().fg(Color::Cyan),
+                Style::default().fg(UI_TEXT).add_modifier(Modifier::BOLD),
             ),
             Span::raw(format!("   {albums} albums")),
         ]),
@@ -2652,21 +2687,21 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
                 } else {
                     format!("{} album(s)", excluded.len())
                 },
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(UI_MUTED),
             ),
         ]),
-        Line::from(Span::styled(index_line, Style::default().fg(Color::DarkGray))),
+        Line::from(Span::styled(index_line, Style::default().fg(UI_MUTED))),
     ];
     if dest_internal && sd_used > 0 {
         storage_lines.push(Line::from(Span::styled(
             "SD leftover will be cleared",
-            Style::default().fg(Color::Yellow),
+            Style::default().fg(UI_YELLOW),
         )));
     }
     if !dest_internal && internal_used > 0 {
         storage_lines.push(Line::from(Span::styled(
             "Internal leftover will be cleared",
-            Style::default().fg(Color::Yellow),
+            Style::default().fg(UI_YELLOW),
         )));
     }
 
@@ -2676,67 +2711,78 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
         Line::from(Span::styled(
             app.scrobble_note.clone(),
             if app.scrobble_pending > 0 {
-                Style::default().fg(Color::Green)
+                Style::default().fg(UI_GREEN)
             } else {
-                Style::default().fg(Color::DarkGray)
+                Style::default().fg(UI_MUTED)
             },
         )),
-        Line::from(""),
-        Line::from(Span::styled(
-            "6  upload to ListenBrainz",
-            Style::default().fg(Color::DarkGray),
-        )),
+        Line::from(vec![keycap("6"), Span::styled(" upload to ListenBrainz", Style::default().fg(UI_MUTED))]),
     ];
+    let player = player_lines(app);
 
-    let storage_p = Paragraph::new(storage_lines).block(panel_block("Storage", Color::Cyan));
+    // Rows: header, Storage | This sync, Menu | (This player, Likes,
+    // Scrobbles), footer. The top row is as tall as its longer panel, and
+    // both rows split at the same column, so the grid lines up.
+    let top_h = storage_lines.len().max(change_lines.len()) as u16 + 2;
+    let (player_h, likes_h) = (player.len() as u16 + 2, likes_lines.len() as u16 + 2);
+    let storage_p = Paragraph::new(storage_lines).block(panel_block("Storage", UI_LINE));
     let change_p = Paragraph::new(change_lines).block(panel_block("This sync", AMBER));
-    let likes_p = Paragraph::new(likes_lines).block(panel_block("Likes", Color::Magenta));
-    let scrobble_p = Paragraph::new(scrobble_lines).block(panel_block("Scrobbles", Color::Green));
+    let player_p = Paragraph::new(player).block(panel_block("This player", UI_LINE));
+    let likes_p = Paragraph::new(likes_lines).block(panel_block("Likes", UI_LINE));
+    let scrobble_p = Paragraph::new(scrobble_lines).block(panel_block("Scrobbles", UI_LINE));
 
-    if narrow {
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(header_h),
+            Constraint::Length(if narrow { top_h * 2 } else { top_h }),
+            Constraint::Min(8),
+            Constraint::Length(2),
+        ])
+        .split(area);
+    draw_header(frame, Rect { height: 1, ..rows[0] }, app);
+    let menu_area = if narrow {
         let stacked = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-            .split(chunks[1]);
+            .split(rows[1]);
         frame.render_widget(storage_p, stacked[0]);
         frame.render_widget(change_p, stacked[1]);
-        let stacked = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-            .split(chunks[2]);
-        frame.render_widget(likes_p, stacked[0]);
-        frame.render_widget(scrobble_p, stacked[1]);
+        rows[2]
     } else {
-        let top = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-            .split(chunks[1]);
+        let split = [Constraint::Percentage(50), Constraint::Percentage(50)];
+        let top = Layout::default().direction(Direction::Horizontal).constraints(split).split(rows[1]);
         frame.render_widget(storage_p, top[0]);
         frame.render_widget(change_p, top[1]);
-        let mid = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-            .split(chunks[2]);
-        frame.render_widget(likes_p, mid[0]);
-        frame.render_widget(scrobble_p, mid[1]);
-    }
+        let lower = Layout::default().direction(Direction::Horizontal).constraints(split).split(rows[2]);
+        let right = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(player_h), Constraint::Length(likes_h), Constraint::Min(4)])
+            .split(lower[1]);
+        frame.render_widget(player_p, right[0]);
+        frame.render_widget(likes_p, right[1]);
+        frame.render_widget(scrobble_p, right[2]);
+        lower[0]
+    };
 
     // a heading above each group; the selection still counts menu items only
     let mut items: Vec<ListItem> = Vec::new();
     let mut selected_row = 0;
+    let mut selected_enabled = true;
     let mut group = "";
     for (i, (k, label, action, g)) in ACTIONS.iter().enumerate() {
         if *g != group {
             group = g;
             items.push(ListItem::new(Line::from(Span::styled(
                 format!(" {g}"),
-                Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD),
+                Style::default().fg(UI_GROUP),
             ))));
         }
+        let enabled = action_enabled(&app.config, action);
         if i == app.menu {
             selected_row = items.len();
+            selected_enabled = enabled;
         }
-        let enabled = action_enabled(&app.config, action);
         let style = menu_item_style(i == app.menu, enabled);
         items.push(ListItem::new(Line::from(vec![Span::styled(format!("   {k}  {label}"), style)])));
     }
@@ -2744,35 +2790,41 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     state.select(Some(selected_row));
     frame.render_stateful_widget(
         List::new(items)
-            .block(Block::default().borders(Borders::ALL).title(" Menu "))
+            .block(panel_block("Menu", UI_LINE).padding(Padding::ZERO))
+            // the whole row lights up, as in the design
+            .highlight_style(menu_item_style(true, selected_enabled))
             .highlight_symbol("▸"),
-        chunks[3],
+        menu_area,
         &mut state,
     );
 
-    let footer = if app.toast.is_empty() {
-        " ↑↓ move   ⏎ choose   r refresh preview   or a key: 1 2 3 5 6 9 i w b d e s l   q quit".to_string()
-    } else {
-        format!(" ↑↓  ⏎  r refresh   q quit   {}", app.toast)
-    };
-    frame.render_widget(
-        Paragraph::new(footer).style(Style::default().fg(AMBER)),
-        chunks[4],
-    );
+    draw_dashboard_footer(frame, rows[3], app);
 }
 
 fn sync_change_lines(app: &App) -> Vec<Line<'static>> {
+    if !app.plan_shown {
+        return vec![
+            Line::from(Span::styled("No changes yet", Style::default().fg(UI_MUTED))),
+            music_line(app),
+            Line::from(vec![
+                Span::styled("Preview with ", Style::default().fg(UI_MUTED)),
+                keycap("2"),
+                Span::styled(" or choose music with ", Style::default().fg(UI_MUTED)),
+                keycap("4"),
+            ]),
+        ];
+    }
     let Some(report) = &app.report else {
-        return vec![Line::from(Span::styled(
-            "no scan yet — press r",
-            Style::default().fg(Color::DarkGray),
-        ))];
+        return vec![
+            Line::from(Span::styled("no scan yet — press r", Style::default().fg(UI_MUTED))),
+            music_line(app),
+        ];
     };
     let Some(plan) = &report.plan else {
-        return vec![Line::from(Span::styled(
-            "no plan — press r",
-            Style::default().fg(Color::DarkGray),
-        ))];
+        return vec![
+            Line::from(Span::styled("no plan — press r", Style::default().fg(UI_MUTED))),
+            music_line(app),
+        ];
     };
     let diff = sync::plan_diff(&app.config, report);
     let additions = diff.added.len();
@@ -2782,64 +2834,34 @@ fn sync_change_lines(app: &App) -> Vec<Line<'static>> {
     let net_size = diff.net_bytes();
     let jobs = diff.add_files() as usize;
     let remove_files = diff.remove_files() as usize;
-    let copy_frac = if jobs + remove_files == 0 {
-        0.0
-    } else {
-        jobs as f64 / (jobs + remove_files).max(1) as f64
-    };
 
+    let label = |t: &str| Span::raw(format!("{t:<10}"));
     let mut lines = vec![
         Line::from(vec![
-            Span::raw("Net       "),
-            Span::styled(
-                format!(
-                    "{}{} albums",
-                    if net >= 0 { "+" } else { "" },
-                    net
-                ),
-                Style::default()
-                    .fg(if net >= 0 { Color::Green } else { Color::Red })
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  "),
-            Span::raw(format!(
-                "{}{}",
-                if net_size >= 0 { "+" } else { "-" },
-                walkman::human_size(net_size.unsigned_abs())
-            )),
-        ]),
-        Line::from(vec![
-            Span::styled(format!("+{additions}"), Style::default().fg(Color::Green)),
+            label("Albums"),
+            Span::styled(format!("+{additions}"), Style::default().fg(UI_GREEN)),
             Span::raw(" add   "),
-            Span::styled(format!("~{modified}"), Style::default().fg(Color::Yellow)),
+            Span::styled(format!("~{modified}"), Style::default().fg(UI_YELLOW)),
             Span::raw(" modify   "),
-            Span::styled(format!("-{deletions}"), Style::default().fg(Color::Red)),
+            Span::styled(format!("−{deletions}"), Style::default().fg(UI_RED)),
             Span::raw(" remove"),
         ]),
+        music_line(app),
         Line::from(vec![
-            Span::styled(bar(copy_frac.max(0.05), 22), Style::default().fg(AMBER)),
-            Span::raw("  copy vs remove"),
+            label("Files"),
+            Span::styled(jobs.to_string(), Style::default().fg(UI_GREEN).add_modifier(Modifier::BOLD)),
+            Span::raw(" to copy · "),
+            Span::styled(remove_files.to_string(), Style::default().fg(UI_RED).add_modifier(Modifier::BOLD)),
+            Span::raw(" to remove"),
         ]),
-        Line::from(""),
-        Line::from(vec![
-            Span::raw("Files to copy   "),
-            Span::styled(
-                jobs.to_string(),
-                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
-            ),
-        ]),
-        Line::from(vec![
-            Span::raw("Files to remove "),
-            Span::styled(
-                remove_files.to_string(),
-                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
-            ),
-        ]),
-        Line::from(format!(
-            "Playlists       {} placed",
-            plan.playlist.len()
-        )),
     ];
+    let net = format!(
+        "net {}{} ({}{} albums)",
+        if net_size >= 0 { "+" } else { "−" },
+        walkman::human_size(net_size.unsigned_abs()),
+        if net >= 0 { "+" } else { "" },
+        net
+    );
     let dest = app.config.dest_drive();
     let held = report
         .device_scans
@@ -2847,16 +2869,45 @@ fn sync_change_lines(app: &App) -> Vec<Line<'static>> {
         .map(|s| s.total_size())
         .unwrap_or(0);
     let budget = app.config.dest_budget_bytes(held);
-    if budget > 0 && source_planned_bytes(plan) > budget {
+    let planned = source_planned_bytes(plan);
+    lines.push(Line::from(vec![
+        label("Size"),
+        Span::styled(
+            if budget > 0 {
+                format!("{} of {} · {net}", walkman::human_size(planned), walkman::human_size(budget))
+            } else {
+                format!("{} · {net}", walkman::human_size(planned))
+            },
+            Style::default().fg(UI_MUTED),
+        ),
+    ]));
+    lines.push(Line::from(vec![
+        label("Playlists"),
+        Span::styled(format!("{} placed", plan.playlist.len()), Style::default().fg(UI_MUTED)),
+    ]));
+    if budget > 0 && planned > budget {
         lines.push(Line::from(Span::styled(
             format!(
                 "OVERFLOW short {}",
-                walkman::human_size(source_planned_bytes(plan).saturating_sub(budget))
+                walkman::human_size(planned.saturating_sub(budget))
             ),
-            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            Style::default().fg(UI_RED).add_modifier(Modifier::BOLD),
         )));
     }
     lines
+}
+
+/// "Music     whole library   4 choose", or the chosen music in amber.
+fn music_line(app: &App) -> Line<'static> {
+    let sel = app.config.selection();
+    Line::from(vec![
+        Span::raw("Music     "),
+        Span::styled(
+            if sel.is_default() { sel.summary() } else { format!("only chosen — {}", sel.summary().trim_start_matches("chosen: ")) },
+            if sel.is_default() { Style::default() } else { Style::default().fg(AMBER) },
+        ),
+        Span::styled("   4 choose", Style::default().fg(UI_MUTED)),
+    ])
 }
 
 fn source_planned_bytes(plan: &sync::LibraryPlan) -> u64 {
@@ -2878,12 +2929,12 @@ fn likes_summary_lines(app: &App) -> Vec<Line<'static>> {
         return vec![
             Line::from(Span::styled(
                 "not loaded — open Likes (5)",
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(UI_MUTED),
             )),
             Line::from(""),
             Line::from(Span::styled(
                 "device ⇄ ListenBrainz ⇄ MusicBee",
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(UI_MUTED),
             )),
         ];
     };
@@ -2900,9 +2951,9 @@ fn likes_summary_lines(app: &App) -> Vec<Line<'static>> {
             Span::styled(
                 if available { "ok " } else { "-- " },
                 if available {
-                    Style::default().fg(Color::Green)
+                    Style::default().fg(UI_GREEN)
                 } else {
-                    Style::default().fg(Color::DarkGray)
+                    Style::default().fg(UI_MUTED)
                 },
             ),
             Span::raw(format!("{name:<9} {count:>4}")),
@@ -2911,11 +2962,11 @@ fn likes_summary_lines(app: &App) -> Vec<Line<'static>> {
             if available && sink.enabled && (!sink.add.is_empty() || !sink.remove.is_empty()) {
                 spans.push(Span::styled(
                     format!("  +{}", sink.add.len()),
-                    Style::default().fg(Color::Green),
+                    Style::default().fg(UI_GREEN),
                 ));
                 spans.push(Span::styled(
                     format!(" -{}", sink.remove.len()),
-                    Style::default().fg(Color::Red),
+                    Style::default().fg(UI_RED),
                 ));
             }
         }
@@ -2931,98 +2982,370 @@ fn likes_summary_lines(app: &App) -> Vec<Line<'static>> {
 fn draw_settings(frame: &mut Frame, area: Rect, app: &App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(4), Constraint::Length(2)])
+        .constraints([Constraint::Length(1), Constraint::Length(1), Constraint::Min(4), Constraint::Length(2)])
         .split(area);
-    frame.render_widget(Paragraph::new(header(app)), chunks[0]);
+    draw_page_header(frame, chunks[0], app, "Settings", player_kind_label(app));
     let fields = settings_fields(&app.config);
     let items: Vec<ListItem> = fields
         .iter()
         .enumerate()
         .map(|(i, (kind, label))| {
-            let marker = if i == app.settings_idx { "▸ " } else { "  " };
+            let here = i == app.settings_idx;
             let value = settings_value(app, kind);
-            let style = if i == app.settings_idx {
-                Style::default().fg(Color::Cyan)
-            } else {
-                Style::default()
-            };
-            ListItem::new(Span::styled(
-                format!("{marker}{label:<32} {value}"),
-                style,
-            ))
+            let label_style = if here { Style::default().fg(theme::AMBER) } else { Style::default().fg(UI_MUTED) };
+            let value_style = if here { Style::default().fg(theme::AMBER) } else { Style::default() };
+            ListItem::new(Line::from(vec![
+                Span::styled(format!("{label:<32} "), label_style),
+                Span::styled(value, value_style),
+            ]))
         })
         .collect();
-    frame.render_widget(
-        List::new(items).block(Block::default().title(" Settings ").borders(Borders::ALL)),
-        chunks[1],
-    );
-    frame.render_widget(
-        Paragraph::new(" ⏎ edit / refresh mounts   esc back"),
+    let mut state = ListState::default();
+    state.select(Some(app.settings_idx));
+    frame.render_stateful_widget(
+        List::new(items)
+            .block(theme::panel("", UI_LINE))
+            .highlight_style(Style::default().bg(theme::CURSOR))
+            .highlight_symbol("▸ "),
         chunks[2],
+        &mut state,
     );
+    theme::footer(frame, chunks[3], &[("↑↓", "move"), ("⏎", "edit / refresh mounts"), ("esc", "back to the menu")], &app.toast);
+}
+
+/// The Preview screen: what a sync would change, grouped by why.
+#[derive(Clone, Debug, Default)]
+struct PreviewPage {
+    add: u32,
+    modify: u32,
+    remove: u32,
+    groups: Vec<PreviewGroup>,
+}
+
+#[derive(Clone, Debug)]
+struct PreviewGroup {
+    title: String,
+    color: Color,
+    rows: Vec<PreviewRow>,
+}
+
+#[derive(Clone, Debug)]
+struct PreviewRow {
+    sign: &'static str,
+    name: String,
+    count: String,
+    why: String,
+}
+
+/// Rows a Preview group lists before "… N more".
+const PREVIEW_ROWS: usize = 8;
+
+fn tracks_word(n: u32) -> String {
+    format!("{n} track{}", if n == 1 { "" } else { "s" })
+}
+
+/// Why the chosen files in an album are on the player, in a few words.
+fn reason_label(reasons: &BTreeMap<String, usize>, chosen: bool) -> String {
+    let own: Vec<(&String, &usize)> = reasons.iter().filter(|(r, _)| !r.contains("playlist “")).collect();
+    match own.as_slice() {
+        [] if chosen => "chosen".into(),
+        [] => "new in the library".into(),
+        [(r, _)] => (*r).clone(),
+        many if many.iter().all(|(r, _)| r.starts_with("track ")) => {
+            format!("{} track rules", many.iter().map(|(_, n)| **n).sum::<usize>())
+        }
+        [(r, _), rest @ ..] => format!("{r} + {} more rules", rest.len()),
+    }
+}
+
+/// Why an album on the player is no longer wanted there.
+fn removal_reason(sel: &crate::selection::Selection, album: &str, chosen: bool) -> String {
+    use crate::selection::Rule;
+    let fold = storage::fold_rel(album);
+    let artist = fold.split('/').next().unwrap_or("").to_string();
+    for rule in &sel.exclude {
+        match rule {
+            Rule::Album { album } if storage::fold_rel(album) == fold => return "excluded album".into(),
+            Rule::Artist { artist: a } if storage::fold_rel(a) == artist => return format!("excluded artist {a}"),
+            Rule::Track { track, .. } if storage::fold_rel(track).starts_with(&format!("{fold}/")) => {
+                return "excluded track".into()
+            }
+            _ => {}
+        }
+    }
+    if chosen { "not in any rule".into() } else { "no longer in the library".into() }
+}
+
+/// Group a plan's changes by why they happen: newly chosen, pulled in by
+/// playlists, changed, no longer chosen, and what is kept or not copied.
+fn preview_page(config: &AppConfig, report: &ScanReport) -> PreviewPage {
+    let diff = sync::plan_diff(config, report);
+    let no_why = HashMap::new();
+    let why = report.plan.as_ref().map(|p| &p.why).unwrap_or(&no_why);
+    preview_from(&diff, why, &config.selection())
+}
+
+fn preview_from(diff: &sync::PlanDiff, why: &HashMap<String, String>, sel: &crate::selection::Selection) -> PreviewPage {
+    let chosen = !sel.is_default();
+    let reasons_in = |album: &str| {
+        let prefix = format!("{}/", storage::fold_rel(album));
+        let mut m: BTreeMap<String, usize> = BTreeMap::new();
+        for (rel, r) in why {
+            if rel.starts_with(&prefix) {
+                *m.entry(r.clone()).or_default() += 1;
+            }
+        }
+        m
+    };
+    let more = |rows: &mut Vec<PreviewRow>, total: usize, what: &str| {
+        if total > PREVIEW_ROWS {
+            rows.truncate(PREVIEW_ROWS);
+            rows.push(PreviewRow { sign: "…", name: format!("{} more {what}", total - PREVIEW_ROWS), count: String::new(), why: String::new() });
+        }
+    };
+
+    let mut page = PreviewPage { add: diff.add_files(), remove: diff.remove_files(), ..PreviewPage::default() };
+    let (mut new_rows, mut new_n, mut new_b) = (Vec::new(), 0u32, 0u64);
+    // playlist -> (tracks, albums, bytes)
+    let mut pulled: BTreeMap<String, (u32, u32, u64)> = BTreeMap::new();
+    for album in &diff.added {
+        let reasons = reasons_in(&album.name);
+        if !reasons.is_empty() && reasons.keys().all(|r| r.contains("playlist “")) {
+            let n = reasons.len() as u64;
+            for (r, count) in &reasons {
+                let e = pulled.entry(r.clone()).or_default();
+                e.0 += (*count as u32).min(album.add_files);
+                e.1 += 1;
+                e.2 += album.add_bytes / n;
+            }
+            continue;
+        }
+        new_n += album.add_files;
+        new_b += album.add_bytes;
+        new_rows.push(PreviewRow { sign: "+", name: album.name.clone(), count: tracks_word(album.add_files), why: reason_label(&reasons, chosen) });
+    }
+    if !new_rows.is_empty() {
+        let total = new_rows.len();
+        more(&mut new_rows, total, "albums");
+        page.groups.push(PreviewGroup {
+            title: format!("{}  +{} · {}", if chosen { "Newly chosen" } else { "Added" }, tracks_word(new_n), walkman::human_size(new_b)),
+            color: theme::AMBER,
+            rows: new_rows,
+        });
+    }
+    if !pulled.is_empty() {
+        let (n, b) = pulled.values().fold((0u32, 0u64), |(n, b), v| (n + v.0, b + v.2));
+        let mut rows: Vec<PreviewRow> = pulled
+            .iter()
+            .map(|(r, (t, a, _))| PreviewRow {
+                sign: "+",
+                name: format!("{} for {r}", tracks_word(*t)),
+                count: String::new(),
+                why: format!("from {a} album{} not chosen", if *a == 1 { "" } else { "s" }),
+            })
+            .collect();
+        let total = rows.len();
+        more(&mut rows, total, "playlists");
+        page.groups.push(PreviewGroup {
+            title: format!("Pulled in by playlists  +{} · {}", tracks_word(n), walkman::human_size(b)),
+            color: theme::AMBER,
+            rows,
+        });
+    }
+    if !diff.modified.is_empty() {
+        page.modify = diff.modified.iter().map(|a| a.add_files).sum();
+        let mut rows: Vec<PreviewRow> = diff
+            .modified
+            .iter()
+            .map(|a| PreviewRow { sign: "~", name: a.name.clone(), count: tracks_word(a.add_files.max(a.remove_files)), why: "changed in the library".into() })
+            .collect();
+        let total = rows.len();
+        more(&mut rows, total, "albums");
+        page.groups.push(PreviewGroup { title: format!("Changed  ~{}", tracks_word(page.modify)), color: theme::YELLOW, rows });
+    }
+    if !diff.removed.is_empty() {
+        let (n, b) = diff.removed.iter().fold((0u32, 0u64), |(n, b), a| (n + a.remove_files, b + a.remove_bytes));
+        let mut rows: Vec<PreviewRow> = diff
+            .removed
+            .iter()
+            .map(|a| PreviewRow { sign: "−", name: a.name.clone(), count: tracks_word(a.remove_files), why: removal_reason(sel, &a.name, chosen) })
+            .collect();
+        let total = rows.len();
+        more(&mut rows, total, "albums");
+        page.groups.push(PreviewGroup {
+            title: format!("{}  −{} · {}", if chosen { "No longer chosen" } else { "Removed" }, tracks_word(n), walkman::human_size(b)),
+            color: theme::RED,
+            rows,
+        });
+    }
+    // kept, and rules that bring nothing
+    let mut kept = Vec::new();
+    if chosen {
+        for rule in &sel.include {
+            let d = rule.describe();
+            if !why.values().any(|w| *w == d) {
+                kept.push(PreviewRow { sign: "·", name: format!("rule chooses nothing: {d}"), count: String::new(), why: String::new() });
+            }
+        }
+    }
+    kept.push(PreviewRow {
+        sign: "·",
+        name: format!("{} files already on the player stay as they are ({})", diff.unchanged, walkman::human_size(diff.unchanged_bytes)),
+        count: String::new(),
+        why: String::new(),
+    });
+    page.groups.push(PreviewGroup { title: "Kept / not copied".into(), color: UI_MUTED, rows: kept });
+    page
+}
+
+/// The shrink confirm's explanation.
+fn shrink_note(ipod: bool) -> String {
+    let what = if ipod { "The files and their iTunesDB entries are removed from the iPod" } else { "The files are removed from the player" };
+    format!("Your choice for this player drops more than 10% of what's on it. {what}; your library is not touched, and ListenBrainz keeps your play counts.")
+}
+
+/// The title row of a screen past the menu, with the player status on the right.
+fn draw_page_header(frame: &mut Frame, area: Rect, app: &App, name: &str, detail: &str) {
+    let title = theme::page_title(name, detail);
+    let status = header(app);
+    let room = title.width() + status.width() + 2 <= area.width as usize;
+    frame.render_widget(Paragraph::new(title), area);
+    if room {
+        frame.render_widget(Paragraph::new(status).alignment(Alignment::Right), area);
+    }
+}
+
+fn player_kind_label(app: &App) -> &'static str {
+    let kind = app.config.settings.active_profile().map(|p| p.device_kind.clone()).unwrap_or_default();
+    sprites::kind_label(&kind)
+}
+
+fn draw_preview(frame: &mut Frame, area: Rect, app: &App) {
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Length(1), Constraint::Min(4), Constraint::Length(2)])
+        .split(area);
+    let Some(page) = &app.preview else { return };
+    frame.render_widget(Paragraph::new(theme::page_title("Preview", player_kind_label(app))), rows[0]);
+    let counts = Line::from(vec![
+        Span::styled(format!("+{} add", page.add), Style::default().fg(UI_GREEN)),
+        Span::raw("   "),
+        Span::styled(format!("~{} modify", page.modify), Style::default().fg(UI_YELLOW)),
+        Span::raw("   "),
+        Span::styled(format!("−{} remove ", page.remove), Style::default().fg(UI_RED)),
+    ]);
+    frame.render_widget(Paragraph::new(counts).alignment(Alignment::Right), rows[0]);
+
+    // the groups, one panel each; ↑↓ scrolls by group
+    let body = rows[2];
+    let width = body.width.saturating_sub(4) as usize;
+    let w_name = (width * 45 / 100).max(20);
+    let w_count = 12;
+    let mut y = body.y;
+    let first = app.scroll.min(page.groups.len().saturating_sub(1));
+    for group in page.groups.iter().skip(first) {
+        let left = body.y + body.height - y;
+        if left < 3 {
+            break;
+        }
+        let h = (group.rows.len() as u16 + 2).min(left);
+        let lines: Vec<Line> = group
+            .rows
+            .iter()
+            .map(|r| {
+                let sign_color = match r.sign {
+                    "+" => UI_GREEN,
+                    "−" => UI_RED,
+                    "~" => UI_YELLOW,
+                    _ => UI_MUTED,
+                };
+                let muted = matches!(r.sign, "·" | "…");
+                let name_style = if muted { Style::default().fg(UI_MUTED) } else { Style::default() };
+                let name = if r.why.is_empty() && r.count.is_empty() { r.name.clone() } else { pad_cut(&r.name, w_name) };
+                Line::from(vec![
+                    Span::styled(format!("{} ", r.sign), Style::default().fg(sign_color).add_modifier(Modifier::BOLD)),
+                    Span::styled(name, name_style),
+                    Span::styled(if r.count.is_empty() { String::new() } else { format!("{:>w_count$}   ", r.count) }, Style::default().fg(UI_MUTED)),
+                    Span::styled(r.why.clone(), Style::default().fg(UI_MUTED)),
+                ])
+            })
+            .collect();
+        let block = theme::panel("", UI_LINE).title(Span::styled(
+            format!(" {} ", group.title),
+            Style::default().fg(group.color).add_modifier(Modifier::BOLD),
+        ));
+        frame.render_widget(Paragraph::new(lines).block(block), Rect { y, height: h, ..body });
+        y += h;
+    }
+    let mut keys = vec![("1", "sync"), ("r", "refresh"), ("↑↓", "scroll"), ("esc", "back to the menu")];
+    if first + 1 >= page.groups.len() {
+        keys.retain(|k| k.0 != "↑↓");
+    }
+    theme::footer(frame, rows[3], &keys, &app.toast);
+}
+
+/// `s` padded or cut to `w` columns.
+fn pad_cut(s: &str, w: usize) -> String {
+    let n = s.chars().count();
+    if n > w {
+        let mut out: String = s.chars().take(w.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    } else {
+        format!("{s}{}", " ".repeat(w - n))
+    }
 }
 
 fn draw_text(frame: &mut Frame, area: Rect, app: &App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(4), Constraint::Length(1)])
+        .constraints([Constraint::Length(1), Constraint::Length(1), Constraint::Min(4), Constraint::Length(2)])
         .split(area);
-    frame.render_widget(Paragraph::new(header(app)), chunks[0]);
+    let (name, detail) = app.text_title.split_once(" — ").unwrap_or((app.text_title.as_str(), ""));
+    draw_page_header(frame, chunks[0], app, name, detail);
     let start = app.scroll.min(app.text_rows.len().saturating_sub(1));
     let body: Vec<Line> = app.text_rows[start..]
         .iter()
         .map(|s| tagged_line(s))
         .collect();
     frame.render_widget(
-        Paragraph::new(body)
-            .wrap(Wrap { trim: false })
-            .block(
-                Block::default()
-                    .title(format!(" {} ", app.text_title))
-                    .borders(Borders::ALL),
-            ),
-        chunks[1],
+        Paragraph::new(body).wrap(Wrap { trim: false }).block(theme::panel("", UI_LINE)),
+        chunks[2],
     );
-    frame.render_widget(Paragraph::new(" ↑↓ scroll   esc back"), chunks[2]);
+    theme::footer(frame, chunks[3], &[("↑↓", "scroll"), ("esc", "back to the menu")], &app.toast);
 }
 
 fn draw_picker(frame: &mut Frame, area: Rect, app: &App) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(8)])
-        .split(area);
-    frame.render_widget(
-        Paragraph::new(header(app)).style(Style::default().bg(Color::Rgb(36, 36, 36))),
-        chunks[0],
-    );
     if let Some(picker) = &app.picker {
-        crate::picker::draw(frame, chunks[1], picker);
+        crate::picker::draw(frame, area, picker);
+    }
+    let status = header(app);
+    let row = Rect { height: 1, ..area };
+    // the status gives way to the picker's own title on a narrow screen
+    if status.width() as u16 + 64 <= area.width {
+        frame.render_widget(Paragraph::new(status).alignment(Alignment::Right), row);
     }
 }
 
 fn draw_likes(frame: &mut Frame, area: Rect, app: &App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(4), Constraint::Length(1)])
+        .constraints([Constraint::Length(1), Constraint::Length(1), Constraint::Min(4), Constraint::Length(2)])
         .split(area);
-    frame.render_widget(Paragraph::new(header(app)), chunks[0]);
+    draw_page_header(frame, chunks[0], app, "Likes", "device ⇄ ListenBrainz ⇄ MusicBee");
     let rows = app
         .likes_plan
         .as_ref()
         .map(likes_rows)
         .unwrap_or_else(|| vec!["not loaded".into()]);
     let start = app.likes_idx.min(rows.len().saturating_sub(1));
-    frame.render_widget(
-        Paragraph::new(rows[start..].join("\n")).block(
-            Block::default()
-                .title(" Likes — device ⇄ ListenBrainz ⇄ MusicBee ")
-                .borders(Borders::ALL),
-        ),
-        chunks[1],
-    );
-    frame.render_widget(
-        Paragraph::new(" a apply   d dry run   r reload   c conflict   esc back"),
-        chunks[2],
+    let lines: Vec<Line> = rows[start..].iter().map(|s| tagged_line(s)).collect();
+    frame.render_widget(Paragraph::new(lines).block(theme::panel("", UI_LINE)), chunks[2]);
+    theme::footer(
+        frame,
+        chunks[3],
+        &[("a", "apply"), ("d", "dry run"), ("r", "reload"), ("c", "conflict"), ("esc", "back to the menu")],
+        &app.toast,
     );
 }
 
@@ -3308,7 +3631,7 @@ fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(1), Constraint::Min(4), Constraint::Length(1)])
         .split(area);
-    frame.render_widget(Paragraph::new(header(app)), chunks[0]);
+    draw_header(frame, chunks[0], app);
     let entries = device_entries(&app.config);
     let plugged = entries.iter().filter(|e| e.device.is_some()).count();
     let block = Block::default()
@@ -3769,30 +4092,19 @@ fn caret_on() -> bool {
 }
 
 fn draw_prompt(frame: &mut Frame, area: Rect, app: &App) {
-    let width = area.width.saturating_sub(8).max(42);
-    let pop = popup_area(area, width, 9);
+    let width = area.width.saturating_sub(8).clamp(42, 100);
+    let pop = popup_area(area, width, 8);
     frame.render_widget(Clear, pop);
     let hidden = is_secret_prompt(&app.prompt_kind);
+    let block = theme::popup("Type", theme::AMBER);
+    let inner = block.inner(pop);
+    frame.render_widget(block, pop);
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Length(3),
-            Constraint::Min(1),
-        ])
-        .split(Block::default().borders(Borders::ALL).inner(pop));
+        .constraints([Constraint::Length(1), Constraint::Length(3), Constraint::Min(1)])
+        .split(inner);
     frame.render_widget(
-        Block::default()
-            .title(" Type ")
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(AMBER)),
-        pop,
-    );
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            app.prompt_label.clone(),
-            Style::default().fg(Color::Gray),
-        ))),
+        Paragraph::new(Span::styled(app.prompt_label.clone(), Style::default().fg(UI_MUTED))),
         chunks[0],
     );
     let input = prompt_line(&app.prompt_buf, app.prompt_cursor, hidden, caret_on());
@@ -3800,53 +4112,90 @@ fn draw_prompt(frame: &mut Frame, area: Rect, app: &App) {
         Paragraph::new(input).block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Cyan)),
+                .border_style(Style::default().fg(UI_LINE))
+                .style(Style::default().bg(theme::INK)),
         ),
         chunks[1],
     );
-    frame.render_widget(
-        Paragraph::new(" ⏎ save    esc cancel    ←→ move    ^U clear"),
-        chunks[2],
-    );
+    let mut keys = Vec::new();
+    for (k, l) in [("⏎", "save"), ("esc", "cancel"), ("←→", "move"), ("^U", "clear")] {
+        keys.extend(theme::hint(k, l));
+    }
+    frame.render_widget(Paragraph::new(Line::from(keys)), chunks[2]);
 }
 
 fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
-    let width = area.width.saturating_sub(8).max(42);
-    let pop = popup_area(area, width, 9);
+    if app.confirm_action == ConfirmAction::SyncLarge {
+        draw_shrink_confirm(frame, area, app);
+        return;
+    }
+    let width = area.width.saturating_sub(8).clamp(42, 100);
+    let pop = popup_area(area, width, 8);
     frame.render_widget(Clear, pop);
+    let block = theme::popup("Confirm", theme::AMBER);
+    let inner = block.inner(pop);
+    frame.render_widget(block, pop);
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(2),
-            Constraint::Length(3),
-            Constraint::Min(1),
-        ])
-        .split(Block::default().borders(Borders::ALL).inner(pop));
+        .constraints([Constraint::Length(2), Constraint::Length(3), Constraint::Min(1)])
+        .split(inner);
+    frame.render_widget(Paragraph::new(app.confirm_q.clone()).wrap(Wrap { trim: false }), chunks[0]);
+    let input = prompt_line(&app.confirm_buf, app.confirm_buf.chars().count(), false, caret_on());
     frame.render_widget(
-        Block::default()
-            .title(" Confirm ")
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(AMBER)),
-        pop,
+        Paragraph::new(input).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(UI_LINE))
+                .style(Style::default().bg(theme::INK)),
+        ),
+        chunks[1],
     );
+    let mut keys = Vec::new();
+    keys.extend(theme::hint("y", "confirm"));
+    keys.extend(theme::hint("n", "cancel"));
+    keys.push(Span::styled("or type yes / no and ⏎", Style::default().fg(UI_MUTED)));
+    frame.render_widget(Paragraph::new(Line::from(keys)), chunks[2]);
+}
+
+/// The shrink confirm: a sync that removes much of what is on the player
+/// asks for a typed "yes", in red, over the preview by reason.
+fn draw_shrink_confirm(frame: &mut Frame, area: Rect, app: &App) {
+    let width = area.width.saturating_sub(8).clamp(42, 110);
+    let text_w = width.saturating_sub(4).max(1) as usize;
+    // one line spare: words wrap before the edge
+    let note_h = app.confirm_note.chars().count().div_ceil(text_w) as u16 + 1;
+    let pop = popup_area(area, width, note_h + 6);
+    frame.render_widget(Clear, pop);
+    let block = theme::popup(&app.confirm_q, UI_RED);
+    let inner = block.inner(pop);
+    frame.render_widget(block, pop);
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(note_h), Constraint::Length(1), Constraint::Length(3)])
+        .split(inner);
+    frame.render_widget(Paragraph::new(app.confirm_note.clone()).wrap(Wrap { trim: false }), chunks[0]);
+    let row = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Length(18), Constraint::Length(16), Constraint::Min(1)])
+        .split(chunks[2]);
     frame.render_widget(
-        Paragraph::new(app.confirm_q.clone()).wrap(Wrap { trim: false }),
-        chunks[0],
+        Paragraph::new(Span::styled("Type yes to sync:", Style::default().fg(UI_MUTED))),
+        Rect { y: row[0].y + 1, height: 1, ..row[0] },
     );
     let input = prompt_line(&app.confirm_buf, app.confirm_buf.chars().count(), false, caret_on());
     frame.render_widget(
         Paragraph::new(input).block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Cyan))
-                .title(" answer "),
+                .border_style(Style::default().fg(UI_LINE))
+                .style(Style::default().bg(theme::INK)),
         ),
-        chunks[1],
+        row[1],
     );
-    frame.render_widget(
-        Paragraph::new(" y confirm    n cancel    or type yes/no and ⏎"),
-        chunks[2],
-    );
+    let mut keys = vec![Span::raw("  ")];
+    keys.extend(theme::hint("⏎", "confirm"));
+    keys.extend(theme::hint("esc", "cancel"));
+    frame.render_widget(Paragraph::new(Line::from(keys)), Rect { y: row[2].y + 1, height: 1, ..row[2] });
 }
 
 fn cinder_only(action: &str) -> bool {
@@ -4365,6 +4714,75 @@ mod dest_bar_tests {
         assert!(body.contains("Source library"), "{body}");
         assert!(body.contains("D:\\Music\\Library"), "{body}");
         assert!(body.contains("Type"), "{body}");
+    }
+
+    #[test]
+    fn preview_groups_changes_by_why() {
+        use crate::selection::{Mode, Rule, Selection};
+        use crate::sync::{AlbumChange, PlanDiff};
+        let album = |name: &str, add: u32, rm: u32| AlbumChange { name: name.into(), add_files: add, remove_files: rm, add_bytes: add as u64 * 1000, remove_bytes: rm as u64 * 1000 };
+        let diff = PlanDiff {
+            added: vec![album("Boards of Canada/Geogaddi", 23, 0), album("Massive Attack/Mezzanine", 2, 0)],
+            removed: vec![album("Aphex Twin/Drukqs", 0, 30), album("Radiohead/Amnesiac", 0, 11)],
+            unchanged: 100,
+            ..PlanDiff::default()
+        };
+        let mut why = std::collections::HashMap::new();
+        for i in 0..23 {
+            why.insert(format!("boards of canada/geogaddi/{i}.flac"), "artist Boards of Canada".to_string());
+        }
+        why.insert("massive attack/mezzanine/1.flac".into(), "library playlist “Late”".into());
+        why.insert("massive attack/mezzanine/2.flac".into(), "library playlist “Late”".into());
+        let sel = Selection {
+            mode: Mode::Chosen,
+            include: vec![Rule::Artist { artist: "Boards of Canada".into() }, Rule::Album { album: "Gone/Away".into() }],
+            exclude: vec![Rule::Album { album: "Radiohead/Amnesiac".into() }],
+            ..Selection::default()
+        };
+        let page = super::preview_from(&diff, &why, &sel);
+        let titles: Vec<&str> = page.groups.iter().map(|g| g.title.as_str()).collect();
+        assert!(titles[0].starts_with("Newly chosen  +23 tracks"), "{titles:?}");
+        assert!(titles[1].starts_with("Pulled in by playlists  +2 tracks"), "{titles:?}");
+        assert!(titles[2].starts_with("No longer chosen  −41 tracks"), "{titles:?}");
+        assert_eq!(titles[3], "Kept / not copied");
+        assert_eq!(page.groups[0].rows[0].why, "artist Boards of Canada");
+        assert_eq!(page.groups[1].rows[0].name, "2 tracks for library playlist “Late”");
+        assert_eq!(page.groups[1].rows[0].why, "from 1 album not chosen");
+        let gone: Vec<&str> = page.groups[2].rows.iter().map(|r| r.why.as_str()).collect();
+        assert_eq!(gone, ["not in any rule", "excluded album"]);
+        assert!(page.groups[3].rows[0].name.contains("album Gone/Away"), "a rule that chooses nothing is listed");
+        assert_eq!((page.add, page.remove), (25, 41));
+    }
+
+    #[test]
+    fn shrink_confirm_is_drawn_over_the_preview() {
+        let mut app = super::App::new();
+        app.preview = Some(super::preview_from(&crate::sync::PlanDiff::default(), &Default::default(), &Default::default()));
+        app.screen = super::Screen::Preview;
+        app.ask("Remove 412 of 3400 files (13% of the player's music)?", super::ConfirmAction::SyncLarge);
+        app.confirm_note = super::shrink_note(true);
+        let body = render(&app, 120, 34);
+        assert!(body.contains("WALKMAN SYNC › PREVIEW"), "{body}");
+        assert!(body.contains("Kept / not copied"), "{body}");
+        assert!(body.contains("Remove 412 of 3400 files"), "{body}");
+        assert!(body.contains("iTunesDB entries"), "{body}");
+        assert!(body.contains("Type yes to sync:"), "{body}");
+    }
+
+    #[test]
+    fn this_sync_waits_for_a_preview_or_a_music_change() {
+        let mut app = super::App::new();
+        let text = |app: &super::App| {
+            super::sync_change_lines(app)
+                .iter()
+                .map(|l| l.spans.iter().map(|s| s.content.to_string()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert!(text(&app).starts_with("No changes yet"), "{}", text(&app));
+        // a preview (or a saved music change) asks for the plan
+        app.plan_shown = true;
+        assert!(!text(&app).contains("No changes yet"), "{}", text(&app));
     }
 
     fn render(app: &super::App, w: u16, h: u16) -> String {
