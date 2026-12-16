@@ -23,6 +23,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::catalog::{self, Catalog, FileRow};
+use crate::playlists::{Origin, RemoteCache};
 use crate::selection::{self, LibraryPlaylist, Mode, Rule, Selection};
 use crate::storage;
 use crate::sync::{self, AppConfig, FileEntry, ScanReport};
@@ -66,9 +67,12 @@ pub struct Artist {
 
 #[derive(Clone, Debug, Default)]
 pub struct Playlist {
-    /// File name in the playlist folder.
+    pub origin: Origin,
+    /// Library: file name in the playlist folder. Others: the name.
     pub file: String,
     pub name: String,
+    /// The source's id (Navidrome, AudioMuse).
+    pub id: String,
     pub tracks: Vec<usize>,
     pub missing: Vec<String>,
 }
@@ -79,6 +83,8 @@ pub struct Tree {
     pub albums: Vec<Album>,
     pub artists: Vec<Artist>,
     pub playlists: Vec<Playlist>,
+    /// When each remote source was last read (cached), for the Playlists view.
+    pub remote_ages: Vec<(Origin, u64)>,
 }
 
 impl Tree {
@@ -187,8 +193,61 @@ impl Tree {
         } else {
             Vec::new()
         };
-        Tree::from_rows(rows, lists, &|rel| held.contains(&storage::fold_rel(&config.device_rel(rel))))
+        let mut tree = Tree::from_rows(rows, lists, &|rel| held.contains(&storage::fold_rel(&config.device_rel(rel))));
+        tree.add_remote(&RemoteCache::load(&src));
+        tree
     }
+
+    /// Replace the AudioMuse and Navidrome playlists with the cached ones.
+    pub fn add_remote(&mut self, cache: &RemoteCache) {
+        self.playlists.retain(|p| p.origin == Origin::Library);
+        let by_rel: HashMap<String, usize> =
+            self.tracks.iter().enumerate().map(|(i, t)| (storage::fold_rel(&t.entry.rel_path), i)).collect();
+        self.remote_ages.clear();
+        for source in &cache.sources {
+            let origin = match source.origin.as_str() {
+                "navidrome" => Origin::Navidrome,
+                "audiomuse" => Origin::AudioMuse,
+                _ => continue,
+            };
+            self.remote_ages.push((origin, source.fetched_at));
+            for cached in &source.playlists {
+                let mut p = Playlist { origin, file: cached.name.clone(), name: cached.name.clone(), id: cached.id.clone(), ..Playlist::default() };
+                for rel in &cached.tracks {
+                    match by_rel.get(&storage::fold_rel(rel)) {
+                        Some(&i) => p.tracks.push(i),
+                        None => p.missing.push(rel.clone()),
+                    }
+                }
+                p.missing.extend(cached.missing.iter().cloned());
+                self.playlists.push(p);
+            }
+        }
+        self.playlists.sort_by(|a, b| a.origin.cmp(&b.origin).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    }
+}
+
+fn source_label(origin: Origin) -> &'static str {
+    match origin {
+        Origin::Library => "Library",
+        Origin::AudioMuse => "AudioMuse",
+        Origin::Navidrome => "Navidrome",
+    }
+}
+
+fn build_resolver(tree: &Tree) -> selection::Resolver {
+    let entries: Vec<FileEntry> = tree.tracks.iter().map(|t| t.entry.clone()).collect();
+    let lists: Vec<LibraryPlaylist> = tree
+        .playlists
+        .iter()
+        .map(|p| LibraryPlaylist {
+            origin: p.origin.as_str().to_string(),
+            name: p.file.clone(),
+            id: p.id.clone(),
+            tracks: p.tracks.iter().map(|&i| tree.tracks[i].entry.rel_path.clone()).collect(),
+        })
+        .collect();
+    selection::Resolver::new(entries, &lists)
 }
 
 fn strip_ext(name: &str) -> &str {
@@ -251,6 +310,8 @@ pub enum Outcome {
     Save { leave: bool },
     /// Leave without saving.
     Leave,
+    /// Read AudioMuse and Navidrome again (`p`), then [`Picker::set_remote`].
+    PullPlaylists,
 }
 
 pub struct Picker {
@@ -277,22 +338,16 @@ pub struct Picker {
     pub saved_note: bool,
     /// Rows marked with `a` or shift+↑↓: space and x act on all of them.
     pub marks: HashSet<Item>,
+    /// An iPod takes every Navidrome playlist unless told otherwise; a
+    /// Walkman only the chosen ones.
+    pub ipod: bool,
     offset: Cell<usize>,
     page: Cell<usize>,
 }
 
 impl Picker {
     pub fn new(tree: Tree, sel: Selection, budget: u64, device_name: String) -> Self {
-        let entries: Vec<FileEntry> = tree.tracks.iter().map(|t| t.entry.clone()).collect();
-        let lists: Vec<LibraryPlaylist> = tree
-            .playlists
-            .iter()
-            .map(|p| LibraryPlaylist {
-                name: p.file.clone(),
-                tracks: p.tracks.iter().map(|&i| tree.tracks[i].entry.rel_path.clone()).collect(),
-            })
-            .collect();
-        let resolver = selection::Resolver::new(entries, &lists);
+        let resolver = build_resolver(&tree);
         let mut p = Picker {
             resolver,
             tree,
@@ -314,6 +369,7 @@ impl Picker {
             device_name,
             saved_note: false,
             marks: HashSet::new(),
+            ipod: true,
             offset: Cell::new(0),
             page: Cell::new(20),
         };
@@ -332,7 +388,29 @@ impl Picker {
     }
 
     pub fn load(config: &AppConfig, held: &HashSet<String>, budget: u64) -> Self {
-        Picker::new(Tree::load(config, held), config.selection(), budget, config.device_name())
+        let mut p = Picker::new(Tree::load(config, held), config.selection(), budget, config.device_name());
+        p.ipod = config.is_ipod();
+        p.resolve();
+        p
+    }
+
+    /// New AudioMuse and Navidrome playlists from the cache, keeping the
+    /// choices made so far.
+    pub fn set_remote(&mut self, cache: &RemoteCache) {
+        self.tree.add_remote(cache);
+        self.resolver = build_resolver(&self.tree);
+        self.marks.clear();
+        if self.view == View::Playlists {
+            self.playlist = None;
+            self.stack.clear();
+            self.cursor = 0;
+        }
+        self.resolve();
+    }
+
+    /// Does this player take the source's playlists unless told otherwise?
+    fn by_default(&self, origin: Origin) -> bool {
+        self.ipod || origin != Origin::Navidrome
     }
 
     pub fn dirty(&self) -> bool {
@@ -347,7 +425,12 @@ impl Picker {
     fn resolve(&mut self) {
         // the resolver's library is the tree's tracks, in order
         self.chosen = self.resolver.chosen(&self.sel);
-        self.wanted = self.tree.playlists.iter().map(|p| self.sel.wants_library_playlist(&p.file)).collect();
+        self.wanted = self
+            .tree
+            .playlists
+            .iter()
+            .map(|p| self.sel.wants_playlist(p.origin.as_str(), &p.name, &p.id, self.by_default(p.origin)))
+            .collect();
     }
 
     fn edit(&mut self, f: impl FnOnce(&mut Selection)) {
@@ -382,7 +465,10 @@ impl Picker {
                 let e = &self.tree.tracks[t].entry;
                 Rule::Track { track: e.rel_path.clone(), key: e.content_key.clone() }
             }
-            Item::Playlist(p) => Rule::Playlist { playlist: "library".into(), name: self.tree.playlists[p].name.clone(), id: String::new() },
+            Item::Playlist(p) => {
+                let pl = &self.tree.playlists[p];
+                Rule::Playlist { playlist: pl.origin.as_str().into(), name: pl.name.clone(), id: pl.id.clone() }
+            }
             Item::Missing(..) => return None,
         })
     }
@@ -405,8 +491,11 @@ impl Picker {
                 let e = &self.tree.tracks[t].entry;
                 storage::fold_rel(track) == storage::fold_rel(&e.rel_path) || (!key.is_empty() && *key == e.content_key)
             }
-            (Item::Playlist(p), Rule::Playlist { playlist, name, .. }) => {
-                playlist.eq_ignore_ascii_case("library") && name.to_lowercase() == self.tree.playlists[p].name.to_lowercase()
+            (Item::Playlist(p), Rule::Playlist { playlist, name, id }) => {
+                let pl = &self.tree.playlists[p];
+                let origin = if playlist.is_empty() { "library" } else { playlist.as_str() };
+                origin.eq_ignore_ascii_case(pl.origin.as_str())
+                    && (strip_ext(name).to_lowercase() == pl.name.to_lowercase() || (!id.is_empty() && *id == pl.id))
             }
             _ => false,
         }
@@ -444,9 +533,13 @@ impl Picker {
             if self.wanted[p] == on {
                 return;
             }
+            let inc: Vec<bool> = self.sel.include.iter().map(|r| self.covers(item, r)).collect();
+            let exc: Vec<bool> = self.sel.exclude.iter().map(|r| self.covers(item, r)).collect();
             self.edit(|s| {
-                s.include.retain(|r| r != &rule);
-                s.exclude.retain(|r| r != &rule);
+                let mut i = 0;
+                s.include.retain(|_| { i += 1; !inc[i - 1] });
+                let mut i = 0;
+                s.exclude.retain(|_| { i += 1; !exc[i - 1] });
             });
             if self.wanted[p] != on {
                 self.edit(|s| if on { s.include.push(rule) } else { s.exclude.push(rule) });
@@ -757,6 +850,7 @@ impl Picker {
             }
             KeyCode::Char('?') => self.overlay = Overlay::Help,
             KeyCode::Char('s') => return Outcome::Save { leave: false },
+            KeyCode::Char('p') => return Outcome::PullPlaylists,
             KeyCode::Esc if !self.marks.is_empty() => self.marks.clear(),
             KeyCode::Esc | KeyCode::Char('q') => {
                 if self.dirty() {
@@ -925,11 +1019,12 @@ impl Picker {
                 let pl = &self.tree.playlists[p];
                 let found = pl.tracks.len();
                 let on = self.wanted[p];
+                let left_out = !on && (mode == Mode::All && self.by_default(pl.origin));
                 RowText {
-                    box_: if on { ("[x]", AMBER) } else if mode == Mode::All { ("[-]", RED) } else { ("[ ]", MUTED) },
+                    box_: if on { ("[x]", AMBER) } else if left_out { ("[-]", RED) } else { ("[ ]", MUTED) },
                     name: pl.name.clone(),
                     name_color: Color::Reset,
-                    detail: format!("{found}/{} in library", found + pl.missing.len()),
+                    detail: format!("{} · {found}/{} in library", source_label(pl.origin), found + pl.missing.len()),
                     count: found.to_string(),
                     size: size(&pl.tracks),
                     device: (String::new(), GREEN),
@@ -964,8 +1059,23 @@ impl Picker {
                 None => "Library › all tracks".into(),
             },
             View::Playlists => match self.playlist {
-                Some(p) => format!("Library playlists › {}", self.tree.playlists[p].name),
-                None => "Library playlists".into(),
+                Some(p) => {
+                    let pl = &self.tree.playlists[p];
+                    format!("{} playlists › {}", source_label(pl.origin), pl.name)
+                }
+                None => {
+                    let ages: Vec<String> = self
+                        .tree
+                        .remote_ages
+                        .iter()
+                        .map(|(o, t)| format!("{} {}", source_label(*o), crate::playlists::age(*t)))
+                        .collect();
+                    if ages.is_empty() {
+                        "Playlists · p pulls Navidrome and AudioMuse".into()
+                    } else {
+                        format!("Playlists · {} · p pulls again", ages.join(" · "))
+                    }
+                }
             },
         }
     }
@@ -1081,7 +1191,7 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
                 "Open an album (⏎ on it in Albums), or type / and two letters to search every track."
             }
             _ if !p.filter.is_empty() => "No matches. esc in the filter clears it.",
-            View::Playlists => "No library playlists in the playlist folder.",
+            View::Playlists => "No playlists yet: library playlists come from the playlist folder; p pulls Navidrome and AudioMuse.",
             _ => "Nothing here yet — index the library first (i on the dashboard).",
         };
         lines.push(Line::from(Span::styled(format!("  {msg}"), Style::default().fg(DIM))));
@@ -1150,7 +1260,29 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
 
     let mut keys = Vec::new();
     if p.marks.is_empty() {
-        for (k, l) in [("↑↓", "move"), ("space", "choose"), ("x", "exclude"), ("a", "mark all"), ("⏎", "open"), ("⌫", "up"), ("tab", "view"), ("/", "filter"), ("v", "rules"), ("s", "save"), ("?", "keys")] {
+        // (key, label, priority): the lowest priorities give way on a narrow terminal
+        let mut all = vec![
+            ("↑↓", "move", 3),
+            ("space", "choose", 9),
+            ("x", "exclude", 6),
+            ("a", "mark all", 4),
+            ("⏎", "open", 7),
+            ("⌫", "up", 2),
+            ("tab", "view", 1),
+            ("/", "filter", 5),
+            ("v", "rules", 0),
+            ("s", "save", 8),
+            ("?", "keys", 10),
+        ];
+        if p.view == View::Playlists {
+            all.insert(9, ("p", "pull", 5));
+        }
+        let width = |v: &[(&str, &str, i32)]| v.iter().map(|(k, l, _)| k.chars().count() + l.chars().count() + 6).sum::<usize>();
+        while width(&all) > rows[5].width as usize {
+            let Some(i) = all.iter().enumerate().min_by_key(|(_, h)| h.2).map(|(i, _)| i) else { break };
+            all.remove(i);
+        }
+        for (k, l, _) in all {
             keys.extend(hint(k, l));
         }
     } else {
@@ -1191,7 +1323,7 @@ fn overlay_block(title: &str) -> Block<'static> {
 }
 
 fn draw_help(frame: &mut Frame, area: Rect) {
-    let r = centered(area, 72, 21);
+    let r = centered(area, 72, 22);
     frame.render_widget(Clear, r);
     let rows: Vec<Line> = [
         ("↑ ↓  j k", "move"),
@@ -1206,6 +1338,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         ("tab ⇧tab  1–4", "switch view"),
         ("/", "filter (⏎ back to the list, esc clears)"),
         ("m", "whole library ⇄ only chosen music"),
+        ("p", "pull Navidrome and AudioMuse playlists again"),
         ("v", "rules (d deletes one)"),
         ("s", "save"),
     ]
@@ -1443,6 +1576,58 @@ mod tests {
         assert_eq!(p.marks.len(), 1, "ctrl+a marks too");
         press(&mut p, KeyCode::Tab);
         assert!(p.marks.is_empty());
+    }
+
+    #[test]
+    fn navidrome_playlists_from_the_cache_are_chosen_like_library_ones() {
+        use crate::playlists::{Source, SourcePlaylist};
+        let mut cache = RemoteCache::default();
+        cache.put(&Source {
+            origin: Origin::Navidrome,
+            playlists: vec![SourcePlaylist {
+                name: "Late".into(),
+                id: "nd-1".into(),
+                tracks: vec!["Radiohead/Kid A/01.flac".into()],
+                missing: vec!["Someone – gone".into()],
+            }],
+        });
+        let mut p = picker(Mode::All);
+        p.ipod = false;
+        p.set_remote(&cache);
+        let late = p.tree.playlists.iter().position(|pl| pl.origin == Origin::Navidrome).unwrap();
+        assert_eq!(p.tree.playlists[late].missing.len(), 1);
+        assert!(!p.wanted[late], "a Walkman takes Navidrome playlists only when chosen");
+        p.toggle(Item::Playlist(late));
+        assert!(p.wanted[late]);
+        assert_eq!(p.sel.include, vec![Rule::Playlist { playlist: "navidrome".into(), name: "Late".into(), id: "nd-1".into() }]);
+        p.toggle(Item::Playlist(late));
+        assert!(!p.wanted[late] && p.sel.include.is_empty() && p.sel.exclude.is_empty());
+        // in only-chosen mode, choosing it brings its track
+        p.toggle_mode();
+        assert_eq!(p.chosen_tracks(), 0);
+        p.toggle(Item::Playlist(late));
+        assert_eq!(p.chosen_tracks(), 1);
+        // an iPod takes them all unless told otherwise
+        let mut q = picker(Mode::All);
+        q.set_remote(&cache);
+        assert!(q.wanted.iter().all(|w| *w));
+        // the Playlists view says when the source was read and that p reads it again
+        q.set_view(View::Playlists);
+        assert!(q.crumbs().contains("Navidrome just now"), "{}", q.crumbs());
+        assert_eq!(press(&mut q, KeyCode::Char('p')), Outcome::PullPlaylists);
+    }
+
+    #[test]
+    fn key_hints_fit_and_keep_save_and_help() {
+        let p = picker(Mode::Chosen);
+        for w in [80u16, 120, 160] {
+            let backend = ratatui::backend::TestBackend::new(w, 20);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal.draw(|f| draw(f, f.area(), &p)).unwrap();
+            let buf = terminal.backend().buffer().clone();
+            let last: String = (0..w).map(|x| buf[(x, 19)].symbol().to_string()).collect();
+            assert!(last.contains("save") && last.contains("keys") && last.contains("choose"), "{w}: {last}");
+        }
     }
 
     #[test]

@@ -9,15 +9,17 @@
 //! * artist = a top-level library folder (what `excluded_albums` already uses);
 //! * album = a file's parent folder (what the album sample uses);
 //! * track = a library path, plus its content key so a moved file is found again;
-//! * playlist = a playlist by source and name (library playlists resolve here;
-//!   AudioMuse and Navidrome playlists are planned by `playlists.rs`).
+//! * playlist = a playlist by source and name (and the source's id, so a
+//!   renamed Navidrome playlist is found again). Library playlists are read
+//!   from the playlist folder; AudioMuse and Navidrome playlists from the copy
+//!   cached at their last pull (`playlists::RemoteCache`).
 //!
 //! The most specific rule wins: track › playlist › album › artist › mode. On a
 //! tie, exclude wins. A chosen playlist brings its tracks even from an
 //! excluded artist or album, so no playlist points at a missing file. Excluding
 //! a playlist only keeps the playlist itself off the player.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -110,15 +112,34 @@ impl Selection {
 
     /// Whether a library playlist (by file name) goes on the player.
     pub fn wants_library_playlist(&self, file_name: &str) -> bool {
-        let key = playlist_key(file_name);
-        let named = |rules: &[Rule]| {
-            rules.iter().any(|r| matches!(r, Rule::Playlist { playlist, name, .. }
-                if playlist.eq_ignore_ascii_case("library") && playlist_key(name) == key))
-        };
-        if named(&self.exclude) {
+        self.wants_playlist("library", file_name, "", true)
+    }
+
+    /// Whether a playlist from `origin` (`library`, `audiomuse`, `navidrome`)
+    /// goes on the player. Named by an exclude: no; by an include: yes;
+    /// otherwise the whole-library mode decides, when `by_default` (a source
+    /// this player takes all of unless told otherwise).
+    pub fn wants_playlist(&self, origin: &str, name: &str, id: &str, by_default: bool) -> bool {
+        if self.names_playlist(&self.exclude, origin, name, id) {
             return false;
         }
-        self.mode == Mode::All || named(&self.include)
+        self.names_playlist(&self.include, origin, name, id) || (by_default && self.mode == Mode::All)
+    }
+
+    /// Is the playlist named by an include rule?
+    pub fn includes_playlist(&self, origin: &str, name: &str, id: &str) -> bool {
+        !self.names_playlist(&self.exclude, origin, name, id) && self.names_playlist(&self.include, origin, name, id)
+    }
+
+    fn names_playlist(&self, rules: &[Rule], origin: &str, name: &str, id: &str) -> bool {
+        let origin = origin_key(origin);
+        let key = playlist_key(name);
+        rules.iter().any(|r| match r {
+            Rule::Playlist { playlist, name: n, id: rid } => {
+                origin_key(playlist) == origin && (playlist_key(n) == key || (!id.is_empty() && rid == id))
+            }
+            _ => false,
+        })
     }
 
     /// One-line summary for Settings and the dashboard.
@@ -163,11 +184,20 @@ fn playlist_key(name: &str) -> String {
     lower
 }
 
-/// A library playlist offered to the resolver: its file name and the library
-/// files it lists.
+/// A playlist source's name as rules store it; empty means the library.
+fn origin_key(origin: &str) -> String {
+    let o = origin.trim().to_ascii_lowercase();
+    if o.is_empty() { "library".into() } else { o }
+}
+
+/// A playlist offered to the resolver: its source (empty: the library), its
+/// name (a library playlist's file name), its id at the source, and the
+/// library files it lists.
 #[derive(Clone, Debug, Default)]
 pub struct LibraryPlaylist {
+    pub origin: String,
     pub name: String,
+    pub id: String,
     pub tracks: Vec<String>,
 }
 
@@ -194,7 +224,7 @@ pub struct Resolved {
     pub files: Vec<(FileEntry, Reason)>,
     /// Include rules that matched no file (moved or deleted).
     pub unresolved: Vec<Rule>,
-    /// Playlist rules for sources resolved elsewhere (AudioMuse, Navidrome).
+    /// Playlist rules for a source with nothing cached yet (never pulled).
     pub deferred: Vec<Rule>,
     /// Files per include rule, for the log.
     pub counts: Vec<(Rule, usize)>,
@@ -210,6 +240,9 @@ pub struct Resolver {
     by_artist: HashMap<String, Vec<usize>>,
     by_album: HashMap<String, Vec<usize>>,
     by_playlist: HashMap<String, Vec<usize>>,
+    by_playlist_id: HashMap<String, Vec<usize>>,
+    /// Sources whose playlists were offered.
+    origins: HashSet<String>,
 }
 
 impl Resolver {
@@ -231,11 +264,19 @@ impl Resolver {
             .map(|(i, e)| (e.content_key.clone(), i))
             .collect();
         let mut by_playlist: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_playlist_id: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut origins: HashSet<String> = HashSet::new();
+        origins.insert("library".into());
         for p in playlists {
-            let hits = by_playlist.entry(playlist_key(&p.name)).or_default();
-            hits.extend(p.tracks.iter().filter_map(|t| by_rel.get(&storage::fold_rel(t)).copied()));
+            let origin = origin_key(&p.origin);
+            let hits: Vec<usize> = p.tracks.iter().filter_map(|t| by_rel.get(&storage::fold_rel(t)).copied()).collect();
+            if !p.id.is_empty() {
+                by_playlist_id.entry(format!("{origin}\u{0}{}", p.id)).or_default().extend(hits.iter().copied());
+            }
+            by_playlist.entry(format!("{origin}\u{0}{}", playlist_key(&p.name))).or_default().extend(hits);
+            origins.insert(origin);
         }
-        Resolver { library, folded, by_rel, by_key, by_artist, by_album, by_playlist }
+        Resolver { library, folded, by_rel, by_key, by_artist, by_album, by_playlist, by_playlist_id, origins }
     }
 
     /// The files a rule names; None for playlists resolved elsewhere.
@@ -250,11 +291,16 @@ impl Resolver {
                 .copied()
                 .into_iter()
                 .collect(),
-            Rule::Playlist { playlist, name, .. } => {
-                if !playlist.eq_ignore_ascii_case("library") {
+            Rule::Playlist { playlist, name, id } => {
+                let origin = origin_key(playlist);
+                if !self.origins.contains(&origin) {
                     return None;
                 }
-                self.by_playlist.get(&playlist_key(name)).cloned().unwrap_or_default()
+                self.by_playlist
+                    .get(&format!("{origin}\u{0}{}", playlist_key(name)))
+                    .or_else(|| (!id.is_empty()).then(|| self.by_playlist_id.get(&format!("{origin}\u{0}{id}"))).flatten())
+                    .cloned()
+                    .unwrap_or_default()
             }
         })
     }
@@ -421,7 +467,7 @@ mod tests {
 
     #[test]
     fn playlist_brings_tracks_past_an_exclude() {
-        let pl = LibraryPlaylist { name: "Road Trip.m3u8".into(), tracks: vec!["Bjork/Post/03 Hyperballad.flac".into(), "Not/In/Library.flac".into()] };
+        let pl = LibraryPlaylist { name: "Road Trip.m3u8".into(), tracks: vec!["Bjork/Post/03 Hyperballad.flac".into(), "Not/In/Library.flac".into()], ..LibraryPlaylist::default() };
         let sel = Selection {
             mode: Mode::Chosen,
             include: vec![Rule::Playlist { playlist: "library".into(), name: "road trip".into(), id: String::new() }],
@@ -448,6 +494,32 @@ mod tests {
         assert_eq!(names(&r), vec!["Bjork/Post/03 Hyperballad.flac"]);
         assert_eq!(r.unresolved, vec![Rule::Album { album: "Gone/Album".into() }]);
         assert_eq!(r.deferred.len(), 1);
+    }
+
+    #[test]
+    fn remote_playlists_resolve_from_the_cache_and_follow_a_rename() {
+        let navi = LibraryPlaylist {
+            origin: "navidrome".into(),
+            name: "Late Night (new name)".into(),
+            id: "nd-7".into(),
+            tracks: vec!["Portishead/Dummy/11 Glory Box.flac".into()],
+        };
+        let same_name_in_library = LibraryPlaylist { name: "Late.m3u8".into(), tracks: vec!["Bjork/Post/03 Hyperballad.flac".into()], ..LibraryPlaylist::default() };
+        let rule = Rule::Playlist { playlist: "navidrome".into(), name: "Late".into(), id: "nd-7".into() };
+        let sel = Selection { mode: Mode::Chosen, include: vec![rule], exclude: vec![] };
+        let r = resolve(&sel, &lib(LIB), &[navi, same_name_in_library]);
+        assert_eq!(names(&r), vec!["Portishead/Dummy/11 Glory Box.flac"], "by id, and not the library's Late");
+        assert!(r.deferred.is_empty());
+        // a source with nothing cached is deferred, not unresolved
+        assert_eq!(resolve(&sel, &lib(LIB), &[]).deferred.len(), 1);
+        // wants: include names it; by default only in whole-library mode
+        assert!(sel.wants_playlist("navidrome", "Late", "", false));
+        assert!(sel.wants_playlist("Navidrome", "renamed", "nd-7", false));
+        assert!(!sel.wants_playlist("audiomuse", "Late", "", true));
+        let all = Selection::default();
+        assert!(all.wants_playlist("navidrome", "Gym", "", true));
+        assert!(!all.wants_playlist("navidrome", "Gym", "", false));
+        assert!(!all.includes_playlist("navidrome", "Gym", ""));
     }
 
     #[test]

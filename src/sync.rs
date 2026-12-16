@@ -324,7 +324,25 @@ pub struct LibraryPlan {
     /// Why each file chosen by a selection is on the player (folded rel ->
     /// the rule), for Preview. Empty for a whole-library sync.
     pub why: HashMap<String, String>,
+    /// Walkman: the Navidrome playlists chosen for it (from the playlist
+    /// cache), tracks as library paths. None when nothing is cached: the
+    /// Navidrome playlists already on the player are kept as they are.
+    pub remote_playlists: Option<Vec<RemotePlaylist>>,
 }
+
+/// A Navidrome playlist written to a Walkman because its selection chose it.
+#[derive(Clone, Debug, Default)]
+pub struct RemotePlaylist {
+    pub name: String,
+    pub id: String,
+    /// `<name>.m3u8` (Cinder, Android); a stock Walkman names its own.
+    pub file_name: String,
+    pub tracks: Vec<String>,
+}
+
+/// On a Cinder or Android Walkman: the chosen Navidrome playlist files this
+/// app wrote, under the volume root, so one no longer chosen is removed.
+pub const CHOSEN_PLAYLISTS: &str = ".walkman-sync/chosen_playlists.json";
 
 impl LibraryPlan {
     /// Where a library file goes on the player, relative to its music folder.
@@ -1029,7 +1047,48 @@ pub fn build_library_plan(
             plan.playlist_drive.insert(name, dest_drive.clone());
         }
     }
+    if !config.is_ipod() {
+        add_remote_playlists(&selection, &src, &desired_fold, &mut plan, result);
+    }
     Some(plan)
+}
+
+/// Walkman: the Navidrome playlists its selection chose, from the playlist
+/// cache, with only the tracks this sync puts on the player.
+fn add_remote_playlists(
+    selection: &crate::selection::Selection,
+    src: &str,
+    desired_fold: &HashSet<String>,
+    plan: &mut LibraryPlan,
+    result: &mut SyncResult,
+) {
+    use crate::playlists::{Origin, RemoteCache};
+    let cache = RemoteCache::load(src);
+    let Some(cached) = cache.get(Origin::Navidrome) else { return };
+    let library: HashSet<String> = plan.playlist.keys().map(|n| playlist_stem(n)).collect();
+    let mut out = Vec::new();
+    for p in &cached.playlists {
+        if !selection.includes_playlist("navidrome", &p.name, &p.id) {
+            continue;
+        }
+        let tracks: Vec<String> = p.tracks.iter().filter(|t| desired_fold.contains(&storage::fold_rel(t))).cloned().collect();
+        let stem = crate::playlists::file_stem(&p.name);
+        if tracks.is_empty() {
+            result.log(format!("Navidrome playlist “{}”: none of its tracks are on this player", p.name));
+        } else if library.contains(&stem.to_lowercase()) {
+            result.log(format!("Navidrome playlist “{}”: skipped, a library playlist has that name", p.name));
+        } else {
+            out.push(RemotePlaylist { name: p.name.clone(), id: p.id.clone(), file_name: format!("{stem}.m3u8"), tracks });
+        }
+    }
+    if !out.is_empty() {
+        result.log(format!(
+            "Navidrome: {} playlist(s) chosen for this player (as of {})",
+            out.len(),
+            crate::playlists::age(cached.fetched_at)
+        ));
+    }
+    plan.remote_playlists = Some(out);
 }
 
 fn fnv64(seed: u64, bytes: &[u8]) -> u64 {
@@ -1109,11 +1168,14 @@ fn add_selection(
             .map(|f| LibraryPlaylist {
                 name: f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
                 tracks: playlist_tracks(&f, src),
+                ..LibraryPlaylist::default()
             })
             .collect()
     } else {
         Vec::new()
     };
+    let mut lists = lists;
+    lists.extend(crate::playlists::RemoteCache::load(src).resolver_lists());
     let resolved = resolve(sel, &library, &lists);
     let (mut files, mut bytes) = (0usize, 0u64);
     let mut cut: Vec<(String, usize)> = Vec::new();
@@ -1149,11 +1211,11 @@ fn add_selection(
         result.log(format!("  ! {}: matches nothing in the library (moved or deleted?)", rule.describe()));
     }
     for rule in &resolved.deferred {
-        result.log(if ipod {
-            format!("  ~ {}: not applied yet; the iPod's AudioMuse and Navidrome playlists are planned as before", rule.describe())
-        } else {
-            format!("  ~ {}: only library playlists can be chosen on this player", rule.describe())
-        });
+        result.log(format!(
+            "  ~ {}: nothing cached from that source yet — press p in Choose music{}",
+            rule.describe(),
+            if ipod { " (the iPod's playlist step still writes it when it reads the source)" } else { "" }
+        ));
     }
     for (label, n) in &cut {
         result.artists_skipped += 1;
@@ -2064,7 +2126,69 @@ pub fn write_playlist_files(config: &AppConfig, plan: &LibraryPlan) -> Vec<Strin
             let _ = storage::write_text(&cinder, &cinder_body);
         }
     }
-    Vec::new()
+    if config.is_ipod() {
+        return Vec::new();
+    }
+    write_remote_playlists(config, plan)
+}
+
+/// Cinder or Android: write the chosen Navidrome playlists beside the library
+/// playlists, and remove the ones this app wrote that are no longer chosen.
+fn write_remote_playlists(config: &AppConfig, plan: &LibraryPlan) -> Vec<String> {
+    let Some(remote) = &plan.remote_playlists else { return Vec::new() };
+    let dest = config.dest_drive();
+    let root = walkman::volume_root(&dest);
+    let record = storage::join(&root, &[CHOSEN_PLAYLISTS]);
+    let before: Vec<String> = storage::read_text(&record)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    let prefix = if config.dest_is_internal() { "/MUSIC/" } else { "/WALKMAN_EXT/MUSIC/" };
+    let mut logs = Vec::new();
+    let mut written: Vec<String> = Vec::new();
+    for r in remote {
+        let mut body = String::from("#EXTM3U\n");
+        let mut cinder = String::from("#EXTM3U\n");
+        for t in &r.tracks {
+            let t = t.replace('\\', "/");
+            body.push_str(&t);
+            body.push('\n');
+            cinder.push_str(prefix);
+            cinder.push_str(&t);
+            cinder.push('\n');
+        }
+        let path = storage::join(&dest, &[&r.file_name]);
+        if storage::read_text(&path).ok().as_deref() != Some(body.as_str()) {
+            if let Err(e) = storage::write_text(&path, &body) {
+                logs.push(format!("Navidrome playlist {}: {e}", r.file_name));
+                continue;
+            }
+        }
+        if config.is_cinder() {
+            let _ = storage::write_text(&storage::join(&root, &["cinder_playlists", &r.file_name]), &cinder);
+        }
+        written.push(r.file_name.clone());
+    }
+    let keep: HashSet<String> = written.iter().map(|f| f.to_lowercase()).collect();
+    let mut removed = 0usize;
+    for old in before.iter().filter(|f| !keep.contains(&f.to_lowercase())) {
+        if storage::remove(&storage::join(&dest, &[old])).is_ok() {
+            removed += 1;
+        }
+        if config.is_cinder() {
+            let _ = storage::remove(&storage::join(&root, &["cinder_playlists", old]));
+        }
+    }
+    if !written.is_empty() || removed > 0 {
+        logs.push(format!("Navidrome playlists: {} on the player, {removed} no longer chosen removed", written.len()));
+    }
+    if written != before {
+        let body = serde_json::to_string_pretty(&written).unwrap_or_default();
+        if let Err(e) = storage::write_text(&record, &body) {
+            logs.push(format!("could not save {CHOSEN_PLAYLISTS}: {e}"));
+        }
+    }
+    logs
 }
 
 pub fn cleanup_stale(
@@ -2880,6 +3004,71 @@ mod tests {
         // a default selection is not written to sync.json
         let json = serde_json::to_string(&crate::walkman::DeviceProfile::default()).unwrap();
         assert!(!json.contains("selection"), "{json}");
+    }
+
+    #[test]
+    fn chosen_navidrome_playlist_goes_on_a_walkman_with_its_tracks() {
+        use crate::playlists::{Origin, RemoteCache, Source, SourcePlaylist, TEST_CACHE};
+        use crate::selection::{Mode, Rule, Selection};
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        for rel in ["A/One/1.flac", "B/Two/2.flac", "C/Three/3.flac"] {
+            fs::create_dir_all(lib.join(rel).parent().unwrap()).unwrap();
+            fs::write(lib.join(rel), b"fLaC").unwrap();
+        }
+        let lib_s = lib.to_string_lossy().into_owned();
+        // a Navidrome pull cached two playlists
+        let cache_path = tmp.path().join("remote.json");
+        TEST_CACHE.with(|c| *c.borrow_mut() = Some(cache_path.clone()));
+        let mut cache = RemoteCache { library: lib_s.clone(), ..RemoteCache::default() };
+        let list = |name: &str, id: &str, tracks: &[&str]| SourcePlaylist {
+            name: name.into(),
+            id: id.into(),
+            tracks: tracks.iter().map(|t| t.to_string()).collect(),
+            ..SourcePlaylist::default()
+        };
+        cache.put(&Source { origin: Origin::Navidrome, playlists: vec![list("Late Night", "nd-1", &["B/Two/2.flac"]), list("Gym", "nd-2", &["C/Three/3.flac"])] });
+        cache.save_to(&cache_path).unwrap();
+
+        let dest = tmp.path().join("WALKMAN").join("MUSIC");
+        fs::create_dir_all(&dest).unwrap();
+        let dest_s = dest.to_string_lossy().into_owned();
+        let mut config = test_config(&dest_s, crate::walkman::KIND_CINDER);
+        config.settings.source_dir = lib_s;
+        config.settings.playlist_dir = tmp.path().join("no-lists").to_string_lossy().into_owned();
+        let choose = |config: &mut AppConfig, include: Vec<Rule>| {
+            config.settings.active_profile_mut().selection = Selection { mode: Mode::Chosen, include, exclude: vec![] };
+        };
+        choose(&mut config, vec![
+            Rule::Artist { artist: "A".into() },
+            Rule::Playlist { playlist: "navidrome".into(), name: "Late Night".into(), id: "nd-1".into() },
+        ]);
+        let cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
+        let mut result = SyncResult::default();
+        let plan = build_library_plan(&config, &mut result, &HashMap::new(), &cat, None).unwrap();
+        let mut chosen: Vec<String> = plan.desired_files.iter().map(|d| d.replace('\\', "/")).collect();
+        chosen.sort();
+        assert_eq!(chosen, ["A/One/1.flac", "B/Two/2.flac"], "the playlist brings its track: {:?}", result.logs);
+        let remote = plan.remote_playlists.clone().unwrap();
+        assert_eq!(remote.iter().map(|r| r.file_name.as_str()).collect::<Vec<_>>(), ["Late Night.m3u8"]);
+
+        write_playlist_files(&config, &plan);
+        assert_eq!(fs::read_to_string(dest.join("Late Night.m3u8")).unwrap(), "#EXTM3U\nB/Two/2.flac\n");
+        let root = tmp.path().join("WALKMAN");
+        assert_eq!(fs::read_to_string(root.join("cinder_playlists/Late Night.m3u8")).unwrap(), "#EXTM3U\n/MUSIC/B/Two/2.flac\n");
+        assert!(!dest.join("Gym.m3u8").exists(), "not chosen");
+
+        // choosing the other one instead swaps the files
+        choose(&mut config, vec![
+            Rule::Artist { artist: "A".into() },
+            Rule::Playlist { playlist: "navidrome".into(), name: "Gym".into(), id: "nd-2".into() },
+        ]);
+        let mut result = SyncResult::default();
+        let plan = build_library_plan(&config, &mut result, &HashMap::new(), &cat, None).unwrap();
+        write_playlist_files(&config, &plan);
+        assert!(dest.join("Gym.m3u8").is_file());
+        assert!(!dest.join("Late Night.m3u8").exists() && !root.join("cinder_playlists/Late Night.m3u8").exists());
+        TEST_CACHE.with(|c| *c.borrow_mut() = None);
     }
 
     #[test]

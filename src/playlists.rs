@@ -24,11 +24,18 @@
 //!   AudioMuse mix: this app wrote those before it kept a record, so it is
 //!   taken over (rewritten, or removed when the new file is named
 //!   differently, e.g. `Mix.m3u` -> `Mix.m3u8`).
+//! * Selection: each player's `selection` can leave playlists out or (on a
+//!   Walkman, for Navidrome) choose them. A playlist left out is removed from
+//!   the player even when its source was not read this time.
+//! * Cache: every read of AudioMuse or Navidrome is kept on the computer
+//!   ([`RemoteCache`]), so the Choose music screen lists those playlists
+//!   offline and a Walkman sync can write the chosen ones.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::likes::LibraryIndex;
@@ -85,6 +92,8 @@ impl Origin {
 #[derive(Clone, Debug, Default)]
 pub struct SourcePlaylist {
     pub name: String,
+    /// The source's own id (Navidrome, AudioMuse), when it has one.
+    pub id: String,
     /// Library files, relative to the library root.
     pub tracks: Vec<String>,
     /// Entries not found in the library ("artist – title" or a path).
@@ -331,6 +340,13 @@ pub fn plan_ipod(root: &Path, folder: &str, sources: Vec<Source>) -> IpodPlan {
 /// One plan for a player's playlists from every source read now; a source
 /// not read keeps its files as they are.
 pub fn plan_device(dev: &Device, sources: Vec<Source>) -> IpodPlan {
+    plan_device_with(dev, sources, &|_, _| false)
+}
+
+/// [`plan_device`], where `left_out(origin, name)` names playlists the
+/// player's selection leaves out: a copy this app wrote is removed even when
+/// its source was not read this time.
+pub fn plan_device_with(dev: &Device, sources: Vec<Source>, left_out: &dyn Fn(Origin, &str) -> bool) -> IpodPlan {
     let root = dev.root.as_path();
     let mut plan = IpodPlan { root: root.to_path_buf(), dir: dev.dir.clone(), ..IpodPlan::default() };
     let state = read_state(root);
@@ -349,7 +365,7 @@ pub fn plan_device(dev: &Device, sources: Vec<Source>) -> IpodPlan {
             match owner(&name).filter(|_| base == dev.dir) {
                 Some(origin) => {
                     owned_files.push(name.clone());
-                    if !read.contains(&origin) {
+                    if !read.contains(&origin) && !left_out(origin, strip_playlist_ext(&name)) {
                         let matched = tracks.len();
                         candidates.push(Candidate {
                             origin,
@@ -668,7 +684,7 @@ pub fn audiomuse_source(mixes: &[crate::audiomuse::Playlist], index: &LibraryInd
     let playlists = mixes
         .iter()
         .map(|mix| {
-            let mut p = SourcePlaylist { name: mix.name.clone(), ..SourcePlaylist::default() };
+            let mut p = SourcePlaylist { name: mix.name.clone(), id: mix.id.clone(), ..SourcePlaylist::default() };
             for t in &mix.tracks {
                 match index.resolve(&t.artist, &t.title) {
                     Some(e) => p.tracks.push(e.rel_path.replace('\\', "/")),
@@ -695,7 +711,7 @@ pub fn navidrome_source(
             logs.push(format!("Navidrome playlist {:?}: skipped (an AudioMuse mix; the AudioMuse pull writes it)", list.name));
             continue;
         }
-        let mut p = SourcePlaylist { name: list.name.clone(), ..SourcePlaylist::default() };
+        let mut p = SourcePlaylist { name: list.name.clone(), id: list.id.clone(), ..SourcePlaylist::default() };
         for song in &list.songs {
             match crate::navidrome::match_song(index, song) {
                 Some(e) => p.tracks.push(e.rel_path.replace('\\', "/")),
@@ -751,7 +767,8 @@ pub fn sync_step(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Vec<Stri
             Err(e) => notes.push(format!("{e}; Navidrome playlists on the iPod kept")),
         }
     }
-    let plan = plan_ipod(&root, &folder, sources);
+    remember(config, &sources, &mut notes);
+    let plan = plan_chosen(config, &Device::ipod(&root, &folder), sources, &mut notes);
     match apply(&plan) {
         Ok((written, removed)) => logs.push(format!(
             "  {} playlist(s): {written} written, {} unchanged, {removed} removed",
@@ -763,6 +780,216 @@ pub fn sync_step(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Vec<Stri
     logs.extend(notes.into_iter().map(|l| format!("  {l}")));
     logs.extend(summary(&plan).into_iter().map(|l| format!("  {l}")));
     logs
+}
+
+/// The player's selection applied to what was read: playlists it leaves out
+/// are dropped from their source (so the plan removes this app's copy) and
+/// removed even when their source was not read.
+pub fn plan_chosen(config: &AppConfig, dev: &Device, mut sources: Vec<Source>, notes: &mut Vec<String>) -> IpodPlan {
+    let sel = config.selection();
+    // an iPod takes every playlist unless the selection says otherwise; a
+    // Walkman takes Navidrome's only when chosen
+    let by_default = |origin: Origin| config.is_ipod() || origin != Origin::Navidrome;
+    for source in &mut sources {
+        let before = source.playlists.len();
+        let origin = source.origin;
+        source.playlists.retain(|p| sel.wants_playlist(origin.as_str(), &p.name, &p.id, by_default(origin)));
+        let gone = before - source.playlists.len();
+        if gone > 0 && origin != Origin::Library {
+            notes.push(format!("{gone} {}(s) not chosen for this player", origin.label()));
+        }
+    }
+    let left_out = |origin: Origin, name: &str| !sel.wants_playlist(origin.as_str(), name, "", by_default(origin));
+    plan_device_with(dev, sources, &left_out)
+}
+
+// ── remote playlist cache ──────────────────────────────────────
+
+/// AudioMuse and Navidrome playlists as last read, matched to the library, so
+/// the Choose music screen and a Walkman sync work without the server.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RemoteCache {
+    /// The library the tracks are relative to; a cache for another library is ignored.
+    #[serde(default)]
+    pub library: String,
+    #[serde(default)]
+    pub sources: Vec<CachedSource>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CachedSource {
+    /// `audiomuse` or `navidrome`.
+    pub origin: String,
+    /// Unix seconds.
+    pub fetched_at: u64,
+    pub playlists: Vec<CachedPlaylist>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CachedPlaylist {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    /// Library files, relative to the library root.
+    #[serde(default)]
+    pub tracks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+impl RemoteCache {
+    pub fn path() -> PathBuf {
+        #[cfg(test)]
+        {
+            // tests never read or write the real cache
+            return TEST_CACHE.with(|c| c.borrow().clone()).unwrap_or_else(|| std::env::temp_dir().join("walkman-sync-no-cache.json"));
+        }
+        #[allow(unreachable_code)]
+        crate::paths::data_root().join(".sony-sync").join("remote_playlists.json")
+    }
+
+    /// The cache for `library` (empty when there is none or it is for another library).
+    pub fn load(library: &str) -> Self {
+        Self::load_from(&Self::path(), library)
+    }
+
+    pub fn load_from(path: &Path, library: &str) -> Self {
+        let cache: RemoteCache = fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        if storage::fold_path(&cache.library) == storage::fold_path(library) {
+            cache
+        } else {
+            RemoteCache { library: library.to_string(), sources: Vec::new() }
+        }
+    }
+
+    pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let body = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        fs::write(path, body)
+    }
+
+    /// Replace what is kept for one source with what was just read.
+    pub fn put(&mut self, source: &Source) {
+        let origin = source.origin.as_str().to_string();
+        self.sources.retain(|s| s.origin != origin);
+        self.sources.push(CachedSource {
+            origin,
+            fetched_at: now_secs(),
+            playlists: source
+                .playlists
+                .iter()
+                .map(|p| CachedPlaylist { name: p.name.clone(), id: p.id.clone(), tracks: p.tracks.clone(), missing: p.missing.clone() })
+                .collect(),
+        });
+        self.sources.sort_by(|a, b| a.origin.cmp(&b.origin));
+    }
+
+    pub fn get(&self, origin: Origin) -> Option<&CachedSource> {
+        self.sources.iter().find(|s| s.origin == origin.as_str())
+    }
+
+    /// One source as the planner takes it.
+    pub fn source(&self, origin: Origin) -> Option<Source> {
+        self.get(origin).map(|c| Source {
+            origin,
+            playlists: c
+                .playlists
+                .iter()
+                .map(|p| SourcePlaylist { name: p.name.clone(), id: p.id.clone(), tracks: p.tracks.clone(), missing: p.missing.clone() })
+                .collect(),
+        })
+    }
+
+    /// Every cached playlist, for the selection resolver.
+    pub fn resolver_lists(&self) -> Vec<crate::selection::LibraryPlaylist> {
+        self.sources
+            .iter()
+            .flat_map(|s| {
+                s.playlists.iter().map(|p| crate::selection::LibraryPlaylist {
+                    origin: s.origin.clone(),
+                    name: p.name.clone(),
+                    id: p.id.clone(),
+                    tracks: p.tracks.clone(),
+                })
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// This test thread's cache file ([`RemoteCache::path`]).
+    pub static TEST_CACHE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// "just now", "5 min ago", "3 h ago", "2 days ago".
+pub fn age(fetched_at: u64) -> String {
+    let secs = now_secs().saturating_sub(fetched_at);
+    match secs {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} min ago", secs / 60),
+        3600..=86_399 => format!("{} h ago", secs / 3600),
+        86_400..=172_799 => "1 day ago".into(),
+        _ => format!("{} days ago", secs / 86_400),
+    }
+}
+
+/// Keep what was read from AudioMuse and Navidrome (before the selection
+/// trims it) for the Choose music screen and Walkman syncs.
+pub fn remember(config: &AppConfig, sources: &[Source], notes: &mut Vec<String>) {
+    let remote: Vec<&Source> = sources.iter().filter(|s| s.origin != Origin::Library).collect();
+    if remote.is_empty() {
+        return;
+    }
+    let path = RemoteCache::path();
+    let mut cache = RemoteCache::load_from(&path, &config.source_dir());
+    for s in remote {
+        cache.put(s);
+    }
+    if let Err(e) = cache.save_to(&path) {
+        notes.push(format!("could not save the playlist cache {}: {e}", path.display()));
+    }
+}
+
+/// Read AudioMuse and Navidrome now (each that is set up) and keep their
+/// playlists in the cache. For the Choose music screen's `p`. Returns notes.
+pub fn refresh_remote(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Vec<String> {
+    let mut notes = Vec::new();
+    let index = LibraryIndex::from_catalog(&config.source_dir());
+    if index.entries.is_empty() {
+        return vec!["The library is not indexed yet (Index library first)".into()];
+    }
+    let mut sources = Vec::new();
+    if crate::audiomuse::configured(config) {
+        progress("Fetching AudioMuse mixes…");
+        match crate::audiomuse::fetch_mixes(config) {
+            Ok(mixes) => {
+                notes.push(format!("AudioMuse: {} mix(es)", mixes.len()));
+                sources.push(audiomuse_source(&mixes, &index));
+            }
+            Err(e) => notes.push(e),
+        }
+    }
+    if crate::navidrome::configured(config) {
+        match crate::navidrome::fetch(&config.credentials, progress) {
+            Ok(lists) => {
+                notes.push(format!("Navidrome: {} playlist(s)", lists.len()));
+                sources.push(navidrome_source(&lists, &index, config.credentials.audiomuse_ready(), &mut Vec::new()));
+            }
+            Err(e) => notes.push(e),
+        }
+    }
+    if sources.is_empty() && notes.is_empty() {
+        notes.push("Neither AudioMuse nor Navidrome is set up (Settings)".into());
+    }
+    remember(config, &sources, &mut notes);
+    notes
 }
 
 /// A stock Walkman's playlists (its music folder), when one is connected.
@@ -786,7 +1013,7 @@ pub fn synced_library_source(plan: &crate::sync::LibraryPlan) -> Source {
         .map(|(name, tracks)| SourcePlaylist {
             name: strip_playlist_ext(name).to_string(),
             tracks: tracks.iter().map(|t| t.replace('\\', "/")).collect(),
-            missing: Vec::new(),
+            ..SourcePlaylist::default()
         })
         .collect();
     Source { origin: Origin::Library, playlists }
@@ -795,7 +1022,19 @@ pub fn synced_library_source(plan: &crate::sync::LibraryPlan) -> Source {
 /// Sync on a stock Walkman, after the copy: the library playlists by the
 /// shared plan. AudioMuse's mixes are kept as they are.
 pub fn stock_sync_step(dev: &Device, plan: &crate::sync::LibraryPlan) -> Vec<String> {
-    let plan = plan_device(dev, vec![synced_library_source(plan)]);
+    let mut sources = vec![synced_library_source(plan)];
+    // Navidrome playlists chosen for this Walkman (from the cache): a source
+    // read every sync, so one no longer chosen is removed
+    if let Some(remote) = &plan.remote_playlists {
+        sources.push(Source {
+            origin: Origin::Navidrome,
+            playlists: remote
+                .iter()
+                .map(|r| SourcePlaylist { name: r.name.clone(), id: r.id.clone(), tracks: r.tracks.clone(), ..SourcePlaylist::default() })
+                .collect(),
+        });
+    }
+    let plan = plan_device(dev, sources);
     let mut logs = vec!["Playlists:".to_string()];
     match apply(&plan) {
         Ok((written, removed)) => logs.push(format!(
@@ -874,7 +1113,8 @@ pub fn pull_ipod(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Pulled {
             Err(e) => pulled.rows.push(format!("{e}; its playlists on the iPod kept")),
         }
     }
-    pulled.plan = plan_ipod(&root, &folder, sources);
+    remember(config, &sources, &mut notes);
+    pulled.plan = plan_chosen(config, &Device::ipod(&root, &folder), sources, &mut notes);
     pulled.rows.push(String::new());
     pulled.rows.extend(notes);
     pulled.rows.extend(summary(&pulled.plan));
@@ -889,7 +1129,7 @@ mod tests {
     const FOLDER: &str = "iPod_Control/Music";
 
     fn pl(name: &str, tracks: &[&str]) -> SourcePlaylist {
-        SourcePlaylist { name: name.into(), tracks: tracks.iter().map(|t| t.to_string()).collect(), missing: Vec::new() }
+        SourcePlaylist { name: name.into(), tracks: tracks.iter().map(|t| t.to_string()).collect(), ..SourcePlaylist::default() }
     }
 
     fn src(origin: Origin, lists: Vec<SourcePlaylist>) -> Source {
@@ -919,6 +1159,38 @@ mod tests {
 
     fn ten(prefix: &str) -> Vec<String> {
         (1..=10).map(|n| format!("{prefix}/{n:02}.flac")).collect()
+    }
+
+    #[test]
+    fn a_playlist_left_out_is_removed_even_when_its_source_was_not_read() {
+        let (_tmp, root) = ipod();
+        let dev = Device::ipod(&root, FOLDER);
+        let plan = plan_device(&dev, vec![src(Origin::Navidrome, vec![pl("Gym", &["A/1.flac"]), pl("Late", &["A/2.flac"])])]);
+        apply(&plan).unwrap();
+        // Navidrome unreachable this time, but the selection now leaves Gym out
+        let left_out = |o: Origin, name: &str| o == Origin::Navidrome && name.eq_ignore_ascii_case("gym");
+        let plan = plan_device_with(&dev, vec![], &left_out);
+        assert_eq!(plan.remove, vec!["Gym.m3u8"]);
+        assert!(plan.owned.contains_key("Late.m3u8"), "the rest of the unread source is kept");
+    }
+
+    #[test]
+    fn remote_cache_round_trips_and_ignores_another_library() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("cache.json");
+        let mut cache = RemoteCache { library: "/music".into(), ..RemoteCache::default() };
+        let mut list = pl("Late", &["A/1.flac"]);
+        list.id = "nd-1".into();
+        cache.put(&src(Origin::Navidrome, vec![list]));
+        cache.put(&src(Origin::AudioMuse, vec![pl("Mix", &["A/2.flac"])]));
+        cache.put(&src(Origin::Navidrome, vec![pl("Gym", &["A/3.flac"])]));
+        cache.save_to(&path).unwrap();
+        let back = RemoteCache::load_from(&path, "/music");
+        assert_eq!(back.sources.len(), 2, "a second read replaces the first");
+        assert_eq!(back.source(Origin::Navidrome).unwrap().playlists[0].name, "Gym");
+        assert_eq!(back.resolver_lists().len(), 2);
+        assert!(RemoteCache::load_from(&path, "/other").sources.is_empty());
+        assert_eq!(age(now_secs() - 3 * 86_400), "3 days ago");
     }
 
     #[test]
