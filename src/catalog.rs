@@ -48,6 +48,12 @@ CREATE TABLE IF NOT EXISTS files (
     seen_at REAL NOT NULL DEFAULT 0,
     UNIQUE (volume_id, rel_fold)
 );
+CREATE TABLE IF NOT EXISTS dirs (
+    volume_id INTEGER NOT NULL REFERENCES volumes(id) ON DELETE CASCADE,
+    rel_fold TEXT NOT NULL,
+    mtime REAL NOT NULL,
+    PRIMARY KEY (volume_id, rel_fold)
+);
 CREATE INDEX IF NOT EXISTS files_key ON files(content_key) WHERE content_key != '';
 CREATE INDEX IF NOT EXISTS files_tags ON files(artist, title) WHERE artist != '' AND title != '';
 "#;
@@ -90,6 +96,9 @@ pub struct FileRow {
 pub struct RefreshOpts {
     pub walk: bool,
     pub enrich: bool,
+    /// Library only: skip reading files in folders whose modified time has not
+    /// changed since the last walk. Misses files edited in place.
+    pub fast: bool,
 }
 
 impl Default for RefreshOpts {
@@ -97,6 +106,7 @@ impl Default for RefreshOpts {
         Self {
             walk: true,
             enrich: true,
+            fast: false,
         }
     }
 }
@@ -405,7 +415,27 @@ impl Catalog {
             return stats;
         }
         let stamp = now();
-        let live_list = storage::walk_files(root, dest);
+        // A fast walk only for a local library: device folders are skipped by
+        // the catalog already, and adb/mtp have no folder times to trust.
+        let fast_walk = !dest && !storage::is_remote(root);
+        let mut walked_dirs: Option<Vec<(String, f64)>> = None;
+        let live_list = if fast_walk {
+            let prev_dirs = if opts.fast {
+                self.dir_times(volume_id)
+            } else {
+                HashMap::new()
+            };
+            let walk = storage::walk_source_dirs(root, &prev_dirs);
+            let mut list = walk.files;
+            if !walk.unchanged.is_empty() || !walk.failed.is_empty() {
+                let unchanged: HashSet<String> = walk.unchanged.into_iter().collect();
+                list.extend(self.files_in_dirs(volume_id, &unchanged, &walk.failed));
+            }
+            walked_dirs = Some(walk.dirs);
+            list
+        } else {
+            storage::walk_files(root, dest)
+        };
         let mut live_by_fold: HashMap<String, (String, u64, f64)> = HashMap::new();
         for (rel, size, mtime) in live_list {
             let shown = storage::display_rel(&rel);
@@ -595,10 +625,72 @@ impl Catalog {
                 "UPDATE volumes SET scanned_at = ? WHERE id = ?",
                 params![stamp, volume_id],
             );
+            if let Some(dirs) = &walked_dirs {
+                let _ = tx.execute("DELETE FROM dirs WHERE volume_id = ?", params![volume_id]);
+                for (folded, mtime) in dirs {
+                    let _ = tx.execute(
+                        "INSERT OR REPLACE INTO dirs(volume_id, rel_fold, mtime) VALUES (?, ?, ?)",
+                        params![volume_id, folded, mtime],
+                    );
+                }
+            }
             let _ = tx.commit();
         }
         self.checkpoint();
         stats
+    }
+
+    fn dir_times(&self, volume_id: i64) -> HashMap<String, f64> {
+        let mut map = HashMap::new();
+        if let Ok(mut stmt) = self
+            .db
+            .prepare("SELECT rel_fold, mtime FROM dirs WHERE volume_id = ?")
+        {
+            if let Ok(rows) = stmt.query_map(params![volume_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
+            }) {
+                map.extend(rows.flatten());
+            }
+        }
+        map
+    }
+
+    /// Catalog files directly inside `dirs`, or anywhere under `subtrees`
+    /// (folded rels), as walk entries, so they count as seen.
+    fn files_in_dirs(
+        &self,
+        volume_id: i64,
+        dirs: &HashSet<String>,
+        subtrees: &[String],
+    ) -> Vec<(String, u64, f64)> {
+        let mut out = Vec::new();
+        if let Ok(mut stmt) = self
+            .db
+            .prepare("SELECT rel, rel_fold, size, mtime FROM files WHERE volume_id = ?")
+        {
+            if let Ok(rows) = stmt.query_map(params![volume_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)? as u64,
+                    row.get::<_, f64>(3)?,
+                ))
+            }) {
+                for (rel, folded, size, mtime) in rows.flatten() {
+                    let parent = folded.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+                    let under = |tree: &String| {
+                        tree.is_empty()
+                            || folded
+                                .strip_prefix(tree.as_str())
+                                .is_some_and(|rest| rest.starts_with('/'))
+                    };
+                    if dirs.contains(parent) || subtrees.iter().any(under) {
+                        out.push((rel, size, mtime));
+                    }
+                }
+            }
+        }
+        out
     }
 
     fn enrich_missing(

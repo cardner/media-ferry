@@ -102,6 +102,10 @@ pub struct DeviceProfile {
     /// Never remove or move files on the player: a sync only adds and updates.
     #[serde(default, skip_serializing_if = "is_false")]
     pub keep_existing: bool,
+    /// What goes on this player: the whole library (default) or chosen
+    /// artists, albums, tracks and playlists. See `selection.rs`.
+    #[serde(default, skip_serializing_if = "crate::selection::Selection::is_default")]
+    pub selection: crate::selection::Selection,
 }
 
 fn is_true(v: &bool) -> bool {
@@ -145,6 +149,7 @@ impl Default for DeviceProfile {
             sample_gb: 0.0,
             sample_seed: 0,
             keep_existing: false,
+            selection: crate::selection::Selection::default(),
         }
     }
 }
