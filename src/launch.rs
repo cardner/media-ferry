@@ -9,8 +9,8 @@ use anyhow::{bail, Context, Result};
 use crate::paths;
 use crate::walkman::APP_TITLE;
 
-pub const ICON_ICO: &[u8] = include_bytes!("../assets/walkman-sync.ico");
-pub const ICON_PNG: &[u8] = include_bytes!("../assets/walkman-sync.png");
+pub const ICON_ICO: &[u8] = include_bytes!("../assets/media-ferry.ico");
+pub const ICON_PNG: &[u8] = include_bytes!("../assets/media-ferry.png");
 
 /// Default terminal window size (columns, rows) the app opens at.
 pub const WINDOW_SIZE: (u16, u16) = (140, 45);
@@ -52,8 +52,8 @@ pub fn workdir() -> PathBuf {
 pub fn ensure_icons_next_to_exe() -> Result<(PathBuf, PathBuf)> {
     let exe = exe_path()?;
     let dir = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
-    let ico = dir.join("walkman-sync.ico");
-    let png = dir.join("walkman-sync.png");
+    let ico = dir.join("media-ferry.ico");
+    let png = dir.join("media-ferry.png");
     if !ico.is_file() {
         fs::write(&ico, ICON_ICO).context("write ico")?;
     }
@@ -63,11 +63,11 @@ pub fn ensure_icons_next_to_exe() -> Result<(PathBuf, PathBuf)> {
     // Also keep copies in the data root so a cargo-run from target/ still finds assets/.
     let assets = paths::assets_dir();
     let _ = fs::create_dir_all(&assets);
-    if !assets.join("walkman-sync.ico").is_file() {
-        let _ = fs::write(assets.join("walkman-sync.ico"), ICON_ICO);
+    if !assets.join("media-ferry.ico").is_file() {
+        let _ = fs::write(assets.join("media-ferry.ico"), ICON_ICO);
     }
-    if !assets.join("walkman-sync.png").is_file() {
-        let _ = fs::write(assets.join("walkman-sync.png"), ICON_PNG);
+    if !assets.join("media-ferry.png").is_file() {
+        let _ = fs::write(assets.join("media-ferry.png"), ICON_PNG);
     }
     Ok((ico, png))
 }
@@ -270,7 +270,7 @@ fn png_to_icns(png: &Path) -> Option<PathBuf> {
     if which("sips").is_none() || which("iconutil").is_none() {
         return None;
     }
-    let tmp = std::env::temp_dir().join(format!("walkman-sync-icon-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("media-ferry-icon-{}", std::process::id()));
     let iconset = tmp.join("icon.iconset");
     let _ = fs::create_dir_all(&iconset);
     let pairs = [

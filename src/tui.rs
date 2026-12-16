@@ -2324,7 +2324,7 @@ fn draw_parent(frame: &mut Frame, area: Rect, app: &App) {
 /// The app title, drawn on the left of the header row.
 fn header_title() -> Line<'static> {
     Line::from(Span::styled(
-        " WALKMAN SYNC",
+        " MEDIA FERRY",
         Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
     ))
 }
@@ -4770,7 +4770,7 @@ mod dest_bar_tests {
         app.ask("Remove 412 of 3400 files (13% of the player's music)?", super::ConfirmAction::SyncLarge);
         app.confirm_note = super::shrink_note(true);
         let body = render(&app, 120, 34);
-        assert!(body.contains("WALKMAN SYNC › PREVIEW"), "{body}");
+        assert!(body.contains("MEDIA FERRY › PREVIEW"), "{body}");
         assert!(body.contains("Kept / not copied"), "{body}");
         assert!(body.contains("Remove 412 of 3400 files"), "{body}");
         assert!(body.contains("iTunesDB entries"), "{body}");

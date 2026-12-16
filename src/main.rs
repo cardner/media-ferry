@@ -1,5 +1,5 @@
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let code = walkman_sync::run(&args);
+    let code = media_ferry::run(&args);
     std::process::exit(code);
 }

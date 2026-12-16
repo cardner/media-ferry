@@ -6,14 +6,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use tempfile::TempDir;
-use walkman_sync::catalog::{self, Catalog, RefreshOpts};
-use walkman_sync::keys;
-use walkman_sync::launch;
-use walkman_sync::storage;
-use walkman_sync::sync::{
+use media_ferry::catalog::{self, Catalog, RefreshOpts};
+use media_ferry::keys;
+use media_ferry::launch;
+use media_ferry::storage;
+use media_ferry::sync::{
     self, AppConfig, CopyJob, CopyOp, DeviceScan, FileEntry, LibraryPlan,
 };
-use walkman_sync::walkman::{self, SyncSettings};
+use media_ferry::walkman::{self, SyncSettings};
 
 static CATALOG_ENV: Mutex<()> = Mutex::new(());
 
@@ -205,22 +205,22 @@ fn flat_sync_json_migrates_into_nested_devices() {
 #[test]
 fn install_shortcut_script_sets_icon_location() {
     let tmp = TempDir::new().unwrap();
-    let lnk = tmp.path().join("Walkman Sync.lnk");
-    let exe = PathBuf::from(r"C:\sync\walkman-sync.exe");
-    let ico = PathBuf::from(r"C:\sync\walkman-sync.ico");
+    let lnk = tmp.path().join("Media Ferry.lnk");
+    let exe = PathBuf::from(r"C:\sync\media-ferry.exe");
+    let ico = PathBuf::from(r"C:\sync\media-ferry.ico");
     let script = launch::shortcut_powershell(&lnk, exe.to_str().unwrap(), "", tmp.path(), Some(&ico));
     assert!(script.contains("IconLocation"), "{script}");
-    assert!(script.contains("walkman-sync.ico"), "{script}");
-    assert!(script.contains("walkman-sync.exe"), "{script}");
+    assert!(script.contains("media-ferry.ico"), "{script}");
+    assert!(script.contains("media-ferry.exe"), "{script}");
 }
 
 #[test]
 fn macos_command_launches_the_binary() {
-    let exe = PathBuf::from("/opt/walkman-sync");
+    let exe = PathBuf::from("/opt/media-ferry");
     let work = PathBuf::from("/Users/me/Sony-sync");
     let script = launch::macos_command_script(&exe, &work);
     assert!(script.contains("#!/bin/bash"));
-    assert!(script.contains("/opt/walkman-sync"));
+    assert!(script.contains("/opt/media-ferry"));
     assert!(!script.contains("python"));
     assert!(!script.contains("launch.py"));
 }

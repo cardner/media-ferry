@@ -1,4 +1,4 @@
-//! Walkman Sync — library copy, likes, and ListenBrainz scrobbles for Sony Walkmans.
+//! Media Ferry — carries a music library, playlists, likes and scrobbles to and from Walkmans, iPods and Android players.
 
 pub mod adb;
 pub mod art;
@@ -35,10 +35,10 @@ pub fn run(args: &[String]) -> i32 {
                     println!("{}", path.display());
                 }
                 if cfg!(windows) {
-                    println!("Pin Walkman Sync from the Start Menu or the desktop.");
+                    println!("Pin Media Ferry from the Start Menu or the desktop.");
                 } else {
                     println!(
-                        "Double-click Walkman Sync on the Desktop, or drag it from Applications to the Dock."
+                        "Double-click Media Ferry on the Desktop, or drag it from Applications to the Dock."
                     );
                 }
                 0
@@ -50,7 +50,7 @@ pub fn run(args: &[String]) -> i32 {
         }
     } else if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "Walkman Sync\n\n  walkman-sync                 open the dashboard\n  walkman-sync --install-shortcut   Desktop + Start Menu / Applications\n"
+            "Media Ferry\n\n  media-ferry                 open the dashboard\n  media-ferry --install-shortcut   Desktop + Start Menu / Applications\n"
         );
         0
     } else {

@@ -22,7 +22,9 @@ pub fn data_root() -> PathBuf {
     if let Ok(exe) = env::current_exe() {
         let mut dir = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
         for _ in 0..6 {
-            if dir.join("sync.json").is_file() || dir.join("assets").join("walkman-sync.ico").is_file()
+            if dir.join("sync.json").is_file()
+                || dir.join("assets").join("media-ferry.ico").is_file()
+                || dir.join("assets").join("walkman-sync.ico").is_file()
             {
                 return dir;
             }

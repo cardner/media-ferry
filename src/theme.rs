@@ -68,13 +68,13 @@ pub fn popup(title: &str, accent: Color) -> Block<'static> {
         .title(Span::styled(format!(" {title} "), Style::default().fg(accent).add_modifier(Modifier::BOLD)))
 }
 
-/// The title of a screen past the menu: `esc ‹ Menu   WALKMAN SYNC › NAME   detail`.
+/// The title of a screen past the menu: `esc ‹ Menu   MEDIA FERRY › NAME   detail`.
 pub fn page_title(name: &str, detail: &str) -> Line<'static> {
     let mut spans = vec![
         Span::raw(" "),
         keycap("esc"),
         Span::styled(" ‹ Menu   ", Style::default().fg(TEXT)),
-        Span::styled("WALKMAN SYNC", Style::default().fg(AMBER).add_modifier(Modifier::BOLD)),
+        Span::styled("MEDIA FERRY", Style::default().fg(AMBER).add_modifier(Modifier::BOLD)),
         Span::styled(" › ", Style::default().fg(SEP)),
         Span::styled(name.to_uppercase(), Style::default().add_modifier(Modifier::BOLD)),
     ];

@@ -3,9 +3,12 @@
 //! Stored once per computer user, not per Walkman and not on the player, in
 //! `credentials.json` under the OS config directory:
 //!
-//! * Windows — `%APPDATA%\Walkman Sync\credentials.json`
-//! * macOS — `~/Library/Application Support/Walkman Sync/credentials.json`
-//! * Linux — `~/.config/Walkman Sync/credentials.json`
+//! * Windows — `%APPDATA%\Media Ferry\credentials.json`
+//! * macOS — `~/Library/Application Support/Media Ferry/credentials.json`
+//! * Linux — `~/.config/Media Ferry/credentials.json`
+//!
+//! A file saved before the app was renamed (under `Walkman Sync`) is copied to
+//! the new place the first time it is looked for.
 //!
 //! `SONY_SYNC_CREDENTIALS` overrides the path. Environment variables
 //! (`LISTENBRAINZ_TOKEN`, `LISTENBRAINZ_USER`, `LISTENBRAINZ_URL`, `AUDIOMUSE_URL`,
@@ -70,7 +73,17 @@ impl Credentials {
             }
         }
         match dirs::config_dir() {
-            Some(dir) => dir.join("Walkman Sync").join("credentials.json"),
+            Some(dir) => {
+                let path = dir.join(crate::walkman::APP_TITLE).join("credentials.json");
+                let old = dir.join(crate::walkman::OLD_APP_TITLE).join("credentials.json");
+                if !path.exists() && old.is_file() {
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let _ = std::fs::copy(&old, &path);
+                }
+                path
+            }
             None => crate::paths::data_root().join(".credentials.json"),
         }
     }

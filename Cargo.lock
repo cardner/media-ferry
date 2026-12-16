@@ -740,6 +740,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "490cc448043f947bae3cbee9c203358d62dbee0db12107a74be5c30ccfd09771"
 
 [[package]]
+name = "media-ferry"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake2",
+ "crossterm",
+ "dirs",
+ "hex",
+ "image",
+ "libc",
+ "lofty",
+ "md5",
+ "ratatui",
+ "rayon",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha1",
+ "tempfile",
+ "thiserror",
+ "unicode-normalization",
+ "ureq",
+ "walkdir",
+ "windows-sys 0.59.0",
+ "zip",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1442,35 +1471,6 @@ checksum = "29790946404f91d9c5d06f9874efddea1dc06c5efe94541a7d6863108e3a5e4b"
 dependencies = [
  "same-file",
  "winapi-util",
-]
-
-[[package]]
-name = "walkman-sync"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake2",
- "crossterm",
- "dirs",
- "hex",
- "image",
- "libc",
- "lofty",
- "md5",
- "ratatui",
- "rayon",
- "regex",
- "rusqlite",
- "serde",
- "serde_json",
- "sha1",
- "tempfile",
- "thiserror",
- "unicode-normalization",
- "ureq",
- "walkdir",
- "windows-sys 0.59.0",
- "zip",
 ]
 
 [[package]]

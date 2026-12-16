@@ -8,7 +8,7 @@
 //!   it is placed and sits in the text grid until those cells are redrawn.
 //!
 //! Other terminals, and tmux or screen (which don't pass images through),
-//! get pixel sprites drawn in text instead. `WALKMAN_SYNC_IMAGES` chooses by
+//! get pixel sprites drawn in text instead. `MEDIA_FERRY_IMAGES` chooses by
 //! hand: `kitty`, `iterm`, or `off`.
 
 use std::io::{self, Write};
@@ -26,7 +26,7 @@ pub fn detect() -> Option<Protocol> {
 }
 
 fn detect_from(var: impl Fn(&str) -> Option<String>) -> Option<Protocol> {
-    match var("WALKMAN_SYNC_IMAGES").as_deref().map(str::to_ascii_lowercase).as_deref() {
+    match var("MEDIA_FERRY_IMAGES").or_else(|| var("WALKMAN_SYNC_IMAGES")).as_deref().map(str::to_ascii_lowercase).as_deref() {
         Some("kitty") => return Some(Protocol::Kitty),
         Some("iterm" | "iterm2") => return Some(Protocol::Iterm),
         Some("off" | "none" | "blocks" | "0") => return None,
@@ -218,10 +218,10 @@ mod tests {
         // tmux swallows the escapes; the override wins over everything.
         assert_eq!(detect_from(env(&[("TERM_PROGRAM", "iTerm.app"), ("TMUX", "1")])), None);
         assert_eq!(
-            detect_from(env(&[("TERM_PROGRAM", "iTerm.app"), ("WALKMAN_SYNC_IMAGES", "off")])),
+            detect_from(env(&[("TERM_PROGRAM", "iTerm.app"), ("MEDIA_FERRY_IMAGES", "off")])),
             None
         );
-        assert_eq!(detect_from(env(&[("WALKMAN_SYNC_IMAGES", "Kitty")])), Some(Protocol::Kitty));
+        assert_eq!(detect_from(env(&[("MEDIA_FERRY_IMAGES", "Kitty")])), Some(Protocol::Kitty));
     }
 
     #[test]

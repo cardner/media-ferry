@@ -914,7 +914,7 @@ fn adb_read(uri: &str) -> io::Result<String> {
 
 fn adb_write(uri: &str, body: &str) -> io::Result<()> {
     let (serial, path) = parse_adb(uri).ok_or_else(|| io::Error::other("bad adb uri"))?;
-    let tmp = std::env::temp_dir().join("walkman-sync-adb.tmp");
+    let tmp = std::env::temp_dir().join("media-ferry-adb.tmp");
     fs::write(&tmp, body)?;
     let status = adb_command()
         .args(["-s", &serial, "push", &tmp.to_string_lossy(), &path])
@@ -1158,7 +1158,7 @@ fn powershell_file(script: &str) -> Option<String> {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let path = std::env::temp_dir().join(format!(
-        "walkman-sync-mtp-{}-{nanos}.ps1",
+        "media-ferry-mtp-{}-{nanos}.ps1",
         std::process::id()
     ));
     fs::write(&path, script).ok()?;
@@ -1434,7 +1434,7 @@ foreach ($part in $parts) {{
   if (-not $hit) {{ exit 1 }}
   $root = $hit.GetFolder
 }}
-$out = Join-Path $env:TEMP ('walkman-sync-mtp-' + [guid]::NewGuid().ToString() + '.tsv')
+$out = Join-Path $env:TEMP ('media-ferry-mtp-' + [guid]::NewGuid().ToString() + '.tsv')
 $utf8 = New-Object System.Text.UTF8Encoding $false
 $sw = New-Object System.IO.StreamWriter $out, $false, $utf8
 function Walk($folder, $prefix) {{

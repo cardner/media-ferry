@@ -911,10 +911,10 @@ mod tests {
     }
 }
 
-/// `WALKMAN_SYNC_ART_DIR=/Volumes/Music/Artist cargo test --release --lib render_library_sample -- --ignored --nocapture`
+/// `MEDIA_FERRY_ART_DIR=/Volumes/Music/Artist cargo test --release --lib render_library_sample -- --ignored --nocapture`
 /// builds artwork for a library folder in a scratch "iPod" (the folder is linked,
 /// not copied or written to) and saves the first Cover Flow thumbnails as PNGs
-/// in `WALKMAN_SYNC_ART_OUT` (default: the system temp folder).
+/// in `MEDIA_FERRY_ART_OUT` (default: the system temp folder).
 #[cfg(test)]
 mod library_sample {
     use super::*;
@@ -922,10 +922,10 @@ mod library_sample {
     #[test]
     #[ignore]
     fn render_library_sample() {
-        let src = std::env::var("WALKMAN_SYNC_ART_DIR").expect("set WALKMAN_SYNC_ART_DIR");
-        let out_dir = std::env::var("WALKMAN_SYNC_ART_OUT")
+        let src = std::env::var("MEDIA_FERRY_ART_DIR").expect("set MEDIA_FERRY_ART_DIR");
+        let out_dir = std::env::var("MEDIA_FERRY_ART_OUT")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| std::env::temp_dir().join("walkman-sync-art-preview"));
+            .unwrap_or_else(|_| std::env::temp_dir().join("media-ferry-art-preview"));
         fs::create_dir_all(&out_dir).unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();

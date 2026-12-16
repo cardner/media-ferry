@@ -568,7 +568,7 @@ pub fn read_playlists(
 }
 
 fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("walkman-sync-new");
+    let tmp = path.with_extension("media-ferry-new");
     {
         let mut f = fs::File::create(&tmp)?;
         f.write_all(data)?;
@@ -1438,13 +1438,13 @@ pub(crate) mod tests {
         assert_eq!(five, want);
     }
 
-    /// `WALKMAN_SYNC_IPOD_ROOT=/Volumes/IPOD cargo test dry_run_on_real_ipod -- --ignored --nocapture`
+    /// `MEDIA_FERRY_IPOD_ROOT=/Volumes/IPOD cargo test dry_run_on_real_ipod -- --ignored --nocapture`
     /// builds and signs the database for a real iPod without writing it (the tag cache
     /// on the iPod is updated).
     #[test]
     #[ignore]
     fn dry_run_on_real_ipod() {
-        let root = std::env::var("WALKMAN_SYNC_IPOD_ROOT").expect("set WALKMAN_SYNC_IPOD_ROOT");
+        let root = std::env::var("MEDIA_FERRY_IPOD_ROOT").expect("set MEDIA_FERRY_IPOD_ROOT");
         let firmware = Firmware::resolve("", Path::new(&root));
         let opts = Options { dry_run: true, firmware, ..Default::default() };
         let out = sync_db(Path::new(&root), &opts, &mut |_, _, _| {});

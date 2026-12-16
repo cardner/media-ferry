@@ -1,19 +1,19 @@
-# Walkman Sync
+# Media Ferry
 
-One `walkman-sync` binary (Windows `.exe`, macOS) — library copy, likes, ListenBrainz scrobbles, and AudioMuse for Sony Walkmans and Rockbox iPods. No Python runtime.
+One `media-ferry` binary (Windows `.exe`, macOS) that ferries your music library, playlists, likes and ListenBrainz scrobbles to and from Sony Walkmans, iPods and Android players. No Python runtime.
 
 ```
 cargo build --release
-target/release/walkman-sync --install-shortcut   # Windows: Desktop + Start Menu
+target/release/media-ferry --install-shortcut   # Windows: Desktop + Start Menu
                                                  # macOS: Desktop .command + ~/Applications .app
-target/release/walkman-sync                      # dashboard in the current terminal
+target/release/media-ferry                      # dashboard in the current terminal
 cargo test
 ```
 
 After `--install-shortcut`:
 
-* **Windows** — pin **Walkman Sync** from the Start Menu or the desktop. The shortcut uses `walkman-sync.ico` next to the exe (extracted from the binary on install). Double-click opens a console. Windows Terminal is used when `wt.exe` is on PATH; otherwise a plain console.
-* **macOS** — double-click **Walkman Sync** on the Desktop (Terminal.app), or drag `~/Applications/Walkman Sync.app` to the Dock. Both pick up `walkman-sync.png`. Cinder mounts as `/Volumes/WALKMAN`; an Android card in a USB reader is `/Volumes/<label>/Music`. A Windows UNC library path (`\\server\share`) is tried as `/Volumes/<share>` when the UNC is missing.
+* **Windows** — pin **Media Ferry** from the Start Menu or the desktop. The shortcut uses `media-ferry.ico` next to the exe (extracted from the binary on install). Double-click opens a console. Windows Terminal is used when `wt.exe` is on PATH; otherwise a plain console.
+* **macOS** — double-click **Media Ferry** on the Desktop (Terminal.app), or drag `~/Applications/Media Ferry.app` to the Dock. Both pick up `media-ferry.png`. Cinder mounts as `/Volumes/WALKMAN`; an Android card in a USB reader is `/Volumes/<label>/Music`. A Windows UNC library path (`\\server\share`) is tried as `/Volumes/<share>` when the UNC is missing.
 
 Re-running `--install-shortcut` overwrites the old Python `.lnk` / `.command` / `.app` at the same names, so existing pins keep working.
 
@@ -69,9 +69,9 @@ How to connect:
    After the copy, on the player: W. Music ▸ Update Database. On a Mac the card appears under
    `/Volumes/<label>/Music`.
 2. **ADB** (USB debugging) — if the unit allows it, re-detect mounts; dest URIs look like
-   `adb://SERIAL/sdcard/Music`. Walkman Sync fetches Google platform-tools into
-   `%LOCALAPPDATA%\Walkman Sync\platform-tools` (Windows) or
-   `~/Library/Application Support/Walkman Sync/platform-tools` (macOS) on first use, so `adb`
+   `adb://SERIAL/sdcard/Music`. Media Ferry fetches Google platform-tools into
+   `%LOCALAPPDATA%\Media Ferry\platform-tools` (Windows) or
+   `~/Library/Application Support/Media Ferry/platform-tools` (macOS) on first use, so `adb`
    does not need to be on PATH. A `platform-tools` folder next to the exe or in the app
    directory is used if present. Override with `SONY_SYNC_ADB`; set `SONY_SYNC_NO_ADB_FETCH=1`
    to skip the download. USB debugging must still be enabled on the player, and this computer
@@ -97,7 +97,7 @@ On `stock`:
 * library playlists and AudioMuse mixes are relative `.m3u` files in that folder (`Mix.m3u8` is written as `Mix.m3u`). `cinder_playlists/` is not written. They follow the same plan as an iPod's (see *iPod* below), recorded in `.walkman-sync/playlists.json` at the volume root: one playlist per name or track list, library first, so a mix never sits next to a library playlist of the same name. **Sync library** writes the library playlists (only tracks being synced) and keeps the mixes; an AudioMuse pull (**Playlists**, `3`) writes the mixes and keeps the library's. A playlist gone from its source is removed; another tool's `.m3u` is left alone and blocks a duplicate, unless it is named like a library playlist or mix (an older copy of this app's, taken over; an old `Mix.m3u8` beside it is removed);
 * likes round-trip through `MUSIC/Liked Songs.m3u`. That is a playlist, not a bookmark heart. A missing file does not unlike anything. A file that still matches the last write does not unlike anything either;
 * AudioMuse scores are not written. The WM1A has no Channels screen;
-* plays upload from `.scrobbler.log` at the internal volume root. Stock firmware does not create that file. The on-device recorder is a separate package and is not installed by Walkman Sync. Plug in the player itself; a card in a reader does not carry the log.
+* plays upload from `.scrobbler.log` at the internal volume root. Stock firmware does not create that file. The on-device recorder is a separate package and is not installed by Media Ferry. Plug in the player itself; a card in a reader does not carry the log.
 
 After a copy, unplug and let the player rebuild its library.
 
@@ -110,7 +110,7 @@ volume serial: mounts, dest (internal vs SD), device kind, and disk budgets. Tha
 catalog and likes snapshot stay separate, so syncing a ZX505 cannot sweep an A50. Accounts
 (ListenBrainz, AudioMuse) are shared by every player.
 
-Plug in the player you mean and Walkman Sync matches it automatically. With more than one plugged
+Plug in the player you mean and Media Ferry matches it automatically. With more than one plugged
 in at once (say an iPod and a Walkman), press `d` to choose — see [Devices](#devices). A rescan
 keeps the active player while it is plugged in; otherwise it binds the first one found.
 
@@ -131,9 +131,13 @@ not in `sync.json`, not per Walkman, and not on the player:
 
 | OS | file |
 |---|---|
-| Windows | `%APPDATA%\Walkman Sync\credentials.json` |
-| macOS | `~/Library/Application Support/Walkman Sync/credentials.json` |
-| Linux | `~/.config/Walkman Sync/credentials.json` |
+| Windows | `%APPDATA%\Media Ferry\credentials.json` |
+| macOS | `~/Library/Application Support/Media Ferry/credentials.json` |
+| Linux | `~/.config/Media Ferry/credentials.json` |
+
+Media Ferry was called Walkman Sync. A `credentials.json` under the old `Walkman Sync` folder is
+copied here on first run, platform-tools already fetched there are still used, and the
+`.walkman-sync/` folder on each player keeps its name.
 
 `SONY_SYNC_CREDENTIALS` overrides the path. Type `-` in a credential prompt to clear it. Empty
 fields fall back to `LISTENBRAINZ_TOKEN`, `LISTENBRAINZ_URL`, `AUDIOMUSE_URL`, `AUDIOMUSE_TOKEN`,
@@ -252,8 +256,8 @@ which a rewrite changes.
 
 ## AudioMuse mixes and Channels scores
 
-Walkman Sync owns the AudioMuse pull. On Walkmans, Navidrome playlists stay with listen_pull; an
-iPod gets them from Walkman Sync (see *Navidrome playlists* in the iPod section). Set
+Media Ferry owns the AudioMuse pull. On Walkmans, Navidrome playlists stay with listen_pull; an
+iPod gets them from Media Ferry (see *Navidrome playlists* in the iPod section). Set
 **Settings ▸ AudioMuse URL** (and token, if the server needs one); see *Accounts* above.
 
 **Playlists** (`3`) offers the AudioMuse pull when AudioMuse is set up. On a Cinder Walkman it calls `GET /api/playlists` and `GET /api/sync` and
@@ -288,7 +292,7 @@ On `ipod`:
   are renamed into this layout on the next sync or rebuild, keeping their play counts; playlists
   are pointed at the new names. Rockbox plays them too: browse by its Database view (tags), as
   its file browser only shows the short names;
-* after the copy, Walkman Sync rebuilds `iPod_Control/iTunes/iTunesDB` and signs it (hash58) for this
+* after the copy, Media Ferry rebuilds `iPod_Control/iTunes/iTunesDB` and signs it (hash58) for this
   iPod, so the Apple firmware lists every track under Artists / Albums / Songs, with scroll letters;
 * **playlists** — library playlists, AudioMuse mixes and Navidrome playlists — are planned together
   and written to **`/Playlists/<name>.m3u8`** with absolute `/iPod_Control/Music/...` paths, so
@@ -302,7 +306,7 @@ On `ipod`:
   few songs not found in the library still counts. One source's differently named playlists are
   all kept. The first source wins — library playlists, then AudioMuse mixes, then Navidrome — and
   within a source the one with more tracks found; the log says what each skipped playlist matched.
-  Playlists with no track in the library are left out. Walkman Sync records which source wrote each
+  Playlists with no track in the library are left out. Media Ferry records which source wrote each
   file in `.walkman-sync/playlists.json`: a playlist its source no longer has is removed, but only
   when that source was read this time (a playlist folder that is not mounted, Navidrome down, or
   AudioMuse not pulled keeps its files). Files it did not write — another tool's, Liked Songs — are
@@ -360,7 +364,7 @@ already on the iPod, without copying anything from the library: use it after add
 `iPod_Control/Music/` by hand or from Rockbox, or if the Apple menus are out of date.
 
 Before the first sync the iPod needs an iTunesDB of its own: restore or set it up once in
-Finder/iTunes. Walkman Sync reads the FireWire GUID from `iPod_Control/Device/SysInfo`
+Finder/iTunes. Media Ferry reads the FireWire GUID from `iPod_Control/Device/SysInfo`
 (or the USB serial on macOS); set `ipod_guid` in the device's `sync.json` entry if neither works.
 Each sync keeps `iTunesDB.bak` (first run) and `iTunesDB.prev` (last run), and refuses to drop more
 than 10 % of known tracks at once, not counting the files the sync itself removed (music no longer
@@ -478,7 +482,7 @@ See [`docs/ipod-rockbox-plan.md`](docs/ipod-rockbox-plan.md).
 ## The UI
 
 ```
- WALKMAN SYNC                              walkman connected   listenbrainz Superwils0
+ MEDIA FERRY                              walkman connected   listenbrainz Superwils0
  ┌─ Storage ──────────────────┐ ┌─ This sync ────────────────┐
  │ Internal 41G dest          │ │ +12 add  ~3 modify  -4 remove │
  ...
@@ -572,7 +576,7 @@ path when running tests so your real credentials file is never read.
 
 ## Licence
 
-Walkman Sync is free software under the **GNU General Public License v3.0 or later**. See
+Media Ferry is free software under the **GNU General Public License v3.0 or later**. See
 [`COPYING`](COPYING).
 
 Code written before the switch (up to commit `6aba6d2`) was MIT-licensed. That notice is kept in
