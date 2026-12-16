@@ -242,7 +242,7 @@ fn local_copy_path() -> PathBuf {
     use std::sync::atomic::{AtomicU32, Ordering};
     static N: AtomicU32 = AtomicU32::new(0);
     std::env::temp_dir().join(format!(
-        "walkman-sync-ipod-{}-{}-{}.sqlite",
+        "media-ferry-ipod-{}-{}-{}.sqlite",
         std::process::id(),
         now(),
         N.fetch_add(1, Ordering::Relaxed)
@@ -325,12 +325,12 @@ mod tests {
         probe(tempfile::tempdir().unwrap().path());
     }
 
-    /// `WALKMAN_SYNC_PROBE_DIR=/Volumes/IPOD cargo test cache_on_real_volume -- --ignored`
+    /// `MEDIA_FERRY_PROBE_DIR=/Volumes/IPOD cargo test cache_on_real_volume -- --ignored`
     /// runs the same check on a real (e.g. FAT) volume, in a scratch folder it removes.
     #[test]
     #[ignore]
     fn cache_on_real_volume() {
-        let base = std::env::var("WALKMAN_SYNC_PROBE_DIR").expect("set WALKMAN_SYNC_PROBE_DIR");
+        let base = std::env::var("MEDIA_FERRY_PROBE_DIR").expect("set MEDIA_FERRY_PROBE_DIR");
         let dir = Path::new(&base).join(format!(".walkman-sync-probe-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let result = std::panic::catch_unwind(|| probe(&dir));

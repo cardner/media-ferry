@@ -22,7 +22,9 @@ pub const KIND_STOCK: &str = "stock";
 /// An iPod (Rockbox dual-boot) whose Apple side reads an iTunesDB.
 pub const KIND_IPOD: &str = "ipod";
 pub const PENDING_DEVICE_ID: &str = "pending";
-pub const APP_TITLE: &str = "Walkman Sync";
+pub const APP_TITLE: &str = "Media Ferry";
+/// The app's name before it carried more than Walkmans: its folders are still read.
+pub const OLD_APP_TITLE: &str = "Walkman Sync";
 
 const DRIVE_REMOVABLE: u32 = 2;
 const CINDER_MARKERS: &[&str] = &[

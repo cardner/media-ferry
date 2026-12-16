@@ -35,7 +35,11 @@ fn platform_tools_url() -> &'static str {
 }
 
 pub fn managed_dir() -> Option<PathBuf> {
-    dirs::data_local_dir().map(|d| d.join("Walkman Sync").join("platform-tools"))
+    let base = dirs::data_local_dir()?;
+    // platform-tools fetched before the rename stay where they are
+    let old = base.join(crate::walkman::OLD_APP_TITLE).join("platform-tools");
+    let new = base.join(crate::walkman::APP_TITLE).join("platform-tools");
+    Some(if !new.exists() && old.is_dir() { old } else { new })
 }
 
 fn adb_path_in(dir: &Path) -> Option<PathBuf> {

@@ -14,9 +14,9 @@ use crate::credentials::Credentials;
 use crate::likes::{Entry, LibraryIndex};
 use crate::sync::AppConfig;
 
-const CLIENT: &str = "walkman-sync";
+const CLIENT: &str = "media-ferry";
 const API_VERSION: &str = "1.16.1";
-const USER_AGENT: &str = "walkman-sync/navidrome";
+const USER_AGENT: &str = "media-ferry/navidrome";
 const MAX_TRACKS: usize = 5000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -352,7 +352,7 @@ mod tests {
         };
         assert!(creds.navidrome_ready());
         let q = auth_query(&creds, "c19b2d");
-        assert_eq!(q, "apiKey=7EF3C618-96A7&v=1.16.1&c=walkman-sync&f=json");
+        assert_eq!(q, "apiKey=7EF3C618-96A7&v=1.16.1&c=media-ferry&f=json");
         // a key alone is enough
         let key_only = Credentials { navidrome_user: String::new(), navidrome_password: String::new(), ..creds };
         assert!(key_only.navidrome_ready());

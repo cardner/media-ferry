@@ -1,9 +1,9 @@
 [package]
-name = "walkman-sync"
+name = "media-ferry"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.74"
-description = "Walkman Sync — library copy, likes, and scrobbles for Sony Walkmans"
+description = "Media Ferry — carries your music library, playlists, likes and scrobbles to and from Walkmans, iPods and Android players"
 license = "GPL-3.0-or-later"
 
 [dependencies]
@@ -43,5 +43,5 @@ libc = "0.2"
 tempfile = "3"
 
 [[bin]]
-name = "walkman-sync"
+name = "media-ferry"
 path = "src/main.rs"

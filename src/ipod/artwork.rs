@@ -628,17 +628,17 @@ mod tests {
     }
 
     /// Phase A on a real iPod:
-    /// `WALKMAN_SYNC_IPOD_ROOT=/Volumes/IPOD cargo test --lib artwork_phase_a -- --ignored --nocapture`
-    /// Read-only. Set WALKMAN_SYNC_ART_DIR instead to inventory a library folder.
+    /// `MEDIA_FERRY_IPOD_ROOT=/Volumes/IPOD cargo test --lib artwork_phase_a -- --ignored --nocapture`
+    /// Read-only. Set MEDIA_FERRY_ART_DIR instead to inventory a library folder.
     #[test]
     #[ignore]
     fn artwork_phase_a() {
-        if let Ok(root) = std::env::var("WALKMAN_SYNC_IPOD_ROOT") {
+        if let Ok(root) = std::env::var("MEDIA_FERRY_IPOD_ROOT") {
             let root = Path::new(&root);
             eprintln!("== device\n{}", print(&device_report(root)));
             eprintln!("== Music/\n{}", print(&inventory_report(&inventory(&root.join("Music")))));
         }
-        if let Ok(dir) = std::env::var("WALKMAN_SYNC_ART_DIR") {
+        if let Ok(dir) = std::env::var("MEDIA_FERRY_ART_DIR") {
             eprintln!("== {dir}\n{}", print(&inventory_report(&inventory(Path::new(&dir)))));
         }
     }

@@ -535,7 +535,7 @@ pub fn summary(plan: &IpodPlan) -> Vec<String> {
 /// changes, and what it skips.
 pub fn listing_rows(plan: &IpodPlan) -> Vec<String> {
     let mut rows = vec![format!(
-        "On the iPod: {} playlist(s) from Walkman Sync, {} from other tools",
+        "On the iPod: {} playlist(s) from Media Ferry, {} from other tools",
         plan.listing.len(),
         plan.others.len()
     )];
@@ -846,7 +846,7 @@ impl RemoteCache {
         #[cfg(test)]
         {
             // tests never read or write the real cache
-            return TEST_CACHE.with(|c| c.borrow().clone()).unwrap_or_else(|| std::env::temp_dir().join("walkman-sync-no-cache.json"));
+            return TEST_CACHE.with(|c| c.borrow().clone()).unwrap_or_else(|| std::env::temp_dir().join("media-ferry-no-cache.json"));
         }
         #[allow(unreachable_code)]
         crate::paths::data_root().join(".sony-sync").join("remote_playlists.json")
@@ -1382,7 +1382,7 @@ mod tests {
         write_state(&root, &owned).unwrap();
         let plan = plan_ipod(&root, FOLDER, vec![src(Origin::Library, vec![pl("Mix", &["A/1.flac"]), pl("Empty", &[])])]);
         let rows = listing_rows(&plan).join("\n");
-        assert!(rows.starts_with("On the iPod: 2 playlist(s) from Walkman Sync, 1 from other tools"), "{rows}");
+        assert!(rows.starts_with("On the iPod: 2 playlist(s) from Media Ferry, 1 from other tools"), "{rows}");
         assert!(rows.contains("Library playlists — 1\n  Mix  1 track(s)"), "{rows}");
         assert!(rows.contains("Navidrome playlists (as last pulled) — 1\n  Nav  1 track(s)"), "{rows}");
         assert!(rows.contains("/Playlists/Foreign.m3u8  2 track(s)"), "{rows}");

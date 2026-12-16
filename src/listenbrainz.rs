@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use crate::credentials::Credentials;
 use crate::likes::{track_key, TrackMeta};
 
-const USER_AGENT: &str = concat!("walkman-sync/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("media-ferry/", env!("CARGO_PKG_VERSION"));
 const MIN_INTERVAL: f64 = 0.1;
 const FEEDBACK_PAGE: usize = 1000;
 /// `MAX_ITEMS_PER_GET` for stats and listens.
@@ -355,7 +355,7 @@ pub fn listens_payload(listens: &[Listen]) -> Value {
 
 fn listen_json(listen: &Listen) -> Value {
     let mut info = serde_json::Map::new();
-    info.insert("submission_client".into(), json!("Walkman Sync"));
+    info.insert("submission_client".into(), json!("Media Ferry"));
     info.insert(
         "submission_client_version".into(),
         json!(env!("CARGO_PKG_VERSION")),

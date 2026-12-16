@@ -1822,7 +1822,7 @@ pub fn upload_scrobbles(
             let root = std::path::Path::new(&file.path).parent().unwrap_or(std::path::Path::new("."));
             if let Err(e) = crate::ipod::scrobble::append(
                 &root.join(crate::ipod::scrobble::SENT_LOG),
-                "#AUDIOSCROBBLER/1.1\n#TZ/UTC\n#CLIENT/walkman-sync (sent)\n",
+                "#AUDIOSCROBBLER/1.1\n#TZ/UTC\n#CLIENT/media-ferry (sent)\n",
                 &done,
             ) {
                 result.log(format!("  could not record the sent plays on the iPod: {e}"));

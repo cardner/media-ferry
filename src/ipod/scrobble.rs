@@ -23,7 +23,7 @@ pub const LOG: &str = ".scrobbler.log";
 /// removes them from `LOG`; this copy lets the next merge see they were logged.
 pub const SENT_LOG: &str = ".walkman-sync/scrobbled.log";
 /// Header for a `LOG` this module creates.
-pub const LOG_HEADER: &str = "#AUDIOSCROBBLER/1.1\n#TZ/UTC\n#CLIENT/walkman-sync (iPod Play Counts)\n";
+pub const LOG_HEADER: &str = "#AUDIOSCROBBLER/1.1\n#TZ/UTC\n#CLIENT/media-ferry (iPod Play Counts)\n";
 
 /// One track's plays since the last iTunesDB write, from `Play Counts`.
 pub struct DevicePlay<'a> {

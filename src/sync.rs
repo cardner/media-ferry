@@ -1656,7 +1656,7 @@ pub fn fix_ipod_playlist_paths(root: &Path, folder: &str) -> usize {
                 })
                 .collect();
             if dirty {
-                let tmp = file.with_extension("walkman-sync-new");
+                let tmp = file.with_extension("media-ferry-new");
                 if fs::write(&tmp, lines.join("\n")).and_then(|_| fs::rename(&tmp, &file)).is_ok() {
                     changed += 1;
                 } else {
