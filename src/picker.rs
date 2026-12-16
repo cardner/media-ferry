@@ -47,6 +47,91 @@ pub struct Track {
     pub name: String,
     pub album: usize,
     pub on_device: bool,
+    pub tags: TagSet,
+}
+
+/// Tag values under a row, for the `/` filter (`genre:`, `year:`, `artist:`)
+/// and the Albums view. Lower-cased; empty until the library is re-indexed
+/// with the tag reader that reads them (I on the dashboard).
+#[derive(Clone, Debug, Default)]
+pub struct TagSet {
+    pub genres: Vec<String>,
+    pub years: Vec<i32>,
+    /// Album artist and artist tags.
+    pub artists: Vec<String>,
+}
+
+impl TagSet {
+    fn add(&mut self, other: &TagSet) {
+        self.genres.extend(other.genres.iter().cloned());
+        self.years.extend(other.years.iter().copied());
+        self.artists.extend(other.artists.iter().cloned());
+    }
+
+    fn tidy(&mut self) {
+        for v in [&mut self.genres, &mut self.artists] {
+            v.sort();
+            v.dedup();
+        }
+        self.years.sort_unstable();
+        self.years.dedup();
+    }
+
+    /// "1958–1962 · Jazz, Bebop" for a row's detail column.
+    fn label(&self, shown_genres: &[String]) -> String {
+        let years = match (self.years.first(), self.years.last()) {
+            (Some(a), Some(b)) if a == b => a.to_string(),
+            (Some(a), Some(b)) => format!("{a}–{b}"),
+            _ => String::new(),
+        };
+        let genres = shown_genres.join(", ");
+        match (years.is_empty(), genres.is_empty()) {
+            (true, _) => genres,
+            (false, true) => years,
+            (false, false) => format!("{years} · {genres}"),
+        }
+    }
+}
+
+/// The `/` filter: words that must all match. `genre:jazz`, `year:195`
+/// (a prefix) and `artist:jamal` look at tags; a plain word at the name and
+/// the tags.
+#[derive(Debug, Default)]
+struct Query {
+    plain: Vec<String>,
+    genre: Vec<String>,
+    year: Vec<String>,
+    artist: Vec<String>,
+}
+
+impl Query {
+    fn parse(filter: &str) -> Self {
+        let mut q = Query::default();
+        for word in filter.to_lowercase().split_whitespace() {
+            match word.split_once(':') {
+                Some(("genre" | "g", v)) if !v.is_empty() => q.genre.push(v.into()),
+                Some(("year" | "y", v)) if !v.is_empty() => q.year.push(v.into()),
+                Some(("artist" | "a", v)) if !v.is_empty() => q.artist.push(v.into()),
+                _ => q.plain.push(word.into()),
+            }
+        }
+        q
+    }
+
+    fn is_empty(&self) -> bool {
+        self.plain.is_empty() && self.genre.is_empty() && self.year.is_empty() && self.artist.is_empty()
+    }
+
+    /// Does a row named `name` with these tags match?
+    fn hit(&self, name: &str, tags: &TagSet) -> bool {
+        let name = name.to_lowercase();
+        let any = |v: &[String], w: &str| v.iter().any(|x| x.contains(w));
+        let year = |w: &str| tags.years.iter().any(|y| y.to_string().starts_with(w));
+        self.genre.iter().all(|w| any(&tags.genres, w))
+            && self.year.iter().all(|w| year(w))
+            && self.artist.iter().all(|w| name.contains(w.as_str()) || any(&tags.artists, w))
+            && self.plain.iter().all(|w| name.contains(w.as_str()) || any(&tags.genres, w) || any(&tags.artists, w) || year(w))
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -56,6 +141,9 @@ pub struct Album {
     pub name: String,
     pub artist: usize,
     pub tracks: Vec<usize>,
+    pub tags: TagSet,
+    /// The genre most of its tracks have (as tagged), for the detail column.
+    pub genre: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -63,6 +151,7 @@ pub struct Artist {
     /// Top-level library folder, as stored in rules.
     pub folder: String,
     pub albums: Vec<usize>,
+    pub tags: TagSet,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -85,6 +174,8 @@ pub struct Tree {
     pub playlists: Vec<Playlist>,
     /// When each remote source was last read (cached), for the Playlists view.
     pub remote_ages: Vec<(Origin, u64)>,
+    /// The liked songs found in the library (track indexes).
+    pub liked: Vec<usize>,
 }
 
 impl Tree {
@@ -112,12 +203,12 @@ impl Tree {
             let (dir, file) = rel.rsplit_once('/').unwrap_or(("", &rel));
             let folder = rel.split('/').next().unwrap_or("").to_string();
             let a = *artist_ix.entry(folder.to_ascii_lowercase()).or_insert_with(|| {
-                tree.artists.push(Artist { folder: folder.clone(), albums: Vec::new() });
+                tree.artists.push(Artist { folder: folder.clone(), ..Artist::default() });
                 tree.artists.len() - 1
             });
             let al = *album_ix.entry(dir.to_ascii_lowercase()).or_insert_with(|| {
                 let name = if dir == folder { "(tracks without an album folder)".to_string() } else { dir[folder.len() + 1..].to_string() };
-                tree.albums.push(Album { path: dir.to_string(), name, artist: a, tracks: Vec::new() });
+                tree.albums.push(Album { path: dir.to_string(), name, artist: a, ..Album::default() });
                 tree.artists[a].albums.push(tree.albums.len() - 1);
                 tree.albums.len() - 1
             });
@@ -128,13 +219,57 @@ impl Tree {
                 (t, _) => t.to_string(),
             };
             let on = on_device(&rel);
+            let mut tags = TagSet::default();
+            if !r.genre.trim().is_empty() {
+                tags.genres.push(r.genre.trim().to_lowercase());
+            }
+            if r.year > 0 {
+                tags.years.push(r.year);
+            }
+            for who in [&r.album_artist, &r.artist] {
+                if !who.trim().is_empty() {
+                    tags.artists.push(who.trim().to_lowercase());
+                }
+            }
+            tags.tidy();
             tree.tracks.push(Track {
                 entry: FileEntry { rel_path: rel.clone(), size: r.size, mtime: r.mtime, content_key: r.content_key },
                 name,
                 album: al,
                 on_device: on,
+                tags,
             });
             tree.albums[al].tracks.push(tree.tracks.len() - 1);
+        }
+        // tags roll up: album from its tracks, artist from its albums
+        for al in 0..tree.albums.len() {
+            let mut set = TagSet::default();
+            let mut counts: HashMap<String, usize> = HashMap::new();
+            for &t in &tree.albums[al].tracks {
+                set.add(&tree.tracks[t].tags);
+                if let Some(g) = tree.tracks[t].tags.genres.first() {
+                    *counts.entry(g.clone()).or_default() += 1;
+                }
+            }
+            set.tidy();
+            let top = counts.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0))).map(|(g, _)| g).unwrap_or_default();
+            // shown with the case the first track that has it uses
+            let shown = tree.albums[al]
+                .tracks
+                .iter()
+                .find_map(|&t| tree.tracks[t].tags.genres.first().filter(|g| **g == top).map(|_| t))
+                .map(|t| title_case(&tree.tracks[t].tags.genres[0]))
+                .unwrap_or_default();
+            tree.albums[al].tags = set;
+            tree.albums[al].genre = shown;
+        }
+        for a in 0..tree.artists.len() {
+            let mut set = TagSet::default();
+            for &al in &tree.artists[a].albums {
+                set.add(&tree.albums[al].tags);
+            }
+            set.tidy();
+            tree.artists[a].tags = set;
         }
         tree.artists.sort_by_key(|a| a.folder.to_lowercase());
         // album lists point at artists by index: fix them after the sort
@@ -195,7 +330,21 @@ impl Tree {
         };
         let mut tree = Tree::from_rows(rows, lists, &|rel| held.contains(&storage::fold_rel(&config.device_rel(rel))));
         tree.add_remote(&RemoteCache::load(&src));
+        let state = crate::likes::State::load(&crate::paths::likes_state_path());
+        if !state.liked.is_empty() {
+            let index = crate::likes::LibraryIndex::from_catalog(&src);
+            tree.set_liked(&index.liked_tracks(&state));
+        }
         tree
+    }
+
+    /// Mark the liked songs (library rels).
+    pub fn set_liked(&mut self, rels: &[String]) {
+        let by_rel: HashMap<String, usize> =
+            self.tracks.iter().enumerate().map(|(i, t)| (storage::fold_rel(&t.entry.rel_path), i)).collect();
+        self.liked = rels.iter().filter_map(|r| by_rel.get(&storage::fold_rel(r)).copied()).collect();
+        self.liked.sort_unstable();
+        self.liked.dedup();
     }
 
     /// Replace the AudioMuse and Navidrome playlists with the cached ones.
@@ -227,6 +376,21 @@ impl Tree {
     }
 }
 
+/// "post-punk" → "Post-Punk", for showing a lower-cased genre.
+fn title_case(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut up = true;
+    for c in s.chars() {
+        if up {
+            out.extend(c.to_uppercase());
+        } else {
+            out.push(c);
+        }
+        up = !c.is_alphanumeric();
+    }
+    out
+}
+
 fn source_label(origin: Origin) -> &'static str {
     match origin {
         Origin::Library => "Library",
@@ -246,6 +410,12 @@ fn build_resolver(tree: &Tree) -> selection::Resolver {
             id: p.id.clone(),
             tracks: p.tracks.iter().map(|&i| tree.tracks[i].entry.rel_path.clone()).collect(),
         })
+        .chain(std::iter::once(LibraryPlaylist {
+            origin: selection::LIKES.into(),
+            name: "Liked Songs".into(),
+            tracks: tree.liked.iter().map(|&i| tree.tracks[i].entry.rel_path.clone()).collect(),
+            ..LibraryPlaylist::default()
+        }))
         .collect();
     selection::Resolver::new(entries, &lists)
 }
@@ -606,13 +776,18 @@ impl Picker {
     // ---- rows
 
     fn matches(&self, text: &str) -> bool {
-        self.filter.is_empty() || text.to_lowercase().contains(&self.filter.to_lowercase())
+        self.hit(text, &TagSet::default())
+    }
+
+    fn hit(&self, name: &str, tags: &TagSet) -> bool {
+        let q = Query::parse(&self.filter);
+        q.is_empty() || q.hit(name, tags)
     }
 
     pub fn items(&self) -> Vec<Item> {
         match self.view {
             View::Artists => (0..self.tree.artists.len())
-                .filter(|&a| self.matches(&self.tree.artists[a].folder))
+                .filter(|&a| self.hit(&self.tree.artists[a].folder, &self.tree.artists[a].tags))
                 .map(Item::Artist)
                 .collect(),
             View::Albums => {
@@ -624,15 +799,15 @@ impl Picker {
                     .into_iter()
                     .filter(|&al| {
                         let a = &self.tree.albums[al];
-                        self.matches(&format!("{} {}", a.name, self.tree.artists[a.artist].folder))
+                        self.hit(&format!("{} {}", a.name, self.tree.artists[a.artist].folder), &a.tags)
                     })
                     .map(Item::Album)
                     .collect()
             }
             View::Tracks => match self.album {
-                Some(al) => self.tree.albums[al].tracks.iter().copied().filter(|&t| self.matches(&self.tree.tracks[t].name)).map(Item::Track).collect(),
+                Some(al) => self.tree.albums[al].tracks.iter().copied().filter(|&t| self.hit(&self.tree.tracks[t].name, &self.tree.tracks[t].tags)).map(Item::Track).collect(),
                 None if self.filter.chars().count() >= 2 => (0..self.tree.tracks.len())
-                    .filter(|&t| self.matches(&self.tree.tracks[t].entry.rel_path))
+                    .filter(|&t| self.hit(&self.tree.tracks[t].entry.rel_path, &self.tree.tracks[t].tags))
                     .take(2000)
                     .map(Item::Track)
                     .collect(),
@@ -844,6 +1019,7 @@ impl Picker {
                 self.cursor = 0;
             }
             KeyCode::Char('m') => self.toggle_mode(),
+            KeyCode::Char('L') => self.edit(|s| s.likes = !s.likes),
             KeyCode::Char('v') => {
                 self.overlay = Overlay::Rules;
                 self.rules_cursor = 0;
@@ -982,10 +1158,20 @@ impl Picker {
                     box_: box_for(n, total, mode),
                     name: album.name.clone(),
                     name_color: Color::Reset,
-                    detail: if self.artist.is_some() {
-                        if n > 0 && n < total { format!("{n} of {total} chosen") } else { String::new() }
-                    } else {
-                        self.tree.artists[album.artist].folder.clone()
+                    detail: {
+                        let mut parts: Vec<String> = Vec::new();
+                        if self.artist.is_none() {
+                            parts.push(self.tree.artists[album.artist].folder.clone());
+                        }
+                        let shown: Vec<String> = if album.genre.is_empty() { Vec::new() } else { vec![album.genre.clone()] };
+                        let tags = album.tags.label(&shown);
+                        if !tags.is_empty() {
+                            parts.push(tags);
+                        }
+                        if n > 0 && n < total {
+                            parts.push(format!("{n} of {total} chosen"));
+                        }
+                        parts.join(" · ")
                     },
                     count: total.to_string(),
                     size: size(&ts),
@@ -1006,7 +1192,7 @@ impl Picker {
                 }
                 RowText {
                     box_: box_for(usize::from(self.chosen[t]), 1, mode),
-                    name: track.name.clone(),
+                    name: if self.tree.liked.binary_search(&t).is_ok() { format!("{} ♥", track.name) } else { track.name.clone() },
                     name_color: Color::Reset,
                     detail,
                     count: String::new(),
@@ -1118,7 +1304,16 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
             Span::raw(" "),
             Span::styled(" Only chosen music ", if all { off } else { on }),
             Span::styled(
-                if all { "   everything except [-] items" } else { "   nothing except [x] items" },
+                if all { "   everything except [-] items   " } else { "   nothing except [x] items   " },
+                Style::default().fg(DIM),
+            ),
+            kbd("L"),
+            Span::styled(
+                format!(" ♥ liked songs always on: {}", if p.sel.likes { "yes" } else { "no" }),
+                if p.sel.likes { Style::default().fg(AMBER) } else { Style::default().fg(DIM) },
+            ),
+            Span::styled(
+                if p.sel.likes { format!(" ({})", p.tree.liked.len()) } else { String::new() },
                 Style::default().fg(DIM),
             ),
         ])),
@@ -1323,7 +1518,7 @@ fn overlay_block(title: &str) -> Block<'static> {
 }
 
 fn draw_help(frame: &mut Frame, area: Rect) {
-    let r = centered(area, 72, 22);
+    let r = centered(area, 72, 24);
     frame.render_widget(Clear, r);
     let rows: Vec<Line> = [
         ("↑ ↓  j k", "move"),
@@ -1337,7 +1532,9 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         ("← ⌫ h", "up one level"),
         ("tab ⇧tab  1–4", "switch view"),
         ("/", "filter (⏎ back to the list, esc clears)"),
+        ("  genre: year: artist:", "filter by tag: /genre:jazz year:195"),
         ("m", "whole library ⇄ only chosen music"),
+        ("L", "liked songs always on / off (♥ marks them)"),
         ("p", "pull Navidrome and AudioMuse playlists again"),
         ("v", "rules (d deletes one)"),
         ("s", "save"),
@@ -1397,6 +1594,13 @@ fn draw_rules(frame: &mut Frame, area: Rect, p: &Picker) {
             ]));
             i += 1;
         }
+    }
+    if p.sel.likes {
+        lines.push(Line::raw(""));
+        lines.push(Line::from(vec![
+            Span::styled("♥ ", Style::default().fg(GREEN)),
+            Span::raw(format!("liked songs always on: {} found in the library (L turns it off)", p.tree.liked.len())),
+        ]));
     }
     lines.push(Line::raw(""));
     lines.push(Line::from(Span::styled(
@@ -1628,6 +1832,63 @@ mod tests {
             let last: String = (0..w).map(|x| buf[(x, 19)].symbol().to_string()).collect();
             assert!(last.contains("save") && last.contains("keys") && last.contains("choose"), "{w}: {last}");
         }
+    }
+
+    #[test]
+    fn shift_l_keeps_liked_songs_on_the_player() {
+        let mut p = picker(Mode::Chosen);
+        p.tree.set_liked(&["Bjork/Post/03.flac".to_string(), "Not/There.flac".to_string()]);
+        p.resolver = build_resolver(&p.tree);
+        p.resolve();
+        assert_eq!(p.tree.liked.len(), 1);
+        assert_eq!(p.chosen_tracks(), 0);
+        press(&mut p, KeyCode::Char('L'));
+        assert!(p.sel.likes && p.dirty());
+        assert_eq!(p.chosen_tracks(), 1, "the liked song is chosen");
+        assert!(p.sel.include.is_empty(), "as a switch, not a rule");
+        assert!(p.row_text(Item::Track(p.tree.liked[0])).name.ends_with('♥'));
+        press(&mut p, KeyCode::Char('L'));
+        assert_eq!(p.chosen_tracks(), 0);
+    }
+
+    #[test]
+    fn filter_by_genre_year_and_artist_tags() {
+        let tagged = |rel: &str, genre: &str, year: i32, who: &str| FileRow {
+            rel: rel.into(),
+            size: 10,
+            genre: genre.into(),
+            year,
+            album_artist: who.into(),
+            content_key: format!("k-{rel}"),
+            ..FileRow::default()
+        };
+        let rows = vec![
+            tagged("Jamal/Live/01.flac", "Jazz", 1958, "Ahmad Jamal Trio"),
+            tagged("Jamal/Live/02.flac", "Jazz", 1958, "Ahmad Jamal Trio"),
+            tagged("Jamal/Later/01.flac", "Soul Jazz", 1970, "Ahmad Jamal"),
+            tagged("AFI/Sing/01.flac", "Post-Punk", 2003, "AFI"),
+        ];
+        let mut p = Picker::new(Tree::from_rows(rows, vec![], &|_| false), Selection::default(), 0, String::new());
+        let names = |p: &Picker| p.items().iter().map(|&i| p.row_text(i).name).collect::<Vec<_>>();
+        p.set_view(View::Albums);
+        p.filter = "genre:jazz".into();
+        assert_eq!(names(&p), ["Later", "Live"]);
+        p.filter = "jazz year:195".into();
+        assert_eq!(names(&p), ["Live"]);
+        p.filter = "artist:trio".into();
+        assert_eq!(names(&p), ["Live"]);
+        p.filter = "punk".into();
+        assert_eq!(names(&p), ["Sing"], "a plain word matches the genre too");
+        p.filter.clear();
+        let live = p.items().into_iter().find(|&i| p.row_text(i).name == "Live").unwrap();
+        assert_eq!(p.row_text(live).detail, "Jamal · 1958 · Jazz");
+        // artists roll their albums' tags up; the Tracks view searches them
+        p.set_view(View::Artists);
+        p.filter = "g:post".into();
+        assert_eq!(names(&p), ["AFI"]);
+        p.set_view(View::Tracks);
+        p.filter = "year:1970".into();
+        assert_eq!(p.items().len(), 1);
     }
 
     #[test]

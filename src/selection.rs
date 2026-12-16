@@ -101,13 +101,30 @@ pub struct Selection {
     pub include: Vec<Rule>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<Rule>,
+    /// Always put the liked songs on (the likes sync's list, as a playlist
+    /// rule: it outranks artist and album excludes, not a track exclude).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub likes: bool,
 }
+
+/// The playlist the liked songs are offered as ([`Selection::likes`]).
+pub const LIKES: &str = "likes";
 
 impl Selection {
     /// The whole library with nothing left out: today's behaviour, and not
     /// written to `sync.json`.
     pub fn is_default(&self) -> bool {
-        self.mode == Mode::All && self.include.is_empty() && self.exclude.is_empty()
+        self.mode == Mode::All && self.include.is_empty() && self.exclude.is_empty() && !self.likes
+    }
+
+    /// The rules as resolved: `likes` becomes an include of the liked songs.
+    fn effective(&self) -> std::borrow::Cow<'_, Selection> {
+        if !self.likes {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut sel = self.clone();
+        sel.include.push(Rule::Playlist { playlist: LIKES.into(), name: "Liked Songs".into(), id: String::new() });
+        std::borrow::Cow::Owned(sel)
     }
 
     /// Whether a library playlist (by file name) goes on the player.
@@ -142,6 +159,19 @@ impl Selection {
         })
     }
 
+    /// Tidy before saving: drop repeated rules, and an include that the same
+    /// exclude cancels (exclude wins the tie, so the include does nothing).
+    pub fn normalize(&mut self) {
+        fn dedup(rules: &mut Vec<Rule>) {
+            let mut seen = HashSet::new();
+            rules.retain(|r| seen.insert(r.clone()));
+        }
+        dedup(&mut self.include);
+        dedup(&mut self.exclude);
+        let excluded: HashSet<Rule> = self.exclude.iter().cloned().collect();
+        self.include.retain(|r| !excluded.contains(r));
+    }
+
     /// One-line summary for Settings and the dashboard.
     pub fn summary(&self) -> String {
         if self.is_default() {
@@ -164,12 +194,16 @@ impl Selection {
                 .collect();
             parts.join(", ")
         };
-        match self.mode {
+        let likes = if self.likes { " + liked songs" } else { "" };
+        let base = match self.mode {
+            Mode::Chosen if self.include.is_empty() && self.exclude.is_empty() => "chosen: nothing yet".to_string(),
             Mode::Chosen if self.exclude.is_empty() => format!("chosen: {}", count(&self.include)),
             Mode::Chosen => format!("chosen: {}; left out: {}", count(&self.include), count(&self.exclude)),
             Mode::All if self.include.is_empty() => format!("whole library, left out: {}", count(&self.exclude)),
+            Mode::All if self.include.is_empty() && self.exclude.is_empty() => "whole library".to_string(),
             Mode::All => format!("whole library, left out: {}; kept: {}", count(&self.exclude), count(&self.include)),
-        }
+        };
+        format!("{base}{likes}")
     }
 }
 
@@ -352,10 +386,11 @@ impl Resolver {
 
     /// Per file: whether it goes on the player. Cheap enough for every key.
     pub fn chosen(&self, sel: &Selection) -> Vec<bool> {
-        self.decide(sel, None).into_iter().map(|d| d.is_some()).collect()
+        self.decide(&sel.effective(), None).into_iter().map(|d| d.is_some()).collect()
     }
 
     pub fn resolve(&self, sel: &Selection) -> Resolved {
+        let sel = &*sel.effective();
         let mut out = Resolved::default();
         let decided = self.decide(sel, Some(&mut out));
         let mut picked: Vec<(u8, usize, Reason)> = decided
@@ -422,6 +457,7 @@ mod tests {
             mode: Mode::Chosen,
             include: vec![Rule::Album { album: "Portishead/Dummy".into() }],
             exclude: vec![],
+            likes: false,
         };
         assert_eq!(names(&resolve(&sel, &lib(LIB), &[])), vec!["Portishead/Dummy/11 Glory Box.flac"]);
     }
@@ -438,6 +474,7 @@ mod tests {
                 Rule::Album { album: "Radiohead/Kid A".into() },
                 Rule::Track { track: "Radiohead/OK Computer/12 The Tourist.flac".into(), key: String::new() },
             ],
+            likes: false,
         };
         // album exclude beats the artist include, but the track include beats the album exclude
         assert_eq!(
@@ -448,6 +485,7 @@ mod tests {
             mode: Mode::Chosen,
             include: vec![Rule::Album { album: "Portishead/Dummy".into() }],
             exclude: vec![Rule::Album { album: "Portishead/Dummy".into() }],
+            likes: false,
         };
         assert!(resolve(&tie, &lib(LIB), &[]).files.is_empty());
     }
@@ -458,6 +496,7 @@ mod tests {
             mode: Mode::All,
             include: vec![Rule::Album { album: "Radiohead/Kid A".into() }],
             exclude: vec![Rule::Artist { artist: "Radiohead".into() }],
+            likes: false,
         };
         assert_eq!(
             names(&resolve(&sel, &lib(LIB), &[])),
@@ -472,6 +511,7 @@ mod tests {
             mode: Mode::Chosen,
             include: vec![Rule::Playlist { playlist: "library".into(), name: "road trip".into(), id: String::new() }],
             exclude: vec![Rule::Artist { artist: "Bjork".into() }],
+            likes: false,
         };
         let r = resolve(&sel, &lib(LIB), &[pl]);
         assert_eq!(names(&r), vec!["Bjork/Post/03 Hyperballad.flac"]);
@@ -489,6 +529,7 @@ mod tests {
                 Rule::Playlist { playlist: "navidrome".into(), name: "Late".into(), id: "x".into() },
             ],
             exclude: vec![],
+            likes: false,
         };
         let r = resolve(&sel, &lib(LIB), &[]);
         assert_eq!(names(&r), vec!["Bjork/Post/03 Hyperballad.flac"]);
@@ -506,7 +547,7 @@ mod tests {
         };
         let same_name_in_library = LibraryPlaylist { name: "Late.m3u8".into(), tracks: vec!["Bjork/Post/03 Hyperballad.flac".into()], ..LibraryPlaylist::default() };
         let rule = Rule::Playlist { playlist: "navidrome".into(), name: "Late".into(), id: "nd-7".into() };
-        let sel = Selection { mode: Mode::Chosen, include: vec![rule], exclude: vec![] };
+        let sel = Selection { mode: Mode::Chosen, include: vec![rule], exclude: vec![], likes: false };
         let r = resolve(&sel, &lib(LIB), &[navi, same_name_in_library]);
         assert_eq!(names(&r), vec!["Portishead/Dummy/11 Glory Box.flac"], "by id, and not the library's Late");
         assert!(r.deferred.is_empty());
@@ -523,11 +564,45 @@ mod tests {
     }
 
     #[test]
+    fn normalize_drops_repeats_and_cancelled_includes() {
+        let a = Rule::Artist { artist: "A".into() };
+        let b = Rule::Album { album: "B/C".into() };
+        let mut sel = Selection { mode: Mode::Chosen, include: vec![a.clone(), a.clone(), b.clone()], exclude: vec![b.clone(), b.clone()], likes: false };
+        let before = resolve(&sel, &lib(LIB), &[]).files.len();
+        sel.normalize();
+        assert_eq!(sel.include, vec![a]);
+        assert_eq!(sel.exclude, vec![b]);
+        assert_eq!(resolve(&sel, &lib(LIB), &[]).files.len(), before, "same music");
+    }
+
+    #[test]
+    fn liked_songs_come_along_when_asked() {
+        let liked = LibraryPlaylist { origin: LIKES.into(), name: "Liked Songs".into(), tracks: vec!["Bjork/Post/03 Hyperballad.flac".into()], ..LibraryPlaylist::default() };
+        let mut sel = Selection {
+            mode: Mode::Chosen,
+            include: vec![Rule::Artist { artist: "Portishead".into() }],
+            exclude: vec![Rule::Artist { artist: "Bjork".into() }],
+            likes: false,
+        };
+        assert_eq!(resolve(&sel, &lib(LIB), std::slice::from_ref(&liked)).files.len(), 1);
+        sel.likes = true;
+        let r = resolve(&sel, &lib(LIB), &[liked]);
+        assert_eq!(names(&r), vec!["Bjork/Post/03 Hyperballad.flac", "Portishead/Dummy/11 Glory Box.flac"], "past the artist exclude");
+        assert_eq!(r.files[0].1.describe(), "likes playlist “Liked Songs”");
+        assert!(!sel.is_default());
+        assert_eq!(sel.summary(), "chosen: 1 artist; left out: 1 artist + liked songs");
+        assert!(sel.include.len() == 1, "the rule is not saved, only the switch");
+        let json = serde_json::to_string(&Selection { likes: true, ..Selection::default() }).unwrap();
+        assert_eq!(json, r#"{"mode":"all","likes":true}"#);
+    }
+
+    #[test]
     fn budget_order_puts_specific_choices_first() {
         let sel = Selection {
             mode: Mode::All,
             include: vec![Rule::Track { track: "Portishead/Dummy/11 Glory Box.flac".into(), key: String::new() }],
             exclude: vec![],
+            likes: false,
         };
         let r = resolve(&sel, &lib(LIB), &[]);
         assert_eq!(r.files[0].0.rel_path, "Portishead/Dummy/11 Glory Box.flac");

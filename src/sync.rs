@@ -1176,6 +1176,13 @@ fn add_selection(
     };
     let mut lists = lists;
     lists.extend(crate::playlists::RemoteCache::load(src).resolver_lists());
+    if sel.likes {
+        let index = crate::likes::LibraryIndex::from_catalog(src);
+        let state = crate::likes::State::load(&crate::paths::likes_state_path());
+        let tracks = index.liked_tracks(&state);
+        result.log(format!("Liked songs: {} of {} found in the library", tracks.len(), state.liked.len()));
+        lists.push(LibraryPlaylist { origin: crate::selection::LIKES.into(), name: "Liked Songs".into(), tracks, ..LibraryPlaylist::default() });
+    }
     let resolved = resolve(sel, &library, &lists);
     let (mut files, mut bytes) = (0usize, 0u64);
     let mut cut: Vec<(String, usize)> = Vec::new();
@@ -2980,6 +2987,7 @@ mod tests {
                 Rule::Playlist { playlist: "library".into(), name: "Road".into(), id: String::new() },
             ],
             exclude: vec![Rule::Track { track: "Radiohead/OK/2.flac".into(), key: String::new() }],
+            likes: false,
         };
         let cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
         let mut result = SyncResult::default();
@@ -3037,7 +3045,7 @@ mod tests {
         config.settings.source_dir = lib_s;
         config.settings.playlist_dir = tmp.path().join("no-lists").to_string_lossy().into_owned();
         let choose = |config: &mut AppConfig, include: Vec<Rule>| {
-            config.settings.active_profile_mut().selection = Selection { mode: Mode::Chosen, include, exclude: vec![] };
+            config.settings.active_profile_mut().selection = Selection { mode: Mode::Chosen, include, exclude: vec![], likes: false };
         };
         choose(&mut config, vec![
             Rule::Artist { artist: "A".into() },

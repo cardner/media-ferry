@@ -37,6 +37,9 @@ First index is slow if every MP3 is hashed end-to-end. The dashboard is slow if 
 * **Identity** is a canonical relative path plus a content key. The path key is NFC, `/`-separated, and ASCII-lowercased on both Windows and macOS, so a backslash manifest row matches a Mac listing. Display paths keep original case. `flac-` / `flacraw-` / `mp3h-` are unchanged. Legacy `mp3-` rows stay until the file size changes. WAV, AIFF, DSF, DFF, and M4A/ALAC/AAC get a header key (`wav-`, `aiff-`, `dsf-`, `dff-`, `m4a-`, `aac-`) that ignores tags and reads at most the first 64KB of audio. A stored manifest key is kept; the header is read only when that key is empty.
 * **Enumerate vs enrich:** walk `rel/size/mtime` with no audio open; open headers only for new/changed source files and for dest files that still have an empty key. On a UNC path, mapped drive, or other network mount, size alone marks a row unchanged, so SMB timestamps do not re-key an existing library. A copy is skipped when the keys match, or when either key is empty and the size matches. Mtime does not force a recopy.
 * **Launch opens from the catalog:** the library is not walked on launch unless the catalog has none yet. `i` re-indexes it; Sync, preview, and Cleanup walk it first so the copy plan matches the disk. The dashboard asks for `i` once the library index is a day old.
+* **Tags:** besides artist, title, album and track number, the catalog keeps album artist, genre
+  and year (FLAC/Ogg Vorbis comments, MP3 ID3). A catalog made before that gains the columns on
+  start; `I` fills them in for files already indexed.
 * **Fast library walk:** each library folder's modified time is saved in the catalog (`dirs` table). A walk lists every folder, one level at a time in parallel (8 at once on a network share), but stats files only in folders whose time changed. Adding, removing, or renaming a file changes its folder's time; editing a file in place does not, so `I` (Re-index whole library) reads every file. A folder that cannot be listed (a share refusing a request) keeps its catalog rows instead of reading as deleted.
 * **Library contents:** **audio only**. Nested album playlists, cover art, AppleDouble `._*`, and recycle/`@eaDir` trees are not cataloged. Playlists come from the playlist folder rewrite onto MUSIC root. **Skip dest walk** iff the plugged serial already has a catalog (`volume_for_root(kind, live_path).file_count > 0`). First plug of Walkman B always walks. Card vs `adb://` / `mtp://` stay different serials.
 * **Walk dest** on Index Walkman, Sync, preview, Cleanup, `r` after `i`/`w`. Dest catalog is audio-only. Sync/Cleanup also list leftover nested sidecars (cover art, `.cue`/`.nfo`, nested `.m3u8`, `.partial`) for deletion. Root playlists, `cinder_*`, likes, and scrobble logs stay. After `i`/`w`, the report rebuilds from sqlite.
@@ -404,7 +407,14 @@ the dashboard (or Settings ▸ Music on this player) to choose:
   already chosen) and `x` leaves them all out; `a` again or `esc` clears the marks. With a filter
   on, only the matching rows are marked.
 - `tab` or `1`–`4` switch between Artists, Albums, Tracks and Playlists; `/` filters (in Tracks,
-  type two letters to search every track).
+  type two letters to search every track). The filter also reads tags: `genre:jazz`, `year:195`
+  (a prefix) and `artist:trio` (album artist or artist tag); words combine, so `jazz year:196`
+  works, and a plain word matches the name, genre or artist tag. Albums show their years and
+  genre. Genre, year and album artist come from the catalog: a library indexed before they were
+  read gets them on the next `I` (Re-index whole library), which reads every file once.
+- `L` puts the liked songs on this player always (♥ marks them): every track the likes sync has
+  as liked and the library has, even from an excluded artist or album (a track exclude still
+  wins).
 - `m` switches between the whole library and only chosen music, `v` lists the rules (`d` deletes
   one), `s` saves, `?` shows the keys, and `esc` goes back to the menu (asking first if anything is
   unsaved).
@@ -518,7 +528,9 @@ where it is mounted, and free space:
 
 The active player has a green ● and border. `←→` move, `⏎` makes a player active and rescans,
 `r` looks for players again, `esc` goes back. Choosing an unplugged player makes it active so its
-settings can be edited. In a terminal shorter than about 25 rows the cards become a one-line list.
+settings can be edited. Each card's last line (♪) is the music chosen for that player; `c` on
+another player copies its chosen music to the active one (after a confirm). In a terminal shorter
+than about 26 rows the cards become a one-line list.
 
 With two or more marked volumes mounted (say an iPod and a Walkman), each is listed. An SD card is
 paired with its player only through the card serial saved in that player's profile. A rescan keeps

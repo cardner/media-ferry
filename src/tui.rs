@@ -76,6 +76,8 @@ struct App {
     pending_playlists: Option<crate::playlists::IpodPlan>,
     /// The Choose music screen, while it is open.
     picker: Option<crate::picker::Picker>,
+    /// Devices screen: the player whose chosen music `c` copies.
+    copy_from: Option<String>,
     likes_idx: usize,
     devices_idx: usize,
     progress: Arc<Mutex<Progress>>,
@@ -175,6 +177,8 @@ enum ConfirmAction {
     LikesApply,
     IpodDb,
     Eject,
+    /// Copy another player's chosen music (`copy_from`) to the active one.
+    CopySelection,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -255,6 +259,7 @@ impl App {
             likes_plan: None,
             pending_playlists: None,
             picker: None,
+            copy_from: None,
             likes_idx: 0,
             devices_idx: 0,
             progress: Arc::new(Mutex::new(Progress::default())),
@@ -775,6 +780,7 @@ impl App {
         match picker.key(key) {
             crate::picker::Outcome::Stay => {}
             crate::picker::Outcome::Save { leave } => {
+                picker.sel.normalize();
                 let sel = picker.sel.clone();
                 let summary = sel.summary();
                 self.config.settings.active_profile_mut().selection = sel;
@@ -1110,6 +1116,10 @@ impl App {
                     }
                 });
             }
+            ConfirmAction::CopySelection => {
+                self.screen = self.overlay_back();
+                self.copy_selection();
+            }
             ConfirmAction::Eject => {
                 if self.busy {
                     self.toast = "wait for the current task to finish before ejecting".into();
@@ -1430,6 +1440,12 @@ impl App {
                 self.devices_idx = (self.devices_idx + 1).min(last);
             }
             KeyCode::Char('r') => self.scan_devices(),
+            KeyCode::Char('c') => {
+                let Some(entry) = entries.get(self.devices_idx).cloned() else {
+                    return;
+                };
+                self.offer_copy_selection(&entry);
+            }
             KeyCode::Esc | KeyCode::Char('q') => self.screen = Screen::Dashboard,
             KeyCode::Enter => {
                 let Some(entry) = entries.get(self.devices_idx).cloned() else {
@@ -1438,6 +1454,52 @@ impl App {
                 self.choose_device(entry);
             }
             _ => {}
+        }
+    }
+
+    /// `c` on the Devices screen: copy the highlighted player's chosen music
+    /// to the active player, after a confirm.
+    fn offer_copy_selection(&mut self, entry: &DeviceEntry) {
+        let settings = &self.config.settings;
+        let Some(active) = settings.active_profile() else {
+            self.toast = "choose a player first (⏎), then copy music to it".into();
+            return;
+        };
+        let Some(key) = entry.key.clone() else {
+            self.toast = "this player is not saved yet: use it once (⏎) first".into();
+            return;
+        };
+        if entry.active {
+            self.toast = "highlight another player to copy its music to this one".into();
+            return;
+        }
+        let Some(from) = settings.devices.get(&key) else { return };
+        if from.selection == active.selection {
+            self.toast = format!("{} already has the same music chosen", active_name(active));
+            return;
+        }
+        let question = format!(
+            "Copy the music chosen for {} ({}) to {}? It replaces {} there",
+            entry.name,
+            from.selection.summary(),
+            active_name(active),
+            active.selection.summary()
+        );
+        self.copy_from = Some(key);
+        self.ask(&question, ConfirmAction::CopySelection);
+    }
+
+    fn copy_selection(&mut self) {
+        let Some(key) = self.copy_from.take() else { return };
+        let Some(summary) = copy_selection_from(&mut self.config, &key) else { return };
+        match self.config.persist() {
+            Ok(_) => {
+                self.toast = format!("music on this player: {summary}");
+                if self.config.dest_is_connected() {
+                    self.refresh_plan();
+                }
+            }
+            Err(e) => self.toast = format!("could not save sync.json: {e}"),
         }
     }
 
@@ -2972,6 +3034,25 @@ struct DeviceEntry {
     kind: String,
     device: Option<DetectedDevice>,
     active: bool,
+    /// The music chosen for it (empty: the whole library).
+    music: String,
+}
+
+/// Give the active player the music chosen for the player saved as `key`.
+/// Returns the copied selection's summary.
+fn copy_selection_from(config: &mut AppConfig, key: &str) -> Option<String> {
+    let selection = config.settings.devices.get(key)?.selection.clone();
+    let summary = selection.summary();
+    config.settings.active_profile_mut().selection = selection;
+    Some(summary)
+}
+
+fn active_name(profile: &walkman::DeviceProfile) -> String {
+    if profile.name.is_empty() { "this player".into() } else { profile.name.clone() }
+}
+
+fn music_badge(profile: Option<&walkman::DeviceProfile>) -> String {
+    profile.filter(|p| !p.selection.is_default()).map(|p| p.selection.summary()).unwrap_or_default()
 }
 
 /// Plugged-in players first (in detection order), then saved players that are
@@ -2995,6 +3076,7 @@ fn device_entries(config: &AppConfig) -> Vec<DeviceEntry> {
         }
         entries.push(DeviceEntry {
             active: key.as_deref() == Some(settings.active_device.as_str()),
+            music: music_badge(profile),
             key,
             name,
             kind,
@@ -3015,6 +3097,7 @@ fn device_entries(config: &AppConfig) -> Vec<DeviceEntry> {
             kind: profile.device_kind.clone(),
             device: None,
             active: *key == settings.active_device,
+            music: music_badge(Some(profile)),
         });
     }
     entries
@@ -3030,7 +3113,7 @@ fn kind_accent(kind: &str) -> Color {
 }
 
 const CARD_W: u16 = sprites::MAX_WIDTH as u16 + 4;
-const CARD_H: u16 = 2 + (sprites::HEIGHT as u16 / 2) + 5;
+const CARD_H: u16 = 2 + (sprites::HEIGHT as u16 / 2) + 6;
 
 struct SpriteView<'a> {
     kind: &'a str,
@@ -3135,7 +3218,22 @@ fn device_card_lines(entry: &DeviceEntry, width: usize) -> Vec<Line<'static>> {
         )),
         Line::from(Span::styled(fit(&mount, width), Style::default().fg(dim))),
         Line::from(Span::styled(fit(&space, width), Style::default().fg(dim))),
+        if entry.music.is_empty() {
+            Line::from(Span::styled("♪ whole library", Style::default().fg(Color::DarkGray)))
+        } else {
+            Line::from(Span::styled(cut(&format!("♪ {}", entry.music), width), Style::default().fg(AMBER)))
+        },
     ]
+}
+
+/// The start of `text`, cut to `width` with an ellipsis.
+fn cut(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(width.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
@@ -3151,7 +3249,7 @@ fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
         .borders(Borders::ALL);
     let inner = block.inner(chunks[1]);
     frame.render_widget(block, chunks[1]);
-    let hint = " ←→ move   ⏎ use this player   r rescan   esc back";
+    let hint = " ←→ move   ⏎ use this player   c copy its music here   r rescan   esc back";
     let hint = if app.toast.is_empty() {
         Line::from(hint)
     } else {
@@ -4217,6 +4315,32 @@ mod dest_bar_tests {
         ];
         app.screen = super::Screen::Devices;
         app
+    }
+
+    #[test]
+    fn devices_c_copies_another_players_music_here() {
+        use crate::selection::{Mode, Rule, Selection};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut app = devices_app();
+        let chosen = Selection { mode: Mode::Chosen, include: vec![Rule::Artist { artist: "Bjork".into() }], exclude: vec![], likes: false };
+        app.config.settings.devices.get_mut("cccc0003").unwrap().selection = chosen.clone();
+        let entries = super::device_entries(&app.config);
+        let wm1a = entries.iter().position(|e| e.name == "WM1A").unwrap();
+        assert_eq!(entries[wm1a].music, "chosen: 1 artist", "the card shows its music");
+        assert!(entries.iter().find(|e| e.active).unwrap().music.is_empty());
+        // on the active player itself, c only explains
+        app.devices_idx = entries.iter().position(|e| e.active).unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
+        assert!(app.screen == super::Screen::Devices && app.toast.contains("another player"), "{}", app.toast);
+        // on another player, it asks first
+        app.devices_idx = wm1a;
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
+        assert!(app.screen == super::Screen::Confirm);
+        assert!(app.confirm_q.contains("WM1A (chosen: 1 artist)") && app.confirm_q.contains("Black Walkman"), "{}", app.confirm_q);
+        assert_eq!(app.copy_from.as_deref(), Some("cccc0003"));
+        // the copy itself (the app then saves sync.json, which a test must not)
+        assert_eq!(super::copy_selection_from(&mut app.config, "cccc0003").as_deref(), Some("chosen: 1 artist"));
+        assert_eq!(app.config.settings.active_profile().unwrap().selection, chosen);
     }
 
     #[test]
