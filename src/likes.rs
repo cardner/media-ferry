@@ -68,8 +68,10 @@ fn unicodedata_combining(c: char) -> bool {
     u8::from(unicode_normalization::char::canonical_combining_class(c)) != 0
 }
 
-fn noise_re() -> Regex {
-    Regex::new(
+// Compiled once: these run for every library track when an index is built.
+fn noise_re() -> &'static Regex {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| Regex::new(
         r"(?ix)\s*[\(\[\-–—]\s*(
         \d{4}\s+)?(re-?master(ed)?(\s+\d{4})?
         | remaster
@@ -87,16 +89,19 @@ fn noise_re() -> Regex {
         | (stereo|mono)\s+mix(\s+\d{4})?
     )\s*[\)\]]?\s*$",
     )
-    .expect("noise")
+    .expect("noise"))
 }
 
-fn feat_re() -> Regex {
-    Regex::new(r"(?i)\s*[\(\[]?\s*(feat\.?|ft\.?|featuring|with)\s+[^\)\]]*[\)\]]?\s*$")
-        .expect("feat")
+fn feat_re() -> &'static Regex {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\s*[\(\[]?\s*(feat\.?|ft\.?|featuring|with)\s+[^\)\]]*[\)\]]?\s*$").expect("feat")
+    })
 }
 
-fn multi_artist_re() -> Regex {
-    Regex::new(r"(?i)\s*(?:;|/|\bvs\.?\b|\band\b|&|,)\s*").expect("multi")
+fn multi_artist_re() -> &'static Regex {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\s*(?:;|/|\bvs\.?\b|\band\b|&|,)\s*").expect("multi"))
 }
 
 pub fn norm_title(value: &str) -> String {
@@ -503,6 +508,20 @@ impl LibraryIndex {
             .entry(rel_key(&entry.rel_path))
             .or_insert(idx);
         self.entries.push(entry);
+    }
+
+    /// The library files of the liked tracks kept in `state` (as of the last
+    /// likes sync), for a player that always takes its liked songs.
+    pub fn liked_tracks(&self, state: &State) -> Vec<String> {
+        let mut out: Vec<String> = state
+            .liked
+            .values()
+            .filter_map(|m| self.resolve(&m.artist, &m.title))
+            .map(|e| e.rel_path.replace('\\', "/"))
+            .collect();
+        out.sort();
+        out.dedup();
+        out
     }
 
     pub fn by_rel_path(&self, rel: &str) -> Option<&Entry> {

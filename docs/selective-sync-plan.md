@@ -8,7 +8,11 @@ Phase 3 built: remote playlist cache (`.sony-sync/remote_playlists.json`, `playl
 Navidrome/AudioMuse playlists in the picker with `p` to pull, selection-aware playlist plans that
 remove left-out playlists even when their source is unreachable, chosen Navidrome playlists written
 to every Walkman kind with their tracks. Decided for open question 4: Cinder keeps its AudioMuse
-import; Navidrome playlists are written as `.m3u8` when chosen. Phase 4 not started. Covers what the engine (`src/sync.rs`, `src/playlists.rs`,
+import; Navidrome playlists are written as `.m3u8` when chosen. Phase 4 built: `c` on the Devices
+screen copies another player's chosen music to the active one (cards show each player's music),
+rules are tidied on save, `L` keeps liked songs on a player (`selection.likes`), and the catalog
+reads album artist, genre and year (filled on `I`) for `genre:` / `year:` / `artist:` filters and
+the Albums view. Covers what the engine (`src/sync.rs`, `src/playlists.rs`,
 `src/catalog.rs`, `src/walkman.rs`) and the TUI (`src/tui.rs`) need so a user can pick
 exactly what goes on each player, from the library and from playlist sources (library
 `.m3u8` folder, Navidrome, AudioMuse).

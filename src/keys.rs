@@ -11,6 +11,49 @@ pub struct Tags {
     pub album: String,
     pub album_artist: String,
     pub track_no: i32,
+    pub genre: String,
+    /// Four-digit year, 0 when not tagged.
+    pub year: i32,
+}
+
+/// The year in a date tag (`1997`, `1997-05-21`, `05/21/1997`): the first
+/// run of four digits.
+pub fn year_of(value: &str) -> i32 {
+    let digits: Vec<char> = value.chars().collect();
+    for w in digits.windows(4) {
+        if w.iter().all(|c| c.is_ascii_digit()) {
+            let y: i32 = w.iter().collect::<String>().parse().unwrap_or(0);
+            if (1000..=2999).contains(&y) {
+                return y;
+            }
+        }
+    }
+    0
+}
+
+/// An ID3 genre: `(17)Rock`, `(17)`, `17` and `Rock` all read as a name.
+pub fn genre_name(value: &str) -> String {
+    let v = value.trim();
+    let rest = v.strip_prefix('(').and_then(|r| r.split_once(')'));
+    let (num, text) = match rest {
+        Some((n, t)) => (n.trim(), t.trim()),
+        None => ("", v),
+    };
+    if !text.is_empty() && text.parse::<u8>().is_err() {
+        return text.to_string();
+    }
+    let n = if num.is_empty() { text } else { num };
+    const ID3: [&str; 32] = [
+        "Blues", "Classic Rock", "Country", "Dance", "Disco", "Funk", "Grunge", "Hip-Hop", "Jazz", "Metal",
+        "New Age", "Oldies", "Other", "Pop", "R&B", "Rap", "Reggae", "Rock", "Techno", "Industrial",
+        "Alternative", "Ska", "Death Metal", "Pranks", "Soundtrack", "Euro-Techno", "Ambient", "Trip-Hop",
+        "Vocal", "Jazz+Funk", "Fusion", "Trance",
+    ];
+    match n.parse::<usize>() {
+        Ok(i) if i < ID3.len() => ID3[i].to_string(),
+        Ok(_) => String::new(),
+        Err(_) => v.to_string(),
+    }
 }
 
 impl Tags {
@@ -181,6 +224,8 @@ fn set_field(tags: &mut Tags, name: &str, value: &str) {
             let head = value.split('/').next().unwrap_or("").trim();
             tags.track_no = head.parse().unwrap_or(0);
         }
+        "GENRE" if tags.genre.is_empty() => tags.genre = value.to_string(),
+        "DATE" | "YEAR" | "ORIGINALDATE" | "ORIGINALYEAR" if tags.year == 0 => tags.year = year_of(value),
         _ => {}
     }
 }
@@ -353,6 +398,8 @@ fn parse_id3(file: &mut File, tag_len: u64, tags: &mut Tags) {
             "TALB" | "TAL" => "album",
             "TPE2" => "album_artist",
             "TRCK" | "TRK" => "track_no",
+            "TCON" | "TCO" => "genre",
+            "TDRC" | "TYER" | "TYE" | "TDOR" | "TORY" => "year",
             _ => continue,
         };
         let text = decode_id3_text(payload);
@@ -361,6 +408,8 @@ fn parse_id3(file: &mut File, tag_len: u64, tags: &mut Tags) {
             "title" if tags.title.is_empty() => tags.title = text,
             "album" if tags.album.is_empty() => tags.album = text,
             "album_artist" if tags.album_artist.is_empty() => tags.album_artist = text,
+            "genre" if tags.genre.is_empty() => tags.genre = genre_name(&text),
+            "year" if tags.year == 0 => tags.year = year_of(&text),
             "track_no" if tags.track_no == 0 => {
                 let head = text.split('/').next().unwrap_or("").trim();
                 tags.track_no = head.parse().unwrap_or(0);
@@ -795,11 +844,54 @@ pub fn tags_from_filename(rel: &str) -> Tags {
     }
 }
 
+/// A tiny FLAC (no audio) with these Vorbis comments, for tests.
+#[cfg(test)]
+pub(crate) fn test_flac(md5: [u8; 16], comments: &[&str]) -> Vec<u8> {
+    let packed: u64 = (44100u64 << 44) | (15u64 << 36) | 16;
+    let mut streaminfo = Vec::new();
+    streaminfo.extend_from_slice(&16u16.to_be_bytes());
+    streaminfo.extend_from_slice(&16u16.to_be_bytes());
+    streaminfo.extend_from_slice(&[0u8; 6]);
+    streaminfo.extend_from_slice(&packed.to_be_bytes());
+    streaminfo.extend_from_slice(&md5);
+    let mut vc = Vec::new();
+    vc.extend_from_slice(&4u32.to_le_bytes());
+    vc.extend_from_slice(b"test");
+    vc.extend_from_slice(&(comments.len() as u32).to_le_bytes());
+    for c in comments {
+        vc.extend_from_slice(&(c.len() as u32).to_le_bytes());
+        vc.extend_from_slice(c.as_bytes());
+    }
+    let mut out = b"fLaC".to_vec();
+    out.push(0x00);
+    out.extend_from_slice(&(34u32).to_be_bytes()[1..]);
+    out.extend_from_slice(&streaminfo);
+    out.push(0x84);
+    out.extend_from_slice(&(vc.len() as u32).to_be_bytes()[1..]);
+    out.extend_from_slice(&vc);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs::File;
     use std::io::Write;
+
+    #[test]
+    fn genre_year_and_album_artist_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.flac");
+        let bytes = test_flac([7; 16], &["ARTIST=Ahmad Jamal", "TITLE=Poinciana", "ALBUMARTIST=Ahmad Jamal Trio", "GENRE=Jazz", "DATE=1958-01-16"]);
+        File::create(&path).unwrap().write_all(&bytes).unwrap();
+        let tags = enrich(&path).unwrap().tags;
+        assert_eq!((tags.genre.as_str(), tags.year, tags.album_artist.as_str()), ("Jazz", 1958, "Ahmad Jamal Trio"));
+        assert_eq!(year_of("05/21/1997"), 1997);
+        assert_eq!(year_of("n/a"), 0);
+        assert_eq!(genre_name("(8)"), "Jazz");
+        assert_eq!(genre_name("(17)Rock"), "Rock");
+        assert_eq!(genre_name("Post-Punk"), "Post-Punk");
+    }
 
     fn flac_with_picture(md5: [u8; 16], picture_len: usize) -> Vec<u8> {
         let packed: u64 = (44100u64 << 44) | (15u64 << 36) | 16;
