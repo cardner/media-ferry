@@ -12,6 +12,13 @@ use crate::walkman::APP_TITLE;
 pub const ICON_ICO: &[u8] = include_bytes!("../assets/walkman-sync.ico");
 pub const ICON_PNG: &[u8] = include_bytes!("../assets/walkman-sync.png");
 
+/// Default terminal window size (columns, rows) the app opens at.
+pub const WINDOW_SIZE: (u16, u16) = (140, 45);
+
+fn wt_size_arg() -> String {
+    format!("{},{}", WINDOW_SIZE.0, WINDOW_SIZE.1)
+}
+
 pub fn find_wt() -> Option<PathBuf> {
     which("wt.exe").or_else(|| which("wt"))
 }
@@ -68,7 +75,8 @@ pub fn ensure_icons_next_to_exe() -> Result<(PathBuf, PathBuf)> {
 pub fn shortcut_spec(wt: Option<&Path>, exe: &Path, workdir: &Path) -> (String, String) {
     if let Some(wt) = wt {
         let args = format!(
-            "--title \"{APP_TITLE}\" --suppressApplicationTitle -d \"{}\" -- \"{}\"",
+            "--size {} --title \"{APP_TITLE}\" --suppressApplicationTitle -d \"{}\" -- \"{}\"",
+            wt_size_arg(),
             workdir.display(),
             exe.display()
         );
@@ -81,6 +89,8 @@ pub fn window_command(wt: Option<&Path>, exe: &Path, workdir: &Path) -> Option<V
     let wt = wt?;
     Some(vec![
         wt.to_string_lossy().into_owned(),
+        "--size".into(),
+        wt_size_arg(),
         "--title".into(),
         APP_TITLE.into(),
         "--suppressApplicationTitle".into(),

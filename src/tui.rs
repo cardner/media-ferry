@@ -11,7 +11,7 @@ use crossterm::cursor::{Hide, Show};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen, SetSize,
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::buffer::Buffer;
@@ -3068,9 +3068,14 @@ fn device_entries(config: &AppConfig) -> Vec<DeviceEntry> {
             .map(|p| p.name.clone())
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| device.label.clone());
-        let kind = profile
-            .map(|p| p.device_kind.clone())
-            .unwrap_or_else(|| device.kind.clone());
+        // A plugged-in iPod carries `iPod_Control`: that beats whatever kind
+        // its saved profile says. Other kinds follow the profile, which also
+        // remembers what the user chose.
+        let kind = match profile {
+            Some(_) if device.kind == walkman::KIND_IPOD => device.kind.clone(),
+            Some(p) => p.device_kind.clone(),
+            None => device.kind.clone(),
+        };
         if let Some(k) = &key {
             seen.push(k.clone());
         }
@@ -3112,19 +3117,81 @@ fn kind_accent(kind: &str) -> Color {
     }
 }
 
+/// Smallest card: borders, the sprite, and six rows of text under it.
 const CARD_W: u16 = sprites::MAX_WIDTH as u16 + 4;
 const CARD_H: u16 = 2 + (sprites::HEIGHT as u16 / 2) + 6;
+/// Tallest picture, in pixels (two per terminal row), when the terminal
+/// shows the PNGs; text sprites stop at the hand-drawn art's height.
+const SPRITE_MAX: usize = 64;
+
+thread_local! {
+    /// The terminal's picture protocol, when `run` found one. Tests and
+    /// other terminals draw text sprites.
+    static IMAGE_PROTOCOL: std::cell::Cell<Option<crate::termimg::Protocol>> =
+        const { std::cell::Cell::new(None) };
+    /// A terminal cell's width over its height, in pixels.
+    static CELL_ASPECT: std::cell::Cell<f64> = const { std::cell::Cell::new(0.5) };
+    /// Player pictures the last frame wants on screen, with their kind and
+    /// whether the player is plugged in.
+    static PLACEMENTS: std::cell::RefCell<Vec<(crate::termimg::Placement, String, bool)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A picture id per player model and state, for the terminal's image cache.
+fn image_id(kind: &str, connected: bool) -> u32 {
+    let model = match kind {
+        walkman::KIND_IPOD => 0,
+        walkman::KIND_STOCK => 2,
+        walkman::KIND_ANDROID => 3,
+        _ => 1,
+    };
+    1 + model * 2 + u32::from(connected)
+}
+
+/// `(sprite pixel height, card width, card height)` for `n` players in
+/// `area`, or `None` when even the smallest cards don't fit.
+///
+/// With `pictures` (the terminal shows the PNGs), the biggest picture up to
+/// `SPRITE_MAX` that still shows as many players per page as the smallest
+/// cards would. Text sprites come in the two hand-drawn sizes: the large
+/// art when at least four players (or all of them) still fit on a page,
+/// else the small.
+fn card_layout(area: Rect, n: usize, pictures: bool) -> Option<(usize, u16, u16)> {
+    let size = |px: usize| {
+        (sprites::max_width(px) as u16 + 4, 2 + px as u16 / 2 + 6)
+    };
+    let page = |(w, h): (u16, u16)| (area.width / w) as usize * (area.height / h) as usize;
+    let base = (CARD_W, CARD_H);
+    debug_assert_eq!(base, size(sprites::HEIGHT));
+    if area.width < base.0 || area.height < base.1 {
+        return None;
+    }
+    let all = n.min(page(base)).max(1);
+    let sizes: Vec<usize> = if pictures {
+        (sprites::HEIGHT..=SPRITE_MAX).rev().step_by(2).collect()
+    } else {
+        vec![sprites::ART_HEIGHT, sprites::HEIGHT]
+    };
+    let want = if pictures { all } else { all.min(4) };
+    sizes
+        .into_iter()
+        .map(|px| (px, size(px)))
+        .find(|(px, s)| *px == sprites::HEIGHT || page(*s) >= want)
+        .map(|(px, (w, h))| (px, w, h))
+}
 
 struct SpriteView<'a> {
     kind: &'a str,
     connected: bool,
+    /// Sprite height in pixels (two per terminal row).
+    height: usize,
 }
 
 impl Widget for SpriteView<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let (width, cells) = sprites::cells(self.kind, self.connected);
+        let (width, cells) = sprites::cells(self.kind, self.connected, self.height);
         let w = width as u16;
-        let h = sprites::HEIGHT as u16 / 2;
+        let h = (cells.len() / width.max(1)) as u16;
         if area.width < w || area.height < h {
             return;
         }
@@ -3267,7 +3334,9 @@ fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
         return;
     }
     let selected = app.devices_idx.min(entries.len() - 1);
-    if inner.height < CARD_H || inner.width < CARD_W {
+    // Pictures only when the Devices screen is on top: never under a dialog.
+    let pictures = IMAGE_PROTOCOL.get().is_some() && app.screen == Screen::Devices;
+    let Some((sprite_px, card_w, card_h)) = card_layout(inner, entries.len(), pictures) else {
         // Too small for sprites: one line per player.
         let lines: Vec<Line> = entries
             .iter()
@@ -3302,19 +3371,19 @@ fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
             .collect();
         frame.render_widget(Paragraph::new(lines), inner);
         return;
-    }
-    let cols = (inner.width / CARD_W).max(1) as usize;
-    let rows = (inner.height / CARD_H).max(1) as usize;
+    };
+    let cols = (inner.width / card_w).max(1) as usize;
+    let rows = (inner.height / card_h).max(1) as usize;
     let page = cols * rows;
     let start = (selected / page) * page;
     for (slot, (i, entry)) in entries.iter().enumerate().skip(start).take(page).enumerate() {
         let col = (slot % cols) as u16;
         let row = (slot / cols) as u16;
         let card = Rect {
-            x: inner.x + col * CARD_W,
-            y: inner.y + row * CARD_H,
-            width: CARD_W,
-            height: CARD_H,
+            x: inner.x + col * card_w,
+            y: inner.y + row * card_h,
+            width: card_w,
+            height: card_h,
         };
         let border = if i == selected {
             Style::default().fg(AMBER)
@@ -3326,14 +3395,27 @@ fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
         let card_block = Block::default().borders(Borders::ALL).border_style(border);
         let body = card_block.inner(card);
         frame.render_widget(card_block, card);
-        let sprite_h = sprites::HEIGHT as u16 / 2;
-        frame.render_widget(
-            SpriteView {
-                kind: &entry.kind,
-                connected: entry.device.is_some(),
-            },
-            Rect { height: sprite_h, ..body },
-        );
+        let sprite_h = sprite_px as u16 / 2;
+        let connected = entry.device.is_some();
+        if pictures {
+            // The PNG itself, as wide as its shape needs at this height.
+            let cols = (f64::from(sprite_h) * sprites::aspect(&entry.kind) / CELL_ASPECT.get())
+                .round()
+                .clamp(1.0, f64::from(body.width)) as u16;
+            let placement = crate::termimg::Placement {
+                image: image_id(&entry.kind, connected),
+                x: body.x + (body.width - cols) / 2,
+                y: body.y,
+                cols,
+                rows: sprite_h,
+            };
+            PLACEMENTS.with_borrow_mut(|p| p.push((placement, entry.kind.clone(), connected)));
+        } else {
+            frame.render_widget(
+                SpriteView { kind: &entry.kind, connected, height: sprite_px },
+                Rect { height: sprite_h, ..body },
+            );
+        }
         let text = Rect {
             y: body.y + sprite_h + 1,
             height: body.height.saturating_sub(sprite_h + 1),
@@ -3824,32 +3906,67 @@ fn cap_text_rows(mut rows: Vec<String>) -> Vec<String> {
     rows
 }
 
-struct RestoreTerminal;
+struct RestoreTerminal {
+    /// The window's size before we grew it, put back on exit.
+    original_size: Option<(u16, u16)>,
+}
 
 impl Drop for RestoreTerminal {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
         let _ = execute!(stdout(), LeaveAlternateScreen, Show);
+        if let Some((cols, rows)) = self.original_size {
+            let _ = execute!(stdout(), SetSize(cols, rows));
+        }
     }
+}
+
+/// Grow a small terminal window to the launcher's default size. Never shrinks.
+/// Returns the original size when it asked for a change, so exit can restore it.
+fn grow_window() -> Option<(u16, u16)> {
+    let (cols, rows) = crossterm::terminal::size().ok()?;
+    let (want_cols, want_rows) = crate::launch::WINDOW_SIZE;
+    if cols >= want_cols && rows >= want_rows {
+        return None;
+    }
+    execute!(stdout(), SetSize(cols.max(want_cols), rows.max(want_rows))).ok()?;
+    Some((cols, rows))
 }
 
 pub fn run() -> Result<()> {
     let mut app = App::new();
+    let original_size = grow_window();
     enable_raw_mode()?;
     let mut stdout = stdout();
     execute!(stdout, EnterAlternateScreen, Hide)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
-    let _restore = RestoreTerminal;
+    let _restore = RestoreTerminal { original_size };
+    let mut images = crate::termimg::detect().map(crate::termimg::Images::new);
+    IMAGE_PROTOCOL.set(images.as_ref().map(|i| i.protocol()));
+    measure_cells();
     app.rescan();
     let result = loop {
         app.poll_task();
+        PLACEMENTS.with_borrow_mut(Vec::clear);
         terminal.draw(|f| draw(f, &app))?;
+        if let Some(images) = images.as_mut() {
+            show_pictures(&mut terminal, images, &app)?;
+        }
         if app.should_quit {
             break Ok(());
         }
         if event::poll(Duration::from_millis(80))? {
-            if let Event::Key(key) = event::read()? {
+            let event = event::read()?;
+            if let Event::Resize(..) = event {
+                // Cells moved: take the pictures down; the next frame puts
+                // them back where the cards now are.
+                measure_cells();
+                if let Some(images) = images.as_mut() {
+                    images.clear(&mut std::io::stdout())?;
+                }
+            }
+            if let Event::Key(key) = event {
                 let quit = key.modifiers.contains(KeyModifiers::CONTROL)
                     && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C'));
                 if quit {
@@ -3863,7 +3980,51 @@ pub fn run() -> Result<()> {
             break Ok(());
         }
     };
+    if let Some(images) = images.as_mut() {
+        let _ = images.clear(&mut std::io::stdout());
+    }
     result
+}
+
+/// A terminal cell's width over its height, from the window's pixel size
+/// when the terminal reports it (else the usual 1:2).
+fn measure_cells() {
+    if let Ok(size) = crossterm::terminal::window_size() {
+        if size.width > 0 && size.height > 0 && size.columns > 0 && size.rows > 0 {
+            let w = f64::from(size.width) / f64::from(size.columns);
+            let h = f64::from(size.height) / f64::from(size.rows);
+            CELL_ASPECT.set((w / h).clamp(0.25, 1.0));
+        }
+    }
+}
+
+/// Put the player PNGs the last frame asked for on screen.
+fn show_pictures(
+    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
+    images: &mut crate::termimg::Images,
+    app: &App,
+) -> Result<()> {
+    let wanted = PLACEMENTS.take();
+    let places: Vec<crate::termimg::Placement> = wanted.iter().map(|w| w.0.clone()).collect();
+    if !images.changed(&places) {
+        return Ok(());
+    }
+    if images.protocol() == crate::termimg::Protocol::Iterm {
+        // iTerm2 pictures live in the text grid: repaint every cell to wipe
+        // the old ones out before placing the new.
+        terminal.clear()?;
+        terminal.draw(|f| draw(f, app))?;
+        PLACEMENTS.with_borrow_mut(Vec::clear);
+    }
+    let png = |id: u32| {
+        wanted
+            .iter()
+            .find(|w| w.0.image == id)
+            .map(|(_, kind, connected)| sprites::png(kind, *connected))
+            .unwrap_or_default()
+    };
+    images.show(&mut std::io::stdout(), &places, png)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -4361,7 +4522,19 @@ mod dest_bar_tests {
         assert!(body.contains("Black Walkman ●"), "{body}");
         assert!(body.contains("/Volumes/WALKMAN + SD"), "{body}");
         assert!(body.contains("12.00 GB free"), "{body}");
-        assert!(body.contains("▀"), "sprites drawn: {body}");
+        // Sprites are whole coloured cells: no half-block glyphs anywhere.
+        assert!(!body.contains('▀') && !body.contains('▄'), "{body}");
+        let backend = ratatui::backend::TestBackend::new(90, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| super::draw(f, &app)).unwrap();
+        let painted = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .filter(|c| matches!(c.bg, ratatui::style::Color::Rgb(..)))
+            .count();
+        assert!(painted > 500, "sprites drawn: {painted} cells");
 
         // A short terminal falls back to one line per player.
         let small = render(&app, 90, 12);
@@ -4375,14 +4548,18 @@ mod dest_bar_tests {
     fn unplugged_player_sprite_is_whole_and_visible() {
         use ratatui::style::Color;
         let app = devices_app();
-        let backend = ratatui::backend::TestBackend::new(90, 30);
+        // The window size the app asks for.
+        let backend = ratatui::backend::TestBackend::new(140, 45);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal.draw(|f| super::draw(f, &app)).unwrap();
         let buf = terminal.backend().buffer();
-        let card_x = 1 + 2 * super::CARD_W;
+        let inner = ratatui::layout::Rect { x: 1, y: 2, width: 138, height: 41 };
+        let (px, card_w, _) = super::card_layout(inner, 3, false).unwrap();
+        assert_eq!(px, crate::sprites::ART_HEIGHT, "room for the large art");
+        let card_x = 1 + 2 * card_w;
         let mut columns = std::collections::BTreeSet::new();
         for y in 0..buf.area.height {
-            for x in card_x..card_x + super::CARD_W {
+            for x in card_x..card_x + card_w {
                 let cell = &buf[(x, y)];
                 let sprite = matches!(cell.symbol(), "▀" | "▄") || matches!(cell.bg, Color::Rgb(..));
                 if !sprite {
@@ -4391,14 +4568,92 @@ mod dest_bar_tests {
                 columns.insert(x);
                 for colour in [cell.fg, cell.bg] {
                     if let Color::Rgb(r, g, b) = colour {
-                        assert!(r == g && g == b, "({x},{y}) not grey: {colour:?}");
-                        assert!(r >= 40, "({x},{y}) too dark: {colour:?}");
+                        let spread = r.max(g).max(b) - r.min(g).min(b);
+                        assert!(spread < 60, "({x},{y}) not muted: {colour:?}");
+                        assert!(r.max(g).max(b) >= 36, "({x},{y}) too dark: {colour:?}");
                     }
                 }
             }
         }
-        let width = crate::sprites::sprite_for(crate::walkman::KIND_STOCK).width();
+        let width = crate::sprites::sprite_for(crate::walkman::KIND_STOCK, px).width();
         assert_eq!(columns.len(), width, "columns drawn: {columns:?}");
+    }
+
+    /// In a terminal that shows pictures, each card asks for its PNG, sized
+    /// to its shape, and draws no text sprite under it; a dialog on top of
+    /// the screen takes the pictures away.
+    #[test]
+    fn picture_terminals_get_the_pngs() {
+        use crate::walkman::{KIND_CINDER, KIND_IPOD, KIND_STOCK};
+        let mut app = devices_app();
+        super::IMAGE_PROTOCOL.set(Some(crate::termimg::Protocol::Kitty));
+        super::PLACEMENTS.with_borrow_mut(Vec::clear);
+        let body = render(&app, 120, 40);
+        let placed = super::PLACEMENTS.take();
+        let kinds: Vec<(&str, bool)> = placed.iter().map(|(_, k, c)| (k.as_str(), *c)).collect();
+        assert_eq!(kinds, [(KIND_CINDER, true), (KIND_IPOD, true), (KIND_STOCK, false)]);
+        let ids: std::collections::HashSet<u32> = placed.iter().map(|p| p.0.image).collect();
+        assert_eq!(ids.len(), 3);
+        for (p, kind, _) in &placed {
+            assert!(p.rows > crate::sprites::ART_HEIGHT as u16 / 2, "{kind}: bigger than text art");
+            let ratio = f64::from(p.cols) * 0.5 / f64::from(p.rows);
+            assert!((ratio - crate::sprites::aspect(kind)).abs() < 0.1, "{kind}: {ratio}");
+        }
+        assert!(!body.contains('▀') && !body.contains('▄'), "no text sprites: {body}");
+
+        app.overlay_parent = super::Screen::Devices;
+        app.screen = super::Screen::Confirm;
+        let _ = render(&app, 120, 40);
+        assert!(super::PLACEMENTS.take().is_empty(), "no pictures under a dialog");
+        super::IMAGE_PROTOCOL.set(None);
+    }
+
+    /// A plugged-in iPod shows as an iPod even if its saved profile was
+    /// left with another kind.
+    #[test]
+    fn plugged_in_ipod_card_trusts_its_marker() {
+        use crate::walkman::{DetectedDevice, KIND_ANDROID, KIND_IPOD};
+        let mut app = devices_app();
+        let profile = app.config.settings.devices.get_mut("aaaa0001").unwrap();
+        profile.device_kind = KIND_ANDROID.into();
+        app.config.detected[0].kind = KIND_IPOD.into();
+        let entries = super::device_entries(&app.config);
+        assert_eq!(entries[0].kind, KIND_IPOD);
+        // Without the iPod marker, the profile's kind still wins.
+        app.config.detected[0] = DetectedDevice { kind: "cinder".into(), ..app.config.detected[0].clone() };
+        assert_eq!(super::device_entries(&app.config)[0].kind, KIND_ANDROID);
+    }
+
+    #[test]
+    fn cards_grow_into_spare_room_without_hiding_players() {
+        use ratatui::layout::Rect;
+        let area = |w, h| Rect { x: 0, y: 0, width: w, height: h };
+        // Too small for any sprite.
+        assert_eq!(super::card_layout(area(20, 40), 3, true), None);
+        assert_eq!(super::card_layout(area(100, 20), 3, true), None);
+        // Just room for the smallest cards.
+        let (px, w, h) = super::card_layout(area(78, 24), 3, true).unwrap();
+        assert_eq!((px, w, h), (crate::sprites::HEIGHT, super::CARD_W, super::CARD_H));
+        // A tall window: bigger sprites, still all five players on one page.
+        let tall = area(155, 31);
+        let (px, w, h) = super::card_layout(tall, 5, true).unwrap();
+        assert!(px > crate::sprites::HEIGHT);
+        assert!(h <= tall.height && (tall.width / w) >= 5, "{px} {w} {h}");
+        // One player alone gets the biggest sprite that fits.
+        let (px, _, h) = super::card_layout(area(155, 50), 1, true).unwrap();
+        assert_eq!(px, super::SPRITE_MAX);
+        assert!(h <= 50);
+        // Text sprites use the hand-drawn sizes only.
+        let (px, _, _) = super::card_layout(area(155, 50), 1, false).unwrap();
+        assert_eq!(px, crate::sprites::ART_HEIGHT);
+        // Six players in the app's 140×45 window: the large art, four to a
+        // page, rather than the small art five to a page.
+        let window = area(138, 41);
+        let (px, w, _) = super::card_layout(window, 6, false).unwrap();
+        assert_eq!((px, window.width / w), (crate::sprites::ART_HEIGHT, 4));
+        // Too short for the large art: the small, never anything in between.
+        let (px, _, _) = super::card_layout(area(138, 26), 6, false).unwrap();
+        assert_eq!(px, crate::sprites::HEIGHT);
     }
 
     #[test]
