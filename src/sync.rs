@@ -1895,6 +1895,8 @@ pub struct PlanDiff {
     pub added: Vec<AlbumChange>,
     pub modified: Vec<AlbumChange>,
     pub removed: Vec<AlbumChange>,
+    /// Files already on the player, in chosen folders, that a sync leaves
+    /// as they are (neither replaced nor removed), and their size there.
     pub unchanged: usize,
     pub unchanged_bytes: u64,
     /// Files already on the player that are renamed into place (the library
@@ -2126,6 +2128,27 @@ pub fn classify_plan_diff(
         }
     }
 
+    // device files a sync writes over: not kept as they are
+    let replaced: HashSet<String> = jobs
+        .iter()
+        .filter(|job| job.op == CopyOp::Replace)
+        .map(|job| storage::fold_rel(&job.rel_path))
+        .collect();
+    for (fold, (_, files)) in &dest_files {
+        if !planned.contains_key(fold) {
+            continue;
+        }
+        let mut seen: HashSet<String> = HashSet::new();
+        for rel in files {
+            let key = storage::fold_rel(rel);
+            if replaced.contains(&key) || stale_folds.contains(&key) || !seen.insert(key) {
+                continue;
+            }
+            diff.unchanged += 1;
+            diff.unchanged_bytes += dest_scan.lookup(rel).map(|(sz, _)| sz).unwrap_or(0);
+        }
+    }
+
     for (fold, name) in &planned {
         let on_dest = dest_albums.contains_key(fold);
         let change = work.remove(fold).unwrap_or_else(|| AlbumChange {
@@ -2138,12 +2161,6 @@ pub fn classify_plan_diff(
         }
         if change.add_files > 0 || change.remove_files > 0 {
             diff.modified.push(change);
-        } else {
-            diff.unchanged += 1;
-            diff.unchanged_bytes += plan
-                .and_then(|p| p.source_files.get(name))
-                .map(|v| v.iter().map(|e| e.size).sum::<u64>())
-                .unwrap_or(0);
         }
     }
 
@@ -2808,6 +2825,32 @@ mod tests {
     }
 
     #[test]
+    fn preview_kept_counts_files_left_as_they_are() {
+        let entry = |rel: &str| FileEntry { rel_path: rel.into(), size: 10, ..FileEntry::default() };
+        let mut plan = LibraryPlan::default();
+        for (artist, files) in [("Kept", vec!["Kept/A/1.mp3", "Kept/A/2.mp3"]), ("Grew", vec!["Grew/A/1.mp3", "Grew/A/2.mp3", "Grew/B/1.mp3", "Grew/B/2.mp3"])] {
+            plan.assignments.insert(artist.into(), "/w".into());
+            plan.source_files.insert(artist.into(), files.iter().map(|f| entry(f)).collect());
+        }
+        let mut scan = DeviceScan::default();
+        let on_player = [("Kept/A/1.mp3", 7), ("Kept/A/2.mp3", 7), ("Grew/A/1.mp3", 5), ("Grew/A/2.mp3", 5), ("Grew/A/old.mp3", 5), ("Gone/C/1.mp3", 9)];
+        for (rel, size) in on_player {
+            let rel = sep(&rel.split('/').collect::<Vec<_>>());
+            scan.files.insert(storage::fold_rel(&rel), (size, 0.0));
+            scan.artist_files.entry(rel.split(std::path::MAIN_SEPARATOR).next().unwrap().to_string()).or_default().push(rel);
+        }
+        let job = |rel: &str, op| CopyJob { rel_path: sep(&rel.split('/').collect::<Vec<_>>()), transfer_bytes: 10, op, ..CopyJob::default() };
+        let jobs = [job("Grew/A/2.mp3", CopyOp::Replace), job("Grew/B/1.mp3", CopyOp::Add), job("Grew/B/2.mp3", CopyOp::Add)];
+        let stale = vec![sep(&["Grew", "A", "old.mp3"])];
+
+        let diff = classify_plan_diff(Some(&plan), Some(&scan), "/w", &jobs, &stale, &HashMap::new());
+        // Kept/A/1, Kept/A/2 and Grew/A/1 stay; Grew/A/2 is replaced, old.mp3 is stale, Gone is removed
+        assert_eq!((diff.unchanged, diff.unchanged_bytes), (3, 19), "{diff:?}");
+        assert_eq!(diff.modified.len(), 1, "{diff:?}");
+        assert_eq!(diff.removed.len(), 1, "{diff:?}");
+    }
+
+    #[test]
     fn ipod_preview_groups_short_named_files_by_library_album() {
         use crate::ipod::short_path;
         let entry = |rel: &str| FileEntry { rel_path: rel.into(), size: 10, ..FileEntry::default() };
@@ -2838,7 +2881,7 @@ mod tests {
 
         let diff = classify_plan_diff(Some(&plan), Some(&scan), "/ipod", &[], &stale, &names);
         assert!(diff.added.is_empty() && diff.modified.is_empty(), "{diff:?}");
-        assert_eq!(diff.unchanged, 1, "the chosen album already on the iPod stays");
+        assert_eq!((diff.unchanged, diff.unchanged_bytes), (2, 20), "the chosen album's two files already on the iPod stay");
         let removed: Vec<(&str, u32)> = diff.removed.iter().map(|a| (a.name.as_str(), a.remove_files)).collect();
         assert_eq!(removed, [("Dropped", 1), ("Old Artist", 1)], "no Fnn rows, and Finder's file stays");
 

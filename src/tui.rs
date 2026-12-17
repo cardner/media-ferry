@@ -5131,3 +5131,6 @@ mod dest_bar_tests {
         assert!(fields.iter().any(|(k, _)| *k == "selection"));
     }
 }
+
+#[cfg(test)]
+mod readme_shots;
