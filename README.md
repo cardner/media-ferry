@@ -2,6 +2,8 @@
 
 One `media-ferry` binary (Windows `.exe`, macOS) that ferries your music library, playlists, likes and ListenBrainz scrobbles to and from Sony Walkmans, iPods and Android players. No Python runtime.
 
+<img src="assets/screens/home.png" width="840" alt="Media Ferry dashboard: storage, this sync, the menu, and the active player">
+
 ```
 cargo build --release
 target/release/media-ferry --install-shortcut   # Windows: Desktop + Start Menu
@@ -404,6 +406,9 @@ A sample instead of the whole library (any player, set on the device in `sync.js
 Each player can hold the whole library (the default) or only the music chosen for it. Press `4` on
 the dashboard (or Settings ▸ Music on this player) to choose:
 
+<img src="assets/screens/choose-music.png" width="840" alt="Choose music: artists with what is chosen and what is on the player">
+
+
 - `↑↓`/`jk` move, `space` chooses or unchooses, `x` leaves out, `⏎`/`→` opens the next level
   (artist › albums › tracks, playlist › its tracks), `←`/`⌫` goes back up.
 - `a` (or `ctrl+a`) marks every row in the list, and `shift+↑↓` (or `J`/`K`) marks rows one by one.
@@ -481,37 +486,7 @@ See [`docs/ipod-rockbox-plan.md`](docs/ipod-rockbox-plan.md).
 
 ## The UI
 
-```
- MEDIA FERRY                              walkman connected   listenbrainz Superwils0
- ┌─ Storage ──────────────────┐ ┌─ This sync ────────────────┐
- │ Internal 41G dest          │ │ +12 add  ~3 modify  -4 remove │
- ...
- ┌ Menu ─────────────────────────────────────┐
- │  Sync                                     │
- │▸   1  Sync library to the player          │
- │    2  Preview (added / modified / removed)│
- │    r  Refresh the preview                 │
- │  Playlists                                │
- │    3  Playlists (view and pull)           │
- │  Likes & plays                            │
- │    5  Likes                               │
- │    6  Upload scrobbles                    │
- │  Player                                   │
- │    d  Choose player                       │
- │    e  Eject the player                    │
- │    w  Index the player                    │
- │    9  Clean up stale files                │
- │    b  Rebuild the iPod database           │
- │  Library                                  │
- │    i  Index library (changed folders)     │
- │    I  Re-index whole library              │
- │  Setup                                    │
- │    s  Settings                            │
- │    l  Accounts                            │
- │    q  Quit                                │
- └───────────────────────────────────────────┘
- ↑↓ move   ⏎ choose   r refresh preview   or a key   q quit
-```
+<img src="assets/screens/home.png" width="840" alt="The dashboard">
 
 The menu is grouped by task, not by service: ListenBrainz, AudioMuse, Navidrome and MusicBee are set up under **Accounts** and feed these tasks. Greyed-out items do not apply to the active player (`b` is iPod-only).
 
@@ -522,6 +497,8 @@ Hotkeys: `1` sync, `2` preview, `r` refresh the preview (walks dest), `3` playli
 `d` (or Settings ▸ Other players) lists every player: the ones plugged in now, then saved ones
 that are not, greyed out. Each card shows an 8-bit picture of the model, its name, firmware,
 where it is mounted, and free space:
+
+<img src="assets/screens/devices.png" width="840" alt="Devices: two players plugged in, one saved">
 
 | device kind | picture | card label |
 |---|---|---|
@@ -540,23 +517,22 @@ With two or more marked volumes mounted (say an iPod and a Walkman), each is lis
 paired with its player only through the card serial saved in that player's profile. A rescan keeps
 the active player while it is plugged in; otherwise it binds the first one found.
 
-### Main Menu
+### Preview
 
-<img width="1113" height="625" alt="image" src="https://github.com/user-attachments/assets/e2e680d5-c4fb-4025-8115-660ae9c05965" />
+`2` lists what a sync would change, grouped by why: newly chosen, changed, no longer chosen, kept.
 
+<img src="assets/screens/preview.png" width="840" alt="Preview: changes grouped by why">
 
-### Transfer in progress 
+### Sync in progress
 
-<img width="1111" height="622" alt="image" src="https://github.com/user-attachments/assets/b66b0d37-4ef8-468d-9bef-222853344d28" />
+<img src="assets/screens/syncing.png" width="840" alt="A sync under way: player space before and after, transfer progress, recent files">
 
 ### Settings
 
-The screenshot predates the ListenBrainz / AudioMuse rows at the bottom of the list
-(see [Settings rows](#settings-rows)).
+<img src="assets/screens/settings.png" width="840" alt="Settings">
 
-<img width="1110" height="624" alt="image" src="https://github.com/user-attachments/assets/52fae09d-e5e7-444d-9a30-51e38e211ebf" />
-
-
+Screenshots are drawn from the real screens with a made-up demo library: `scripts/readme-shots.sh`
+(macOS) rebuilds them.
 
 ## Tests
 
