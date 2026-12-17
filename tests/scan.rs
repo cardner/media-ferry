@@ -6,14 +6,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use tempfile::TempDir;
-use walkman_sync::catalog::{self, Catalog, RefreshOpts};
-use walkman_sync::keys;
-use walkman_sync::launch;
-use walkman_sync::storage;
-use walkman_sync::sync::{
+use media_ferry::catalog::{self, Catalog, RefreshOpts};
+use media_ferry::keys;
+use media_ferry::launch;
+use media_ferry::storage;
+use media_ferry::sync::{
     self, AppConfig, CopyJob, CopyOp, DeviceScan, FileEntry, LibraryPlan,
 };
-use walkman_sync::walkman::{self, SyncSettings};
+use media_ferry::walkman::{self, SyncSettings};
 
 static CATALOG_ENV: Mutex<()> = Mutex::new(());
 
@@ -90,6 +90,7 @@ fn two_serials_dest_skip_vs_must_walk() {
         RefreshOpts {
             walk: true,
             enrich: true,
+            fast: false,
         },
         None,
     );
@@ -140,6 +141,7 @@ fn enumerate_only_does_not_fill_keys_enrich_does() {
         RefreshOpts {
             walk: true,
             enrich: false,
+            fast: false,
         },
         None,
     );
@@ -154,6 +156,7 @@ fn enumerate_only_does_not_fill_keys_enrich_does() {
         RefreshOpts {
             walk: false,
             enrich: true,
+            fast: false,
         },
         None,
     );
@@ -202,22 +205,22 @@ fn flat_sync_json_migrates_into_nested_devices() {
 #[test]
 fn install_shortcut_script_sets_icon_location() {
     let tmp = TempDir::new().unwrap();
-    let lnk = tmp.path().join("Walkman Sync.lnk");
-    let exe = PathBuf::from(r"C:\sync\walkman-sync.exe");
-    let ico = PathBuf::from(r"C:\sync\walkman-sync.ico");
+    let lnk = tmp.path().join("Media Ferry.lnk");
+    let exe = PathBuf::from(r"C:\sync\media-ferry.exe");
+    let ico = PathBuf::from(r"C:\sync\media-ferry.ico");
     let script = launch::shortcut_powershell(&lnk, exe.to_str().unwrap(), "", tmp.path(), Some(&ico));
     assert!(script.contains("IconLocation"), "{script}");
-    assert!(script.contains("walkman-sync.ico"), "{script}");
-    assert!(script.contains("walkman-sync.exe"), "{script}");
+    assert!(script.contains("media-ferry.ico"), "{script}");
+    assert!(script.contains("media-ferry.exe"), "{script}");
 }
 
 #[test]
 fn macos_command_launches_the_binary() {
-    let exe = PathBuf::from("/opt/walkman-sync");
+    let exe = PathBuf::from("/opt/media-ferry");
     let work = PathBuf::from("/Users/me/Sony-sync");
     let script = launch::macos_command_script(&exe, &work);
     assert!(script.contains("#!/bin/bash"));
-    assert!(script.contains("/opt/walkman-sync"));
+    assert!(script.contains("/opt/media-ferry"));
     assert!(!script.contains("python"));
     assert!(!script.contains("launch.py"));
 }
@@ -339,6 +342,7 @@ fn source_files_from_catalog_omits_playlists() {
         RefreshOpts {
             walk: true,
             enrich: false,
+            fast: false,
         },
         None,
     );
@@ -394,7 +398,7 @@ fn dest_walk_marks_sidecars_and_extra_audio_stale() {
     fs::write(music.join("Liked Songs.m3u8"), "#EXTM3U\n").unwrap();
 
     let config = test_app_config(&src, &music, &playlists);
-    let report = sync::build_scan_report(&config, true, &mut |_, _, _| {});
+    let report = sync::build_scan_report(&config, sync::ScanOpts::BEFORE_SYNC, &mut |_, _, _| {});
     let stale: HashSet<String> = report.stale_files.iter().map(|s| slash(s)).collect();
 
     assert!(
@@ -438,12 +442,8 @@ fn test_app_config(src: &Path, music: &Path, playlists: &Path) -> AppConfig {
     );
     AppConfig {
         settings,
-        lastfm_api_key: String::new(),
-        lastfm_api_secret: String::new(),
-        lastfm_username: String::new(),
-        lastfm_session_key: String::new(),
-        audiomuse_url: String::new(),
-        audiomuse_token: String::new(),
+        credentials: Default::default(),
+        detected: Vec::new(),
         new_walkman: String::new(),
     }
 }
@@ -517,6 +517,7 @@ fn plan_diff_buckets_add_modify_remove_unchanged() {
         dest,
         &jobs,
         &stale,
+        &std::collections::HashMap::new(),
     );
 
     assert_eq!(diff.added.len(), 1);
@@ -538,4 +539,89 @@ fn plan_diff_buckets_add_modify_remove_unchanged() {
 
     assert_eq!(diff.unchanged, 1);
     assert_eq!(diff.unchanged_bytes, 5000);
+}
+
+/// Set a folder's modified time to a fixed past instant.
+fn age_dir(dir: &Path, unix_secs: u64) {
+    let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(unix_secs);
+    fs::File::open(dir)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(when))
+        .unwrap();
+}
+
+#[test]
+fn fast_walk_reads_only_changed_folders() {
+    let tmp = TempDir::new().unwrap();
+    let db = tmp.path().join("catalog.sqlite");
+    let src = tmp.path().join("lib");
+    let a = src.join("Artist A");
+    let b = src.join("Artist B");
+    fs::create_dir_all(&a).unwrap();
+    fs::create_dir_all(&b).unwrap();
+    fs::write(a.join("01.flac"), minimal_flac([1; 16])).unwrap();
+    fs::write(b.join("01.flac"), minimal_flac([2; 16])).unwrap();
+    for d in [&a, &b, &src] {
+        age_dir(d, 1_700_000_000);
+    }
+    let root = src.to_str().unwrap();
+    let fast = RefreshOpts {
+        walk: true,
+        enrich: false,
+        fast: true,
+    };
+    let full = RefreshOpts { fast: false, ..fast };
+
+    let mut cat = Catalog::open(Some(&db)).unwrap();
+    let first = cat.refresh_source(root, fast, None);
+    assert_eq!(first.added, 2, "no folder times saved yet: every file is read");
+
+    // a new file changes its folder's time; an in-place edit does not
+    fs::write(a.join("02.flac"), minimal_flac([3; 16])).unwrap();
+    let mut grown = minimal_flac([2; 16]);
+    grown.extend_from_slice(&[0u8; 64]);
+    fs::write(b.join("01.flac"), grown).unwrap();
+    age_dir(&b, 1_700_000_000);
+    let second = cat.refresh_source(root, fast, None);
+    assert_eq!(second.added, 1, "new file in the changed folder is found");
+    assert_eq!(second.updated, 0, "unchanged folder is not read");
+    assert_eq!(second.removed, 0, "unchanged folder's files are kept");
+    assert_eq!(second.unchanged, 2);
+
+    let third = cat.refresh_source(root, full, None);
+    assert_eq!(third.updated, 1, "a full walk finds the in-place edit");
+
+    fs::remove_file(b.join("01.flac")).unwrap();
+    let fourth = cat.refresh_source(root, fast, None);
+    assert_eq!(fourth.removed, 1, "a deleted file changes its folder's time");
+    assert_eq!(cat.files_for(catalog::KIND_SOURCE, Some(root)).len(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn unlistable_folder_keeps_its_catalog_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new().unwrap();
+    let db = tmp.path().join("catalog.sqlite");
+    let src = tmp.path().join("lib");
+    let a = src.join("Artist A");
+    let deep = a.join("Album");
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(a.join("01.flac"), minimal_flac([1; 16])).unwrap();
+    fs::write(deep.join("02.flac"), minimal_flac([2; 16])).unwrap();
+    let root = src.to_str().unwrap();
+    let full = RefreshOpts {
+        walk: true,
+        enrich: false,
+        fast: false,
+    };
+    let mut cat = Catalog::open(Some(&db)).unwrap();
+    assert_eq!(cat.refresh_source(root, full, None).added, 2);
+
+    // like a share refusing a request: the folder cannot be listed
+    fs::set_permissions(&a, fs::Permissions::from_mode(0o000)).unwrap();
+    let stats = cat.refresh_source(root, full, None);
+    fs::set_permissions(&a, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(stats.removed, 0, "a failed listing is not a deletion");
+    assert_eq!(cat.files_for(catalog::KIND_SOURCE, Some(root)).len(), 2);
 }

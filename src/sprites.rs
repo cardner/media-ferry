@@ -1,0 +1,665 @@
+//! 8-bit player sprites for the Devices screen.
+//!
+//! Each player has its original artwork in `assets/players/` (embedded in
+//! the binary). Terminals that can show pictures get that PNG itself
+//! (`png`, drawn by `termimg`). Everywhere else the card shows pixel art
+//! drawn by hand after the PNGs, at the two sizes cards use (`HEIGHT` and
+//! `ART_HEIGHT` pixels, that is half as many terminal rows): shrinking the
+//! big pictures that far turns the logos, jacks and buttons into mud. The
+//! art is drawn on whole cells, so no cell needs a half-block glyph.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::walkman::{KIND_ANDROID, KIND_IPOD, KIND_STOCK};
+
+pub type Rgb = (u8, u8, u8);
+
+/// Small hand-drawn art, in pixel rows (even: `HEIGHT / 2` terminal rows).
+pub const HEIGHT: usize = 32;
+/// Widest sprite at `HEIGHT`; taller sprites widen in proportion.
+pub const MAX_WIDTH: usize = 22;
+/// Large hand-drawn art, in pixel rows.
+pub const ART_HEIGHT: usize = 40;
+
+/// Widest sprite `height` pixels tall.
+pub fn max_width(height: usize) -> usize {
+    (MAX_WIDTH * height + HEIGHT / 2) / HEIGHT
+}
+
+const IPOD_PNG: &[u8] = include_bytes!("../assets/players/ipod.png");
+const A55_PNG: &[u8] = include_bytes!("../assets/players/nw-a55.png");
+const WM1A_PNG: &[u8] = include_bytes!("../assets/players/nw-wm1a.png");
+const ZX500_PNG: &[u8] = include_bytes!("../assets/players/nw-zx500.png");
+
+/// A decoded picture cropped to the player; `None` = background.
+struct Artwork {
+    width: usize,
+    height: usize,
+    pixels: Vec<Option<Rgb>>,
+}
+
+impl Artwork {
+    /// Decode a PNG of a player on a white background.
+    fn from_png(bytes: &[u8]) -> Artwork {
+        let img = image::load_from_memory(bytes)
+            .expect("embedded player artwork is a valid PNG")
+            .to_rgba8();
+        let (w, h) = (img.width() as usize, img.height() as usize);
+        let px = |x: usize, y: usize| {
+            let p = img.get_pixel(x as u32, y as u32).0;
+            (p[0], p[1], p[2], p[3])
+        };
+
+        // Background: near-white (or clear) pixels joined to the picture's
+        // edge. Flooding from the edge keeps light parts inside the player,
+        // such as the iPod's screen, which is enclosed by its dark bezel.
+        let is_paper = |(r, g, b, a): (u8, u8, u8, u8)| a < 128 || r.min(g).min(b) >= 215;
+        let mut background = vec![false; w * h];
+        let mut stack: Vec<(usize, usize)> = Vec::new();
+        for x in 0..w {
+            stack.push((x, 0));
+            stack.push((x, h - 1));
+        }
+        for y in 0..h {
+            stack.push((0, y));
+            stack.push((w - 1, y));
+        }
+        while let Some((x, y)) = stack.pop() {
+            let i = y * w + x;
+            if background[i] || !is_paper(px(x, y)) {
+                continue;
+            }
+            background[i] = true;
+            if x > 0 {
+                stack.push((x - 1, y));
+            }
+            if x + 1 < w {
+                stack.push((x + 1, y));
+            }
+            if y > 0 {
+                stack.push((x, y - 1));
+            }
+            if y + 1 < h {
+                stack.push((x, y + 1));
+            }
+        }
+
+        // Crop to the player, ignoring stray specks from lossy compression.
+        let solid = |count: usize| count > 3;
+        let col_count = |x: usize| (0..h).filter(|&y| !background[y * w + x]).count();
+        let row_count = |y: usize| (0..w).filter(|&x| !background[y * w + x]).count();
+        let x0 = (0..w).find(|&x| solid(col_count(x))).unwrap_or(0);
+        let x1 = (0..w).rev().find(|&x| solid(col_count(x))).unwrap_or(w - 1) + 1;
+        let y0 = (0..h).find(|&y| solid(row_count(y))).unwrap_or(0);
+        let y1 = (0..h).rev().find(|&y| solid(row_count(y))).unwrap_or(h - 1) + 1;
+        let mut pixels = Vec::with_capacity((x1 - x0) * (y1 - y0));
+        for y in y0..y1 {
+            for x in x0..x1 {
+                pixels.push((!background[y * w + x]).then(|| {
+                    let (r, g, b, _) = px(x, y);
+                    (r, g, b)
+                }));
+            }
+        }
+        Artwork { width: x1 - x0, height: y1 - y0, pixels }
+    }
+}
+
+/// A player picture: `width` × `height` pixels, row-major, `None` = transparent.
+pub struct Sprite {
+    width: usize,
+    height: usize,
+    pixels: Vec<Option<Rgb>>,
+}
+
+impl Sprite {
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    pub fn pixel(&self, x: usize, y: usize) -> Option<Rgb> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        self.pixels[y * self.width + x]
+    }
+
+    /// Art given one character per terminal cell: each row becomes two
+    /// identical pixel rows.
+    fn from_art(rows: &[&str], palette: &[(char, Rgb)]) -> Sprite {
+        let width = rows[0].chars().count();
+        let colour = |ch: char| palette.iter().find(|(k, _)| *k == ch).map(|(_, c)| *c);
+        let pixels = rows
+            .iter()
+            .flat_map(|row| {
+                let line: Vec<Option<Rgb>> =
+                    row.chars().map(colour).chain(std::iter::repeat(None)).take(width).collect();
+                [line.clone(), line]
+            })
+            .flatten()
+            .collect();
+        Sprite { width, height: rows.len() * 2, pixels }
+    }
+}
+
+/// The hand-drawn art for a player at `height` pixels (`HEIGHT` or
+/// `ART_HEIGHT`) and its palette.
+fn art(kind: &str, height: usize) -> (&'static [&'static str], &'static [(char, Rgb)]) {
+    let large = height >= ART_HEIGHT;
+    match kind {
+        KIND_IPOD if large => (&IPOD_40, IPOD_PALETTE),
+        KIND_IPOD => (&IPOD_32, IPOD_PALETTE),
+        KIND_STOCK if large => (&NW_WM1A_40, NW_WM1A_PALETTE),
+        KIND_STOCK => (&NW_WM1A_32, NW_WM1A_PALETTE),
+        KIND_ANDROID if large => (&NW_ZX500_40, NW_ZX500_PALETTE),
+        KIND_ANDROID => (&NW_ZX500_32, NW_ZX500_PALETTE),
+        _ if large => (&NW_A55_40, NW_A55_PALETTE),
+        _ => (&NW_A55_32, NW_A55_PALETTE),
+    }
+}
+
+fn artwork(kind: &str) -> &'static Artwork {
+    static ART: OnceLock<[Artwork; 4]> = OnceLock::new();
+    let all = ART.get_or_init(|| [IPOD_PNG, A55_PNG, WM1A_PNG, ZX500_PNG].map(Artwork::from_png));
+    match kind {
+        KIND_IPOD => &all[0],
+        KIND_STOCK => &all[2],
+        KIND_ANDROID => &all[3],
+        _ => &all[1],
+    }
+}
+
+/// Sprite for a device kind: iPod Classic, NW-WM1A (stock), NW-ZX500
+/// (Android), and NW-A55 (Cinder) for anything else. The large art when
+/// `height` has room for it (`ART_HEIGHT`), else the small (`HEIGHT`).
+pub fn sprite_for(kind: &str, height: usize) -> Arc<Sprite> {
+    let (rows, palette) = art(kind, height);
+    type Cache = Mutex<HashMap<usize, Arc<Sprite>>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    cache
+        .entry(rows.as_ptr() as usize)
+        .or_insert_with(|| Arc::new(Sprite::from_art(rows, palette)))
+        .clone()
+}
+
+fn luma(c: Rgb) -> f64 {
+    0.299 * f64::from(c.0) + 0.587 * f64::from(c.1) + 0.114 * f64::from(c.2)
+}
+
+/// Lift the blacks a little so a black player keeps its outline on a dark
+/// terminal; everything else stays as drawn.
+fn lift(c: Rgb) -> Rgb {
+    let f = |v: u8| (28.0 + f64::from(v) * (227.0 / 255.0)).round() as u8;
+    (f(c.0), f(c.1), f(c.2))
+}
+
+/// Mute a colour for a player that is not plugged in: most of the colour
+/// goes and the tones are squeezed into 36..189, so it reads as "off" but
+/// is still the same player (the A55's slate, the WM1A's gold jacks), and a
+/// black player's rims stay apart from the terminal's own background.
+fn dim(c: Rgb) -> Rgb {
+    let grey = luma(c);
+    let f = |v: u8| {
+        let muted = grey + (f64::from(v) - grey) * 0.4;
+        (36.0 + muted * 0.6).round().clamp(0.0, 255.0) as u8
+    };
+    (f(c.0), f(c.1), f(c.2))
+}
+
+/// Width over height of a player's picture, for fitting the PNG to a card.
+pub fn aspect(kind: &str) -> f64 {
+    let art = artwork(kind);
+    art.width as f64 / art.height as f64
+}
+
+/// The player's PNG cropped to the player, background clear, coloured the
+/// way the card draws it (lifted blacks, or muted when not plugged in):
+/// for terminals that show pictures. Built once per player and state.
+pub fn png(kind: &str, connected: bool) -> Arc<Vec<u8>> {
+    type Cache = Mutex<HashMap<(usize, bool), Arc<Vec<u8>>>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let art = artwork(kind);
+    let key = (art as *const Artwork as usize, connected);
+    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    cache
+        .entry(key)
+        .or_insert_with(|| {
+            let mut rgba = Vec::with_capacity(art.pixels.len() * 4);
+            for p in &art.pixels {
+                match p {
+                    Some(c) => {
+                        let c = if connected { lift(*c) } else { dim(*c) };
+                        rgba.extend([c.0, c.1, c.2, 255]);
+                    }
+                    None => rgba.extend([0, 0, 0, 0]),
+                }
+            }
+            let mut out = Vec::new();
+            use image::ImageEncoder;
+            image::codecs::png::PngEncoder::new(&mut out)
+                .write_image(&rgba, art.width as u32, art.height as u32, image::ColorType::Rgba8)
+                .expect("encoding a PNG in memory");
+            Arc::new(out)
+        })
+        .clone()
+}
+
+/// One terminal cell of a sprite: top and bottom pixel, `None` = transparent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cell {
+    pub top: Option<Rgb>,
+    pub bottom: Option<Rgb>,
+}
+
+/// `(width, cells)`: `width` × `height / 2` cells, row-major, for a sprite
+/// `height` pixels tall (see `sprite_for`).
+pub fn cells(kind: &str, connected: bool, height: usize) -> (usize, Vec<Cell>) {
+    let sprite = sprite_for(kind, height);
+    let width = sprite.width();
+    let pixel = |x: usize, y: usize| -> Option<Rgb> {
+        let rgb = sprite.pixel(x, y)?;
+        Some(if connected { lift(rgb) } else { dim(rgb) })
+    };
+    let mut out = Vec::with_capacity(width * sprite.height() / 2);
+    for row in 0..sprite.height() / 2 {
+        for x in 0..width {
+            out.push(Cell {
+                top: pixel(x, row * 2),
+                bottom: pixel(x, row * 2 + 1),
+            });
+        }
+    }
+    (width, out)
+}
+
+// Pixel art drawn by hand after the PNGs in `assets/players/`, for
+// terminals that can't show the PNGs themselves. Each character is one
+// whole terminal cell (two pixel rows of the same colour), so every cell is
+// drawn as a plain coloured space: half-block glyphs leave stripes in
+// terminals with extra line spacing. `.` is transparent. Edit freely; the
+// tests check the shape.
+
+/// iPod Classic: `o` outline, `h`/`r` lit and shaded rims, `b`/`B` body,
+/// `k` screen bezel, `s`/`S` screen, `W` click wheel, `c` centre button,
+/// `m` wheel labels.
+const IPOD_PALETTE: &[(char, Rgb)] = &[
+    ('o', (44, 45, 47)),
+    ('h', (132, 132, 134)),
+    ('r', (70, 70, 72)),
+    ('b', (98, 98, 100)),
+    ('B', (108, 108, 110)),
+    ('k', (30, 31, 33)),
+    ('s', (219, 220, 210)),
+    ('S', (190, 192, 182)),
+    ('W', (34, 35, 36)),
+    ('c', (70, 71, 73)),
+    ('C', (96, 97, 99)),
+    ('m', (228, 228, 228)),
+];
+const IPOD_40: [&str; ART_HEIGHT / 2] = [
+    "bhhhhhhhhhhhhhhhhhhhhhhb",
+    "ohkkkkkkkkkkkkkkkkkkkkro",
+    "ohksssssssssssssssssskro",
+    "ohksssssssssssssssssskro",
+    "ohksssssssssssssssssskro",
+    "ohksssssssssssssssssskro",
+    "ohksssssssssssssssssskro",
+    "ohksssssssssssssssssskro",
+    "ohkSSSSSSSSSSSSSSSSSSkro",
+    "ohkkkkkkkkkkkkkkkkkkkkro",
+    "ohbbbbbbbbbbbbbbbbbbbbro",
+    "ohbbbbbbWmmmmWWWbbbbbbro",
+    "ohbbbbWWWWWWWWWWWWbbbbro",
+    "ohbbbWWWWWccccWWWWWbbbro",
+    "ohbbWmmWWccccccWmmWWbbro",
+    "ohbbbWWWWWccccWWWWWbbbro",
+    "ohbbbbWWWWWWWWWWWWbbbbro",
+    "ohbbbbbbWWWmmWWWbbbbbbro",
+    "ohBBBBBBBBBBBBBBBBBBBBro",
+    "brrrrrrrrrrrrrrrrrrrrrrb",
+];
+const IPOD_32: [&str; HEIGHT / 2] = [
+    "bhhhhhhhhhhhhhhhhhb",
+    "ohkkkkkkkkkkkkkkkro",
+    "ohkssssssssssssskro",
+    "ohkssssssssssssskro",
+    "ohkssssssssssssskro",
+    "ohkssssssssssssskro",
+    "ohkSSSSSSSSSSSSSkro",
+    "ohkkkkkkkkkkkkkkkro",
+    "ohbbbbbbbbbbbbbbbro",
+    "ohbbbbWWmmmWWbbbbro",
+    "ohbbWWWWWWWWWWWbbro",
+    "ohbWmWWWcccWWmWWbro",
+    "ohbbWWWWWWWWWWWbbro",
+    "ohbbbbWWWmWWWbbbbro",
+    "ohBBBBBBBBBBBBBBBro",
+    "brrrrrrrrrrrrrrrrrb",
+];
+
+/// NW-A55: `o` outline, `R`/`D`/`L` rims, `B` slate body, `n` SONY,
+/// `g` glass, `s` screen, `w` orange Walkman mark, `k`/`K` side buttons.
+const NW_A55_PALETTE: &[(char, Rgb)] = &[
+    ('o', (40, 48, 58)),
+    ('R', (150, 162, 174)),
+    ('D', (84, 94, 108)),
+    ('L', (132, 144, 156)),
+    ('B', (104, 115, 128)),
+    ('n', (214, 219, 224)),
+    ('g', (16, 17, 20)),
+    ('s', (38, 39, 43)),
+    ('w', (240, 160, 40)),
+    ('k', (80, 92, 108)),
+    ('K', (70, 96, 180)),
+];
+const NW_A55_40: [&str; ART_HEIGHT / 2] = [
+    "BRRRRRRRRRRRRRRRRRRRRB.",
+    "oRBBBBBnnnnnnnBBBBBBDok",
+    "oRBBBBBBBBBBBBBBBBBBDo.",
+    "oRBggggggggggggggggBDok",
+    "oRgssssssssssssssssgDok",
+    "oRgssssssssssssssssgDok",
+    "oRgssssssssssssssssgDok",
+    "oRgssssssssssssssssgDo.",
+    "oRgssssssssssssssssgDok",
+    "oRgssssssssssssssssgDo.",
+    "oRgssssssssssssssssgDok",
+    "oRgssssssssssssssssgDok",
+    "oRgssssssssssssssssgDo.",
+    "oRgssssssssssssssssgDo.",
+    "oRgssssssssssssssssgDoK",
+    "oRgssssssssssssssssgDo.",
+    "oRggggggggggggggggggDo.",
+    "oRgggggggggggggwwwwgDo.",
+    "oRBggggggggggggggggBDo.",
+    "BLLLLLLLLLLLLLLLLLLLLB.",
+];
+const NW_A55_32: [&str; HEIGHT / 2] = [
+    "BRRRRRRRRRRRRRRRB.",
+    "oRBBBnnnnnnnBBBDok",
+    "oRBgggggggggggBDo.",
+    "oRgsssssssssssgDok",
+    "oRgsssssssssssgDok",
+    "oRgsssssssssssgDok",
+    "oRgsssssssssssgDok",
+    "oRgsssssssssssgDo.",
+    "oRgsssssssssssgDok",
+    "oRgsssssssssssgDok",
+    "oRgsssssssssssgDo.",
+    "oRgsssssssssssgDoK",
+    "oRgggggggggggggDo.",
+    "oRggggggggwwwwgDo.",
+    "oRBgggggggggggBDo.",
+    "BLLLLLLLLLLLLLLLB.",
+];
+
+/// NW-WM1A: `O` outline, `E` body, `T` top face, `F` light frame line,
+/// `G`/`H` gold jacks and their holes, `g` glass, `n` SONY, `s` screen,
+/// `w` Walkman mark, `k` side button.
+const NW_WM1A_PALETTE: &[(char, Rgb)] = &[
+    ('O', (16, 16, 16)),
+    ('E', (66, 66, 68)),
+    ('T', (104, 104, 104)),
+    ('F', (136, 136, 136)),
+    ('g', (17, 17, 18)),
+    ('n', (226, 226, 226)),
+    ('s', (40, 40, 42)),
+    ('w', (236, 160, 40)),
+    ('G', (214, 168, 72)),
+    ('H', (12, 12, 12)),
+    ('k', (86, 86, 88)),
+];
+const NW_WM1A_40: [&str; ART_HEIGHT / 2] = [
+    "..GGHHGG...........GGHHGG..",
+    "OTTTTTTTTTTTTTTTTTTTTTTTTTO",
+    "OEEEFFFFFFFFFFFFFFFFFFFEEEO",
+    "OEEEFgggggggggggggggggFEEEO",
+    "OEEEFggggnnnnnnnnnggggFEEEO",
+    "OEEEFgggggggggggggggggFEEEO",
+    ".OEEFgsssssssssssssssgFEEO.",
+    ".OEEFgsssssssssssssssgFEEO.",
+    "..OEFgsssssssssssssssgFEO..",
+    ".kOEFgsssssssssssssssgFEO..",
+    ".kOEFgsssssssssssssssgFEO..",
+    ".kOEFgsssssssssssssssgFEO..",
+    "..OEFgsssssssssssssssgFEO..",
+    "..OEFgsssssssssssssssgFEO..",
+    "..OEFgsssssssssssssssgFEO..",
+    "..OEFgsssssssssssssssgFEO..",
+    "..OEFgggggggggggggggggFEO..",
+    "..OEFggggggggggggwwwwgFEO..",
+    "..OEFFFFFFFFFFFFFFFFFFFEO..",
+    "..OOOOOOOOOOOOOOOOOOOOOOO..",
+];
+const NW_WM1A_32: [&str; HEIGHT / 2] = [
+    ".GGHGG..........GGHGG.",
+    "OTTTTTTTTTTTTTTTTTTTTO",
+    "OEEFFFFFFFFFFFFFFFFEEO",
+    "OEEFggnnnnnnnnggggFEEO",
+    "OEEFggggggggggggggFEEO",
+    ".OEFgssssssssssssgFEO.",
+    ".OEFgssssssssssssgFEO.",
+    "..OFgssssssssssssgFO..",
+    ".kOFgssssssssssssgFO..",
+    ".kOFgssssssssssssgFO..",
+    ".kOFgssssssssssssgFO..",
+    "..OFgssssssssssssgFO..",
+    "..OFggggggggggggggFO..",
+    "..OFgggggggggwwwwgFO..",
+    "..OFFFFFFFFFFFFFFFFO..",
+    "..OOOOOOOOOOOOOOOOOO..",
+];
+
+/// NW-ZX500: `O` outline, `E` body, `F` light frame line, `G` gold jacks,
+/// `g` glass, `n` SONY, `s` screen, `l` grey Walkman mark, `k` side buttons.
+const NW_ZX500_PALETTE: &[(char, Rgb)] = &[
+    ('O', (16, 16, 17)),
+    ('E', (56, 56, 58)),
+    ('F', (104, 104, 106)),
+    ('g', (15, 15, 16)),
+    ('n', (214, 214, 214)),
+    ('s', (36, 36, 38)),
+    ('l', (128, 128, 130)),
+    ('G', (214, 160, 60)),
+    ('k', (74, 74, 76)),
+];
+const NW_ZX500_40: [&str; ART_HEIGHT / 2] = [
+    "..GGGG......GGGG...",
+    "EFFFFFFFFFFFFFFFFE.",
+    "OFggggggggggggggFOk",
+    "OFgggnnnnnnnggggFO.",
+    "OFgssssssssssssgFOk",
+    "OFgssssssssssssgFOk",
+    "OFgssssssssssssgFOk",
+    "OFgssssssssssssgFOk",
+    "OFgssssssssssssgFO.",
+    "OFgssssssssssssgFOk",
+    "OFgssssssssssssgFO.",
+    "OFgssssssssssssgFOk",
+    "OFgssssssssssssgFO.",
+    "OFgssssssssssssgFOk",
+    "OFgssssssssssssgFO.",
+    "OFggggggggggggggFOk",
+    "OFgggggggggglgllFO.",
+    "OFggggggggggggggFO.",
+    "OFFFFFFFFFFFFFFFFO.",
+    "EOOOOOOOOOOOOOOOOE.",
+];
+const NW_ZX500_32: [&str; HEIGHT / 2] = [
+    "..GGG....GGG...",
+    "EFFFFFFFFFFFFE.",
+    "OFggnnnnngggFOk",
+    "OFgssssssssgFOk",
+    "OFgssssssssgFOk",
+    "OFgssssssssgFOk",
+    "OFgssssssssgFO.",
+    "OFgssssssssgFOk",
+    "OFgssssssssgFOk",
+    "OFgssssssssgFO.",
+    "OFgssssssssgFOk",
+    "OFggggggggggFO.",
+    "OFgggggglgllFOk",
+    "OFggggggggggFO.",
+    "OFFFFFFFFFFFFO.",
+    "EOOOOOOOOOOOOE.",
+];
+
+/// Model and firmware shown under the sprite.
+pub fn kind_label(kind: &str) -> &'static str {
+    match kind {
+        KIND_IPOD => "iPod · Rockbox",
+        KIND_STOCK => "WM1A · stock",
+        KIND_ANDROID => "ZX500 · Android",
+        _ => "NW-A55 · Cinder",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::walkman::KIND_CINDER;
+
+    const KINDS: [&str; 4] = [KIND_IPOD, KIND_CINDER, KIND_STOCK, KIND_ANDROID];
+
+    fn saturation(c: Rgb) -> u8 {
+        c.0.max(c.1).max(c.2) - c.0.min(c.1).min(c.2)
+    }
+
+    #[test]
+    fn hand_drawn_art_comes_in_two_sizes() {
+        for kind in KINDS {
+            for height in [HEIGHT, ART_HEIGHT] {
+                let (rows, palette) = art(kind, height);
+                assert_eq!(rows.len() * 2, height, "{kind}");
+                let w = rows[0].chars().count();
+                assert!(w <= max_width(height), "{kind} {height}: {w} wide");
+                for (y, row) in rows.iter().enumerate() {
+                    assert_eq!(row.chars().count(), w, "{kind} {height} row {y}: {row:?}");
+                    for ch in row.chars().filter(|c| *c != '.') {
+                        assert!(palette.iter().any(|(k, _)| *k == ch), "{kind}: no colour for {ch:?}");
+                    }
+                }
+                // Stands on the bottom row and has no holes in its middle.
+                let s = sprite_for(kind, height);
+                assert!((0..w).any(|x| s.pixel(x, height - 1).is_some()), "{kind}");
+                assert!((2..w - 3).all(|x| s.pixel(x, height / 2).is_some()), "{kind}: hole");
+            }
+            // In-between heights get the small art; taller ones the large.
+            assert_eq!(sprite_for(kind, 38).height(), HEIGHT);
+            assert_eq!(sprite_for(kind, 64).height(), ART_HEIGHT);
+            let (cw, cells) = cells(kind, true, ART_HEIGHT);
+            assert_eq!(cells.len(), cw * ART_HEIGHT / 2);
+        }
+        // The WM1A's shoulders make it the widest, the ZX500 the narrowest.
+        for height in [HEIGHT, ART_HEIGHT] {
+            let widths: Vec<usize> = KINDS.iter().map(|k| sprite_for(k, height).width()).collect();
+            assert_eq!(widths.iter().max(), Some(&widths[2]));
+            assert_eq!(widths.iter().min(), Some(&widths[3]));
+        }
+        assert_eq!(kind_label(KIND_STOCK), "WM1A · stock");
+    }
+
+    /// Every cell is one colour, top and bottom, so the screen never needs a
+    /// half-block glyph (they leave stripes with extra line spacing).
+    #[test]
+    fn art_fills_whole_cells() {
+        for kind in KINDS {
+            for height in [HEIGHT, ART_HEIGHT] {
+                for connected in [true, false] {
+                    for cell in cells(kind, connected, height).1 {
+                        assert_eq!(cell.top, cell.bottom, "{kind} {height}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn players_keep_their_details() {
+        let colour_of = |kind: &str, ch: char| {
+            art(kind, HEIGHT).1.iter().find(|(k, _)| *k == ch).map(|(_, c)| *c).unwrap()
+        };
+        for height in [HEIGHT, ART_HEIGHT] {
+            let has = |kind: &str, ch: char| art(kind, height).0.iter().any(|r| r.contains(ch));
+            // iPod: light screen, black wheel with its labels.
+            assert!(["s", "W", "m"].iter().all(|c| has(KIND_IPOD, c.chars().next().unwrap())));
+            // Walkmans: glass, screen and side buttons; the orange mark on
+            // the A55 and WM1A, gold jacks on the WM1A and ZX500.
+            for kind in [KIND_CINDER, KIND_STOCK, KIND_ANDROID] {
+                assert!(has(kind, 'g') && has(kind, 's') && has(kind, 'k'), "{kind} {height}");
+            }
+            assert!(has(KIND_CINDER, 'w') && has(KIND_STOCK, 'w') && has(KIND_ANDROID, 'l'));
+            assert!(has(KIND_STOCK, 'G') && has(KIND_ANDROID, 'G'));
+        }
+        assert!(luma(colour_of(KIND_IPOD, 's')) > 180.0);
+        assert!(luma(colour_of(KIND_CINDER, 'g')) < 40.0);
+        assert!(saturation(colour_of(KIND_CINDER, 'w')) > 150, "orange mark");
+    }
+
+    #[test]
+    fn png_is_cropped_with_a_clear_background() {
+        for kind in KINDS {
+            for connected in [true, false] {
+                let bytes = png(kind, connected);
+                let img = image::load_from_memory(&bytes).unwrap().to_rgba8();
+                let ratio = img.width() as f64 / img.height() as f64;
+                assert!((ratio - aspect(kind)).abs() < 0.01, "{kind}");
+                assert_eq!(img.get_pixel(0, 0).0[3], 0, "{kind}: corner is clear");
+                let mid = img.get_pixel(img.width() / 2, img.height() / 2).0;
+                assert_eq!(mid[3], 255, "{kind}: middle is solid");
+            }
+        }
+        // Cropped tight: the WM1A is the widest player, the ZX500 the slimmest.
+        assert!(aspect(KIND_STOCK) > aspect(KIND_IPOD));
+        assert!(aspect(KIND_ANDROID) < aspect(KIND_CINDER));
+        assert!(Arc::ptr_eq(&png(KIND_IPOD, true), &png(KIND_IPOD, true)), "cached");
+    }
+
+    #[test]
+    fn unplugged_players_are_muted_but_keep_a_hint_of_colour() {
+        for kind in KINDS {
+            let lit = cells(kind, true, ART_HEIGHT).1;
+            let off = cells(kind, false, ART_HEIGHT).1;
+            for (a, b) in lit.iter().zip(&off) {
+                for (a, b) in [(a.top, b.top), (a.bottom, b.bottom)] {
+                    let (Some(a), Some(b)) = (a, b) else { continue };
+                    assert!(saturation(b) <= saturation(a) / 2 + 1, "{kind}: {a:?} → {b:?}");
+                    assert!(luma(b) <= luma(a).max(60.0), "{kind}: {a:?} → {b:?}");
+                }
+            }
+        }
+        // The WM1A's gold jacks stay warm.
+        let jack = dim((214, 168, 72));
+        assert!(jack.0 > jack.2 + 20, "{jack:?}");
+    }
+
+    /// Every pixel stands clear of a dark terminal background (about 0..30),
+    /// plugged in or not, so a black Walkman keeps its outline.
+    #[test]
+    fn players_show_on_a_dark_terminal() {
+        for kind in KINDS {
+            for height in [HEIGHT, ART_HEIGHT] {
+                for connected in [true, false] {
+                    for cell in cells(kind, connected, height).1 {
+                        for rgb in [cell.top, cell.bottom].into_iter().flatten() {
+                            assert!(luma(rgb) >= 28.0, "{kind} connected={connected}: {rgb:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Greying keeps the tones apart, so glass, screen and rims stay distinct.
+    #[test]
+    fn greying_keeps_detail() {
+        assert_ne!(dim((10, 10, 10)), dim((40, 40, 40)));
+        assert_eq!(dim((0, 0, 0)), (36, 36, 36));
+    }
+}

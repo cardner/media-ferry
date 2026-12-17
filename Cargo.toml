@@ -1,10 +1,10 @@
 [package]
-name = "walkman-sync"
+name = "media-ferry"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.74"
-description = "Walkman Sync — library copy, likes, and scrobbles for Sony Walkmans"
-license = "MIT"
+description = "Media Ferry — carries your music library, playlists, likes and scrobbles to and from Walkmans, iPods and Android players"
+license = "GPL-3.0-or-later"
 
 [dependencies]
 anyhow = "1"
@@ -12,8 +12,7 @@ blake2 = "0.10"
 crossterm = "0.28"
 dirs = "5"
 hex = "0.4"
-image = { version = "0.24", default-features = false, features = ["jpeg", "png"] }
-md5 = "0.7"
+image = { version = "0.24", default-features = false, features = ["jpeg", "png", "gif"] }
 rayon = "1"
 regex = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -26,6 +25,8 @@ ureq = { version = "2", default-features = false, features = ["tls", "json"] }
 walkdir = "2"
 ratatui = "0.29"
 zip = { version = "0.6", default-features = false, features = ["deflate"] }
+lofty = "0.22.2"
+md5 = "0.7"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
@@ -42,5 +43,5 @@ libc = "0.2"
 tempfile = "3"
 
 [[bin]]
-name = "walkman-sync"
+name = "media-ferry"
 path = "src/main.rs"

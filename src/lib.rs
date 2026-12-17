@@ -1,17 +1,28 @@
-//! Walkman Sync — library copy, likes, and scrobbles for Sony Walkmans.
+//! Media Ferry — carries a music library, playlists, likes and scrobbles to and from Walkmans, iPods and Android players.
 
 pub mod adb;
 pub mod art;
 pub mod audiomuse;
 pub mod catalog;
 pub mod copy;
+pub mod credentials;
+pub mod eject;
+pub mod ipod;
 pub mod keys;
 pub mod launch;
 pub mod likes;
+pub mod listenbrainz;
 pub mod manifest;
+pub mod navidrome;
 pub mod paths;
+pub mod picker;
+pub mod playlists;
+pub mod selection;
 pub mod storage;
+pub mod sprites;
 pub mod sync;
+pub mod termimg;
+pub mod theme;
 pub mod tui;
 pub mod walkman;
 
@@ -24,10 +35,10 @@ pub fn run(args: &[String]) -> i32 {
                     println!("{}", path.display());
                 }
                 if cfg!(windows) {
-                    println!("Pin Walkman Sync from the Start Menu or the desktop.");
+                    println!("Pin Media Ferry from the Start Menu or the desktop.");
                 } else {
                     println!(
-                        "Double-click Walkman Sync on the Desktop, or drag it from Applications to the Dock."
+                        "Double-click Media Ferry on the Desktop, or drag it from Applications to the Dock."
                     );
                 }
                 0
@@ -39,10 +50,11 @@ pub fn run(args: &[String]) -> i32 {
         }
     } else if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "Walkman Sync\n\n  walkman-sync                 open the dashboard\n  walkman-sync --install-shortcut   Desktop + Start Menu / Applications\n"
+            "Media Ferry\n\n  media-ferry                 open the dashboard\n  media-ferry --install-shortcut   Desktop + Start Menu / Applications\n"
         );
         0
     } else {
+        launch::refresh_shortcuts();
         match tui::run() {
             Ok(()) => 0,
             Err(err) => {
