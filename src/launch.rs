@@ -7,7 +7,7 @@ use std::process::Command;
 use anyhow::{bail, Context, Result};
 
 use crate::paths;
-use crate::walkman::APP_TITLE;
+use crate::walkman::{APP_TITLE, OLD_APP_TITLE};
 
 pub const ICON_ICO: &[u8] = include_bytes!("../assets/media-ferry.ico");
 pub const ICON_PNG: &[u8] = include_bytes!("../assets/media-ferry.png");
@@ -49,27 +49,32 @@ pub fn workdir() -> PathBuf {
     paths::data_root()
 }
 
-pub fn ensure_icons_next_to_exe() -> Result<(PathBuf, PathBuf)> {
+/// Write `bytes` to `path` unless it already holds them. True when written.
+fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<bool> {
+    if fs::read(path).is_ok_and(|old| old == bytes) {
+        return Ok(false);
+    }
+    fs::write(path, bytes).with_context(|| format!("write {}", path.display()))?;
+    Ok(true)
+}
+
+/// The icons built into this binary, next to it (and in the data root's
+/// `assets/`), replacing older ones. Also says whether the ones next to the
+/// binary were new or changed.
+pub fn ensure_icons_next_to_exe() -> Result<(PathBuf, PathBuf, bool)> {
     let exe = exe_path()?;
     let dir = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
     let ico = dir.join("media-ferry.ico");
     let png = dir.join("media-ferry.png");
-    if !ico.is_file() {
-        fs::write(&ico, ICON_ICO).context("write ico")?;
-    }
-    if !png.is_file() {
-        fs::write(&png, ICON_PNG).context("write png")?;
-    }
+    let changed = write_if_changed(&ico, ICON_ICO)? | write_if_changed(&png, ICON_PNG)?;
     // Also keep copies in the data root so a cargo-run from target/ still finds assets/.
     let assets = paths::assets_dir();
-    let _ = fs::create_dir_all(&assets);
-    if !assets.join("media-ferry.ico").is_file() {
-        let _ = fs::write(assets.join("media-ferry.ico"), ICON_ICO);
+    if assets != dir {
+        let _ = fs::create_dir_all(&assets);
+        let _ = write_if_changed(&assets.join("media-ferry.ico"), ICON_ICO);
+        let _ = write_if_changed(&assets.join("media-ferry.png"), ICON_PNG);
     }
-    if !assets.join("media-ferry.png").is_file() {
-        let _ = fs::write(assets.join("media-ferry.png"), ICON_PNG);
-    }
-    Ok((ico, png))
+    Ok((ico, png, changed))
 }
 
 pub fn shortcut_spec(wt: Option<&Path>, exe: &Path, workdir: &Path) -> (String, String) {
@@ -288,6 +293,8 @@ fn png_to_icns(png: &Path) -> Option<PathBuf> {
     for (px, name) in pairs {
         let out = iconset.join(name);
         let status = Command::new("sips")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .args([
                 "-z",
                 &px.to_string(),
@@ -347,7 +354,8 @@ pub fn default_shortcut_paths() -> Result<Vec<PathBuf>> {
 pub fn install_shortcut_to(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let exe = exe_path()?;
     let workdir = workdir();
-    let (ico, png) = ensure_icons_next_to_exe()?;
+    let (ico, png, _) = ensure_icons_next_to_exe()?;
+    remove_legacy_shortcuts(paths);
     let mut written = Vec::new();
     if cfg!(windows) {
         let wt = find_wt();
@@ -374,4 +382,84 @@ pub fn install_shortcut_to(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
 pub fn install_shortcut() -> Result<Vec<PathBuf>> {
     let paths = default_shortcut_paths()?;
     install_shortcut_to(&paths)
+}
+
+/// The shortcuts the app wrote under its old name, beside `paths`
+/// (`Walkman Sync.app` next to `Media Ferry.app`).
+pub fn legacy_shortcut_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
+    paths
+        .iter()
+        .filter_map(|p| {
+            let ext = p.extension()?.to_string_lossy().into_owned();
+            Some(p.with_file_name(format!("{OLD_APP_TITLE}.{ext}")))
+        })
+        .filter(|p| p.exists())
+        .collect()
+}
+
+/// Remove the old-name shortcuts: they launch the binary from before the
+/// rename, with its old icon.
+pub fn remove_legacy_shortcuts(paths: &[PathBuf]) -> Vec<PathBuf> {
+    let mut removed = Vec::new();
+    for old in legacy_shortcut_paths(paths) {
+        let gone = if old.is_dir() { fs::remove_dir_all(&old) } else { fs::remove_file(&old) };
+        if gone.is_ok() {
+            removed.push(old);
+        }
+    }
+    removed
+}
+
+/// On launch of a release build: when shortcuts are installed and this
+/// binary's icon is new or changed, or old-name shortcuts are still there,
+/// write them again so they open this binary with its icon. A rebuild with a
+/// new icon then shows it after one launch. Returns the shortcuts written.
+pub fn refresh_shortcuts() -> Vec<PathBuf> {
+    if cfg!(debug_assertions) || std::env::var_os("MEDIA_FERRY_NO_SHORTCUT_REFRESH").is_some() {
+        return Vec::new();
+    }
+    let Ok(paths) = default_shortcut_paths() else { return Vec::new() };
+    let legacy = !legacy_shortcut_paths(&paths).is_empty();
+    if !legacy && !paths.iter().any(|p| p.exists()) {
+        return Vec::new(); // never installed: leave the desktop alone
+    }
+    let changed = ensure_icons_next_to_exe().map(|(_, _, c)| c).unwrap_or(false);
+    if !legacy && !changed {
+        return Vec::new();
+    }
+    install_shortcut_to(&paths).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icons_are_replaced_when_they_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let png = tmp.path().join("media-ferry.png");
+        assert!(write_if_changed(&png, b"old").unwrap(), "missing: written");
+        assert!(!write_if_changed(&png, b"old").unwrap(), "same bytes: left alone");
+        assert!(write_if_changed(&png, b"new").unwrap(), "changed: replaced");
+        assert_eq!(fs::read(&png).unwrap(), b"new");
+    }
+
+    #[test]
+    fn old_name_shortcuts_are_found_and_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let desktop = tmp.path().join("Desktop");
+        let apps = tmp.path().join("Applications");
+        fs::create_dir_all(&desktop).unwrap();
+        fs::create_dir_all(apps.join(format!("{OLD_APP_TITLE}.app")).join("Contents")).unwrap();
+        fs::write(desktop.join(format!("{OLD_APP_TITLE}.command")), "#!/bin/bash\n").unwrap();
+        fs::write(desktop.join("Other.command"), "#!/bin/bash\n").unwrap();
+        let paths = vec![
+            desktop.join(format!("{APP_TITLE}.command")),
+            apps.join(format!("{APP_TITLE}.app")),
+        ];
+        assert_eq!(legacy_shortcut_paths(&paths).len(), 2);
+        assert_eq!(remove_legacy_shortcuts(&paths).len(), 2);
+        assert!(legacy_shortcut_paths(&paths).is_empty());
+        assert!(desktop.join("Other.command").exists(), "other files stay");
+    }
 }

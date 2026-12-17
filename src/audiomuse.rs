@@ -496,12 +496,10 @@ fn ipod_plan(result: &PullResult, index: &crate::likes::LibraryIndex) -> (crate:
     let mut notes = Vec::new();
     let sel = &result.selection;
     let mut mixes = playlists::audiomuse_source(&result.mixes, index);
-    mixes.playlists.retain(|p| sel.wants_playlist("audiomuse", &p.name, &p.id, true));
+    mixes.playlists.retain(|p| sel.wants_playlist("audiomuse", &p.name, &p.id));
     let mut sources = vec![mixes];
-    let left_out = |origin: playlists::Origin, name: &str| match origin {
-        playlists::Origin::Navidrome => false,
-        _ => !sel.wants_playlist(origin.as_str(), name, "", true),
-    };
+    // a copy this app wrote of a playlist not chosen is removed
+    let left_out = |origin: playlists::Origin, name: &str| !sel.wants_playlist(origin.as_str(), name, "");
     if !result.ipod {
         let dev = playlists::Device::stock(std::path::Path::new(&result.stock_dir));
         return (playlists::plan_device_with(&dev, sources, &left_out), notes);
@@ -513,6 +511,9 @@ fn ipod_plan(result: &PullResult, index: &crate::likes::LibraryIndex) -> (crate:
         }
         None => notes.push("playlist folder not reachable; library playlists on the iPod kept".to_string()),
     }
+    // as Choose music shows them: one per name, none mostly missing
+    let dropped = playlists::drop_hidden(&mut sources, &|origin, p| sel.includes_playlist(origin.as_str(), &p.name, &p.id));
+    playlists::hidden_notes(dropped, &mut notes);
     let dev = playlists::Device::ipod(std::path::Path::new(&result.ipod_root), &result.ipod_folder);
     (playlists::plan_device_with(&dev, sources, &left_out), notes)
 }

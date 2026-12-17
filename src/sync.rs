@@ -1232,9 +1232,18 @@ fn add_remote_playlists(
     let cache = RemoteCache::load(src);
     let Some(cached) = cache.get(Origin::Navidrome) else { return };
     let library: HashSet<String> = plan.playlist.keys().map(|n| playlist_stem(n)).collect();
+    // one per name, as Choose music shows them: the one with the most tracks
+    // in the library (a name rule names every copy)
+    let shown = crate::playlists::hidden(
+        &cached.playlists.iter().map(|p| (Origin::Navidrome, p.name.as_str(), p.tracks.len(), p.missing.len())).collect::<Vec<_>>(),
+    );
     let mut out = Vec::new();
-    for p in &cached.playlists {
+    for (p, verdict) in cached.playlists.iter().zip(shown) {
         if !selection.includes_playlist("navidrome", &p.name, &p.id) {
+            continue;
+        }
+        if verdict == crate::playlists::Hidden::Duplicate {
+            result.log(format!("Navidrome playlist “{}”: skipped, a copy with more tracks in the library has that name", p.name));
             continue;
         }
         let tracks: Vec<String> = p.tracks.iter().filter(|t| desired_fold.contains(&storage::fold_rel(t))).cloned().collect();
@@ -3448,13 +3457,17 @@ mod tests {
         config.settings.source_dir = lib.to_string_lossy().into_owned();
         config.settings.playlist_dir = lists.to_string_lossy().into_owned();
         config.settings.excluded_albums = "Skip".into();
+        // playlists sync only when chosen
+        config.settings.active_profile_mut().selection.include =
+            vec![crate::selection::Rule::Playlist { playlist: "library".into(), name: "Mix.m3u8".into(), id: String::new() }];
         let cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
         let mut result = SyncResult::default();
         let plan = build_library_plan(&config, &mut result, &HashMap::new(), &cat, None).unwrap();
 
         let mut extra: Vec<String> = plan.extra_files.iter().map(|e| e.rel_path.replace('\\', "/")).collect();
         extra.sort();
-        assert_eq!(extra, ["Skip/B/2.flac", "Skip/B/3.flac"], "{:?}", result.logs);
+        // with a rule saved the selection plans the whole library too
+        assert_eq!(extra, ["Keep/A/1.flac", "Skip/B/2.flac", "Skip/B/3.flac"], "{:?}", result.logs);
         assert!(!plan.desired_files.iter().any(|d| d.ends_with("4.flac")));
         let jobs = build_copy_jobs(&config, &plan, &HashMap::new());
         assert_eq!(jobs.len(), 3, "Keep/A/1 plus both playlist tracks");
