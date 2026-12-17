@@ -60,6 +60,15 @@ pub struct PullResult {
     pub stock: bool,
     pub stock_dir: String,
     pub source_dir: String,
+    /// iPod: mixes go to `/Playlists` as `.m3u8` with absolute paths, planned
+    /// with every other playlist source (see `crate::playlists`).
+    pub ipod: bool,
+    pub entry_prefix: String,
+    pub ipod_root: String,
+    pub ipod_folder: String,
+    pub playlist_dir: String,
+    /// The player's selection: playlists it leaves out are not written.
+    pub selection: crate::selection::Selection,
 }
 
 impl PullResult {
@@ -69,7 +78,7 @@ impl PullResult {
 }
 
 pub fn configured(config: &AppConfig) -> bool {
-    !config.audiomuse_url.trim().is_empty()
+    config.credentials.audiomuse_ready()
 }
 
 fn normalize_base(url: &str) -> String {
@@ -94,7 +103,7 @@ fn clean(value: &str) -> String {
         .join(" ")
 }
 
-fn classify(name: &str) -> (String, String) {
+pub(crate) fn classify(name: &str) -> (String, String) {
     let text = clean(name);
     if text == "Sonic Fingerprint by AudioMuse-AI" {
         return ("fingerprint".into(), text);
@@ -337,60 +346,16 @@ fn fetch(url: &str, token: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+/// AudioMuse's mixes alone (no scores), for the iPod's playlist plan.
+pub fn fetch_mixes(config: &AppConfig) -> Result<Vec<Playlist>, String> {
+    let base = normalize_base(&config.credentials.audiomuse_url);
+    let body = fetch(&format!("{base}/api/playlists"), &config.credentials.audiomuse_token)
+        .map_err(|e| format!("AudioMuse: {e}"))?;
+    playlists_from_json(&body).map_err(|e| format!("AudioMuse: {e}"))
+}
+
 pub fn android_blocks_audiomuse(config: &AppConfig) -> bool {
     config.is_android()
-}
-
-pub fn stock_playlist_files(
-    mixes: &[Playlist],
-    lookup: &dyn Fn(&str, &str) -> Option<String>,
-) -> Vec<(String, String, usize)> {
-    let mut used = std::collections::HashSet::new();
-    let mut files = Vec::new();
-    for mix in mixes {
-        let mut name = mix_filename(&mix.name);
-        let stem = name.trim_end_matches(".m3u").to_string();
-        let mut n = 2u32;
-        while !used.insert(name.to_ascii_lowercase()) {
-            name = format!("{stem}-{n}.m3u");
-            n += 1;
-        }
-        let mut paths = Vec::new();
-        let mut skipped = 0usize;
-        for track in mix.tracks.iter().take(MAX_TRACKS) {
-            match lookup(&track.artist, &track.title) {
-                Some(rel) if !rel.is_empty() => paths.push(rel.replace('\\', "/")),
-                _ => skipped += 1,
-            }
-        }
-        let mut body = String::from("#EXTM3U\n");
-        for path in &paths {
-            body.push_str(path);
-            body.push('\n');
-        }
-        files.push((name, body, skipped));
-    }
-    files
-}
-
-fn mix_filename(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| {
-            if matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let cleaned = cleaned.trim();
-    let base = if cleaned.is_empty() { "Mix" } else { cleaned };
-    if base.to_ascii_lowercase().ends_with(".m3u") {
-        base.to_string()
-    } else {
-        format!("{base}.m3u")
-    }
 }
 
 pub fn prepare(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> PullResult {
@@ -403,7 +368,7 @@ pub fn prepare(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> PullResult
         result.skipped = "AudioMuse not configured".into();
         return result;
     }
-    if config.is_stock() {
+    if config.is_stock() || config.is_ipod() {
         return prepare_stock(config, progress);
     }
     let dest = config.internal_drive();
@@ -414,9 +379,9 @@ pub fn prepare(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> PullResult
     let root = walkman::volume_root(&dest);
     result.playlist_path = storage::join(&root, &[PLAYLIST_IMPORT]);
     result.score_path = storage::join(&root, &[SCORE_IMPORT]);
-    let base = normalize_base(&config.audiomuse_url);
+    let base = normalize_base(&config.credentials.audiomuse_url);
     progress("Fetching AudioMuse playlists...");
-    match fetch(&format!("{base}/api/playlists"), &config.audiomuse_token) {
+    match fetch(&format!("{base}/api/playlists"), &config.credentials.audiomuse_token) {
         Ok(body) => match playlists_from_json(&body) {
             Ok(mixes) => {
                 result.log(format!("{} mix(es)", mixes.len()));
@@ -434,7 +399,7 @@ pub fn prepare(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> PullResult
     loop {
         match fetch(
             &format!("{base}/api/sync?include_embeddings=false&page={page}&limit={PAGE_LIMIT}"),
-            &config.audiomuse_token,
+            &config.credentials.audiomuse_token,
         ) {
             Ok(body) => match scores_from_json(&body) {
                 Ok((rows, more)) => {
@@ -476,11 +441,25 @@ fn prepare_stock(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> PullResu
         return result;
     }
     result.stock = true;
-    result.stock_dir = dest;
+    if config.is_ipod() {
+        let Some((root, folder)) = crate::sync::ipod_layout(&dest) else {
+            result.error = "iPod not connected (no iPod_Control folder)".into();
+            return result;
+        };
+        result.ipod = true;
+        result.stock_dir = root.join(crate::ipod::PLAYLISTS).to_string_lossy().into_owned();
+        result.entry_prefix = format!("/{folder}/");
+        result.ipod_root = root.to_string_lossy().into_owned();
+        result.ipod_folder = folder;
+        result.playlist_dir = config.playlist_dir();
+    } else {
+        result.stock_dir = dest;
+    }
     result.source_dir = config.source_dir();
-    let base = normalize_base(&config.audiomuse_url);
+    result.selection = config.selection();
+    let base = normalize_base(&config.credentials.audiomuse_url);
     progress("Fetching AudioMuse playlists...");
-    match fetch(&format!("{base}/api/playlists"), &config.audiomuse_token) {
+    match fetch(&format!("{base}/api/playlists"), &config.credentials.audiomuse_token) {
         Ok(body) => match playlists_from_json(&body) {
             Ok(mixes) => {
                 result.log(format!("{} mix(es)", mixes.len()));
@@ -491,9 +470,52 @@ fn prepare_stock(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> PullResu
         Err(err) => result.error = err,
     }
     if result.error.is_empty() {
+        // preview the shared plan: the mixes with the player's other playlists
+        let index = crate::likes::LibraryIndex::from_catalog(&result.source_dir);
+        if !index.entries.is_empty() {
+            let mut notes = Vec::new();
+            crate::playlists::remember(config, &[crate::playlists::audiomuse_source(&result.mixes, &index)], &mut notes);
+            result.logs.extend(notes);
+            let plan = ipod_plan(&result, &index);
+            result.logs.extend(crate::playlists::summary(&plan.0));
+            result.logs.extend(plan.1);
+        }
+    }
+    if result.error.is_empty() {
         result.log("Channels scores were not written");
     }
     result
+}
+
+/// The player's playlists with these mixes. iPod: AudioMuse and library
+/// playlists read now, Navidrome's kept as they are. Stock Walkman: the mixes
+/// read now; the library playlists are kept as the last sync wrote them
+/// (only it knows which tracks are on the Walkman). Returns the plan and notes.
+fn ipod_plan(result: &PullResult, index: &crate::likes::LibraryIndex) -> (crate::playlists::IpodPlan, Vec<String>) {
+    use crate::playlists;
+    let mut notes = Vec::new();
+    let sel = &result.selection;
+    let mut mixes = playlists::audiomuse_source(&result.mixes, index);
+    mixes.playlists.retain(|p| sel.wants_playlist("audiomuse", &p.name, &p.id));
+    let mut sources = vec![mixes];
+    // a copy this app wrote of a playlist not chosen is removed
+    let left_out = |origin: playlists::Origin, name: &str| !sel.wants_playlist(origin.as_str(), name, "");
+    if !result.ipod {
+        let dev = playlists::Device::stock(std::path::Path::new(&result.stock_dir));
+        return (playlists::plan_device_with(&dev, sources, &left_out), notes);
+    }
+    match playlists::library_source(&result.playlist_dir, &result.source_dir, index) {
+        Some(mut s) => {
+            s.playlists.retain(|p| sel.wants_library_playlist(&p.name));
+            sources.push(s)
+        }
+        None => notes.push("playlist folder not reachable; library playlists on the iPod kept".to_string()),
+    }
+    // as Choose music shows them: one per name, none mostly missing
+    let dropped = playlists::drop_hidden(&mut sources, &|origin, p| sel.includes_playlist(origin.as_str(), &p.name, &p.id));
+    playlists::hidden_notes(dropped, &mut notes);
+    let dev = playlists::Device::ipod(std::path::Path::new(&result.ipod_root), &result.ipod_folder);
+    (playlists::plan_device_with(&dev, sources, &left_out), notes)
 }
 
 pub fn commit(preview: &PullResult, dry_run: bool) -> PullResult {
@@ -533,29 +555,36 @@ fn commit_stock(mut result: PullResult, dry_run: bool) -> PullResult {
         return result;
     }
     let index = crate::likes::LibraryIndex::from_catalog(&result.source_dir);
-    let files = stock_playlist_files(&result.mixes, &|artist, title| {
-        index
-            .resolve(artist, title)
-            .map(|entry| entry.rel_path.replace('\\', "/"))
-    });
-    let mut skipped = 0usize;
-    for (name, body, miss) in files {
-        skipped += miss;
-        let path = storage::join(&result.stock_dir, &[&name]);
-        if let Err(err) = storage::write_text(&path, &body) {
-            result.error = err.to_string();
+    commit_ipod(result, &index)
+}
+
+
+/// The mixes join the player's other playlists in one plan, so a mix is never
+/// written next to a playlist of the same name.
+fn commit_ipod(mut result: PullResult, index: &crate::likes::LibraryIndex) -> PullResult {
+    use crate::playlists;
+    if index.entries.is_empty() {
+        result.error = "The library is not indexed yet (Index library first); playlists on the player kept".into();
+        return result;
+    }
+    let (plan, notes) = ipod_plan(&result, index);
+    result.logs.extend(notes);
+    match playlists::apply(&plan) {
+        Ok((written, removed)) => result.log(format!(
+            "{written} playlist file(s) written, {} unchanged, {removed} removed",
+            plan.write.len() - written
+        )),
+        Err(e) => {
+            result.error = e;
             return result;
         }
-        let sibling = storage::join(&result.stock_dir, &[&format!("{}.m3u8", name.trim_end_matches(".m3u"))]);
-        if storage::exists(&sibling) {
-            let _ = storage::remove(&sibling);
-        }
-        result.log(format!("wrote {path}"));
     }
-    if skipped > 0 {
-        result.log(format!("{skipped} track(s) not on the Walkman"));
+    // the plan itself is already in the preview rows
+    if result.ipod {
+        result.log("Tracks the iPod lacks are copied next, then the iTunesDB is rebuilt");
+    } else {
+        result.log("Channels scores were not written");
     }
-    result.log("Channels scores were not written");
     result.written = true;
     result
 }
@@ -633,37 +662,5 @@ mod tests {
         let late = lists.iter().find(|item| item.name == "Late").unwrap();
         assert_eq!(late.tracks.len(), 1);
         assert_eq!(late.id, "am:Late_automatic");
-    }
-
-    #[test]
-    fn stock_mix_becomes_relative_m3u_and_skips_unknown_tracks() {
-        let mix = Playlist {
-            name: "Late".into(),
-            tracks: vec![
-                Track {
-                    artist: "Queen".into(),
-                    title: "Night".into(),
-                    album: "Opera".into(),
-                },
-                Track {
-                    artist: "Nope".into(),
-                    title: "Gone".into(),
-                    ..Track::default()
-                },
-            ],
-            ..Playlist::default()
-        };
-        let files = stock_playlist_files(&[mix], &|artist, title| {
-            if artist == "Queen" && title == "Night" {
-                Some("Queen/Opera/01.flac".into())
-            } else {
-                None
-            }
-        });
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].0, "Late.m3u");
-        assert!(files[0].1.contains("Queen/Opera/01.flac"), "{}", files[0].1);
-        assert!(!files[0].1.contains("/MUSIC/"), "{}", files[0].1);
-        assert_eq!(files[0].2, 1);
     }
 }

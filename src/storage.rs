@@ -75,6 +75,13 @@ pub fn is_preserved_dest(name: &str) -> bool {
     lower.starts_with("cinder_")
         || lower.starts_with("listen_")
         || SKIP_NAMES.contains(&lower.as_str())
+        || is_apple_music_folder(&lower)
+}
+
+/// `F00`..`F49`: songs Finder/iTunes copied into iPod_Control/Music.
+fn is_apple_music_folder(lower: &str) -> bool {
+    let b = lower.as_bytes();
+    b.len() == 3 && b[0] == b'f' && b[1].is_ascii_digit() && b[2].is_ascii_digit()
 }
 
 fn is_ignored_name(name: &str) -> bool {
@@ -95,15 +102,26 @@ fn rel_is_nested(rel: &str) -> bool {
     Path::new(rel).components().count() > 1
 }
 
-fn rel_has_skipped_component(rel: &str, dest: bool) -> bool {
+fn rel_has_skipped_component(rel: &str, dest: bool, keep: FileKeep) -> bool {
     Path::new(rel).components().any(|c| {
         let name = c.as_os_str().to_string_lossy();
-        is_ignored_dir(&name) || (dest && is_preserved_dest(&name))
+        is_ignored_dir(&name) || (dest && skips_dest_dir(&name, keep))
     })
 }
 
+/// A dest folder the walk leaves alone. `F00`..`F49` hold the iPod's music
+/// (ours in `short_path` form, or Finder's): the audio walk must see them or
+/// every synced track looks missing and is copied again; only the leftover
+/// sweep leaves them alone.
+fn skips_dest_dir(name: &str, keep: FileKeep) -> bool {
+    if keep == FileKeep::Audio && is_apple_music_folder(&name.to_ascii_lowercase()) {
+        return false;
+    }
+    is_preserved_dest(name)
+}
+
 fn keep_walk_entry(rel: &str, dest: bool, keep: FileKeep) -> bool {
-    if rel_has_skipped_component(rel, dest) {
+    if rel_has_skipped_component(rel, dest, keep) {
         return false;
     }
     let name = rel_file_name(rel);
@@ -192,7 +210,7 @@ fn platform_network_mount(path: &str) -> bool {
         if unsafe { libc::statfs(c.as_ptr(), &mut buf) } != 0 {
             return false;
         }
-        buf.f_flags & libc::MNT_LOCAL == 0
+        (buf.f_flags as i64) & (libc::MNT_LOCAL as i64) == 0
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -471,7 +489,7 @@ fn walk_fs(root: &str, dest: bool, keep: FileKeep) -> Vec<(String, u64, f64)> {
                 continue;
             };
             if ft.is_dir() {
-                if is_ignored_dir(&name) || (dest && is_preserved_dest(&name)) {
+                if is_ignored_dir(&name) || (dest && skips_dest_dir(&name, keep)) {
                     continue;
                 }
                 stack.push(path);
@@ -498,6 +516,176 @@ fn walk_fs(root: &str, dest: bool, keep: FileKeep) -> Vec<(String, u64, f64)> {
         }
     }
     entries
+}
+
+/// What [`walk_source_dirs`] found.
+#[derive(Debug, Default)]
+pub struct DirWalk {
+    /// Audio files in folders that changed (or that had no saved time).
+    pub files: Vec<(String, u64, f64)>,
+    /// Folded rel of each folder whose files were not read: its modified time
+    /// matches the saved one, so its files are the catalog's.
+    pub unchanged: Vec<String>,
+    /// Folded rel → modified time of every folder seen, to save for next time.
+    /// A time too close to the walk is left out so the folder is read again.
+    pub dirs: Vec<(String, f64)>,
+    /// Folded rel of each folder that could not be listed (a network share
+    /// dropping a request). Its files and subfolders are the catalog's: a
+    /// failed listing must never read as deleted files.
+    pub failed: Vec<String>,
+    /// Folded rel of each audio file that was listed but could not be read
+    /// (on SMB, a name ending in a dot). It keeps its catalog row, if any.
+    pub unreadable: Vec<String>,
+}
+
+/// List a folder whole, or not at all: an error part way through would drop
+/// entries. A busy share refuses requests in bursts, so it is tried again
+/// after a short and then a longer pause.
+fn list_dir(path: &Path) -> Option<Vec<fs::DirEntry>> {
+    for pause_ms in [0, 100, 500] {
+        if pause_ms > 0 {
+            std::thread::sleep(Duration::from_millis(pause_ms));
+        }
+        if let Ok(read) = fs::read_dir(path) {
+            let listed: Result<Vec<_>, _> = read.collect();
+            if let Ok(items) = listed {
+                return Some(items);
+            }
+        }
+    }
+    None
+}
+
+fn mtime_secs(meta: &fs::Metadata) -> f64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+/// Seconds a folder's time must be older than the walk to be saved. FAT and
+/// SMB keep times to 2 s, so a file added just after the folder was read
+/// could leave the time unchanged.
+const DIR_SETTLE_SECS: f64 = 3.0;
+
+/// Walk a local library, reading files only in folders whose modified time
+/// differs from `prev_dirs` (folded rel → time). Adding, removing or renaming
+/// a file changes its folder's time; editing a file in place does not, so a
+/// full walk is still needed now and then. Every folder is still listed, one
+/// directory level at a time in parallel, to find new and removed subfolders.
+pub fn walk_source_dirs(root: &str, prev_dirs: &std::collections::HashMap<String, f64>) -> DirWalk {
+    use rayon::prelude::*;
+    let mut out = DirWalk::default();
+    let root_path = Path::new(root);
+    let Ok(root_meta) = fs::metadata(root_path) else {
+        return out;
+    };
+    if !root_meta.is_dir() {
+        return out;
+    }
+    let started = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    // (path, folded rel, modified time)
+    let mut level = vec![(root_path.to_path_buf(), String::new(), mtime_secs(&root_meta))];
+    // A share answers a few requests at once; more only queue on the server.
+    let threads = if is_network_fs(root) { 8 } else { 0 };
+    let Ok(mut pool) = rayon::ThreadPoolBuilder::new().num_threads(threads).build() else {
+        return out;
+    };
+    // A share refuses some listings while busy that it answers when asked
+    // alone: those folders get one more pass, one at a time, at the end.
+    let mut retry: Vec<(PathBuf, String, f64)> = Vec::new();
+    let mut last_pass = false;
+    loop {
+        if level.is_empty() {
+            if last_pass || retry.is_empty() {
+                break;
+            }
+            last_pass = true;
+            level = std::mem::take(&mut retry);
+            match rayon::ThreadPoolBuilder::new().num_threads(1).build() {
+                Ok(single) => pool = single,
+                Err(_) => {
+                    out.failed.extend(level.into_iter().map(|(_, folded, _)| folded));
+                    break;
+                }
+            }
+        }
+        type Visit = (Vec<(String, u64, f64)>, Vec<(PathBuf, String, f64)>, Vec<String>, bool);
+        let batch = std::mem::take(&mut level);
+        let visits: Vec<(PathBuf, String, f64, bool, Visit)> = pool.install(|| batch
+            .into_par_iter()
+            .map(|(path, folded, mtime)| {
+                let same = mtime > 0.0
+                    && prev_dirs
+                        .get(&folded)
+                        .is_some_and(|prev| (prev - mtime).abs() < 1e-6);
+                let mut files = Vec::new();
+                let mut subdirs = Vec::new();
+                let mut unreadable = Vec::new();
+                let listed = list_dir(&path);
+                let failed = listed.is_none();
+                if let Some(items) = listed {
+                    for item in items {
+                        let Ok(ft) = item.file_type() else {
+                            continue;
+                        };
+                        let name = item.file_name().to_string_lossy().into_owned();
+                        if ft.is_dir() {
+                            if is_ignored_dir(&name) {
+                                continue;
+                            }
+                            let child = if folded.is_empty() {
+                                fold_rel(&name)
+                            } else {
+                                format!("{folded}/{}", fold_rel(&name))
+                            };
+                            let child_mtime = item.metadata().map(|m| mtime_secs(&m)).unwrap_or(0.0);
+                            subdirs.push((item.path(), child, child_mtime));
+                        } else if ft.is_file() && !same {
+                            let full = item.path();
+                            let rel = full
+                                .strip_prefix(root_path)
+                                .unwrap_or(&full)
+                                .to_string_lossy()
+                                .into_owned();
+                            if !keep_walk_entry(&rel, false, FileKeep::Audio) {
+                                continue;
+                            }
+                            match item.metadata() {
+                                Ok(meta) => files.push((rel, meta.len(), mtime_secs(&meta))),
+                                Err(_) => unreadable.push(fold_rel(&rel)),
+                            }
+                        }
+                    }
+                }
+                (path, folded, mtime, same, (files, subdirs, unreadable, failed))
+            })
+            .collect());
+        for (path, folded, mtime, same, (files, subdirs, unreadable, failed)) in visits {
+            out.unreadable.extend(unreadable);
+            if failed {
+                if last_pass {
+                    out.failed.push(folded);
+                } else {
+                    retry.push((path, folded, mtime));
+                }
+                continue;
+            }
+            if same {
+                out.unchanged.push(folded.clone());
+            }
+            if mtime > 0.0 && started - mtime > DIR_SETTLE_SECS {
+                out.dirs.push((folded, mtime));
+            }
+            out.files.extend(files);
+            level.extend(subdirs);
+        }
+    }
+    out
 }
 
 pub fn read_text(path: &str) -> io::Result<String> {
@@ -570,6 +758,7 @@ fn parse_adb(uri: &str) -> Option<(String, String)> {
 }
 
 fn adb_command() -> Command {
+    #[allow(unused_mut)] // only Windows sets creation flags
     let mut cmd = Command::new(adb_bin());
     #[cfg(windows)]
     {
@@ -725,7 +914,7 @@ fn adb_read(uri: &str) -> io::Result<String> {
 
 fn adb_write(uri: &str, body: &str) -> io::Result<()> {
     let (serial, path) = parse_adb(uri).ok_or_else(|| io::Error::other("bad adb uri"))?;
-    let tmp = std::env::temp_dir().join("walkman-sync-adb.tmp");
+    let tmp = std::env::temp_dir().join("media-ferry-adb.tmp");
     fs::write(&tmp, body)?;
     let status = adb_command()
         .args(["-s", &serial, "push", &tmp.to_string_lossy(), &path])
@@ -969,7 +1158,7 @@ fn powershell_file(script: &str) -> Option<String> {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let path = std::env::temp_dir().join(format!(
-        "walkman-sync-mtp-{}-{nanos}.ps1",
+        "media-ferry-mtp-{}-{nanos}.ps1",
         std::process::id()
     ));
     fs::write(&path, script).ok()?;
@@ -1017,6 +1206,8 @@ foreach ($i in $ns.Items()) {
     parse_mtp_listing(&text)
 }
 
+// MTP is driven through PowerShell, so these helpers only run on Windows (and in tests).
+#[cfg(any(windows, test))]
 fn parse_mtp(uri: &str) -> Option<(String, String)> {
     let rest = uri.strip_prefix("mtp://")?;
     let (device, rel) = match rest.split_once('/') {
@@ -1030,6 +1221,7 @@ fn parse_mtp(uri: &str) -> Option<(String, String)> {
     }
 }
 
+#[cfg(windows)]
 fn ps_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
@@ -1088,6 +1280,7 @@ fn mtp_probe(uri: &str) -> bool {
     present
 }
 
+#[cfg(any(windows, test))]
 fn parse_mtp_usage(raw: &str) -> Vec<(String, u64, u64)> {
     let mut rows = Vec::new();
     for line in raw.lines() {
@@ -1109,6 +1302,7 @@ fn parse_mtp_usage(raw: &str) -> Vec<(String, u64, u64)> {
     rows
 }
 
+#[cfg(any(windows, test))]
 fn mtp_storage_name(rel: &str) -> Option<&str> {
     rel.split('/').find(|part| !part.is_empty())
 }
@@ -1240,7 +1434,7 @@ foreach ($part in $parts) {{
   if (-not $hit) {{ exit 1 }}
   $root = $hit.GetFolder
 }}
-$out = Join-Path $env:TEMP ('walkman-sync-mtp-' + [guid]::NewGuid().ToString() + '.tsv')
+$out = Join-Path $env:TEMP ('media-ferry-mtp-' + [guid]::NewGuid().ToString() + '.tsv')
 $utf8 = New-Object System.Text.UTF8Encoding $false
 $sw = New-Object System.IO.StreamWriter $out, $false, $utf8
 function Walk($folder, $prefix) {{
@@ -1354,6 +1548,35 @@ pub fn read_bytes(path: &str) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apple_song_folders_are_preserved() {
+        assert!(is_preserved_dest("F00"));
+        assert!(is_preserved_dest("f49"));
+        assert!(!is_preserved_dest("F1"));
+        assert!(!is_preserved_dest("Foo"));
+        assert!(!is_preserved_dest("F100"));
+    }
+
+    /// iPod music lives in `Fnn/` short names; a dest walk that skipped those
+    /// folders saw none of it, so every playlist sync copied it all again.
+    #[test]
+    fn dest_audio_walk_sees_ipod_song_folders() {
+        let root = std::env::temp_dir().join(format!("ws-fnn-walk-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("F19")).unwrap();
+        fs::write(root.join("F19").join("6W0Q60.flac"), b"abc").unwrap();
+        fs::write(root.join("F19").join("cover.jpg"), b"x").unwrap();
+        let root_s = root.to_string_lossy().into_owned();
+        let audio: Vec<String> = walk_files(&root_s, true)
+            .into_iter()
+            .map(|(rel, _, _)| rel.replace('\\', "/"))
+            .collect();
+        let unwanted = walk_dest_unwanted(&root_s);
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(audio, vec!["F19/6W0Q60.flac".to_string()]);
+        assert!(unwanted.is_empty(), "Fnn leftovers stay untouched: {unwanted:?}");
+    }
     use crate::walkman;
 
     #[test]

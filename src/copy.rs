@@ -3,6 +3,7 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
+#[cfg(windows)]
 use std::time::{Duration, Instant};
 
 const CHUNK: usize = 8 * 1024 * 1024;

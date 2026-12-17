@@ -48,6 +48,12 @@ CREATE TABLE IF NOT EXISTS files (
     seen_at REAL NOT NULL DEFAULT 0,
     UNIQUE (volume_id, rel_fold)
 );
+CREATE TABLE IF NOT EXISTS dirs (
+    volume_id INTEGER NOT NULL REFERENCES volumes(id) ON DELETE CASCADE,
+    rel_fold TEXT NOT NULL,
+    mtime REAL NOT NULL,
+    PRIMARY KEY (volume_id, rel_fold)
+);
 CREATE INDEX IF NOT EXISTS files_key ON files(content_key) WHERE content_key != '';
 CREATE INDEX IF NOT EXISTS files_tags ON files(artist, title) WHERE artist != '' AND title != '';
 "#;
@@ -84,12 +90,22 @@ pub struct FileRow {
     pub album: String,
     pub track_no: i32,
     pub suffix: String,
+    pub album_artist: String,
+    pub genre: String,
+    pub year: i32,
 }
+
+/// Rows read with an older tag reader (no album artist, genre, year) are
+/// read again on a full library re-index.
+pub const TAGS_VERSION: i32 = 1;
 
 #[derive(Clone, Copy, Debug)]
 pub struct RefreshOpts {
     pub walk: bool,
     pub enrich: bool,
+    /// Library only: skip reading files in folders whose modified time has not
+    /// changed since the last walk. Misses files edited in place.
+    pub fast: bool,
 }
 
 impl Default for RefreshOpts {
@@ -97,6 +113,7 @@ impl Default for RefreshOpts {
         Self {
             walk: true,
             enrich: true,
+            fast: false,
         }
     }
 }
@@ -119,7 +136,26 @@ impl Catalog {
         db.execute_batch(SCHEMA)?;
         let cat = Self { path, db };
         cat.migrate_rels()?;
+        cat.migrate_tag_columns()?;
         Ok(cat)
+    }
+
+    /// Album artist, genre and year, added after the first catalogs were made.
+    fn migrate_tag_columns(&self) -> rusqlite::Result<()> {
+        let mut stmt = self.db.prepare("PRAGMA table_info(files)")?;
+        let have: Vec<String> = stmt.query_map([], |row| row.get::<_, String>(1))?.filter_map(|r| r.ok()).collect();
+        drop(stmt);
+        for (col, ddl) in [
+            ("album_artist", "ALTER TABLE files ADD COLUMN album_artist TEXT NOT NULL DEFAULT ''"),
+            ("genre", "ALTER TABLE files ADD COLUMN genre TEXT NOT NULL DEFAULT ''"),
+            ("year", "ALTER TABLE files ADD COLUMN year INTEGER NOT NULL DEFAULT 0"),
+            ("tags_v", "ALTER TABLE files ADD COLUMN tags_v INTEGER NOT NULL DEFAULT 0"),
+        ] {
+            if !have.iter().any(|c| c == col) {
+                self.db.execute_batch(ddl)?;
+            }
+        }
+        Ok(())
     }
 
     /// Rewrite `rel` / `rel_fold` to the canonical form. Keys, tags, size, and
@@ -271,8 +307,8 @@ impl Catalog {
         let mut stmt = self
             .db
             .prepare(
-                "SELECT rel, size, mtime, content_key, artist, title, album, track_no, suffix \
-                 FROM files WHERE volume_id = ?",
+                "SELECT rel, size, mtime, content_key, artist, title, album, track_no, suffix, \
+                 album_artist, genre, year FROM files WHERE volume_id = ?",
             )
             .unwrap();
         stmt.query_map(params![info.id], |row| {
@@ -286,6 +322,9 @@ impl Catalog {
                 album: row.get(6)?,
                 track_no: row.get(7)?,
                 suffix: row.get(8)?,
+                album_artist: row.get(9)?,
+                genre: row.get(10)?,
+                year: row.get(11)?,
             })
         })
         .unwrap()
@@ -400,12 +439,33 @@ impl Catalog {
         };
         if !opts.walk {
             if opts.enrich {
-                self.enrich_missing(volume_id, root, dest, &mut stats, progress);
+                self.enrich_rows(volume_id, root, dest, false, &mut stats, progress);
             }
             return stats;
         }
         let stamp = now();
-        let live_list = storage::walk_files(root, dest);
+        // A fast walk only for a local library: device folders are skipped by
+        // the catalog already, and adb/mtp have no folder times to trust.
+        let fast_walk = !dest && !storage::is_remote(root);
+        let mut walked_dirs: Option<Vec<(String, f64)>> = None;
+        let live_list = if fast_walk {
+            let prev_dirs = if opts.fast {
+                self.dir_times(volume_id)
+            } else {
+                HashMap::new()
+            };
+            let walk = storage::walk_source_dirs(root, &prev_dirs);
+            let mut list = walk.files;
+            if !walk.unchanged.is_empty() || !walk.failed.is_empty() || !walk.unreadable.is_empty() {
+                let unchanged: HashSet<String> = walk.unchanged.into_iter().collect();
+                let unreadable: HashSet<String> = walk.unreadable.into_iter().collect();
+                list.extend(self.files_in_dirs(volume_id, &unchanged, &walk.failed, &unreadable));
+            }
+            walked_dirs = Some(walk.dirs);
+            list
+        } else {
+            storage::walk_files(root, dest)
+        };
         let mut live_by_fold: HashMap<String, (String, u64, f64)> = HashMap::new();
         for (rel, size, mtime) in live_list {
             let shown = storage::display_rel(&rel);
@@ -417,8 +477,8 @@ impl Catalog {
         let remote = storage::is_network_fs(root);
         let mut existing: HashMap<String, Existing> = HashMap::new();
         if let Ok(mut stmt) = self.db.prepare(
-            "SELECT id, rel_fold, size, mtime, content_key, artist, title, album, track_no \
-             FROM files WHERE volume_id = ?",
+            "SELECT id, rel_fold, size, mtime, content_key, artist, title, album, track_no, \
+             album_artist, genre, year FROM files WHERE volume_id = ?",
         ) {
             if let Ok(rows) = stmt.query_map(params![volume_id], |row| {
                 Ok(Existing {
@@ -431,6 +491,9 @@ impl Catalog {
                     title: row.get(6)?,
                     album: row.get(7)?,
                     track_no: row.get(8)?,
+                    album_artist: row.get(9)?,
+                    genre: row.get(10)?,
+                    year: row.get(11)?,
                 })
             }) {
                 for row in rows.flatten() {
@@ -518,13 +581,7 @@ impl Catalog {
                             .as_ref()
                             .map(|p| p.content_key.clone())
                             .unwrap_or_default();
-                        let tags = keys::Tags {
-                            artist: job.prev.as_ref().map(|p| p.artist.clone()).unwrap_or_default(),
-                            title: job.prev.as_ref().map(|p| p.title.clone()).unwrap_or_default(),
-                            album: job.prev.as_ref().map(|p| p.album.clone()).unwrap_or_default(),
-                            track_no: job.prev.as_ref().map(|p| p.track_no).unwrap_or(0),
-                            album_artist: String::new(),
-                        };
+                        let tags = prev_tags(&job);
                         (key, tags)
                     };
                     (job, key, tags)
@@ -540,14 +597,15 @@ impl Catalog {
                 if job.prev.is_none() {
                     let _ = tx.execute(
                         "INSERT INTO files(volume_id, rel, rel_fold, size, mtime, content_key, \
-                         artist, title, album, track_no, suffix, seen_at) \
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                         artist, title, album, track_no, suffix, seen_at, album_artist, genre, year, tags_v) \
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
                          ON CONFLICT(volume_id, rel_fold) DO UPDATE SET \
                          rel = excluded.rel, size = excluded.size, mtime = excluded.mtime, \
                          content_key = excluded.content_key, artist = excluded.artist, \
                          title = excluded.title, album = excluded.album, \
                          track_no = excluded.track_no, suffix = excluded.suffix, \
-                         seen_at = excluded.seen_at",
+                         seen_at = excluded.seen_at, album_artist = excluded.album_artist, \
+                         genre = excluded.genre, year = excluded.year, tags_v = excluded.tags_v",
                         params![
                             volume_id,
                             job.rel,
@@ -560,14 +618,19 @@ impl Catalog {
                             tags.album,
                             tags.track_no,
                             job.suffix,
-                            stamp
+                            stamp,
+                            tags.album_artist,
+                            tags.genre,
+                            tags.year,
+                            tags_v(opts.enrich)
                         ],
                     );
                     stats.added += 1;
                 } else {
                     let _ = tx.execute(
                         "UPDATE files SET rel = ?, size = ?, mtime = ?, content_key = ?, \
-                         artist = ?, title = ?, album = ?, track_no = ?, suffix = ?, seen_at = ? \
+                         artist = ?, title = ?, album = ?, track_no = ?, suffix = ?, seen_at = ?, \
+                         album_artist = ?, genre = ?, year = ?, tags_v = MAX(tags_v, ?) \
                          WHERE id = ?",
                         params![
                             job.rel,
@@ -580,6 +643,10 @@ impl Catalog {
                             tags.track_no,
                             job.suffix,
                             stamp,
+                            tags.album_artist,
+                            tags.genre,
+                            tags.year,
+                            tags_v(opts.enrich),
                             job.prev.as_ref().unwrap().id
                         ],
                     );
@@ -595,17 +662,87 @@ impl Catalog {
                 "UPDATE volumes SET scanned_at = ? WHERE id = ?",
                 params![stamp, volume_id],
             );
+            if let Some(dirs) = &walked_dirs {
+                let _ = tx.execute("DELETE FROM dirs WHERE volume_id = ?", params![volume_id]);
+                for (folded, mtime) in dirs {
+                    let _ = tx.execute(
+                        "INSERT OR REPLACE INTO dirs(volume_id, rel_fold, mtime) VALUES (?, ?, ?)",
+                        params![volume_id, folded, mtime],
+                    );
+                }
+            }
             let _ = tx.commit();
+        }
+        // a full library re-index also reads tags the older reader missed
+        if !dest && opts.enrich && !opts.fast {
+            self.enrich_rows(volume_id, root, dest, true, &mut stats, progress);
         }
         self.checkpoint();
         stats
     }
 
-    fn enrich_missing(
+    fn dir_times(&self, volume_id: i64) -> HashMap<String, f64> {
+        let mut map = HashMap::new();
+        if let Ok(mut stmt) = self
+            .db
+            .prepare("SELECT rel_fold, mtime FROM dirs WHERE volume_id = ?")
+        {
+            if let Ok(rows) = stmt.query_map(params![volume_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
+            }) {
+                map.extend(rows.flatten());
+            }
+        }
+        map
+    }
+
+    /// Catalog files directly inside `dirs`, anywhere under `subtrees`, or
+    /// named in `files` (folded rels), as walk entries, so they count as seen.
+    fn files_in_dirs(
+        &self,
+        volume_id: i64,
+        dirs: &HashSet<String>,
+        subtrees: &[String],
+        files: &HashSet<String>,
+    ) -> Vec<(String, u64, f64)> {
+        let mut out = Vec::new();
+        if let Ok(mut stmt) = self
+            .db
+            .prepare("SELECT rel, rel_fold, size, mtime FROM files WHERE volume_id = ?")
+        {
+            if let Ok(rows) = stmt.query_map(params![volume_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)? as u64,
+                    row.get::<_, f64>(3)?,
+                ))
+            }) {
+                for (rel, folded, size, mtime) in rows.flatten() {
+                    let parent = folded.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+                    let under = |tree: &String| {
+                        tree.is_empty()
+                            || folded
+                                .strip_prefix(tree.as_str())
+                                .is_some_and(|rest| rest.starts_with('/'))
+                    };
+                    if dirs.contains(parent) || files.contains(&folded) || subtrees.iter().any(under) {
+                        out.push((rel, size, mtime));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Read files the catalog has no key or tags for; with `retag`, also
+    /// those read by an older tag reader ([`TAGS_VERSION`]).
+    fn enrich_rows(
         &mut self,
         volume_id: i64,
         root: &str,
         dest: bool,
+        retag: bool,
         stats: &mut RefreshStats,
         mut progress: Option<&mut dyn FnMut(&str, usize, usize)>,
     ) {
@@ -616,10 +753,11 @@ impl Catalog {
         };
         let mut jobs = Vec::new();
         if let Ok(mut stmt) = self.db.prepare(
-            "SELECT id, rel, rel_fold, size, mtime, content_key, artist, title, album, track_no, suffix \
-             FROM files WHERE volume_id = ? AND (content_key = '' OR (artist = '' AND title = ''))",
+            "SELECT id, rel, rel_fold, size, mtime, content_key, artist, title, album, track_no, suffix, \
+             album_artist, genre, year FROM files WHERE volume_id = ? \
+             AND (content_key = '' OR (artist = '' AND title = '') OR (?2 AND tags_v < ?3))",
         ) {
-            if let Ok(rows) = stmt.query_map(params![volume_id], |row| {
+            if let Ok(rows) = stmt.query_map(params![volume_id, retag, TAGS_VERSION], |row| {
                 Ok(EnrichJob {
                     prev: Some(Existing {
                         id: row.get(0)?,
@@ -631,6 +769,9 @@ impl Catalog {
                         title: row.get(7)?,
                         album: row.get(8)?,
                         track_no: row.get(9)?,
+                        album_artist: row.get(11)?,
+                        genre: row.get(12)?,
+                        year: row.get(13)?,
                     }),
                     rel: row.get(1)?,
                     folded: row.get(2)?,
@@ -670,20 +811,29 @@ impl Catalog {
         {
             if let Ok(tx) = self.db.transaction() {
                 for (job, key, tags) in enriched {
+                    let id = job.prev.as_ref().map(|p| p.id).unwrap_or(0);
                     if key.is_empty() {
+                        // still mark it read, so a retag does not try it every time
+                        if retag {
+                            let _ = tx.execute("UPDATE files SET tags_v = ? WHERE id = ?", params![TAGS_VERSION, id]);
+                        }
                         continue;
                     }
                     stats.keyed += 1;
                     let _ = tx.execute(
-                        "UPDATE files SET content_key = ?, artist = ?, title = ?, album = ?, track_no = ? \
-                         WHERE id = ?",
+                        "UPDATE files SET content_key = ?, artist = ?, title = ?, album = ?, track_no = ?, \
+                         album_artist = ?, genre = ?, year = ?, tags_v = ? WHERE id = ?",
                         params![
                             key,
                             tags.best_artist(),
                             tags.title,
                             tags.album,
                             tags.track_no,
-                            job.prev.as_ref().map(|p| p.id).unwrap_or(0)
+                            tags.album_artist,
+                            tags.genre,
+                            tags.year,
+                            TAGS_VERSION,
+                            id
                         ],
                     );
                 }
@@ -758,6 +908,30 @@ struct Existing {
     title: String,
     album: String,
     track_no: i32,
+    album_artist: String,
+    genre: String,
+    year: i32,
+}
+
+/// The tags a row has now: kept when its file cannot be read.
+fn prev_tags(job: &EnrichJob) -> keys::Tags {
+    match &job.prev {
+        Some(p) => keys::Tags {
+            artist: p.artist.clone(),
+            title: p.title.clone(),
+            album: p.album.clone(),
+            track_no: p.track_no,
+            album_artist: p.album_artist.clone(),
+            genre: p.genre.clone(),
+            year: p.year,
+        },
+        None => keys::Tags::default(),
+    }
+}
+
+/// The tag reader version a written row carries: current when its file was read.
+fn tags_v(enriched: bool) -> i32 {
+    if enriched { TAGS_VERSION } else { 0 }
 }
 
 struct EnrichJob {
@@ -780,13 +954,7 @@ fn enrich_one(
         .as_ref()
         .map(|p| p.content_key.clone())
         .unwrap_or_default();
-    let mut tags = keys::Tags {
-        artist: job.prev.as_ref().map(|p| p.artist.clone()).unwrap_or_default(),
-        title: job.prev.as_ref().map(|p| p.title.clone()).unwrap_or_default(),
-        album: job.prev.as_ref().map(|p| p.album.clone()).unwrap_or_default(),
-        track_no: job.prev.as_ref().map(|p| p.track_no).unwrap_or(0),
-        album_artist: String::new(),
-    };
+    let mut tags = prev_tags(job);
     let abs = storage::join(root, &[&job.rel]);
     if dest {
         let name = Path::new(&job.rel)
@@ -903,6 +1071,35 @@ mod tests {
         fn drop(&mut self) {
             storage::set_network_prefix_for_test(None);
         }
+    }
+
+    #[test]
+    fn old_catalogs_gain_tag_columns_and_a_full_reindex_reads_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        std::fs::create_dir_all(lib.join("Jamal/Live")).unwrap();
+        let file = lib.join("Jamal/Live/01.flac");
+        std::fs::write(&file, crate::keys::test_flac([3; 16], &["ARTIST=Ahmad Jamal", "TITLE=Poinciana", "GENRE=Jazz", "DATE=1958"])).unwrap();
+        let db = tmp.path().join("cat.sqlite");
+        let src = lib.to_string_lossy().into_owned();
+        {
+            let mut cat = Catalog::open(Some(&db)).unwrap();
+            cat.refresh_source(&src, RefreshOpts::default(), None);
+            // as an older version left it: tags read, but no genre or year
+            cat.db.execute_batch("UPDATE files SET genre = '', year = 0, tags_v = 0").unwrap();
+            // and an old schema is upgraded in place
+            cat.db.execute_batch("ALTER TABLE files DROP COLUMN album_artist").unwrap();
+        }
+        let mut cat = Catalog::open(Some(&db)).unwrap();
+        let row = |cat: &Catalog| cat.files_for(KIND_SOURCE, Some(&src)).into_iter().next().unwrap();
+        assert_eq!((row(&cat).genre.as_str(), row(&cat).year), ("", 0));
+        // the everyday (fast) index leaves unchanged files alone
+        cat.refresh_source(&src, RefreshOpts { fast: true, ..RefreshOpts::default() }, None);
+        assert_eq!(row(&cat).genre, "");
+        // a full re-index reads them once
+        cat.refresh_source(&src, RefreshOpts::default(), None);
+        let r = row(&cat);
+        assert_eq!((r.genre.as_str(), r.year, r.artist.as_str()), ("Jazz", 1958, "Ahmad Jamal"));
     }
 
     fn tiny_wav() -> Vec<u8> {

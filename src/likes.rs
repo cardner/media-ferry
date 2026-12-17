@@ -1,19 +1,21 @@
-//! Three-way likes: device ⇄ Last.fm ⇄ MusicBee, keyed per Walkman serial.
+//! Three-way likes: device ⇄ ListenBrainz ⇄ MusicBee, keyed per Walkman serial.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::catalog::{self, Catalog};
+use crate::credentials::{self, Credentials};
+use crate::listenbrainz::{self, LbError, Listen, ListenBrainz};
 use crate::keys as audio_keys;
 use crate::paths;
 use crate::storage;
-use crate::walkman::{self, KIND_ANDROID, KIND_STOCK};
+use crate::walkman::{self, KIND_ANDROID, KIND_IPOD, KIND_STOCK};
 
 pub const STATE_VERSION: u32 = 2;
 pub const DEVICE_LOVED_TSV: &str = "cinder_loved.tsv";
@@ -22,10 +24,7 @@ pub const LIKED_PLAYLIST: &str = "Liked Songs.m3u8";
 pub const STOCK_LIKED_PLAYLIST: &str = "Liked Songs.m3u";
 pub const IMPORT_HEADER: &str = "# artist\ttitle — liked list pushed from the PC (likesync).\n# Cinder replaces cinder_liked.conf on the next start and renames this file .done.\n";
 const UNIT: char = '\u{241F}';
-const LASTFM_URL: &str = "https://ws.audioscrobbler.com/2.0/";
-const USER_AGENT: &str = "likesync/1.0 (+walkman)";
-const MIN_INTERVAL: f64 = 0.22;
-const SOURCES: [&str; 3] = ["device", "lastfm", "musicbee"];
+const SOURCES: [&str; 3] = ["device", "listenbrainz", "musicbee"];
 
 // ── track keys ─────────────────────────────────────────────────
 
@@ -69,8 +68,10 @@ fn unicodedata_combining(c: char) -> bool {
     u8::from(unicode_normalization::char::canonical_combining_class(c)) != 0
 }
 
-fn noise_re() -> Regex {
-    Regex::new(
+// Compiled once: these run for every library track when an index is built.
+fn noise_re() -> &'static Regex {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| Regex::new(
         r"(?ix)\s*[\(\[\-–—]\s*(
         \d{4}\s+)?(re-?master(ed)?(\s+\d{4})?
         | remaster
@@ -88,16 +89,19 @@ fn noise_re() -> Regex {
         | (stereo|mono)\s+mix(\s+\d{4})?
     )\s*[\)\]]?\s*$",
     )
-    .expect("noise")
+    .expect("noise"))
 }
 
-fn feat_re() -> Regex {
-    Regex::new(r"(?i)\s*[\(\[]?\s*(feat\.?|ft\.?|featuring|with)\s+[^\)\]]*[\)\]]?\s*$")
-        .expect("feat")
+fn feat_re() -> &'static Regex {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\s*[\(\[]?\s*(feat\.?|ft\.?|featuring|with)\s+[^\)\]]*[\)\]]?\s*$").expect("feat")
+    })
 }
 
-fn multi_artist_re() -> Regex {
-    Regex::new(r"(?i)\s*(?:;|/|\bvs\.?\b|\band\b|&|,)\s*").expect("multi")
+fn multi_artist_re() -> &'static Regex {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\s*(?:;|/|\bvs\.?\b|\band\b|&|,)\s*").expect("multi"))
 }
 
 pub fn norm_title(value: &str) -> String {
@@ -301,8 +305,8 @@ pub struct LikesConfig {
     pub musicbee_rating_threshold: f64,
     #[serde(default = "default_true")]
     pub musicbee_export_playlist: bool,
-    #[serde(default = "default_true")]
-    pub lastfm_enabled: bool,
+    #[serde(default = "default_true", alias = "lastfm_enabled")]
+    pub listenbrainz_enabled: bool,
     #[serde(default = "default_conflict")]
     pub conflict: String,
     #[serde(default = "default_dest")]
@@ -315,6 +319,10 @@ pub struct LikesConfig {
     pub device_import: bool,
     #[serde(default)]
     pub device_kind: String,
+    /// iPod: tracks on On-The-Go count as liked (the device setting
+    /// `ipod_on_the_go_likes`, copied in at load).
+    #[serde(skip)]
+    pub ipod_otg_likes: bool,
 }
 
 fn default_source() -> String {
@@ -340,13 +348,14 @@ impl Default for LikesConfig {
             musicbee_loved_playlist: String::new(),
             musicbee_rating_threshold: 0.0,
             musicbee_export_playlist: true,
-            lastfm_enabled: true,
+            listenbrainz_enabled: true,
             conflict: default_conflict(),
             dest: default_dest(),
             device_id: String::new(),
             device_playlist: true,
             device_import: true,
             device_kind: String::new(),
+            ipod_otg_likes: false,
         }
     }
 }
@@ -363,20 +372,24 @@ impl LikesConfig {
         config.playlist_dir = walkman::resolve_library_path(&config.playlist_dir);
         let settings = walkman::SyncSettings::load();
         config.device_kind = settings.device_kind();
-        if config.device_kind == KIND_ANDROID || config.device_kind == KIND_STOCK {
+        if config.device_kind == KIND_ANDROID
+            || config.device_kind == KIND_STOCK
+            || config.device_kind == KIND_IPOD
+        {
             config.device_import = false;
         }
         if config.dest.is_empty() || config.dest == "auto" {
             config.dest = settings.dest();
         }
         config.device_id = settings.active_device.clone();
+        config.ipod_otg_likes = settings.active_profile().is_some_and(|p| p.ipod_on_the_go_likes);
         if config.internal_root.is_empty() {
             config.internal_root = walkman::volume_root(&settings.internal_drive());
         }
         if config.sd_root.is_empty() {
             config.sd_root = walkman::volume_root(&settings.sd_drive());
         }
-        walkman::apply_listen_credentials(&config.internal_root, &config.sd_root);
+        credentials::import_first_run(&config.internal_root, &config.sd_root);
         config
     }
 
@@ -464,6 +477,18 @@ impl LibraryIndex {
         index
     }
 
+    /// An index over the given library files (tests, and callers that already hold them).
+    pub fn from_entries(source_dir: &str, entries: Vec<Entry>) -> Self {
+        let mut index = Self {
+            source_dir: source_dir.to_string(),
+            ..Self::default()
+        };
+        for entry in entries {
+            index.add(entry);
+        }
+        index
+    }
+
     fn add(&mut self, entry: Entry) {
         let key = track_key(&entry.artist, &entry.title);
         let loose = loose_key(&entry.artist, &entry.title);
@@ -483,6 +508,20 @@ impl LibraryIndex {
             .entry(rel_key(&entry.rel_path))
             .or_insert(idx);
         self.entries.push(entry);
+    }
+
+    /// The library files of the liked tracks kept in `state` (as of the last
+    /// likes sync), for a player that always takes its liked songs.
+    pub fn liked_tracks(&self, state: &State) -> Vec<String> {
+        let mut out: Vec<String> = state
+            .liked
+            .values()
+            .filter_map(|m| self.resolve(&m.artist, &m.title))
+            .map(|e| e.rel_path.replace('\\', "/"))
+            .collect();
+        out.sort();
+        out.dedup();
+        out
     }
 
     pub fn by_rel_path(&self, rel: &str) -> Option<&Entry> {
@@ -518,9 +557,19 @@ pub struct DeviceVolume {
     pub label: String,
     android: bool,
     stock: bool,
+    ipod: bool,
 }
 
 impl DeviceVolume {
+    /// Where a library file is on this volume, relative to its music folder:
+    /// an iPod stores it under a short `Fnn/NAME` path.
+    pub fn device_rel(&self, rel: &str) -> String {
+        if self.ipod {
+            crate::ipod::short_path(rel)
+        } else {
+            rel.to_string()
+        }
+    }
     pub fn music_dir(&self) -> String {
         let leaf = self
             .root
@@ -532,6 +581,11 @@ impl DeviceVolume {
             .to_string();
         if leaf.eq_ignore_ascii_case("music") {
             return self.root.clone();
+        }
+        if self.android && !storage::is_remote(&self.root) {
+            if let Some(music) = walkman::ipod_music_dir(Path::new(&self.root)) {
+                return music.to_string_lossy().into_owned();
+            }
         }
         for name in walkman::music_folder_names(self.android) {
             let c = storage::join(&self.root, &[name]);
@@ -584,7 +638,9 @@ pub fn volumes(internal_root: &str, sd_root: &str) -> Vec<DeviceVolume> {
 }
 
 fn volumes_of(internal_root: &str, sd_root: &str, kind: &str) -> Vec<DeviceVolume> {
-    let android = kind == KIND_ANDROID;
+    // An iPod keeps `Music/Liked Songs.m3u8` like an Android Walkman; the
+    // iTunesDB sync then lists it as a playlist.
+    let android = kind == KIND_ANDROID || kind == KIND_IPOD;
     let stock = kind == KIND_STOCK;
     let mut found = Vec::new();
     for (root, label) in [(internal_root, "internal"), (sd_root, "sd")] {
@@ -594,6 +650,7 @@ fn volumes_of(internal_root: &str, sd_root: &str, kind: &str) -> Vec<DeviceVolum
                 label: label.to_string(),
                 android,
                 stock,
+                ipod: kind == KIND_IPOD,
             });
         }
     }
@@ -769,6 +826,91 @@ fn read_stock_likes(
     })
 }
 
+/// Like-list key and name for each tagged iPod track. A track whose exact key is
+/// not in `known` but whose primary-artist key is takes that known key, so the
+/// iPod and the other sources name a song the same way.
+fn ipod_keys(
+    tracks: &[crate::ipod::ratings::Rated],
+    known: &BTreeMap<String, TrackMeta>,
+) -> HashMap<u32, (String, TrackMeta)> {
+    let loose: HashMap<String, &String> = known
+        .iter()
+        .map(|(k, m)| (loose_key(&m.artist, &m.title), k))
+        .collect();
+    let mut out = HashMap::new();
+    for t in tracks {
+        let Some(tg) = &t.row.tags else { continue };
+        let artist = if tg.artist.trim().is_empty() { &tg.album_artist } else { &tg.artist };
+        if artist.trim().is_empty() || tg.title.trim().is_empty() {
+            continue;
+        }
+        let mut key = track_key(artist, &tg.title);
+        if !known.contains_key(&key) {
+            if let Some(k) = loose.get(&loose_key(artist, &tg.title)) {
+                key = (*k).clone();
+            }
+        }
+        let meta = TrackMeta { artist: artist.trim().to_string(), title: tg.title.trim().to_string(), when: 0 };
+        out.insert(t.row.id, (key, meta));
+    }
+    out
+}
+
+/// iPod: queue 5-star ratings for the liked tracks (applied by the next iTunesDB
+/// write). Returns the keys at 5 stars afterwards, for the device snapshot.
+fn write_ipod_ratings(
+    root: &str,
+    otg_likes: bool,
+    plan: &Plan,
+    dry_run: bool,
+    result: &mut ApplyResult,
+) -> Option<BTreeMap<String, TrackMeta>> {
+    use crate::ipod::ratings;
+    let root = Path::new(root);
+    let tracks = match ratings::read(root, otg_likes) {
+        Ok(t) => t,
+        Err(e) => {
+            result.log(format!("iPod ratings: {e}"));
+            return None;
+        }
+    };
+    let keys = ipod_keys(&tracks, &plan.desired);
+    let liked: HashSet<u32> = keys
+        .iter()
+        .filter(|(_, (k, _))| plan.desired.contains_key(k))
+        .map(|(id, _)| *id)
+        .collect();
+    if dry_run {
+        let raise = tracks.iter().filter(|t| liked.contains(&t.row.id) && t.rating < ratings::LIKED).count();
+        result.log(format!("iPod: {raise} track(s) would be set to 5 stars"));
+        return None;
+    }
+    match ratings::queue_likes(root, &liked, otg_likes) {
+        Ok(w) => {
+            result.log(format!(
+                "iPod: {} track(s) set to 5 stars, {} put back to their earlier rating (on the next iTunesDB write)",
+                w.liked, w.restored
+            ));
+            if !w.kept.is_empty() {
+                result.log(format!(
+                    "iPod: {} track(s) unliked elsewhere keep the 5 stars you gave them on the iPod",
+                    w.kept.len()
+                ));
+            }
+            Some(
+                w.five_star
+                    .iter()
+                    .filter_map(|id| keys.get(id).cloned())
+                    .collect(),
+            )
+        }
+        Err(e) => {
+            result.log(format!("iPod ratings not written: {e}"));
+            None
+        }
+    }
+}
+
 fn remove_playlist(volume: &DeviceVolume, dry_run: bool) -> bool {
     if !storage::exists(&volume.playlist_path()) {
         return false;
@@ -779,255 +921,10 @@ fn remove_playlist(volume: &DeviceVolume, dry_run: bool) -> bool {
     true
 }
 
-// ── Last.fm ────────────────────────────────────────────────────
-
-#[derive(Clone, Debug)]
-pub struct Lastfm {
-    pub api_key: String,
-    pub api_secret: String,
-    pub session_key: String,
-    pub username: String,
-    last_call: Instant,
-}
-
-#[derive(Debug)]
-pub struct LastfmError(pub String);
-
-impl std::fmt::Display for LastfmError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-impl std::error::Error for LastfmError {}
-
-impl Lastfm {
-    pub fn from_env() -> Option<Self> {
-        let api_key = std::env::var("LASTFM_API_KEY").unwrap_or_default();
-        let api_secret = std::env::var("LASTFM_API_SECRET").unwrap_or_default();
-        if api_key.is_empty() || api_secret.is_empty() {
-            return None;
-        }
-        Some(Self {
-            api_key,
-            api_secret,
-            session_key: std::env::var("LASTFM_SESSION_KEY").unwrap_or_default(),
-            username: std::env::var("LASTFM_USERNAME").unwrap_or_default(),
-            last_call: Instant::now() - Duration::from_secs(1),
-        })
-    }
-
-    fn throttle(&mut self) {
-        let gap = self.last_call.elapsed().as_secs_f64();
-        if gap < MIN_INTERVAL {
-            std::thread::sleep(Duration::from_secs_f64(MIN_INTERVAL - gap));
-        }
-        self.last_call = Instant::now();
-    }
-
-    fn signature(&self, params: &BTreeMap<String, String>) -> String {
-        let mut base = String::new();
-        for (k, v) in params {
-            base.push_str(k);
-            base.push_str(v);
-        }
-        base.push_str(&self.api_secret);
-        hex::encode(&*md5::compute(base.as_bytes()))
-    }
-
-    fn call(
-        &mut self,
-        mut params: BTreeMap<String, String>,
-        post: bool,
-        signed: bool,
-    ) -> Result<String, LastfmError> {
-        params.insert("api_key".into(), self.api_key.clone());
-        if signed {
-            params.insert("sk".into(), self.session_key.clone());
-            let sig = self.signature(&params);
-            params.insert("api_sig".into(), sig);
-        }
-        let body: String = params
-            .iter()
-            .map(|(k, v)| format!("{}={}", urlencoding(k), urlencoding(v)))
-            .collect::<Vec<_>>()
-            .join("&");
-        let mut last_err = LastfmError("Last.fm request failed".into());
-        for attempt in 0..4 {
-            self.throttle();
-            let result = if post {
-                ureq::post(LASTFM_URL)
-                    .set("User-Agent", USER_AGENT)
-                    .set(
-                        "Content-Type",
-                        "application/x-www-form-urlencoded; charset=utf-8",
-                    )
-                    .send_string(&body)
-            } else {
-                ureq::get(&format!("{LASTFM_URL}?{body}"))
-                    .set("User-Agent", USER_AGENT)
-                    .call()
-            };
-            match result {
-                Ok(resp) => {
-                    let text = resp.into_string().unwrap_or_default();
-                    if text.contains("status=\"ok\"") || text.contains("status='ok'") {
-                        return Ok(text);
-                    }
-                    last_err = LastfmError(xml_error(&text));
-                    if last_err.0.contains("error 29") {
-                        std::thread::sleep(Duration::from_secs(2u64.pow(attempt) + 1));
-                        continue;
-                    }
-                    return Err(last_err);
-                }
-                Err(err) => {
-                    last_err = LastfmError(err.to_string());
-                    std::thread::sleep(Duration::from_secs(2u64.pow(attempt)));
-                }
-            }
-        }
-        Err(last_err)
-    }
-
-    pub fn authenticate(
-        &mut self,
-        username: &str,
-        password: &str,
-    ) -> Result<(String, String), LastfmError> {
-        let mut params = BTreeMap::new();
-        params.insert("method".into(), "auth.getMobileSession".into());
-        params.insert("username".into(), username.into());
-        params.insert("password".into(), password.into());
-        let xml = self.call(params, true, true)?;
-        let name = xml_tag(&xml, "name").ok_or_else(|| LastfmError("no session name".into()))?;
-        let key = xml_tag(&xml, "key").ok_or_else(|| LastfmError("no session key".into()))?;
-        self.username = name.clone();
-        self.session_key = key.clone();
-        Ok((name, key))
-    }
-
-    pub fn loved_tracks(&mut self) -> Result<BTreeMap<String, TrackMeta>, LastfmError> {
-        if self.username.is_empty() {
-            return Err(LastfmError("no Last.fm username configured".into()));
-        }
-        let mut loved = BTreeMap::new();
-        let mut page = 1u32;
-        let mut pages = 1u32;
-        while page <= pages {
-            let mut params = BTreeMap::new();
-            params.insert("method".into(), "user.getLovedTracks".into());
-            params.insert("user".into(), self.username.clone());
-            params.insert("limit".into(), "1000".into());
-            params.insert("page".into(), page.to_string());
-            let xml = self.call(params, false, false)?;
-            if let Some(total) = attr_after(&xml, "totalPages=\"") {
-                pages = total.parse().unwrap_or(1);
-            }
-            for track in xml.split("<track").skip(1) {
-                let artist = artist_from_track(track).unwrap_or_default();
-                let title = xml_first_name(track).unwrap_or_default();
-                if artist.is_empty() || title.is_empty() {
-                    continue;
-                }
-                loved.insert(
-                    track_key(&artist, &title),
-                    TrackMeta {
-                        artist,
-                        title,
-                        when: 0,
-                    },
-                );
-            }
-            page += 1;
-        }
-        Ok(loved)
-    }
-
-    pub fn love(&mut self, artist: &str, title: &str) -> Result<(), LastfmError> {
-        let mut params = BTreeMap::new();
-        params.insert("method".into(), "track.love".into());
-        params.insert("artist".into(), artist.into());
-        params.insert("track".into(), title.into());
-        self.call(params, true, true).map(|_| ())
-    }
-
-    pub fn unlove(&mut self, artist: &str, title: &str) -> Result<(), LastfmError> {
-        let mut params = BTreeMap::new();
-        params.insert("method".into(), "track.unlove".into());
-        params.insert("artist".into(), artist.into());
-        params.insert("track".into(), title.into());
-        self.call(params, true, true).map(|_| ())
-    }
-
-    pub fn scrobble_batch(
-        &mut self,
-        entries: &[(String, String, i64)],
-    ) -> Result<(u32, Vec<String>), LastfmError> {
-        let mut params = BTreeMap::new();
-        params.insert("method".into(), "track.scrobble".into());
-        for (i, (artist, title, ts)) in entries.iter().enumerate() {
-            params.insert(format!("artist[{i}]"), artist.clone());
-            params.insert(format!("track[{i}]"), title.clone());
-            params.insert(format!("timestamp[{i}]"), ts.to_string());
-        }
-        let xml = self.call(params, true, true)?;
-        let accepted = attr_after(&xml, "accepted=\"")
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(entries.len() as u32);
-        Ok((accepted, Vec::new()))
-    }
-}
-
-fn artist_from_track(track: &str) -> Option<String> {
-    let start = track.find("<artist")?;
-    let slice = &track[start..];
-    xml_tag(slice, "name").or_else(|| {
-        slice
-            .find('>')
-            .map(|i| slice[i + 1..].split('<').next().unwrap_or("").trim().to_string())
-            .filter(|s| !s.is_empty())
-    })
-}
-
-fn xml_first_name(track: &str) -> Option<String> {
-    xml_tag(track, "name")
-}
-
-fn xml_tag(xml: &str, tag: &str) -> Option<String> {
-    let open = format!("<{tag}");
-    let start = xml.find(&open)?;
-    let after = xml[start..].find('>')? + start + 1;
-    let close = format!("</{tag}>");
-    let end = xml[after..].find(&close)? + after;
-    Some(xml[after..end].trim().to_string())
-}
-
-fn xml_error(xml: &str) -> String {
-    xml_tag(xml, "error").unwrap_or_else(|| "unknown Last.fm error".into())
-}
-
-fn attr_after<'a>(xml: &'a str, prefix: &str) -> Option<String> {
-    let start = xml.find(prefix)? + prefix.len();
-    let rest = &xml[start..];
-    let end = rest.find('"')?;
-    Some(rest[..end].to_string())
-}
-
-fn urlencoding(value: &str) -> String {
-    let mut out = String::new();
-    for b in value.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
 // ── MusicBee ───────────────────────────────────────────────────
 
+// MusicBee likes are read on Windows only.
+#[cfg(windows)]
 fn find_loved_playlist(playlist_dir: &str) -> String {
     let Ok(read) = fs::read_dir(playlist_dir) else {
         return String::new();
@@ -1053,6 +950,7 @@ fn find_loved_playlist(playlist_dir: &str) -> String {
     String::new()
 }
 
+#[cfg(windows)]
 fn read_loved_playlist(
     path: &str,
     source_dir: &str,
@@ -1177,7 +1075,7 @@ impl Plan {
 pub struct ApplyResult {
     pub loved: u32,
     pub unloved: u32,
-    pub lastfm_failed: Vec<(String, String)>,
+    pub listenbrainz_failed: Vec<(String, String)>,
     pub logs: Vec<String>,
 }
 
@@ -1190,7 +1088,7 @@ impl ApplyResult {
 pub fn gather(
     config: &LikesConfig,
     index: &LibraryIndex,
-    lastfm: Option<&mut Lastfm>,
+    listenbrainz: Option<&mut ListenBrainz>,
     state: &State,
 ) -> BTreeMap<String, SourceView> {
     let mut views: BTreeMap<String, SourceView> = SOURCES
@@ -1234,26 +1132,45 @@ pub fn gather(
                 };
             }
         }
+    } else if !vols.is_empty() && config.device_kind == KIND_IPOD {
+        let view = views.get_mut("device").unwrap();
+        match crate::ipod::ratings::read(Path::new(&vols[0].root), config.ipod_otg_likes) {
+            Ok(tracks) => {
+                let five_star: HashSet<u32> = tracks
+                    .iter()
+                    .filter(|t| t.rating >= crate::ipod::ratings::LIKED)
+                    .map(|t| t.row.id)
+                    .collect();
+                view.available = true;
+                view.tracks = ipod_keys(&tracks, &state.liked)
+                    .into_iter()
+                    .filter(|(id, _)| five_star.contains(id))
+                    .map(|(_, km)| km)
+                    .collect();
+                view.note = "5-star ratings".into();
+            }
+            Err(e) => view.note = e.to_string(),
+        }
     } else if !vols.is_empty() {
         views.get_mut("device").unwrap().note = "playlist only".into();
     } else {
         views.get_mut("device").unwrap().note = "no Walkman volume found".into();
     }
 
-    let view = views.get_mut("lastfm").unwrap();
-    if !config.lastfm_enabled {
+    let view = views.get_mut("listenbrainz").unwrap();
+    if !config.listenbrainz_enabled {
         view.note = "disabled in settings".into();
-    } else if lastfm.as_ref().map(|l| l.username.is_empty()).unwrap_or(true) {
-        view.note = "not signed in".into();
-    } else if let Some(lfm) = lastfm {
-        match lfm.loved_tracks() {
+    } else if let Some(lb) = listenbrainz {
+        match lb.loved_tracks() {
             Ok(tracks) => {
                 view.tracks = tracks;
                 view.available = true;
-                view.note = format!("as {}", lfm.username);
+                view.note = format!("as {}", lb.username);
             }
             Err(err) => view.note = err.to_string(),
         }
+    } else {
+        view.note = "no token — set it in Settings".into();
     }
 
     let view = views.get_mut("musicbee").unwrap();
@@ -1376,8 +1293,8 @@ pub fn build_plan(
         }
         plan.sinks.insert(name.to_string(), sink);
     }
-    if !config.lastfm_enabled {
-        if let Some(s) = plan.sinks.get_mut("lastfm") {
+    if !config.listenbrainz_enabled {
+        if let Some(s) = plan.sinks.get_mut("listenbrainz") {
             s.enabled = false;
         }
     }
@@ -1399,17 +1316,25 @@ pub fn build_plan(
                 let entry = entry.clone();
                 let mut placed = false;
                 for volume in &vols {
-                    if storage::exists(&storage::join(&volume.music_dir(), &[&entry.rel_path])) {
+                    let on_device = volume.device_rel(&entry.rel_path);
+                    if storage::exists(&storage::join(&volume.music_dir(), &[&on_device])) {
                         plan.playlist
                             .entry(volume.root.clone())
                             .or_default()
-                            .push(entry.rel_path.clone());
+                            .push(on_device);
                         placed = true;
                         break;
                     }
                 }
                 if !vols.is_empty() && !placed {
                     plan.off_device.push(key.clone());
+                    // an iPod lists it anyway: the sync that follows copies it
+                    if config.device_kind == KIND_IPOD {
+                        plan.playlist
+                            .entry(vols[0].root.clone())
+                            .or_default()
+                            .push(vols[0].device_rel(&entry.rel_path));
+                    }
                 }
                 plan.matched.insert(key, entry);
             }
@@ -1427,7 +1352,7 @@ fn meta_for(
     views: &BTreeMap<String, SourceView>,
     sources: &HashSet<String>,
 ) -> TrackMeta {
-    for name in ["device", "musicbee", "lastfm"] {
+    for name in ["device", "musicbee", "listenbrainz"] {
         if sources.contains(name) {
             if let Some(meta) = views.get(name).and_then(|v| v.tracks.get(key)) {
                 return meta.clone();
@@ -1446,53 +1371,54 @@ pub fn apply_plan(
     config: &LikesConfig,
     plan: &Plan,
     state: &mut State,
-    lastfm: Option<&mut Lastfm>,
+    listenbrainz: Option<&mut ListenBrainz>,
     dry_run: bool,
 ) -> ApplyResult {
     let mut result = ApplyResult::default();
-    let sink = plan.sinks.get("lastfm").cloned().unwrap_or_default();
-    let mut lastfm_ok = true;
+    let sink = plan.sinks.get("listenbrainz").cloned().unwrap_or_default();
+    let lb_view = plan.views.get("listenbrainz").cloned().unwrap_or_default();
+    // What ListenBrainz holds after this run. Saved as its snapshot so a track it
+    // could not match is retried next time instead of read as an un-love.
+    let mut lb_now = lb_view.tracks.clone();
     if sink.enabled {
-        if let Some(lfm) = lastfm {
+        if let Some(lb) = listenbrainz {
             for key in &sink.add {
                 let meta = &plan.desired[key];
                 if dry_run {
                     result.loved += 1;
                     continue;
                 }
-                match lfm.love(&meta.artist, &meta.title) {
-                    Ok(()) => result.loved += 1,
-                    Err(err) => {
-                        lastfm_ok = false;
-                        result.lastfm_failed.push((key.clone(), err.to_string()));
+                match lb.love(&meta.artist, &meta.title) {
+                    Ok(()) => {
+                        result.loved += 1;
+                        lb_now.insert(key.clone(), meta.clone());
                     }
+                    Err(err) => result.listenbrainz_failed.push((key.clone(), err.to_string())),
                 }
             }
             for key in &sink.remove {
-                let meta = plan
-                    .views
-                    .get("lastfm")
-                    .and_then(|v| v.tracks.get(key))
-                    .cloned()
-                    .unwrap_or_default();
+                let meta = lb_view.tracks.get(key).cloned().unwrap_or_default();
                 if dry_run {
                     result.unloved += 1;
                     continue;
                 }
-                match lfm.unlove(&meta.artist, &meta.title) {
-                    Ok(()) => result.unloved += 1,
-                    Err(err) => {
-                        lastfm_ok = false;
-                        result.lastfm_failed.push((key.clone(), err.to_string()));
+                match lb.unlove(&meta.artist, &meta.title) {
+                    Ok(()) => {
+                        result.unloved += 1;
+                        lb_now.remove(key);
                     }
+                    Err(err) => result.listenbrainz_failed.push((key.clone(), err.to_string())),
                 }
             }
             result.log(format!(
-                "Last.fm: {} loved, {} unloved, {} failed",
+                "ListenBrainz: {} loved, {} unloved, {} failed",
                 result.loved,
                 result.unloved,
-                result.lastfm_failed.len()
+                result.listenbrainz_failed.len()
             ));
+            for (key, err) in result.listenbrainz_failed.clone().iter().take(20) {
+                result.log(format!("  ! {} — {err}", plan.label(key)));
+            }
         }
     }
     let vols = config_volumes(config);
@@ -1544,6 +1470,12 @@ pub fn apply_plan(
             }
         }
     }
+    let device_available = plan.views.get("device").map(|v| v.available).unwrap_or(false);
+    let ipod_five_star = if config.device_kind == KIND_IPOD && device_available && !vols.is_empty() {
+        write_ipod_ratings(&vols[0].root, config.ipod_otg_likes, plan, dry_run, &mut result)
+    } else {
+        None
+    };
     if config.musicbee_export_playlist {
         let target = Path::new(&config.playlist_dir).join(LIKED_PLAYLIST);
         let entries: Vec<&Entry> = plan
@@ -1560,12 +1492,14 @@ pub fn apply_plan(
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs_f64())
             .unwrap_or(0.0);
-        if plan.views.get("lastfm").map(|v| v.available).unwrap_or(false) && lastfm_ok {
-            state.set_snapshot("lastfm", plan.desired.clone());
+        if lb_view.available {
+            state.set_snapshot("listenbrainz", lb_now);
         }
         if plan.views.get("device").map(|v| v.available).unwrap_or(false) {
             let keys = if config.device_import {
                 plan.desired.clone()
+            } else if let Some(five_star) = ipod_five_star {
+                five_star
             } else {
                 plan.views["device"].tracks.clone()
             };
@@ -1607,7 +1541,7 @@ pub struct Session {
     pub config: LikesConfig,
     pub state: State,
     pub index: Option<LibraryIndex>,
-    pub lastfm: Option<Lastfm>,
+    pub listenbrainz: Option<ListenBrainz>,
     pub plan: Option<Plan>,
 }
 
@@ -1619,12 +1553,12 @@ impl Session {
         if state.migrate_legacy_device_snapshot(&config.device_id) {
             let _ = state.save();
         }
-        let lastfm = Lastfm::from_env();
+        let listenbrainz = ListenBrainz::new(&Credentials::load());
         Self {
             config,
             state,
             index: None,
-            lastfm,
+            listenbrainz,
             plan: None,
         }
     }
@@ -1634,11 +1568,11 @@ impl Session {
         if self.index.is_none() {
             self.index = Some(LibraryIndex::from_catalog(&self.config.source_dir));
         }
-        status("Reading likes from device, Last.fm and MusicBee");
+        status("Reading likes from device, ListenBrainz and MusicBee");
         let views = gather(
             &self.config,
             self.index.as_ref().unwrap(),
-            self.lastfm.as_mut(),
+            self.listenbrainz.as_mut(),
             &self.state,
         );
         let plan = build_plan(
@@ -1660,20 +1594,15 @@ impl Session {
             &self.config,
             &plan,
             &mut self.state,
-            self.lastfm.as_mut(),
+            self.listenbrainz.as_mut(),
             dry_run,
         )
     }
 
-    pub fn sign_in(&mut self, username: &str, password: &str) -> Result<String, LastfmError> {
-        let lfm = self
-            .lastfm
-            .as_mut()
-            .ok_or_else(|| LastfmError("Last.fm API key and secret are not set".into()))?;
-        let (name, key) = lfm.authenticate(username, password)?;
-        paths::save_env_value("LASTFM_USERNAME", &name);
-        paths::save_env_value("LASTFM_SESSION_KEY", &key);
-        Ok(name)
+    /// Pick up credentials saved in Settings since the session started.
+    pub fn reload_credentials(&mut self) {
+        self.listenbrainz = ListenBrainz::new(&Credentials::load());
+        self.plan = None;
     }
 }
 
@@ -1690,8 +1619,11 @@ pub struct ScrobbleEntry {
     pub artist: String,
     pub album: String,
     pub track: String,
+    pub track_number: String,
+    pub duration_secs: u32,
     pub timestamp: i64,
     pub source_flag: String,
+    pub mbid: String,
 }
 
 pub fn parse_scrobbler_log(text: &str) -> (Vec<String>, Vec<ScrobbleEntry>) {
@@ -1713,8 +1645,11 @@ pub fn parse_scrobbler_log(text: &str) -> (Vec<String>, Vec<ScrobbleEntry>) {
             artist: parts[0].to_string(),
             album: parts[1].to_string(),
             track: parts[2].to_string(),
-            timestamp: parts[6].parse().unwrap_or(0),
+            track_number: parts[3].to_string(),
+            duration_secs: parts[4].trim().parse().unwrap_or(0),
+            timestamp: parts[6].trim().parse().unwrap_or(0),
             source_flag: parts.get(5).copied().unwrap_or("L").to_string(),
+            mbid: parts.get(7).map(|s| s.trim().to_string()).unwrap_or_default(),
         });
     }
     (header, entries)
@@ -1732,18 +1667,106 @@ pub fn count_uploadable_scrobbles(text: &str) -> usize {
     entries.iter().filter(|entry| is_uploadable_scrobble(entry)).count()
 }
 
-fn scrobble_log_body(header: &[String], entries: &[ScrobbleEntry]) -> String {
+pub(crate) fn scrobble_log_body(header: &[String], entries: &[ScrobbleEntry]) -> String {
     let mut body = header.join("\n");
     if !body.is_empty() {
         body.push('\n');
     }
     for entry in entries {
-        body.push_str(&format!(
-            "{}\t{}\t{}\t\t\t{}\t{}\n",
-            entry.artist, entry.album, entry.track, entry.source_flag, entry.timestamp
-        ));
+        let duration = if entry.duration_secs > 0 {
+            entry.duration_secs.to_string()
+        } else {
+            String::new()
+        };
+        let mut line = format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            entry.artist,
+            entry.album,
+            entry.track,
+            entry.track_number,
+            duration,
+            entry.source_flag,
+            entry.timestamp
+        );
+        if !entry.mbid.is_empty() {
+            line.push('\t');
+            line.push_str(&entry.mbid);
+        }
+        body.push_str(&line);
+        body.push('\n');
     }
     body
+}
+
+/// The `#CLIENT/` line of a scrobbler log header (`RepriseOS`, `Rockbox ipod6g …`).
+pub fn log_client(header: &[String]) -> Option<&str> {
+    header
+        .iter()
+        .find_map(|line| line.strip_prefix("#CLIENT/"))
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+}
+
+/// `#TZ/UNKNOWN`: the player wrote its clock time, which may be local rather than UTC.
+pub fn log_time_zone_unknown(header: &[String]) -> bool {
+    header
+        .iter()
+        .filter_map(|line| line.strip_prefix("#TZ/"))
+        .any(|tz| tz.trim().eq_ignore_ascii_case("UNKNOWN"))
+}
+
+/// `media_player` for the listens in one log. On an iPod, RepriseOS and Rockbox
+/// append to the same `/.scrobbler.log` and only the first writer's header is
+/// kept, so the label names whichever firmware created the file.
+pub fn log_media_player(header: &[String], ipod: bool) -> String {
+    if !ipod {
+        return listenbrainz::DEFAULT_MEDIA_PLAYER.into();
+    }
+    let client = log_client(header).unwrap_or("").to_ascii_lowercase();
+    if client.starts_with("repriseos") {
+        "iPod (RepriseOS)".into()
+    } else if client.starts_with("rockbox") {
+        "iPod (Rockbox)".into()
+    } else {
+        "iPod".into()
+    }
+}
+
+fn to_listen(entry: &ScrobbleEntry, media_player: &str) -> Listen {
+    Listen {
+        artist: entry.artist.clone(),
+        track: entry.track.clone(),
+        release: entry.album.clone(),
+        listened_at: entry.timestamp,
+        track_number: entry.track_number.clone(),
+        duration_secs: entry.duration_secs,
+        recording_mbid: entry.mbid.clone(),
+        media_player: media_player.to_string(),
+    }
+}
+
+/// Send listened (`L`) rows in batches. Returns how many were accepted and the
+/// first error; rows after a failed batch are not sent.
+pub fn submit_scrobbles(
+    entries: &[ScrobbleEntry],
+    media_player: &str,
+    send: &mut dyn FnMut(&[Listen]) -> Result<usize, LbError>,
+) -> (HashSet<usize>, Option<LbError>) {
+    let mut sent = HashSet::new();
+    let ready: Vec<usize> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| is_uploadable_scrobble(e) && e.timestamp >= listenbrainz::MIN_LISTENED_AT)
+        .map(|(i, _)| i)
+        .collect();
+    for chunk in ready.chunks(listenbrainz::LISTEN_BATCH) {
+        let batch: Vec<Listen> = chunk.iter().map(|&i| to_listen(&entries[i], media_player)).collect();
+        match send(&batch) {
+            Ok(_) => sent.extend(chunk.iter().copied()),
+            Err(err) => return (sent, Some(err)),
+        }
+    }
+    (sent, None)
 }
 
 pub fn upload_scrobbles(
@@ -1751,16 +1774,13 @@ pub fn upload_scrobbles(
     dry_run: bool,
 ) -> crate::sync::SyncResult {
     let mut result = crate::sync::SyncResult::default();
-    let mut lastfm = match Lastfm::from_env() {
-        Some(l) if !l.session_key.is_empty() => l,
-        _ => {
-            result.log("Last.fm is not signed in.");
-            return result;
-        }
+    let Some(mut lb) = ListenBrainz::new(&config.credentials) else {
+        result.log("ListenBrainz token is not set — add it in Settings.");
+        return result;
     };
     let files = crate::sync::list_scrobble_files(config);
     if files.is_empty() {
-        result.log(crate::sync::missing_scrobble_message(config.is_stock()));
+        result.log(crate::sync::missing_scrobble_message(config));
         return result;
     }
     for file in files {
@@ -1768,29 +1788,54 @@ pub fn upload_scrobbles(
             continue;
         };
         let (header, entries) = parse_scrobbler_log(&text);
-        let listened: Vec<_> = entries
+        let pending = entries.iter().filter(|e| is_uploadable_scrobble(e)).count();
+        let too_old = entries
             .iter()
-            .filter(|entry| is_uploadable_scrobble(entry))
-            .cloned()
-            .collect();
-        result.log(format!("{}: {} pending", file.path, listened.len()));
-        if dry_run || listened.is_empty() {
+            .filter(|e| is_uploadable_scrobble(e) && e.timestamp < listenbrainz::MIN_LISTENED_AT)
+            .count();
+        result.log(format!("{}: {pending} pending", file.path));
+        if pending > 0 && log_time_zone_unknown(&header) {
+            result.log(
+                "  log time zone is UNKNOWN: times are sent as UTC, so plays may be off by your UTC offset",
+            );
+        }
+        if too_old > 0 {
+            result.log(format!(
+                "  {too_old} play(s) dated before 2002 kept in the log — check the Walkman clock"
+            ));
+        }
+        if dry_run || pending == 0 {
             continue;
         }
-        let batch: Vec<(String, String, i64)> = listened
-            .iter()
-            .map(|e| (e.artist.clone(), e.track.clone(), e.timestamp))
-            .collect();
-        match lastfm.scrobble_batch(&batch) {
-            Ok((accepted, _)) => {
-                result.log(format!("uploaded {accepted}"));
-                let remaining: Vec<_> = entries
-                    .into_iter()
-                    .filter(|entry| !is_uploadable_scrobble(entry))
-                    .collect();
-                let _ = storage::write_text(&file.path, &scrobble_log_body(&header, &remaining));
+        let player = log_media_player(&header, config.is_ipod());
+        let (sent, err) =
+            submit_scrobbles(&entries, &player, &mut |batch| lb.submit_listens(batch));
+        result.log(format!("  uploaded {} to ListenBrainz", sent.len()));
+        if let Some(err) = err {
+            result.log(format!("  scrobble failed: {err} — the rest stay in the log"));
+        }
+        if !sent.is_empty() && config.is_ipod() {
+            // the merge of the iPod's Play Counts checks these so a play is sent once
+            let mut done: Vec<&ScrobbleEntry> = sent.iter().map(|&i| &entries[i]).collect();
+            done.sort_by_key(|e| e.timestamp);
+            let done: Vec<ScrobbleEntry> = done.into_iter().cloned().collect();
+            let root = std::path::Path::new(&file.path).parent().unwrap_or(std::path::Path::new("."));
+            if let Err(e) = crate::ipod::scrobble::append(
+                &root.join(crate::ipod::scrobble::SENT_LOG),
+                "#AUDIOSCROBBLER/1.1\n#TZ/UTC\n#CLIENT/media-ferry (sent)\n",
+                &done,
+            ) {
+                result.log(format!("  could not record the sent plays on the iPod: {e}"));
             }
-            Err(err) => result.log(format!("scrobble failed: {err}")),
+        }
+        if !sent.is_empty() {
+            let remaining: Vec<_> = entries
+                .into_iter()
+                .enumerate()
+                .filter(|(i, _)| !sent.contains(i))
+                .map(|(_, e)| e)
+                .collect();
+            let _ = storage::write_text(&file.path, &scrobble_log_body(&header, &remaining));
         }
     }
     result
@@ -1823,7 +1868,7 @@ mod stock_tests {
             device_id: "wm1a".into(),
             device_playlist: true,
             dest: "internal".into(),
-            lastfm_enabled: false,
+            listenbrainz_enabled: false,
             musicbee_export_playlist: false,
             ..LikesConfig::default()
         }
@@ -1921,6 +1966,144 @@ mod stock_tests {
         assert!(!plan.desired.contains_key(&drop));
     }
 
+    /// A synced fixture iPod whose three tracks are tagged Queen / Song 0..2 with
+    /// these ratings.
+    fn rated_ipod(root: &Path, ratings: [u32; 3]) {
+        use crate::ipod::{cache::Cache, sync_db, tests, Options, CACHE_PATH};
+        tests::fixture_ipod(root, "000A27001234ABCD");
+        fs::create_dir_all(root.join("iPod_Control/Music/A")).unwrap();
+        for n in 0..3u32 {
+            fs::write(root.join(format!("iPod_Control/Music/A/0{n}.wav")), tests::wav(44_100, 16, 100 + n)).unwrap();
+        }
+        let opts = Options { folders: vec!["iPod_Control/Music".into()], ..Default::default() };
+        assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
+        let cache = Cache::open(&root.join(CACHE_PATH)).unwrap();
+        for (i, mut row) in cache.rows().unwrap().into_values().enumerate() {
+            let tg = row.tags.get_or_insert_with(Default::default);
+            tg.artist = "Queen".into();
+            tg.title = format!("Song {i}");
+            row.rating = ratings[i];
+            cache.put(&row).unwrap();
+        }
+        cache.close().unwrap();
+    }
+
+    fn ipod_ratings(root: &Path) -> Vec<u32> {
+        let opts = crate::ipod::Options { folders: vec!["iPod_Control/Music".into()], ..Default::default() };
+        assert!(crate::ipod::sync_db(root, &opts, &mut |_, _, _| {}).ok);
+        let cache = crate::ipod::cache::Cache::open(&root.join(crate::ipod::CACHE_PATH)).unwrap();
+        cache.rows().unwrap().into_values().map(|r| r.rating).collect()
+    }
+
+    #[test]
+    fn ipod_five_stars_are_likes_both_ways() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        // Song 0: 5 stars given on the iPod; Song 1: 2 stars; Song 2: unrated
+        rated_ipod(root, [100, 40, 0]);
+        let root_s = root.to_string_lossy().into_owned();
+        let config = LikesConfig { device_kind: KIND_IPOD.into(), ..stock_config(&root_s) };
+        let index = LibraryIndex::default();
+        let mut state = State::default();
+        state.path = root.join("state.json");
+        let lb = |tracks: &[&str]| SourceView {
+            name: "listenbrainz".into(),
+            available: true,
+            tracks: tracks.iter().map(|t| meta("Queen", t)).collect(),
+            ..SourceView::default()
+        };
+
+        // first run: Song 1 is loved on ListenBrainz
+        let mut views = gather(&config, &index, None, &state);
+        assert_eq!(views["device"].note, "5-star ratings");
+        assert_eq!(views["device"].tracks.keys().cloned().collect::<Vec<_>>(), vec![meta("Queen", "Song 0").0]);
+        views.insert("listenbrainz".into(), lb(&["Song 1"]));
+        let plan = build_plan(&config, &index, views, &state);
+        let applied = apply_plan(&config, &plan, &mut state, None, false);
+        assert!(applied.logs.iter().any(|l| l.contains("1 track(s) set to 5 stars")), "{:?}", applied.logs);
+        assert_eq!(ipod_ratings(root), vec![100, 100, 0], "liked elsewhere: 2 stars raised to 5");
+
+        // Song 1 unloved on ListenBrainz: back to 2 stars. Song 0 unloved too, but
+        // its 5 stars were given on the iPod and stay.
+        let mut views = gather(&config, &index, None, &state);
+        views.insert("listenbrainz".into(), lb(&[]));
+        state.set_snapshot("listenbrainz", [meta("Queen", "Song 0"), meta("Queen", "Song 1")].into());
+        let plan = build_plan(&config, &index, views, &state);
+        assert!(!plan.desired.contains_key(&meta("Queen", "Song 1").0));
+        let applied = apply_plan(&config, &plan, &mut state, None, false);
+        assert!(applied.logs.iter().any(|l| l.contains("1 put back")), "{:?}", applied.logs);
+        assert!(applied.logs.iter().any(|l| l.contains("1 track(s) unliked elsewhere keep")), "{:?}", applied.logs);
+        assert_eq!(ipod_ratings(root), vec![100, 40, 0]);
+    }
+
+    #[test]
+    fn queued_like_survives_a_pending_play_counts_rating() {
+        use crate::ipod::{chunk::ITunesDb, ratings};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        rated_ipod(root, [0, 60, 0]);
+        // the device's Play Counts still says Song 1 is at 3 stars
+        let db = ITunesDb::from_bytes(&fs::read(root.join("iPod_Control/iTunes/iTunesDB")).unwrap()).unwrap();
+        let n = db.tracks().len();
+        let (hlen, elen) = (0x60usize, 0x1Cusize);
+        let mut pc = vec![0u8; hlen + n * elen];
+        pc[..4].copy_from_slice(b"mhdp");
+        pc[4..8].copy_from_slice(&(hlen as u32).to_le_bytes());
+        pc[8..12].copy_from_slice(&(elen as u32).to_le_bytes());
+        pc[12..16].copy_from_slice(&(n as u32).to_le_bytes());
+        for i in 0..n {
+            pc[hlen + i * elen + 12..hlen + i * elen + 16].copy_from_slice(&60u32.to_le_bytes());
+        }
+        fs::write(root.join("iPod_Control/iTunes/Play Counts"), &pc).unwrap();
+        let tracks = ratings::read(root, false).unwrap();
+        assert!(tracks.iter().all(|t| t.rating == 60), "pending Play Counts ratings are read");
+        let song1: HashSet<u32> = tracks
+            .iter()
+            .filter(|t| t.row.tags.as_ref().unwrap().title == "Song 1")
+            .map(|t| t.row.id)
+            .collect();
+        let w = ratings::queue_likes(root, &song1, false).unwrap();
+        assert_eq!(w.liked, 1);
+        assert_eq!(ipod_ratings(root), vec![60, 100, 60], "the queued 5 stars win over Play Counts");
+    }
+
+    #[test]
+    fn ipod_liked_songs_live_in_ipod_control_and_list_missing_tracks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let music = root.join("iPod_Control").join("Music");
+        let on_ipod = crate::ipod::short_path("Artist/01.flac");
+        fs::create_dir_all(music.join(&on_ipod).parent().unwrap()).unwrap();
+        fs::write(music.join(&on_ipod), b"x").unwrap();
+        let root_s = root.to_string_lossy().into_owned();
+        let config = LikesConfig { device_kind: KIND_IPOD.into(), ..stock_config(&root_s) };
+        let vols = config_volumes(&config);
+        assert_eq!(Path::new(&vols[0].playlist_path()), music.join(LIKED_PLAYLIST));
+
+        let mut index = index_with("Artist/01.flac", "Queen", "Night");
+        index.add(Entry {
+            rel_path: "Artist/02.flac".into(),
+            artist: "Queen".into(),
+            title: "Day".into(),
+            album: String::new(),
+            track_no: 2,
+        });
+        let mut state = State::default();
+        for (artist, title) in [("Queen", "Night"), ("Queen", "Day")] {
+            let (key, m) = meta(artist, title);
+            state.liked.insert(key, m);
+        }
+        let views = gather(&config, &index, None, &state);
+        let plan = build_plan(&config, &index, views, &state);
+        // 02 is not on the iPod yet: listed anyway, the sync that follows copies it
+        let mut listed = plan.playlist[&root_s].clone();
+        listed.sort();
+        let mut want = vec![on_ipod.clone(), crate::ipod::short_path("Artist/02.flac")];
+        want.sort();
+        assert_eq!(listed, want);
+        assert_eq!(plan.off_device.len(), 1);
+    }
+
     #[test]
     fn stock_write_is_m3u_and_skips_cinder_import() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1983,5 +2166,83 @@ Queen\tOpera\tSkipped\t1\t200\tS\t1700000003
         assert!(body.contains("Skipped"), "{body}");
         assert!(body.contains("\tS\t"), "{body}");
         assert!(!body.contains("Night"), "{body}");
+    }
+
+    #[test]
+    fn repriseos_log_parses_labels_and_round_trips() {
+        let text = "\
+#AUDIOSCROBBLER/1.1
+#TZ/UTC
+#CLIENT/RepriseOS
+Queen\tOpera\tNight\t1\t200\tL\t1700000000
+Queen\tOpera\tSkip\t2\t200\tS\t1700000300
+";
+        let (header, entries) = parse_scrobbler_log(text);
+        assert_eq!(log_client(&header), Some("RepriseOS"));
+        assert!(!log_time_zone_unknown(&header));
+        assert_eq!(log_media_player(&header, true), "iPod (RepriseOS)");
+        assert_eq!(log_media_player(&header, false), "Sony Walkman");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].duration_secs, 200);
+        assert_eq!(entries[0].timestamp, 1_700_000_000);
+        assert!(entries[0].mbid.is_empty());
+        let mut seen = Vec::new();
+        let (sent, err) = submit_scrobbles(&entries, "iPod (RepriseOS)", &mut |batch| {
+            seen.extend(batch.iter().map(|l| l.media_player.clone()));
+            Ok(batch.len())
+        });
+        assert!(err.is_none());
+        assert_eq!(sent.len(), 1);
+        assert_eq!(seen, vec!["iPod (RepriseOS)".to_string()]);
+        let kept: Vec<_> = entries.into_iter().filter(|e| !is_uploadable_scrobble(e)).collect();
+        assert_eq!(
+            scrobble_log_body(&header, &kept),
+            "#AUDIOSCROBBLER/1.1\n#TZ/UTC\n#CLIENT/RepriseOS\nQueen\tOpera\tSkip\t2\t200\tS\t1700000300\n"
+        );
+    }
+
+    #[test]
+    fn rockbox_and_unknown_clients_on_an_ipod() {
+        let rockbox = vec!["#TZ/UNKNOWN".to_string(), "#CLIENT/Rockbox ipod6g $Revision$".to_string()];
+        assert!(log_time_zone_unknown(&rockbox));
+        assert_eq!(log_media_player(&rockbox, true), "iPod (Rockbox)");
+        assert_eq!(log_media_player(&[], true), "iPod");
+        assert_eq!(log_client(&["#CLIENT/ ".to_string()]), None);
+    }
+
+    #[test]
+    fn scrobble_submit_batches_and_stops_at_first_failure() {
+        let mut text = String::from("#AUDIOSCROBBLER/1.1\n");
+        for i in 0..250 {
+            text.push_str(&format!("A\tAlb\tT{i}\t{}\t180\tL\t{}\n", i % 12 + 1, 1_700_000_000 + i));
+        }
+        text.push_str("A\tAlb\tOld\t1\t180\tL\t86400\n");
+        text.push_str("A\tAlb\tSkip\t1\t180\tS\t1700009999\n");
+        let (_, entries) = parse_scrobbler_log(&text);
+        let mut calls = 0;
+        let (sent, err) = submit_scrobbles(&entries, "", &mut |batch| {
+            calls += 1;
+            assert!(batch.len() <= crate::listenbrainz::LISTEN_BATCH);
+            assert_eq!(batch[0].duration_secs, 180);
+            if calls == 2 {
+                Err(LbError("boom".into()))
+            } else {
+                Ok(batch.len())
+            }
+        });
+        assert_eq!(calls, 2);
+        assert_eq!(sent.len(), 100);
+        assert!(err.is_some());
+
+        let (sent, err) = submit_scrobbles(&entries, "", &mut |batch| Ok(batch.len()));
+        assert!(err.is_none());
+        assert_eq!(sent.len(), 250, "pre-2002 and skipped rows are not sent");
+    }
+
+    #[test]
+    fn scrobble_log_round_trips_track_number_duration_and_mbid() {
+        let text = "#AUDIOSCROBBLER/1.1\nA\tB\tC\t3\t215\tL\t1700000000\ta1b2c3d4-0000-1111-2222-333344445555\n";
+        let (header, entries) = parse_scrobbler_log(text);
+        assert_eq!(scrobble_log_body(&header, &entries), text);
     }
 }
