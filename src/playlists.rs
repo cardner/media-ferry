@@ -637,6 +637,91 @@ pub fn apply(plan: &IpodPlan) -> Result<(usize, usize), String> {
     Ok((written, removed))
 }
 
+// ── which playlists are worth having ───────────────────────────
+
+/// Why a playlist is left out (Choose music hides it; a sync skips it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Hidden {
+    #[default]
+    No,
+    /// Another playlist with the same name has more of its tracks in the library.
+    Duplicate,
+    /// None, or fewer than half, of its tracks are in the library.
+    Missing,
+}
+
+/// For playlists `(origin, name, tracks in the library, tracks missing)`:
+/// of those with exactly the same name only the one with the most tracks in
+/// the library counts (then the fewest missing, then the earlier source);
+/// one with fewer than half its tracks in the library does not count.
+pub fn hidden(lists: &[(Origin, &str, usize, usize)]) -> Vec<Hidden> {
+    let mut best: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let rank = |&(o, _, found, missing): &(Origin, &str, usize, usize)| (found, std::cmp::Reverse(missing), std::cmp::Reverse(o));
+    for (i, l) in lists.iter().enumerate() {
+        match best.get(l.1) {
+            Some(&b) if rank(l) <= rank(&lists[b]) => {}
+            _ => {
+                best.insert(l.1, i);
+            }
+        }
+    }
+    let keep: HashSet<usize> = best.into_values().collect();
+    lists
+        .iter()
+        .enumerate()
+        .map(|(i, &(_, _, found, missing))| {
+            if !keep.contains(&i) {
+                Hidden::Duplicate
+            } else if found == 0 || found * 2 < found + missing {
+                Hidden::Missing
+            } else {
+                Hidden::No
+            }
+        })
+        .collect()
+}
+
+/// Drop the duplicates and mostly-missing playlists [`hidden`] finds across
+/// `sources`; a mostly-missing one `named` (by an include rule) stays.
+/// Returns (duplicates, mostly missing) dropped.
+pub fn drop_hidden(sources: &mut [Source], named: &dyn Fn(Origin, &SourcePlaylist) -> bool) -> (usize, usize) {
+    let verdicts = {
+        let lists: Vec<(Origin, &str, usize, usize)> = sources
+            .iter()
+            .flat_map(|s| s.playlists.iter().map(move |p| (s.origin, p.name.as_str(), p.tracks.len(), p.missing.len())))
+            .collect();
+        hidden(&lists)
+    };
+    let mut verdicts = verdicts.into_iter();
+    let (mut dupes, mut thin) = (0, 0);
+    for source in sources.iter_mut() {
+        let origin = source.origin;
+        source.playlists.retain(|p| match verdicts.next().unwrap_or_default() {
+            Hidden::No => true,
+            Hidden::Duplicate => {
+                dupes += 1;
+                false
+            }
+            Hidden::Missing if named(origin, p) => true,
+            Hidden::Missing => {
+                thin += 1;
+                false
+            }
+        });
+    }
+    (dupes, thin)
+}
+
+/// The notes for what [`drop_hidden`] dropped.
+pub fn hidden_notes((dupes, thin): (usize, usize), notes: &mut Vec<String>) {
+    if dupes > 0 {
+        notes.push(format!("{dupes} playlist(s) skipped: another with the same name has more tracks in the library"));
+    }
+    if thin > 0 {
+        notes.push(format!("{thin} playlist(s) skipped: fewer than half their tracks are in the library"));
+    }
+}
+
 // ── sources ────────────────────────────────────────────────────
 
 /// Library playlists (`playlist_dir`, Liked Songs excluded). None when the
@@ -787,19 +872,20 @@ pub fn sync_step(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Vec<Stri
 /// removed even when their source was not read.
 pub fn plan_chosen(config: &AppConfig, dev: &Device, mut sources: Vec<Source>, notes: &mut Vec<String>) -> IpodPlan {
     let sel = config.selection();
-    // an iPod takes every playlist unless the selection says otherwise; a
-    // Walkman takes Navidrome's only when chosen
-    let by_default = |origin: Origin| config.is_ipod() || origin != Origin::Navidrome;
+    // only the playlists chosen in Choose music go on the player
     for source in &mut sources {
         let before = source.playlists.len();
         let origin = source.origin;
-        source.playlists.retain(|p| sel.wants_playlist(origin.as_str(), &p.name, &p.id, by_default(origin)));
+        source.playlists.retain(|p| sel.wants_playlist(origin.as_str(), &p.name, &p.id));
         let gone = before - source.playlists.len();
         if gone > 0 && origin != Origin::Library {
             notes.push(format!("{gone} {}(s) not chosen for this player", origin.label()));
         }
     }
-    let left_out = |origin: Origin, name: &str| !sel.wants_playlist(origin.as_str(), name, "", by_default(origin));
+    // as Choose music shows them: one per name, none mostly missing
+    let dropped = drop_hidden(&mut sources, &|origin, p| sel.includes_playlist(origin.as_str(), &p.name, &p.id));
+    hidden_notes(dropped, notes);
+    let left_out = |origin: Origin, name: &str| !sel.wants_playlist(origin.as_str(), name, "");
     plan_device_with(dev, sources, &left_out)
 }
 
@@ -1123,6 +1209,35 @@ pub fn pull_ipod(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Pulled {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sync_skips_duplicate_names_and_mostly_missing_playlists() {
+        let pl = |name: &str, id: &str, found: usize, missing: usize| SourcePlaylist {
+            name: name.into(),
+            id: id.into(),
+            tracks: (0..found).map(|i| format!("A/B/{i}.flac")).collect(),
+            missing: (0..missing).map(|i| format!("gone {i}")).collect(),
+        };
+        let mut sources = vec![
+            Source { origin: Origin::Library, playlists: vec![pl("Road Trip", "", 2, 0), pl("Old", "", 1, 3)] },
+            Source {
+                origin: Origin::Navidrome,
+                playlists: vec![pl("1990s", "a", 3, 0), pl("1990s", "b", 5, 0), pl("1990s", "c", 5, 1), pl("Road Trip", "d", 2, 0), pl("Thin", "e", 1, 2)],
+            },
+        ];
+        let dropped = drop_hidden(&mut sources, &|_, p| p.id == "e");
+        assert_eq!(dropped, (3, 1));
+        let left: Vec<(Origin, String)> =
+            sources.iter().flat_map(|s| s.playlists.iter().map(move |p| (s.origin, format!("{}{}", p.name, p.id)))).collect();
+        assert_eq!(
+            left,
+            [(Origin::Library, "Road Trip".into()), (Origin::Navidrome, "1990sb".into()), (Origin::Navidrome, "Thine".into())],
+            "the fullest copy wins, then the fewest missing, then the library; a chosen thin one stays"
+        );
+        let mut notes = Vec::new();
+        hidden_notes(dropped, &mut notes);
+        assert_eq!(notes.len(), 2);
+    }
+
     use super::*;
     use crate::likes::Entry;
 

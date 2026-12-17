@@ -54,6 +54,7 @@ pub fn run(args: &[String]) -> i32 {
         );
         0
     } else {
+        launch::refresh_shortcuts();
         match tui::run() {
             Ok(()) => 0,
             Err(err) => {

@@ -129,18 +129,14 @@ impl Selection {
 
     /// Whether a library playlist (by file name) goes on the player.
     pub fn wants_library_playlist(&self, file_name: &str) -> bool {
-        self.wants_playlist("library", file_name, "", true)
+        self.wants_playlist("library", file_name, "")
     }
 
     /// Whether a playlist from `origin` (`library`, `audiomuse`, `navidrome`)
-    /// goes on the player. Named by an exclude: no; by an include: yes;
-    /// otherwise the whole-library mode decides, when `by_default` (a source
-    /// this player takes all of unless told otherwise).
-    pub fn wants_playlist(&self, origin: &str, name: &str, id: &str, by_default: bool) -> bool {
-        if self.names_playlist(&self.exclude, origin, name, id) {
-            return false;
-        }
-        self.names_playlist(&self.include, origin, name, id) || (by_default && self.mode == Mode::All)
+    /// goes on the player: only when an include names it (and no exclude
+    /// does), in either mode. Playlists are never synced unasked.
+    pub fn wants_playlist(&self, origin: &str, name: &str, id: &str) -> bool {
+        self.includes_playlist(origin, name, id)
     }
 
     /// Is the playlist named by an include rule?
@@ -553,13 +549,13 @@ mod tests {
         assert!(r.deferred.is_empty());
         // a source with nothing cached is deferred, not unresolved
         assert_eq!(resolve(&sel, &lib(LIB), &[]).deferred.len(), 1);
-        // wants: include names it; by default only in whole-library mode
-        assert!(sel.wants_playlist("navidrome", "Late", "", false));
-        assert!(sel.wants_playlist("Navidrome", "renamed", "nd-7", false));
-        assert!(!sel.wants_playlist("audiomuse", "Late", "", true));
+        // wants: only an include names it, even in whole-library mode
+        assert!(sel.wants_playlist("navidrome", "Late", ""));
+        assert!(sel.wants_playlist("Navidrome", "renamed", "nd-7"));
+        assert!(!sel.wants_playlist("audiomuse", "Late", ""));
         let all = Selection::default();
-        assert!(all.wants_playlist("navidrome", "Gym", "", true));
-        assert!(!all.wants_playlist("navidrome", "Gym", "", false));
+        assert!(!all.wants_playlist("navidrome", "Gym", ""));
+        assert!(!all.wants_library_playlist("Gym.m3u8"));
         assert!(!all.includes_playlist("navidrome", "Gym", ""));
     }
 
