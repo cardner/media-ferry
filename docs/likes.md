@@ -1,0 +1,64 @@
+# The likes sync
+
+Likes move between the player, ListenBrainz and MusicBee (Windows). The Walkman has no WiFi, so it can never call ListenBrainz itself. Cinder writes a file and Media Ferry carries it, the same way scrobbles work:
+
+```
+device  /contents/cinder_liked.conf        object ids   (the real store, meaningless off-device)
+        /contents/cinder_loved.tsv         artist ⇥ title   ← Cinder exports on every change
+        /contents/cinder_liked_import.tsv  artist ⇥ title   → likesync writes, Cinder consumes
+        /contents/MUSIC/Liked Songs.m3u8   the playable list on the device
+listenbrainz  feedback score 1 (get-feedback / recording-feedback)
+musicbee an exported playlist (and optionally file-tag ratings)
+```
+
+## Setting it up
+
+1. **ListenBrainz**: paste your user token (listenbrainz.org ▸ Settings ▸ User token) into **Settings ▸ ListenBrainz token** (or press `l`).
+2. **MusicBee** (Windows only): export a Loved/Liked playlist as `.m3u` into the playlists folder.
+3. **The device**: nothing to configure. `Liked Songs.m3u8` works on any Cinder build; the hearts on the device update only on a build that has the liked-import.
+
+The likes step of **Sync library** can be turned off in Settings ▸ *Sync: likes*.
+
+## Why it keeps state
+
+A three-way set comparison cannot tell "just loved over here" from "just unliked over there". So the likes sync keeps a snapshot of each source (`.likesync/state.json`) and diffs each source against **its own** previous snapshot. The device snapshot is keyed `device:<serial>`. The rules that follow:
+
+- **The first run is additive:** the union of all three. Nothing is removed. (ListenBrainz starts with no history, so what it already has loved is only added.)
+- **A source that is not available contributes nothing.** An unplugged Walkman or a ListenBrainz outage is not evidence that anything was unliked.
+- **While an import is pending** (Cinder has not merged it yet), the device is additive-only. Its export still shows the pre-push list, and treating that as removals would push the difference back out as unloves.
+- **A conflict keeps the like** by default (`conflict: liked`): losing a hand-curated like to an ambiguity is worse than keeping one you meant to drop. `conflict: latest` does the opposite.
+
+## Matching
+
+Everything is keyed on `artist + title`, normalised: case, curly punctuation, `feat.` credits and re-issue suffixes (`- Remastered 2009`, `(2021 Mix)`, `(Deluxe Edition)`) fold away. Anything that marks a *different recording* (live, remix, acoustic, demo) stays distinct.
+
+## What it writes
+
+| File | When |
+|---|---|
+| `<device>\MUSIC\Liked Songs.m3u8` | always, per player drive, listing only that drive's tracks |
+| `<device>\cinder_liked_import.tsv` | when `device_import` is on (internal volume only) |
+| `<playlists>\Liked Songs.m3u8` | when `musicbee_export_playlist` is on |
+| ListenBrainz | `recording-feedback` score 1 / 0, one call per change. A love needs a MusicBrainz match (`metadata/lookup`); unmatched tracks are reported and retried next run. |
+
+Other players differ:
+
+- **Android Walkman:** `Liked Songs.m3u8` in `Music/`. Hearts inside W. Music live in Sony's private database and are not written.
+- **Stock Walkman:** likes round-trip through `MUSIC/Liked Songs.m3u` (a playlist, not a bookmark heart). A missing file does not unlike anything, and neither does a file that still matches the last write.
+
+## On a Cinder Walkman
+
+Cinder's import (`likes.rs`) replaces the liked set with the resolved rows and renames the file to `.tsv.done`. It refuses a file with no `# artist` header, or one whose rows resolve to nothing; in both cases the file stays for the next boot. An empty file *with* the header is honoured: it means "everything was unliked".
+
+## On an iPod
+
+On an iPod (RepriseOS or Apple firmware) a like is a **5-star rating**: the firmware has no like button, and 4 stars or fewer is not a like.
+
+- Rate a track 5 stars in Now Playing to like it; lower the rating to unlike it.
+- The likes sync reads the ratings the iPod will have after its next sync (including a `Play Counts` file it has not merged yet).
+- Tracks liked elsewhere are set to 5 stars, overwriting a lower rating. The old rating is remembered and put back if the track is unliked later.
+- A 5-star rating you gave on the iPod is never cleared by an unlike made elsewhere (the log says so).
+- New ratings reach the iPod with the next iTunesDB write: **Sync library** runs the likes sync just before writing the iTunesDB, and **5 Likes ▸ apply** rewrites it straight after.
+- `Liked Songs.m3u8` is still written as a playlist to browse.
+
+**On-The-Go as a like button:** set `"ipod_on_the_go_likes": true` on the device in `sync.json`. Tracks you add to On-The-Go (hold the center button) are rated 5 stars, and so liked, on the next sync, and On-The-Go is then cleared. With it off (the default), On-The-Go is kept, and each iTunesDB rewrite points it at the same songs again: its file lists tracks by position, which a rewrite changes.

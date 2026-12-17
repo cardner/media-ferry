@@ -1,0 +1,57 @@
+# How Media Ferry scans and identifies files
+
+The first index is slow if every MP3 is hashed end to end, and the dashboard is slow if every launch walks the Walkman over USB. So the library is indexed once and read from the catalog after that. No AcoustID, and no MP3 hash on the player over USB.
+
+## File identity
+
+- A file is identified by a canonical relative path plus a content key.
+- The path key is NFC, `/`-separated and ASCII-lowercased on both Windows and macOS, so a backslash manifest row matches a Mac listing. Display paths keep their original case.
+- `flac-` / `flacraw-` / `mp3h-` keys are unchanged from the Python app. Legacy `mp3-` rows stay until the file size changes.
+- WAV, AIFF, DSF, DFF and M4A/ALAC/AAC get a header key (`wav-`, `aiff-`, `dsf-`, `dff-`, `m4a-`, `aac-`) that ignores tags and reads at most the first 64 KB of audio. A stored manifest key is kept; the header is read only when that key is empty.
+
+## Enumerate, then enrich
+
+- The walk reads `rel/size/mtime` without opening any audio. Headers are opened only for new or changed source files, and for player files that still have an empty key.
+- On a UNC path, mapped drive or other network mount, size alone marks a row unchanged, so SMB timestamps do not re-key an existing library.
+- A copy is skipped when the keys match, or when either key is empty and the size matches. Mtime never forces a recopy.
+- Enrichment runs in parallel (rayon) on a local source disk, and serially on UNC, other network mounts, ADB and the player over USB.
+
+## When the library is walked
+
+- **Launch** opens from the catalog. The library is walked only if the catalog has none yet. The dashboard asks for `i` once the library index is a day old.
+- `i` re-indexes changed folders. Sync, Preview and Cleanup walk first so the copy plan matches the disk.
+- **Fast walk:** each library folder's modified time is saved in the catalog (`dirs` table). A walk lists every folder one level at a time in parallel (8 at once on a network share), but stats files only in folders whose time changed. Adding, removing or renaming a file changes its folder's time; editing a file in place does not, so `I` (re-index whole library) reads every file.
+- A folder that cannot be listed (a share refusing a request) keeps its catalog rows instead of reading as deleted.
+- **Tags:** besides artist, title, album and track number, the catalog keeps album artist, genre and year (FLAC/Ogg Vorbis comments, MP3 ID3). An older catalog gains the columns on start; `I` fills them in.
+
+## What is cataloged
+
+- **Audio only.** Nested album playlists, cover art, AppleDouble `._*` files and recycle / `@eaDir` trees are not cataloged. Playlists come from the playlist folder, rewritten onto the music root.
+- The player catalog is audio-only too. Sync and Cleanup also list leftover nested sidecars (cover art, `.cue` / `.nfo`, nested `.m3u8`, `.partial`) for deletion. Root playlists, `cinder_*`, likes and scrobble logs stay.
+
+## When the player is walked
+
+- The player walk is **skipped** when the plugged serial already has a catalog (`volume_for_root(kind, live_path).file_count > 0`). The first plug of a new player always walks.
+- It walks on Index player (`w`), Sync, Preview, Cleanup, and `r` after `i` / `w`. After `i` / `w` the report rebuilds from sqlite.
+- An SD card and an `adb://` / `mtp://` mount of the same player are different serials.
+
+## Player id
+
+- FAT/exFAT volumes keep the 8-hex Windows volume serial. macOS reads that serial from the boot sector before falling back to a diskutil UUID.
+- `.sony-sync-serial` is written only when missing, and only with that 8-hex id, so an existing `sync.json` device is not replaced.
+- `adb-` and `mtp-` ids are left as they are.
+
+## What the tests cover
+
+All without live hardware or live servers:
+
+- two serials: player walk skipped vs required;
+- `mp3h-` stability across an ID3-only change; enumerate-only vs enrich;
+- nested `sync.json` migration;
+- `--install-shortcut` IconLocation and macOS `.command` paths (in temp dirs);
+- audio-only walks that skip cover art, nested playlists and AppleDouble files while marking leftover player sidecars stale;
+- the credentials file (round trip, `0600` on macOS/Linux, first-run import only);
+- ListenBrainz listen payloads and feedback parsing, and scrobble batching that keeps unsent rows;
+- the Devices screen (plugged vs saved players, sprite and list layouts) and the sprites themselves.
+
+Set `SONY_SYNC_CREDENTIALS` to a scratch path when running tests so your real credentials file is never read.
