@@ -40,9 +40,15 @@ impl Manifest {
                 continue;
             }
             let rel = parts[0].to_string();
-            let Ok(src_size) = parts[1].parse() else { continue };
-            let Ok(src_mtime) = parts[2].parse() else { continue };
-            let Ok(copy_size) = parts[3].parse() else { continue };
+            let Ok(src_size) = parts[1].parse() else {
+                continue;
+            };
+            let Ok(src_mtime) = parts[2].parse() else {
+                continue;
+            };
+            let Ok(copy_size) = parts[3].parse() else {
+                continue;
+            };
             let key = parts.get(4).copied().unwrap_or("").to_string();
             manifest.insert(
                 rel,
@@ -74,6 +80,15 @@ impl Manifest {
             .cloned()
             .unwrap_or_else(|| rel.to_string());
         self.records.get(&original)
+    }
+
+    /// Every record, by the path it was saved under.
+    pub fn records(&self) -> impl Iterator<Item = (&String, &Record)> {
+        self.records.iter()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
     }
 
     pub fn rel_for_key(&self, content_key: &str) -> Option<&str> {
@@ -124,7 +139,10 @@ impl Manifest {
         copy_size: u64,
         content_key: &str,
     ) {
-        let prev_key = self.lookup(rel).map(|p| p.content_key.clone()).unwrap_or_default();
+        let prev_key = self
+            .lookup(rel)
+            .map(|p| p.content_key.clone())
+            .unwrap_or_default();
         if !prev_key.is_empty() {
             self.by_key.remove(&prev_key);
         }
@@ -200,13 +218,7 @@ mod tests {
             Some(10),
             Some("mp3h-other"),
         ));
-        assert!(manifest.up_to_date(
-            "Artist/Album/01.flac",
-            10,
-            50_000.0,
-            Some(10),
-            Some(""),
-        ));
+        assert!(manifest.up_to_date("Artist/Album/01.flac", 10, 50_000.0, Some(10), Some(""),));
     }
 
     #[test]

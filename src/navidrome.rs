@@ -113,7 +113,11 @@ impl std::fmt::Display for ApiError {
 }
 
 fn api_error(answered: bool, message: impl Into<String>) -> ApiError {
-    ApiError { code: None, answered, message: message.into() }
+    ApiError {
+        code: None,
+        answered,
+        message: message.into(),
+    }
 }
 
 /// The `subsonic-response` object, or the server's error.
@@ -138,7 +142,9 @@ fn response(body: &str) -> Result<Value, ApiError> {
 }
 
 fn get(url: &str) -> Result<Value, ApiError> {
-    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(60)).build();
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(60))
+        .build();
     let body = agent
         .get(url)
         .set("User-Agent", USER_AGENT)
@@ -174,10 +180,14 @@ pub enum KeyProblem {
 
 /// Does `getOpenSubsonicExtensions` list API key auth (version 1)?
 pub fn supports_api_keys(resp: &Value) -> bool {
-    items(resp.get("openSubsonicExtensions")).into_iter().any(|ext| {
-        ext.get("name").and_then(|n| n.as_str()) == Some(API_KEY_EXTENSION)
-            && items(ext.get("versions")).iter().any(|v| v.as_i64() == Some(1))
-    })
+    items(resp.get("openSubsonicExtensions"))
+        .into_iter()
+        .any(|ext| {
+            ext.get("name").and_then(|n| n.as_str()) == Some(API_KEY_EXTENSION)
+                && items(ext.get("versions"))
+                    .iter()
+                    .any(|v| v.as_i64() == Some(1))
+        })
 }
 
 /// Sort a `tokenInfo` failure into rejected / unsupported / unreachable.
@@ -206,12 +216,17 @@ pub fn check_api_key(url: &str, key: &str) -> Result<String, KeyProblem> {
             ))
         }
         Err(e) if e.answered => {
-            return Err(KeyProblem::Unsupported(format!("{e} (not an OpenSubsonic server?)")))
+            return Err(KeyProblem::Unsupported(format!(
+                "{e} (not an OpenSubsonic server?)"
+            )))
         }
         Err(e) => return Err(KeyProblem::Unreachable(e.to_string())),
     }
-    let resp = get(&format!("{base}/rest/tokenInfo?apiKey={}&{common}", encode(key.trim())))
-        .map_err(key_problem)?;
+    let resp = get(&format!(
+        "{base}/rest/tokenInfo?apiKey={}&{common}",
+        encode(key.trim())
+    ))
+    .map_err(key_problem)?;
     Ok(resp
         .pointer("/tokenInfo/username")
         .and_then(|u| u.as_str())
@@ -269,18 +284,34 @@ pub fn parse_playlist(resp: &Value) -> Playlist {
 }
 
 pub fn fetch(creds: &Credentials, progress: &mut dyn FnMut(&str)) -> Result<Vec<Playlist>, String> {
+    fetch_where(creds, progress, &|_, _| true).map(|(fetched, _)| fetched)
+}
+
+/// The playlists downloaded, and every playlist on the server as `(id, name)`.
+pub type Fetched = (Vec<Playlist>, Vec<(String, String)>);
+
+/// Every playlist on the server listed as `(id, name)` (one request), and the
+/// songs of only those `wanted(name, id)` picks (one request each).
+pub fn fetch_where(
+    creds: &Credentials,
+    progress: &mut dyn FnMut(&str),
+    wanted: &dyn Fn(&str, &str) -> bool,
+) -> Result<Fetched, String> {
     progress("Navidrome: listing playlists…");
     let list = parse_playlist_list(&call(creds, "getPlaylists", "")?);
+    let picked: Vec<&(String, String)> =
+        list.iter().filter(|(id, name)| wanted(name, id)).collect();
     let mut out = Vec::new();
-    for (n, (id, name)) in list.iter().enumerate() {
-        progress(&format!("Navidrome: {} ({}/{})", name, n + 1, list.len()));
-        let mut playlist = parse_playlist(&call(creds, "getPlaylist", &format!("&id={}", encode(id)))?);
+    for (n, (id, name)) in picked.iter().enumerate() {
+        progress(&format!("Navidrome: {} ({}/{})", name, n + 1, picked.len()));
+        let mut playlist =
+            parse_playlist(&call(creds, "getPlaylist", &format!("&id={}", encode(id)))?);
         if playlist.name.is_empty() {
             playlist.name = name.clone();
         }
         out.push(playlist);
     }
-    Ok(out)
+    Ok((out, list))
 }
 
 // ── matching and files ─────────────────────────────────────────
@@ -289,7 +320,10 @@ pub fn fetch(creds: &Credentials, progress: &mut dyn FnMut(&str)) -> Result<Vec<
 /// reporting `/music/Artist/Album/x.flac`), down to artist/album/file.
 fn path_candidates(path: &str) -> Vec<String> {
     let normalized = path.replace('\\', "/");
-    let parts: Vec<&str> = normalized.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+    let parts: Vec<&str> = normalized
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
     (0..parts.len())
         .filter(|&i| i == 0 || parts.len() - i >= 3)
         .map(|i| parts[i..].join("/"))
@@ -298,7 +332,10 @@ fn path_candidates(path: &str) -> Vec<String> {
 
 pub fn match_song<'a>(index: &'a LibraryIndex, song: &Song) -> Option<&'a Entry> {
     if !song.path.is_empty() {
-        if let Some(e) = path_candidates(&song.path).iter().find_map(|c| index.by_rel_path(c)) {
+        if let Some(e) = path_candidates(&song.path)
+            .iter()
+            .find_map(|c| index.by_rel_path(c))
+        {
             return Some(e);
         }
     }
@@ -323,7 +360,12 @@ mod tests {
     }
 
     fn song(artist: &str, title: &str, path: &str) -> Song {
-        Song { artist: artist.into(), title: title.into(), album: String::new(), path: path.into() }
+        Song {
+            artist: artist.into(),
+            title: title.into(),
+            album: String::new(),
+            path: path.into(),
+        }
     }
 
     #[test]
@@ -354,7 +396,11 @@ mod tests {
         let q = auth_query(&creds, "c19b2d");
         assert_eq!(q, "apiKey=7EF3C618-96A7&v=1.16.1&c=media-ferry&f=json");
         // a key alone is enough
-        let key_only = Credentials { navidrome_user: String::new(), navidrome_password: String::new(), ..creds };
+        let key_only = Credentials {
+            navidrome_user: String::new(),
+            navidrome_password: String::new(),
+            ..creds
+        };
         assert!(key_only.navidrome_ready());
     }
 
@@ -367,13 +413,29 @@ mod tests {
         assert!(!supports_api_keys(&response(old).unwrap()));
 
         let info = r#"{"subsonic-response":{"status":"ok","tokenInfo":{"username":"joe"}}}"#;
-        assert_eq!(response(info).unwrap().pointer("/tokenInfo/username").unwrap(), "joe");
+        assert_eq!(
+            response(info)
+                .unwrap()
+                .pointer("/tokenInfo/username")
+                .unwrap(),
+            "joe"
+        );
 
         let bad = r#"{"subsonic-response":{"status":"failed","error":{"code":44,"message":"Invalid API key"}}}"#;
-        assert!(matches!(key_problem(response(bad).unwrap_err()), KeyProblem::Rejected(_)));
-        let unsupported = r#"{"subsonic-response":{"status":"failed","error":{"code":42,"message":"no"}}}"#;
-        assert!(matches!(key_problem(response(unsupported).unwrap_err()), KeyProblem::Unsupported(_)));
-        assert!(matches!(key_problem(api_error(false, "timed out")), KeyProblem::Unreachable(_)));
+        assert!(matches!(
+            key_problem(response(bad).unwrap_err()),
+            KeyProblem::Rejected(_)
+        ));
+        let unsupported =
+            r#"{"subsonic-response":{"status":"failed","error":{"code":42,"message":"no"}}}"#;
+        assert!(matches!(
+            key_problem(response(unsupported).unwrap_err()),
+            KeyProblem::Unsupported(_)
+        ));
+        assert!(matches!(
+            key_problem(api_error(false, "timed out")),
+            KeyProblem::Unreachable(_)
+        ));
     }
 
     #[test]
@@ -381,7 +443,13 @@ mod tests {
         let list = r#"{"subsonic-response":{"status":"ok","version":"1.16.1",
             "playlists":{"playlist":[{"id":"p1","name":"Road Trip","songCount":2},{"id":"p2","name":"Gym"}]}}}"#;
         let got = parse_playlist_list(&response(list).unwrap());
-        assert_eq!(got, vec![("p1".into(), "Road Trip".into()), ("p2".into(), "Gym".into())]);
+        assert_eq!(
+            got,
+            vec![
+                ("p1".into(), "Road Trip".into()),
+                ("p2".into(), "Gym".into())
+            ]
+        );
 
         let one = r#"{"subsonic-response":{"status":"ok","playlist":{"id":"p1","name":"Road Trip",
             "entry":[{"id":"s1","title":"Dogs","artist":"Pink Floyd","album":"Animals","path":"Pink Floyd/Animals/02 Dogs.flac"},
@@ -393,7 +461,10 @@ mod tests {
 
         let err = r#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"Wrong username or password"}}}"#;
         let e = response(err).unwrap_err();
-        assert_eq!((e.code, e.to_string().as_str()), (Some(40), "Navidrome: Wrong username or password"));
+        assert_eq!(
+            (e.code, e.to_string().as_str()),
+            (Some(40), "Navidrome: Wrong username or password")
+        );
     }
 
     #[test]
@@ -406,13 +477,24 @@ mod tests {
             ],
         );
         // a real path under a server folder
-        let hit = match_song(&index, &song("", "", "/music/Pink Floyd/Animals/02 Dogs.flac")).unwrap();
+        let hit = match_song(
+            &index,
+            &song("", "", "/music/Pink Floyd/Animals/02 Dogs.flac"),
+        )
+        .unwrap();
         assert_eq!(hit.rel_path, "Pink Floyd/Animals/02 Dogs.flac");
         // a made-up path falls back to artist + title
-        let hit = match_song(&index, &song("Pink Floyd", "Time", "Pink Floyd/DSOTM/04 - Time.mp3")).unwrap();
+        let hit = match_song(
+            &index,
+            &song("Pink Floyd", "Time", "Pink Floyd/DSOTM/04 - Time.mp3"),
+        )
+        .unwrap();
         assert_eq!(hit.rel_path, "Pink Floyd/DSOTM/04 Time.flac");
         assert!(match_song(&index, &song("Nobody", "Nothing", "x/y/z.flac")).is_none());
         // two folders are never enough to match a path
-        assert_eq!(path_candidates("/music/A/B/c.flac"), vec!["music/A/B/c.flac", "A/B/c.flac"]);
+        assert_eq!(
+            path_candidates("/music/A/B/c.flac"),
+            vec!["music/A/B/c.flac", "A/B/c.flac"]
+        );
     }
 }

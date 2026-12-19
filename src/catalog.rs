@@ -13,6 +13,9 @@ use crate::paths;
 use crate::storage;
 use crate::walkman;
 
+/// A progress callback: message, done, total.
+pub type ProgressFn<'a> = &'a mut dyn FnMut(&str, usize, usize);
+
 pub const KIND_SOURCE: &str = "source";
 pub const KIND_INTERNAL: &str = "internal";
 pub const KIND_SD: &str = "sd";
@@ -397,7 +400,7 @@ impl Catalog {
         &mut self,
         source_dir: &str,
         opts: RefreshOpts,
-        progress: Option<&mut dyn FnMut(&str, usize, usize)>,
+        progress: Option<ProgressFn<'_>>,
     ) -> RefreshStats {
         self.refresh(KIND_SOURCE, source_dir, false, opts, progress)
     }
@@ -407,7 +410,7 @@ impl Catalog {
         music_path: &str,
         kind: &str,
         opts: RefreshOpts,
-        progress: Option<&mut dyn FnMut(&str, usize, usize)>,
+        progress: Option<ProgressFn<'_>>,
     ) -> RefreshStats {
         let stats = self.refresh(kind, music_path, true, opts, progress);
         if storage::isdir(music_path) {
@@ -422,7 +425,7 @@ impl Catalog {
         root: &str,
         dest: bool,
         opts: RefreshOpts,
-        mut progress: Option<&mut dyn FnMut(&str, usize, usize)>,
+        mut progress: Option<ProgressFn<'_>>,
     ) -> RefreshStats {
         let mut stats = RefreshStats::default();
         if root.is_empty() {
@@ -744,7 +747,7 @@ impl Catalog {
         dest: bool,
         retag: bool,
         stats: &mut RefreshStats,
-        mut progress: Option<&mut dyn FnMut(&str, usize, usize)>,
+        mut progress: Option<ProgressFn<'_>>,
     ) {
         let dest_manifest = if dest {
             Some(manifest::Manifest::load(root))

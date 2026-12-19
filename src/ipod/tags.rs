@@ -17,42 +17,107 @@ use lofty::mp4::{Mp4Codec, Mp4File};
 use lofty::tag::{Accessor, ItemKey, Tag};
 use serde::{Deserialize, Serialize};
 
-/// Which firmware plays the music on the Apple side.
+/// The iPod's sub-type: which firmware lists its music, and so where the
+/// music goes and whether an iTunesDB is written.
+///
+/// | firmware  | music folder         | names     | iTunesDB          |
+/// |-----------|----------------------|-----------|-------------------|
+/// | Stock     | `iPod_Control/Music` | `Fnn/` 8.3 | required          |
+/// | RepriseOs | `iPod_Control/Music` | `Fnn/` 8.3 | required          |
+/// | Rockbox   | `iPod_Control/Music` | `Fnn/` 8.3 | for the Apple side, optional |
+/// | RockWheel | `Music`              | library's  | never (reads tags) |
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Firmware {
     /// Apple's own 1.x/2.x firmware: MP3, AAC, ALAC and 16-bit WAV.
     Stock,
     /// The RepriseOS fork, which also decodes Opus, Vorbis, FLAC and hi-res WAV.
     RepriseOs,
+    /// Rockbox dual-booting Apple's firmware: Rockbox reads the files, the
+    /// Apple side the iTunesDB (which lists only what stock firmware plays).
+    Rockbox,
+    /// RockWheel (a Rockbox fork). It lists `iPod_Control/Music` only from an
+    /// iTunesDB Finder wrote; music anywhere else is "sideloaded" and indexed
+    /// from its tags. So this app copies to `/Music` and writes no iTunesDB.
+    RockWheel,
 }
 
+pub const FIRMWARE_CHOICES: &str = "auto, stock, repriseos, rockbox or rockwheel";
+
 impl Firmware {
+    pub const ALL: [Firmware; 4] = [
+        Firmware::Stock,
+        Firmware::RepriseOs,
+        Firmware::Rockbox,
+        Firmware::RockWheel,
+    ];
+
+    /// An explicit setting, or None for "auto"/empty/unknown.
+    pub fn parse_setting(raw: &str) -> Option<Self> {
+        match raw
+            .trim()
+            .to_ascii_lowercase()
+            .replace([' ', '_'], "-")
+            .as_str()
+        {
+            "stock" | "apple" => Some(Firmware::Stock),
+            "repriseos" | "reprise" | "reprise-os" => Some(Firmware::RepriseOs),
+            "rockbox" | "rockbox-ipod" => Some(Firmware::Rockbox),
+            "rockwheel" | "rock-wheel" => Some(Firmware::RockWheel),
+            _ => None,
+        }
+    }
     pub fn parse(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "repriseos" | "reprise" | "reprise-os" => Firmware::RepriseOs,
-            _ => Firmware::Stock,
-        }
+        Self::parse_setting(raw).unwrap_or(Firmware::Stock)
     }
-    /// `ipod_firmware` from sync.json: "stock" or "repriseos" force a choice; empty
-    /// (the default) means RepriseOS when the iPod has its `Reprise/` folder.
+    /// `ipod_firmware` from sync.json: a name forces a choice; empty or
+    /// "auto" (the default) reads the iPod (see `device::detect_firmware`).
     pub fn resolve(raw: &str, root: &std::path::Path) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "stock" | "apple" => Firmware::Stock,
-            "" | "auto" => {
-                if super::device::has_repriseos(root) {
-                    Firmware::RepriseOs
-                } else {
-                    Firmware::Stock
-                }
-            }
-            other => Firmware::parse(other),
-        }
+        Self::parse_setting(raw).unwrap_or_else(|| super::device::detect_firmware_uncached(root))
     }
+    /// The value saved in sync.json.
     pub fn name(self) -> &'static str {
         match self {
             Firmware::Stock => "stock",
             Firmware::RepriseOs => "repriseos",
+            Firmware::Rockbox => "rockbox",
+            Firmware::RockWheel => "rockwheel",
         }
+    }
+    /// For people: "RockWheel", "Apple firmware".
+    pub fn label(self) -> &'static str {
+        match self {
+            Firmware::Stock => "Apple firmware",
+            Firmware::RepriseOs => "RepriseOS",
+            Firmware::Rockbox => "Rockbox",
+            Firmware::RockWheel => "RockWheel",
+        }
+    }
+    /// Short form under the player's sprite.
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Firmware::Stock => "stock",
+            other => other.label(),
+        }
+    }
+    /// Root-relative music folder this firmware lists.
+    pub fn music_folder(self) -> &'static str {
+        match self {
+            Firmware::RockWheel => "Music",
+            _ => "iPod_Control/Music",
+        }
+    }
+    /// Whether a sync rebuilds `iPod_Control/iTunes/iTunesDB`.
+    pub fn writes_itunesdb(self) -> bool {
+        self != Firmware::RockWheel
+    }
+    /// Whether the iPod shows nothing without an iTunesDB. Rockbox still plays
+    /// the files from its own database, so a missing one is only a warning.
+    pub fn needs_itunesdb(self) -> bool {
+        matches!(self, Firmware::Stock | Firmware::RepriseOs)
+    }
+    /// The decoders on the side that reads the iTunesDB.
+    fn plays_everything(self) -> bool {
+        matches!(self, Firmware::RepriseOs | Firmware::RockWheel)
     }
 }
 
@@ -95,7 +160,7 @@ pub fn playable(ext: &str, t: &TagInfo, firmware: Firmware) -> bool {
     let Some((_, _, needs_reprise)) = format(ext) else {
         return false;
     };
-    if firmware == Firmware::RepriseOs {
+    if firmware.plays_everything() {
         return true;
     }
     if needs_reprise {
@@ -147,7 +212,11 @@ fn split(values: impl Iterator<Item = String>) -> Vec<String> {
 }
 
 fn leading_int(s: &str) -> u32 {
-    let digits: String = s.trim().chars().take_while(|c| c.is_ascii_digit()).collect();
+    let digits: String = s
+        .trim()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
     digits.parse().unwrap_or(0)
 }
 
@@ -195,7 +264,10 @@ pub fn read(path: &Path) -> Result<TagInfo> {
             .unwrap_or_default(),
         ..Default::default()
     };
-    if let Some(t) = tags.iter().find(|t| t.get_string(&ItemKey::TrackArtist).is_some()) {
+    if let Some(t) = tags
+        .iter()
+        .find(|t| t.get_string(&ItemKey::TrackArtist).is_some())
+    {
         out.artists = t
             .get_strings(&ItemKey::TrackArtist)
             .map(|a| a.trim().to_string())
@@ -203,18 +275,45 @@ pub fn read(path: &Path) -> Result<TagInfo> {
             .collect();
     }
     out.artist = out.artists.join(" & ");
-    if let Some(t) = tags.iter().find(|t| t.get_string(&ItemKey::Genre).is_some()) {
+    if let Some(t) = tags
+        .iter()
+        .find(|t| t.get_string(&ItemKey::Genre).is_some())
+    {
         out.genres = split(t.get_strings(&ItemKey::Genre).map(str::to_string));
     }
     for t in &tags {
-        out.track = if out.track == 0 { t.track().unwrap_or(0) } else { out.track };
-        out.tracks = if out.tracks == 0 { t.track_total().unwrap_or(0) } else { out.tracks };
-        out.disc = if out.disc == 0 { t.disk().unwrap_or(0) } else { out.disc };
-        out.discs = if out.discs == 0 { t.disk_total().unwrap_or(0) } else { out.discs };
-        out.year = if out.year == 0 { t.year().unwrap_or(0) } else { out.year };
+        out.track = if out.track == 0 {
+            t.track().unwrap_or(0)
+        } else {
+            out.track
+        };
+        out.tracks = if out.tracks == 0 {
+            t.track_total().unwrap_or(0)
+        } else {
+            out.tracks
+        };
+        out.disc = if out.disc == 0 {
+            t.disk().unwrap_or(0)
+        } else {
+            out.disc
+        };
+        out.discs = if out.discs == 0 {
+            t.disk_total().unwrap_or(0)
+        } else {
+            out.discs
+        };
+        out.year = if out.year == 0 {
+            t.year().unwrap_or(0)
+        } else {
+            out.year
+        };
     }
     if out.year == 0 {
-        for key in [ItemKey::RecordingDate, ItemKey::Year, ItemKey::OriginalReleaseDate] {
+        for key in [
+            ItemKey::RecordingDate,
+            ItemKey::Year,
+            ItemKey::OriginalReleaseDate,
+        ] {
             let y = leading_int(&first_string(&tags, &key));
             if y > 0 {
                 out.year = y.min(9999);
@@ -225,12 +324,19 @@ pub fn read(path: &Path) -> Result<TagInfo> {
     let comp = first_string(&tags, &ItemKey::FlagCompilation).to_ascii_lowercase();
     out.compilation = matches!(comp.as_str(), "1" | "true" | "yes");
     let bpm = first_string(&tags, &ItemKey::IntegerBpm);
-    let bpm = if bpm.is_empty() { first_string(&tags, &ItemKey::Bpm) } else { bpm };
+    let bpm = if bpm.is_empty() {
+        first_string(&tags, &ItemKey::Bpm)
+    } else {
+        bpm
+    };
     out.bpm = leading_int(&bpm);
 
     let props = tagged.properties();
     out.length_ms = props.duration().as_millis().min(u32::MAX as u128) as u32;
-    out.bitrate = props.audio_bitrate().or(props.overall_bitrate()).unwrap_or(0);
+    out.bitrate = props
+        .audio_bitrate()
+        .or(props.overall_bitrate())
+        .unwrap_or(0);
     out.samplerate = props.sample_rate().unwrap_or(0);
     out.channels = props.channels().unwrap_or(0) as u32;
     out.bits = props.bit_depth().unwrap_or(0) as u32;
@@ -288,8 +394,18 @@ mod tests {
 
     #[test]
     fn playability_by_firmware() {
-        let cd = TagInfo { bits: 16, samplerate: 44_100, channels: 2, ..Default::default() };
-        let hires = TagInfo { bits: 24, samplerate: 96_000, channels: 2, ..Default::default() };
+        let cd = TagInfo {
+            bits: 16,
+            samplerate: 44_100,
+            channels: 2,
+            ..Default::default()
+        };
+        let hires = TagInfo {
+            bits: 24,
+            samplerate: 96_000,
+            channels: 2,
+            ..Default::default()
+        };
         assert!(playable(".mp3", &cd, Firmware::Stock));
         assert!(playable(".wav", &cd, Firmware::Stock));
         assert!(!playable(".wav", &hires, Firmware::Stock));
@@ -299,7 +415,10 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("Reprise/Firmware")).unwrap();
         assert_eq!(Firmware::resolve("", dir.path()), Firmware::RepriseOs);
         assert_eq!(Firmware::resolve("stock", dir.path()), Firmware::Stock);
-        assert_eq!(Firmware::resolve("RepriseOS", Path::new("/nonexistent")), Firmware::RepriseOs);
+        assert_eq!(
+            Firmware::resolve("RepriseOS", Path::new("/nonexistent")),
+            Firmware::RepriseOs
+        );
         assert!(playable(".flac", &hires, Firmware::RepriseOs));
         assert!(!playable(".dsf", &cd, Firmware::RepriseOs));
     }

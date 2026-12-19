@@ -102,7 +102,11 @@ impl Artwork {
                 }));
             }
         }
-        Artwork { width: x1 - x0, height: y1 - y0, pixels }
+        Artwork {
+            width: x1 - x0,
+            height: y1 - y0,
+            pixels,
+        }
     }
 }
 
@@ -137,13 +141,21 @@ impl Sprite {
         let pixels = rows
             .iter()
             .flat_map(|row| {
-                let line: Vec<Option<Rgb>> =
-                    row.chars().map(colour).chain(std::iter::repeat(None)).take(width).collect();
+                let line: Vec<Option<Rgb>> = row
+                    .chars()
+                    .map(colour)
+                    .chain(std::iter::repeat(None))
+                    .take(width)
+                    .collect();
                 [line.clone(), line]
             })
             .flatten()
             .collect();
-        Sprite { width, height: rows.len() * 2, pixels }
+        Sprite {
+            width,
+            height: rows.len() * 2,
+            pixels,
+        }
     }
 }
 
@@ -181,7 +193,10 @@ pub fn sprite_for(kind: &str, height: usize) -> Arc<Sprite> {
     let (rows, palette) = art(kind, height);
     type Cache = Mutex<HashMap<usize, Arc<Sprite>>>;
     static CACHE: OnceLock<Cache> = OnceLock::new();
-    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     cache
         .entry(rows.as_ptr() as usize)
         .or_insert_with(|| Arc::new(Sprite::from_art(rows, palette)))
@@ -226,7 +241,10 @@ pub fn png(kind: &str, connected: bool) -> Arc<Vec<u8>> {
     static CACHE: OnceLock<Cache> = OnceLock::new();
     let art = artwork(kind);
     let key = (art as *const Artwork as usize, connected);
-    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     cache
         .entry(key)
         .or_insert_with(|| {
@@ -243,7 +261,12 @@ pub fn png(kind: &str, connected: bool) -> Arc<Vec<u8>> {
             let mut out = Vec::new();
             use image::ImageEncoder;
             image::codecs::png::PngEncoder::new(&mut out)
-                .write_image(&rgba, art.width as u32, art.height as u32, image::ColorType::Rgba8)
+                .write_image(
+                    &rgba,
+                    art.width as u32,
+                    art.height as u32,
+                    image::ColorType::Rgba8,
+                )
                 .expect("encoding a PNG in memory");
             Arc::new(out)
         })
@@ -510,14 +533,45 @@ const NW_ZX500_32: [&str; HEIGHT / 2] = [
     "EOOOOOOOOOOOOE.",
 ];
 
-/// Model and firmware shown under the sprite.
-pub fn kind_label(kind: &str) -> &'static str {
+/// Which picture a player gets, named by the kind whose art it is: the
+/// family its reported model belongs to (any NW-ZX looks like the ZX500,
+/// any NW-WM1 like the WM1A, any NW-A like the A55), else its kind's own.
+pub fn picture(kind: &str, model: &str) -> &'static str {
+    let family = model.trim().to_ascii_uppercase();
+    let family = family.strip_prefix("NW-").unwrap_or(&family);
     match kind {
-        KIND_IPOD => "iPod · Rockbox",
-        KIND_STOCK => "WM1A · stock",
-        KIND_ANDROID => "ZX500 · Android",
-        _ => "NW-A55 · Cinder",
+        KIND_IPOD => KIND_IPOD,
+        _ if family.starts_with("ZX") => KIND_ANDROID,
+        _ if family.starts_with("WM1") => KIND_STOCK,
+        _ if family.starts_with('A') => crate::walkman::KIND_CINDER,
+        KIND_STOCK => KIND_STOCK,
+        KIND_ANDROID => KIND_ANDROID,
+        _ => crate::walkman::KIND_CINDER,
     }
+}
+
+/// Model and firmware shown under the sprite: the model the player reported
+/// (`NW-ZX300 · Cinder`), or just "Walkman" / "iPod" when it reported none.
+pub fn kind_label(kind: &str, model: &str) -> String {
+    device_label(kind, model, "")
+}
+
+/// `kind_label` with an iPod's firmware sub-type (`RockWheel`, `RepriseOS`,
+/// `stock`, …) in place of the generic "Rockbox"; empty when unknown.
+pub fn device_label(kind: &str, model: &str, ipod_firmware: &str) -> String {
+    let firmware = match kind {
+        KIND_IPOD if !ipod_firmware.is_empty() => ipod_firmware,
+        KIND_IPOD => "Rockbox",
+        KIND_STOCK => "stock",
+        KIND_ANDROID => "Android",
+        _ => "Cinder",
+    };
+    let model = match model.trim() {
+        "" if kind == KIND_IPOD => "iPod",
+        "" => "Walkman",
+        model => model,
+    };
+    format!("{model} · {firmware}")
 }
 
 #[cfg(test)]
@@ -542,13 +596,19 @@ mod tests {
                 for (y, row) in rows.iter().enumerate() {
                     assert_eq!(row.chars().count(), w, "{kind} {height} row {y}: {row:?}");
                     for ch in row.chars().filter(|c| *c != '.') {
-                        assert!(palette.iter().any(|(k, _)| *k == ch), "{kind}: no colour for {ch:?}");
+                        assert!(
+                            palette.iter().any(|(k, _)| *k == ch),
+                            "{kind}: no colour for {ch:?}"
+                        );
                     }
                 }
                 // Stands on the bottom row and has no holes in its middle.
                 let s = sprite_for(kind, height);
                 assert!((0..w).any(|x| s.pixel(x, height - 1).is_some()), "{kind}");
-                assert!((2..w - 3).all(|x| s.pixel(x, height / 2).is_some()), "{kind}: hole");
+                assert!(
+                    (2..w - 3).all(|x| s.pixel(x, height / 2).is_some()),
+                    "{kind}: hole"
+                );
             }
             // In-between heights get the small art; taller ones the large.
             assert_eq!(sprite_for(kind, 38).height(), HEIGHT);
@@ -558,11 +618,40 @@ mod tests {
         }
         // The WM1A's shoulders make it the widest, the ZX500 the narrowest.
         for height in [HEIGHT, ART_HEIGHT] {
-            let widths: Vec<usize> = KINDS.iter().map(|k| sprite_for(k, height).width()).collect();
+            let widths: Vec<usize> = KINDS
+                .iter()
+                .map(|k| sprite_for(k, height).width())
+                .collect();
             assert_eq!(widths.iter().max(), Some(&widths[2]));
             assert_eq!(widths.iter().min(), Some(&widths[3]));
         }
-        assert_eq!(kind_label(KIND_STOCK), "WM1A · stock");
+        assert_eq!(kind_label(KIND_STOCK, ""), "Walkman · stock");
+        assert_eq!(kind_label(KIND_CINDER, "NW-ZX300"), "NW-ZX300 · Cinder");
+        assert_eq!(kind_label(KIND_ANDROID, "NW-ZX507"), "NW-ZX507 · Android");
+        assert_eq!(kind_label(KIND_IPOD, ""), "iPod · Rockbox");
+        assert_eq!(device_label(KIND_IPOD, "", "RockWheel"), "iPod · RockWheel");
+        assert_eq!(
+            device_label(KIND_CINDER, "", "RockWheel"),
+            "Walkman · Cinder"
+        );
+    }
+
+    #[test]
+    fn picture_follows_the_model_family() {
+        assert_eq!(
+            picture(KIND_CINDER, "NW-ZX300"),
+            KIND_ANDROID,
+            "ZX300 looks like the ZX500"
+        );
+        assert_eq!(picture(KIND_STOCK, "NW-ZX300"), KIND_ANDROID);
+        assert_eq!(picture(KIND_CINDER, "NW-WM1Z"), KIND_STOCK);
+        assert_eq!(picture(KIND_ANDROID, "NW-A105"), KIND_CINDER);
+        assert_eq!(picture(KIND_CINDER, "NW-A55"), KIND_CINDER);
+        // No model: the kind's own picture.
+        assert_eq!(picture(KIND_CINDER, ""), KIND_CINDER);
+        assert_eq!(picture(KIND_STOCK, ""), KIND_STOCK);
+        assert_eq!(picture(KIND_ANDROID, ""), KIND_ANDROID);
+        assert_eq!(picture(KIND_IPOD, "NW-ZX300"), KIND_IPOD);
     }
 
     /// Every cell is one colour, top and bottom, so the screen never needs a
@@ -583,16 +672,26 @@ mod tests {
     #[test]
     fn players_keep_their_details() {
         let colour_of = |kind: &str, ch: char| {
-            art(kind, HEIGHT).1.iter().find(|(k, _)| *k == ch).map(|(_, c)| *c).unwrap()
+            art(kind, HEIGHT)
+                .1
+                .iter()
+                .find(|(k, _)| *k == ch)
+                .map(|(_, c)| *c)
+                .unwrap()
         };
         for height in [HEIGHT, ART_HEIGHT] {
             let has = |kind: &str, ch: char| art(kind, height).0.iter().any(|r| r.contains(ch));
             // iPod: light screen, black wheel with its labels.
-            assert!(["s", "W", "m"].iter().all(|c| has(KIND_IPOD, c.chars().next().unwrap())));
+            assert!(["s", "W", "m"]
+                .iter()
+                .all(|c| has(KIND_IPOD, c.chars().next().unwrap())));
             // Walkmans: glass, screen and side buttons; the orange mark on
             // the A55 and WM1A, gold jacks on the WM1A and ZX500.
             for kind in [KIND_CINDER, KIND_STOCK, KIND_ANDROID] {
-                assert!(has(kind, 'g') && has(kind, 's') && has(kind, 'k'), "{kind} {height}");
+                assert!(
+                    has(kind, 'g') && has(kind, 's') && has(kind, 'k'),
+                    "{kind} {height}"
+                );
             }
             assert!(has(KIND_CINDER, 'w') && has(KIND_STOCK, 'w') && has(KIND_ANDROID, 'l'));
             assert!(has(KIND_STOCK, 'G') && has(KIND_ANDROID, 'G'));
@@ -618,7 +717,10 @@ mod tests {
         // Cropped tight: the WM1A is the widest player, the ZX500 the slimmest.
         assert!(aspect(KIND_STOCK) > aspect(KIND_IPOD));
         assert!(aspect(KIND_ANDROID) < aspect(KIND_CINDER));
-        assert!(Arc::ptr_eq(&png(KIND_IPOD, true), &png(KIND_IPOD, true)), "cached");
+        assert!(
+            Arc::ptr_eq(&png(KIND_IPOD, true), &png(KIND_IPOD, true)),
+            "cached"
+        );
     }
 
     #[test]
@@ -629,7 +731,10 @@ mod tests {
             for (a, b) in lit.iter().zip(&off) {
                 for (a, b) in [(a.top, b.top), (a.bottom, b.bottom)] {
                     let (Some(a), Some(b)) = (a, b) else { continue };
-                    assert!(saturation(b) <= saturation(a) / 2 + 1, "{kind}: {a:?} → {b:?}");
+                    assert!(
+                        saturation(b) <= saturation(a) / 2 + 1,
+                        "{kind}: {a:?} → {b:?}"
+                    );
                     assert!(luma(b) <= luma(a).max(60.0), "{kind}: {a:?} → {b:?}");
                 }
             }
