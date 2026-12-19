@@ -34,7 +34,9 @@ fn css(color: Color, fallback: &str) -> String {
 }
 
 fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn shot(app: &App, name: &str) {
@@ -50,16 +52,26 @@ fn shot(app: &App, name: &str) {
             let cell = &buf[(x, y)];
             let (left, top) = (x as i32 * cw, y as i32 * ch);
             let back = css(cell.bg, "#0d1014");
-            let _ = write!(bg, "<i style=\"left:{left}px;top:{top}px;background:{back}\"></i>");
+            let _ = write!(
+                bg,
+                "<i style=\"left:{left}px;top:{top}px;background:{back}\"></i>"
+            );
             let sym = cell.symbol();
             if sym.trim().is_empty() {
                 continue;
             }
-            let mut style = format!("left:{left}px;top:{top}px;color:{}", css(cell.fg, "#d7dde4"));
+            let mut style = format!(
+                "left:{left}px;top:{top}px;color:{}",
+                css(cell.fg, "#d7dde4")
+            );
             if cell.modifier.contains(Modifier::BOLD) {
                 style.push_str(";font-weight:700");
             }
-            let class = if sym.chars().all(|c| ('\u{2500}'..='\u{259f}').contains(&c)) { " class=b" } else { "" };
+            let class = if sym.chars().all(|c| ('\u{2500}'..='\u{259f}').contains(&c)) {
+                " class=b"
+            } else {
+                ""
+            };
             let _ = write!(fg, "<b{class} style=\"{style}\">{}</b>", escape(sym));
         }
     }
@@ -80,7 +92,11 @@ fn shot(app: &App, name: &str) {
 fn scanned() -> App {
     let mut app = App::new();
     let config = app.config.clone();
-    let report = crate::sync::build_scan_report(&config, crate::sync::ScanOpts::BEFORE_SYNC, &mut |_, _, _| {});
+    let report = crate::sync::build_scan_report(
+        &config,
+        crate::sync::ScanOpts::BEFORE_SYNC,
+        &mut |_, _, _| {},
+    );
     app.apply_scan(config, report);
     app.plan_shown = true;
     app.rebuild_preview();
@@ -93,15 +109,26 @@ fn scanned() -> App {
 fn seed_player() {
     use crate::selection::{Mode, Rule, Selection};
     let mut config = App::new().config;
-    let albums = ["Aurora Vale/Glass Harbour", "The Copper Quartet/Blue Hours", "Neon Orchard/Fruit Machine"];
+    let albums = [
+        "Aurora Vale/Glass Harbour",
+        "The Copper Quartet/Blue Hours",
+        "Neon Orchard/Fruit Machine",
+    ];
     config.settings.active_profile_mut().selection = Selection {
         mode: Mode::Chosen,
-        include: albums.iter().map(|a| Rule::Album { album: (*a).into() }).collect(),
+        include: albums
+            .iter()
+            .map(|a| Rule::Album { album: (*a).into() })
+            .collect(),
         exclude: vec![],
         likes: false,
     };
     let scan = |config: &crate::sync::AppConfig| {
-        crate::sync::build_scan_report(config, crate::sync::ScanOpts::BEFORE_SYNC, &mut |_, _, _| {})
+        crate::sync::build_scan_report(
+            config,
+            crate::sync::ScanOpts::BEFORE_SYNC,
+            &mut |_, _, _| {},
+        )
     };
     let report = scan(&config);
     crate::sync::sync_library(&config, &report, false, &mut |_, _, _| {});
@@ -163,6 +190,7 @@ fn readme_shots() {
         DetectedDevice {
             internal: internal.clone(),
             kind: KIND_STOCK.into(),
+            model: "NW-WM1A".into(),
             label: "WALKMAN".into(),
             internal_serial: "demo0001".into(),
             total: 64 << 30,

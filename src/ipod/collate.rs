@@ -95,13 +95,13 @@ pub fn jump_letter(k: &Key) -> u16 {
         return HASH;
     }
     if w <= letters[25].0 {
-        let c = letters.iter().filter(|(lw, _)| *lw <= w).last().unwrap().1;
+        let c = letters.iter().filter(|(lw, _)| *lw <= w).next_back().unwrap().1;
         return c as u16;
     }
     if (0x3041..=0x3096).contains(&w) || (0x30A1..=0x30F6).contains(&w) {
         let katakana = w >= 0x30A1;
         let off = w - if katakana { 0x60 } else { 0 } - 0x3000;
-        let row = KANA_ROWS.iter().filter(|(start, _)| *start <= off).last().unwrap().1;
+        let row = KANA_ROWS.iter().filter(|(start, _)| *start <= off).next_back().unwrap().1;
         return (row as u32 + if katakana { 0x60 } else { 0 }) as u16;
     }
     if (0xAC00..=0xD7A3).contains(&w) {

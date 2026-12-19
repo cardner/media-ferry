@@ -11,8 +11,8 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::catalog::{self, Catalog};
 use crate::credentials::{self, Credentials};
-use crate::listenbrainz::{self, LbError, Listen, ListenBrainz};
 use crate::keys as audio_keys;
+use crate::listenbrainz::{self, LbError, Listen, ListenBrainz};
 use crate::paths;
 use crate::storage;
 use crate::walkman::{self, KIND_ANDROID, KIND_IPOD, KIND_STOCK};
@@ -65,14 +65,36 @@ fn base(value: &str) -> String {
 }
 
 fn unicodedata_combining(c: char) -> bool {
-    u8::from(unicode_normalization::char::canonical_combining_class(c)) != 0
+    unicode_normalization::char::canonical_combining_class(c) != 0
 }
 
 // Compiled once: these run for every library track when an index is built.
+fn track_no_re() -> &'static Regex {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^\d{1,3}(?:[-.]\d{1,3})?(?:\s*[-._]\s*|\s+)(\S.*)$").expect("valid regex")
+    })
+}
+
+/// A file-name title without its leading track number ("01 Song",
+/// "2-03 Song", "06_Song" → "Song"); None when it has none.
+fn strip_leading_track_no(title: &str) -> Option<&str> {
+    track_no_re()
+        .captures(title.trim())
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str())
+}
+
+#[cfg(test)]
+pub(crate) fn strip_leading_track_no_for_tests(title: &str) -> Option<&str> {
+    strip_leading_track_no(title)
+}
+
 fn noise_re() -> &'static Regex {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| Regex::new(
-        r"(?ix)\s*[\(\[\-–—]\s*(
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?ix)\s*[\(\[\-–—]\s*(
         \d{4}\s+)?(re-?master(ed)?(\s+\d{4})?
         | remaster
         | explicit(\s+version)?
@@ -88,14 +110,16 @@ fn noise_re() -> &'static Regex {
         | \d{4}\s+(stereo\s+|mono\s+)?mix
         | (stereo|mono)\s+mix(\s+\d{4})?
     )\s*[\)\]]?\s*$",
-    )
-    .expect("noise"))
+        )
+        .expect("noise")
+    })
 }
 
 fn feat_re() -> &'static Regex {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)\s*[\(\[]?\s*(feat\.?|ft\.?|featuring|with)\s+[^\)\]]*[\)\]]?\s*$").expect("feat")
+        Regex::new(r"(?i)\s*[\(\[]?\s*(feat\.?|ft\.?|featuring|with)\s+[^\)\]]*[\)\]]?\s*$")
+            .expect("feat")
     })
 }
 
@@ -109,7 +133,10 @@ pub fn norm_title(value: &str) -> String {
     let feat = feat_re();
     let mut text = base(value);
     for _ in 0..3 {
-        let stripped = feat.replace(&noise.replace(&text, ""), "").trim().to_string();
+        let stripped = feat
+            .replace(&noise.replace(&text, ""), "")
+            .trim()
+            .to_string();
         if stripped == text {
             break;
         }
@@ -119,10 +146,7 @@ pub fn norm_title(value: &str) -> String {
 }
 
 pub fn norm_artist(value: &str) -> String {
-    feat_re()
-        .replace(&base(value), "")
-        .trim()
-        .to_lowercase()
+    feat_re().replace(&base(value), "").trim().to_lowercase()
 }
 
 pub fn primary_artist(value: &str) -> String {
@@ -266,10 +290,8 @@ impl State {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs_f64())
             .unwrap_or(0.0);
-        self.snapshots.insert(
-            name.to_string(),
-            Snapshot { keys, taken },
-        );
+        self.snapshots
+            .insert(name.to_string(), Snapshot { keys, taken });
     }
 
     pub fn migrate_legacy_device_snapshot(&mut self, device_id: &str) -> bool {
@@ -382,7 +404,9 @@ impl LikesConfig {
             config.dest = settings.dest();
         }
         config.device_id = settings.active_device.clone();
-        config.ipod_otg_likes = settings.active_profile().is_some_and(|p| p.ipod_on_the_go_likes);
+        config.ipod_otg_likes = settings
+            .active_profile()
+            .is_some_and(|p| p.ipod_on_the_go_likes);
         if config.internal_root.is_empty() {
             config.internal_root = walkman::volume_root(&settings.internal_drive());
         }
@@ -435,7 +459,19 @@ pub struct LibraryIndex {
     by_key: HashMap<String, usize>,
     by_loose: HashMap<String, usize>,
     by_folder: HashMap<String, usize>,
+    /// Artist (tag or folder) without a leading "The", for the last try.
+    by_bare: HashMap<String, usize>,
     by_rel: HashMap<String, usize>,
+}
+
+/// `artist` (already normalized) without a leading "the ": "The Smashing
+/// Pumpkins" and "Smashing Pumpkins" are one artist.
+fn drop_the(artist: &str) -> &str {
+    artist
+        .strip_prefix("the ")
+        .map(str::trim_start)
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(artist)
 }
 
 impl LibraryIndex {
@@ -502,11 +538,43 @@ impl LibraryIndex {
         self.by_key.entry(key).or_insert(idx);
         self.by_loose.entry(loose).or_insert(idx);
         self.by_folder
-            .entry(format!("{}{UNIT}{}", folder_artist.to_lowercase(), norm_title(&entry.title)))
+            .entry(format!(
+                "{}{UNIT}{}",
+                folder_artist.to_lowercase(),
+                norm_title(&entry.title)
+            ))
             .or_insert(idx);
-        self.by_rel
-            .entry(rel_key(&entry.rel_path))
-            .or_insert(idx);
+        // untagged (the title is the file name): "01 Ecruteak City" is also
+        // found as "Ecruteak City" under its folder's artist
+        if entry.artist.is_empty() {
+            if let Some(bare) = strip_leading_track_no(&entry.title) {
+                self.by_folder
+                    .entry(format!(
+                        "{}{UNIT}{}",
+                        folder_artist.to_lowercase(),
+                        norm_title(bare)
+                    ))
+                    .or_insert(idx);
+            }
+        }
+        let bare_title = if entry.artist.is_empty() {
+            strip_leading_track_no(&entry.title)
+        } else {
+            None
+        };
+        let artists = [
+            norm_artist(&entry.artist),
+            primary_artist(&entry.artist),
+            norm_artist(folder_artist),
+        ];
+        for artist in artists.iter().filter(|a| !a.is_empty()) {
+            for title in std::iter::once(entry.title.as_str()).chain(bare_title) {
+                self.by_bare
+                    .entry(format!("{}{UNIT}{}", drop_the(artist), norm_title(title)))
+                    .or_insert(idx);
+            }
+        }
+        self.by_rel.entry(rel_key(&entry.rel_path)).or_insert(idx);
         self.entries.push(entry);
     }
 
@@ -545,6 +613,12 @@ impl LibraryIndex {
                 return self.entries.get(i);
             }
         }
+        for cand in artist_candidates(artist) {
+            let k = format!("{}{UNIT}{}", drop_the(&cand), norm_title(title));
+            if let Some(&i) = self.by_bare.get(&k) {
+                return self.entries.get(i);
+            }
+        }
         None
     }
 }
@@ -564,7 +638,7 @@ impl DeviceVolume {
     /// Where a library file is on this volume, relative to its music folder:
     /// an iPod stores it under a short `Fnn/NAME` path.
     pub fn device_rel(&self, rel: &str) -> String {
-        if self.ipod {
+        if self.ipod && crate::ipod::uses_short_names(&self.music_dir()) {
             crate::ipod::short_path(rel)
         } else {
             rel.to_string()
@@ -581,6 +655,10 @@ impl DeviceVolume {
             .to_string();
         if leaf.eq_ignore_ascii_case("music") {
             return self.root.clone();
+        }
+        if self.ipod && !storage::is_remote(&self.root) {
+            // RockWheel keeps it in /Music, the others in iPod_Control/Music
+            return walkman::ipod_music_path_for(&self.root, "");
         }
         if self.android && !storage::is_remote(&self.root) {
             if let Some(music) = walkman::ipod_music_dir(Path::new(&self.root)) {
@@ -751,7 +829,11 @@ fn write_device_playlist(volume: &DeviceVolume, rel_paths: &[String], dry_run: b
 }
 
 fn stock_playlist_key(device_id: &str, label: &str) -> String {
-    let id = if device_id.is_empty() { "device" } else { device_id };
+    let id = if device_id.is_empty() {
+        "device"
+    } else {
+        device_id
+    };
     format!("stock:{id}:{label}")
 }
 
@@ -840,7 +922,11 @@ fn ipod_keys(
     let mut out = HashMap::new();
     for t in tracks {
         let Some(tg) = &t.row.tags else { continue };
-        let artist = if tg.artist.trim().is_empty() { &tg.album_artist } else { &tg.artist };
+        let artist = if tg.artist.trim().is_empty() {
+            &tg.album_artist
+        } else {
+            &tg.artist
+        };
         if artist.trim().is_empty() || tg.title.trim().is_empty() {
             continue;
         }
@@ -850,7 +936,11 @@ fn ipod_keys(
                 key = (*k).clone();
             }
         }
-        let meta = TrackMeta { artist: artist.trim().to_string(), title: tg.title.trim().to_string(), when: 0 };
+        let meta = TrackMeta {
+            artist: artist.trim().to_string(),
+            title: tg.title.trim().to_string(),
+            when: 0,
+        };
         out.insert(t.row.id, (key, meta));
     }
     out
@@ -881,15 +971,24 @@ fn write_ipod_ratings(
         .map(|(id, _)| *id)
         .collect();
     if dry_run {
-        let raise = tracks.iter().filter(|t| liked.contains(&t.row.id) && t.rating < ratings::LIKED).count();
+        let raise = tracks
+            .iter()
+            .filter(|t| liked.contains(&t.row.id) && t.rating < ratings::LIKED)
+            .count();
         result.log(format!("iPod: {raise} track(s) would be set to 5 stars"));
         return None;
     }
     match ratings::queue_likes(root, &liked, otg_likes) {
         Ok(w) => {
             result.log(format!(
-                "iPod: {} track(s) set to 5 stars, {} put back to their earlier rating (on the next iTunesDB write)",
-                w.liked, w.restored
+                "iPod: {} track(s) set to 5 stars, {} put back to their earlier rating ({})",
+                w.liked,
+                w.restored,
+                if w.written_now {
+                    "written to RockWheel's library now"
+                } else {
+                    "on the next iTunesDB write"
+                }
             ));
             if !w.kept.is_empty() {
                 result.log(format!(
@@ -929,7 +1028,15 @@ fn find_loved_playlist(playlist_dir: &str) -> String {
     let Ok(read) = fs::read_dir(playlist_dir) else {
         return String::new();
     };
-    let wanted = ["loved", "love", "liked", "likes", "favourite", "favorite", "hearts"];
+    let wanted = [
+        "loved",
+        "love",
+        "liked",
+        "likes",
+        "favourite",
+        "favorite",
+        "hearts",
+    ];
     for entry in read.flatten() {
         let path = entry.path();
         let stem = path
@@ -994,7 +1101,12 @@ fn read_loved_playlist(
     loved
 }
 
-fn write_musicbee_playlist(path: &Path, entries: &[&Entry], source_dir: &str, dry_run: bool) -> usize {
+fn write_musicbee_playlist(
+    path: &Path,
+    entries: &[&Entry],
+    source_dir: &str,
+    dry_run: bool,
+) -> usize {
     if dry_run {
         return entries.len();
     }
@@ -1068,6 +1180,43 @@ impl Plan {
         }
         let (a, t) = split_key(key);
         format!("{a} — {t}")
+    }
+}
+
+impl Plan {
+    /// One library track per album with a like to write, in plan order: the
+    /// device's new likes, else every sink's (for the likes ferry's covers).
+    pub fn liked_albums(&self, max: usize) -> Vec<String> {
+        let device: Vec<&String> = self
+            .sinks
+            .get("device")
+            .map(|s| s.add.iter().collect())
+            .unwrap_or_default();
+        let keys: Vec<&String> = if device.is_empty() {
+            self.sinks.values().flat_map(|s| s.add.iter()).collect()
+        } else {
+            device
+        };
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for key in keys {
+            let Some(entry) = self.matched.get(key) else {
+                continue;
+            };
+            let rel = entry.rel_path.replace('\\', "/");
+            let album = rel
+                .rsplit_once('/')
+                .map(|(dir, _)| dir)
+                .unwrap_or("")
+                .to_string();
+            if seen.insert(album) {
+                out.push(rel);
+                if out.len() >= max {
+                    break;
+                }
+            }
+        }
+        out
     }
 }
 
@@ -1227,13 +1376,19 @@ pub fn build_plan(
         let seen_before = !previous.keys.is_empty() || state.snapshots.contains_key(&snap_name);
         for key in view.tracks.keys() {
             if !seen_before || !previous.keys.contains_key(key) {
-                added_by.entry(key.clone()).or_default().insert(name.clone());
+                added_by
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(name.clone());
             }
         }
         if seen_before && !view.additive_only {
             for key in previous.keys.keys() {
                 if !view.tracks.contains_key(key) {
-                    removed_by.entry(key.clone()).or_default().insert(name.clone());
+                    removed_by
+                        .entry(key.clone())
+                        .or_default()
+                        .insert(name.clone());
                 }
             }
         }
@@ -1393,7 +1548,9 @@ pub fn apply_plan(
                         result.loved += 1;
                         lb_now.insert(key.clone(), meta.clone());
                     }
-                    Err(err) => result.listenbrainz_failed.push((key.clone(), err.to_string())),
+                    Err(err) => result
+                        .listenbrainz_failed
+                        .push((key.clone(), err.to_string())),
                 }
             }
             for key in &sink.remove {
@@ -1407,7 +1564,9 @@ pub fn apply_plan(
                         result.unloved += 1;
                         lb_now.remove(key);
                     }
-                    Err(err) => result.listenbrainz_failed.push((key.clone(), err.to_string())),
+                    Err(err) => result
+                        .listenbrainz_failed
+                        .push((key.clone(), err.to_string())),
                 }
             }
             result.log(format!(
@@ -1470,9 +1629,20 @@ pub fn apply_plan(
             }
         }
     }
-    let device_available = plan.views.get("device").map(|v| v.available).unwrap_or(false);
-    let ipod_five_star = if config.device_kind == KIND_IPOD && device_available && !vols.is_empty() {
-        write_ipod_ratings(&vols[0].root, config.ipod_otg_likes, plan, dry_run, &mut result)
+    let device_available = plan
+        .views
+        .get("device")
+        .map(|v| v.available)
+        .unwrap_or(false);
+    let ipod_five_star = if config.device_kind == KIND_IPOD && device_available && !vols.is_empty()
+    {
+        write_ipod_ratings(
+            &vols[0].root,
+            config.ipod_otg_likes,
+            plan,
+            dry_run,
+            &mut result,
+        )
     } else {
         None
     };
@@ -1495,7 +1665,12 @@ pub fn apply_plan(
         if lb_view.available {
             state.set_snapshot("listenbrainz", lb_now);
         }
-        if plan.views.get("device").map(|v| v.available).unwrap_or(false) {
+        if plan
+            .views
+            .get("device")
+            .map(|v| v.available)
+            .unwrap_or(false)
+        {
             let keys = if config.device_import {
                 plan.desired.clone()
             } else if let Some(five_star) = ipod_five_star {
@@ -1505,7 +1680,11 @@ pub fn apply_plan(
             };
             state.set_snapshot(&config.device_snapshot_key(), keys);
         }
-        if plan.views.get("musicbee").map(|v| v.available).unwrap_or(false)
+        if plan
+            .views
+            .get("musicbee")
+            .map(|v| v.available)
+            .unwrap_or(false)
             || config.musicbee_export_playlist
         {
             let keys = if config.musicbee_export_playlist {
@@ -1649,7 +1828,10 @@ pub fn parse_scrobbler_log(text: &str) -> (Vec<String>, Vec<ScrobbleEntry>) {
             duration_secs: parts[4].trim().parse().unwrap_or(0),
             timestamp: parts[6].trim().parse().unwrap_or(0),
             source_flag: parts.get(5).copied().unwrap_or("L").to_string(),
-            mbid: parts.get(7).map(|s| s.trim().to_string()).unwrap_or_default(),
+            mbid: parts
+                .get(7)
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default(),
         });
     }
     (header, entries)
@@ -1664,7 +1846,10 @@ pub fn is_uploadable_scrobble(entry: &ScrobbleEntry) -> bool {
 
 pub fn count_uploadable_scrobbles(text: &str) -> usize {
     let (_, entries) = parse_scrobbler_log(text);
-    entries.iter().filter(|entry| is_uploadable_scrobble(entry)).count()
+    entries
+        .iter()
+        .filter(|entry| is_uploadable_scrobble(entry))
+        .count()
 }
 
 pub(crate) fn scrobble_log_body(header: &[String], entries: &[ScrobbleEntry]) -> String {
@@ -1725,6 +1910,8 @@ pub fn log_media_player(header: &[String], ipod: bool) -> String {
     let client = log_client(header).unwrap_or("").to_ascii_lowercase();
     if client.starts_with("repriseos") {
         "iPod (RepriseOS)".into()
+    } else if client.starts_with("rockwheel") {
+        "iPod (RockWheel)".into()
     } else if client.starts_with("rockbox") {
         "iPod (Rockbox)".into()
     } else {
@@ -1760,7 +1947,10 @@ pub fn submit_scrobbles(
         .map(|(i, _)| i)
         .collect();
     for chunk in ready.chunks(listenbrainz::LISTEN_BATCH) {
-        let batch: Vec<Listen> = chunk.iter().map(|&i| to_listen(&entries[i], media_player)).collect();
+        let batch: Vec<Listen> = chunk
+            .iter()
+            .map(|&i| to_listen(&entries[i], media_player))
+            .collect();
         match send(&batch) {
             Ok(_) => sent.extend(chunk.iter().copied()),
             Err(err) => return (sent, Some(err)),
@@ -1769,10 +1959,7 @@ pub fn submit_scrobbles(
     (sent, None)
 }
 
-pub fn upload_scrobbles(
-    config: &crate::sync::AppConfig,
-    dry_run: bool,
-) -> crate::sync::SyncResult {
+pub fn upload_scrobbles(config: &crate::sync::AppConfig, dry_run: bool) -> crate::sync::SyncResult {
     let mut result = crate::sync::SyncResult::default();
     let Some(mut lb) = ListenBrainz::new(&config.credentials) else {
         result.log("ListenBrainz token is not set — add it in Settings.");
@@ -1812,20 +1999,26 @@ pub fn upload_scrobbles(
             submit_scrobbles(&entries, &player, &mut |batch| lb.submit_listens(batch));
         result.log(format!("  uploaded {} to ListenBrainz", sent.len()));
         if let Some(err) = err {
-            result.log(format!("  scrobble failed: {err} — the rest stay in the log"));
+            result.log(format!(
+                "  scrobble failed: {err} — the rest stay in the log"
+            ));
         }
         if !sent.is_empty() && config.is_ipod() {
             // the merge of the iPod's Play Counts checks these so a play is sent once
             let mut done: Vec<&ScrobbleEntry> = sent.iter().map(|&i| &entries[i]).collect();
             done.sort_by_key(|e| e.timestamp);
             let done: Vec<ScrobbleEntry> = done.into_iter().cloned().collect();
-            let root = std::path::Path::new(&file.path).parent().unwrap_or(std::path::Path::new("."));
+            let root = std::path::Path::new(&file.path)
+                .parent()
+                .unwrap_or(std::path::Path::new("."));
             if let Err(e) = crate::ipod::scrobble::append(
                 &root.join(crate::ipod::scrobble::SENT_LOG),
                 "#AUDIOSCROBBLER/1.1\n#TZ/UTC\n#CLIENT/media-ferry (sent)\n",
                 &done,
             ) {
-                result.log(format!("  could not record the sent plays on the iPod: {e}"));
+                result.log(format!(
+                    "  could not record the sent plays on the iPod: {e}"
+                ));
             }
         }
         if !sent.is_empty() {
@@ -1952,8 +2145,10 @@ mod stock_tests {
         let mut liked = std::collections::BTreeMap::new();
         liked.insert(keep.clone(), keep_meta);
         liked.insert(drop.clone(), drop_meta);
-        let mut state = State::default();
-        state.liked = liked.clone();
+        let mut state = State {
+            liked: liked.clone(),
+            ..State::default()
+        };
         state.set_snapshot(&config.device_snapshot_key(), liked);
         state.stock_playlist_paths.insert(
             stock_playlist_key(&config.device_id, "internal"),
@@ -1973,9 +2168,16 @@ mod stock_tests {
         tests::fixture_ipod(root, "000A27001234ABCD");
         fs::create_dir_all(root.join("iPod_Control/Music/A")).unwrap();
         for n in 0..3u32 {
-            fs::write(root.join(format!("iPod_Control/Music/A/0{n}.wav")), tests::wav(44_100, 16, 100 + n)).unwrap();
+            fs::write(
+                root.join(format!("iPod_Control/Music/A/0{n}.wav")),
+                tests::wav(44_100, 16, 100 + n),
+            )
+            .unwrap();
         }
-        let opts = Options { folders: vec!["iPod_Control/Music".into()], ..Default::default() };
+        let opts = Options {
+            folders: vec!["iPod_Control/Music".into()],
+            ..Default::default()
+        };
         assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
         let cache = Cache::open(&root.join(CACHE_PATH)).unwrap();
         for (i, mut row) in cache.rows().unwrap().into_values().enumerate() {
@@ -1989,10 +2191,18 @@ mod stock_tests {
     }
 
     fn ipod_ratings(root: &Path) -> Vec<u32> {
-        let opts = crate::ipod::Options { folders: vec!["iPod_Control/Music".into()], ..Default::default() };
+        let opts = crate::ipod::Options {
+            folders: vec!["iPod_Control/Music".into()],
+            ..Default::default()
+        };
         assert!(crate::ipod::sync_db(root, &opts, &mut |_, _, _| {}).ok);
         let cache = crate::ipod::cache::Cache::open(&root.join(crate::ipod::CACHE_PATH)).unwrap();
-        cache.rows().unwrap().into_values().map(|r| r.rating).collect()
+        cache
+            .rows()
+            .unwrap()
+            .into_values()
+            .map(|r| r.rating)
+            .collect()
     }
 
     #[test]
@@ -2002,10 +2212,15 @@ mod stock_tests {
         // Song 0: 5 stars given on the iPod; Song 1: 2 stars; Song 2: unrated
         rated_ipod(root, [100, 40, 0]);
         let root_s = root.to_string_lossy().into_owned();
-        let config = LikesConfig { device_kind: KIND_IPOD.into(), ..stock_config(&root_s) };
+        let config = LikesConfig {
+            device_kind: KIND_IPOD.into(),
+            ..stock_config(&root_s)
+        };
         let index = LibraryIndex::default();
-        let mut state = State::default();
-        state.path = root.join("state.json");
+        let mut state = State {
+            path: root.join("state.json"),
+            ..State::default()
+        };
         let lb = |tracks: &[&str]| SourceView {
             name: "listenbrainz".into(),
             available: true,
@@ -2016,23 +2231,51 @@ mod stock_tests {
         // first run: Song 1 is loved on ListenBrainz
         let mut views = gather(&config, &index, None, &state);
         assert_eq!(views["device"].note, "5-star ratings");
-        assert_eq!(views["device"].tracks.keys().cloned().collect::<Vec<_>>(), vec![meta("Queen", "Song 0").0]);
+        assert_eq!(
+            views["device"].tracks.keys().cloned().collect::<Vec<_>>(),
+            vec![meta("Queen", "Song 0").0]
+        );
         views.insert("listenbrainz".into(), lb(&["Song 1"]));
         let plan = build_plan(&config, &index, views, &state);
         let applied = apply_plan(&config, &plan, &mut state, None, false);
-        assert!(applied.logs.iter().any(|l| l.contains("1 track(s) set to 5 stars")), "{:?}", applied.logs);
-        assert_eq!(ipod_ratings(root), vec![100, 100, 0], "liked elsewhere: 2 stars raised to 5");
+        assert!(
+            applied
+                .logs
+                .iter()
+                .any(|l| l.contains("1 track(s) set to 5 stars")),
+            "{:?}",
+            applied.logs
+        );
+        assert_eq!(
+            ipod_ratings(root),
+            vec![100, 100, 0],
+            "liked elsewhere: 2 stars raised to 5"
+        );
 
         // Song 1 unloved on ListenBrainz: back to 2 stars. Song 0 unloved too, but
         // its 5 stars were given on the iPod and stay.
         let mut views = gather(&config, &index, None, &state);
         views.insert("listenbrainz".into(), lb(&[]));
-        state.set_snapshot("listenbrainz", [meta("Queen", "Song 0"), meta("Queen", "Song 1")].into());
+        state.set_snapshot(
+            "listenbrainz",
+            [meta("Queen", "Song 0"), meta("Queen", "Song 1")].into(),
+        );
         let plan = build_plan(&config, &index, views, &state);
         assert!(!plan.desired.contains_key(&meta("Queen", "Song 1").0));
         let applied = apply_plan(&config, &plan, &mut state, None, false);
-        assert!(applied.logs.iter().any(|l| l.contains("1 put back")), "{:?}", applied.logs);
-        assert!(applied.logs.iter().any(|l| l.contains("1 track(s) unliked elsewhere keep")), "{:?}", applied.logs);
+        assert!(
+            applied.logs.iter().any(|l| l.contains("1 put back")),
+            "{:?}",
+            applied.logs
+        );
+        assert!(
+            applied
+                .logs
+                .iter()
+                .any(|l| l.contains("1 track(s) unliked elsewhere keep")),
+            "{:?}",
+            applied.logs
+        );
         assert_eq!(ipod_ratings(root), vec![100, 40, 0]);
     }
 
@@ -2043,7 +2286,9 @@ mod stock_tests {
         let root = tmp.path();
         rated_ipod(root, [0, 60, 0]);
         // the device's Play Counts still says Song 1 is at 3 stars
-        let db = ITunesDb::from_bytes(&fs::read(root.join("iPod_Control/iTunes/iTunesDB")).unwrap()).unwrap();
+        let db =
+            ITunesDb::from_bytes(&fs::read(root.join("iPod_Control/iTunes/iTunesDB")).unwrap())
+                .unwrap();
         let n = db.tracks().len();
         let (hlen, elen) = (0x60usize, 0x1Cusize);
         let mut pc = vec![0u8; hlen + n * elen];
@@ -2056,7 +2301,10 @@ mod stock_tests {
         }
         fs::write(root.join("iPod_Control/iTunes/Play Counts"), &pc).unwrap();
         let tracks = ratings::read(root, false).unwrap();
-        assert!(tracks.iter().all(|t| t.rating == 60), "pending Play Counts ratings are read");
+        assert!(
+            tracks.iter().all(|t| t.rating == 60),
+            "pending Play Counts ratings are read"
+        );
         let song1: HashSet<u32> = tracks
             .iter()
             .filter(|t| t.row.tags.as_ref().unwrap().title == "Song 1")
@@ -2064,7 +2312,11 @@ mod stock_tests {
             .collect();
         let w = ratings::queue_likes(root, &song1, false).unwrap();
         assert_eq!(w.liked, 1);
-        assert_eq!(ipod_ratings(root), vec![60, 100, 60], "the queued 5 stars win over Play Counts");
+        assert_eq!(
+            ipod_ratings(root),
+            vec![60, 100, 60],
+            "the queued 5 stars win over Play Counts"
+        );
     }
 
     #[test]
@@ -2076,9 +2328,15 @@ mod stock_tests {
         fs::create_dir_all(music.join(&on_ipod).parent().unwrap()).unwrap();
         fs::write(music.join(&on_ipod), b"x").unwrap();
         let root_s = root.to_string_lossy().into_owned();
-        let config = LikesConfig { device_kind: KIND_IPOD.into(), ..stock_config(&root_s) };
+        let config = LikesConfig {
+            device_kind: KIND_IPOD.into(),
+            ..stock_config(&root_s)
+        };
         let vols = config_volumes(&config);
-        assert_eq!(Path::new(&vols[0].playlist_path()), music.join(LIKED_PLAYLIST));
+        assert_eq!(
+            Path::new(&vols[0].playlist_path()),
+            music.join(LIKED_PLAYLIST)
+        );
 
         let mut index = index_with("Artist/01.flac", "Queen", "Night");
         index.add(Entry {
@@ -2112,8 +2370,10 @@ mod stock_tests {
         fs::write(root.join("MUSIC").join("Liked Songs.m3u8"), "old").unwrap();
         let root_s = root.to_string_lossy().into_owned();
         let config = stock_config(&root_s);
-        let mut state = State::default();
-        state.path = root.join("state.json");
+        let mut state = State {
+            path: root.join("state.json"),
+            ..State::default()
+        };
         let mut plan = Plan::default();
         plan.playlist
             .insert(root_s.clone(), vec!["Artist/01.flac".into()]);
@@ -2194,7 +2454,10 @@ Queen\tOpera\tSkip\t2\t200\tS\t1700000300
         assert!(err.is_none());
         assert_eq!(sent.len(), 1);
         assert_eq!(seen, vec!["iPod (RepriseOS)".to_string()]);
-        let kept: Vec<_> = entries.into_iter().filter(|e| !is_uploadable_scrobble(e)).collect();
+        let kept: Vec<_> = entries
+            .into_iter()
+            .filter(|e| !is_uploadable_scrobble(e))
+            .collect();
         assert_eq!(
             scrobble_log_body(&header, &kept),
             "#AUDIOSCROBBLER/1.1\n#TZ/UTC\n#CLIENT/RepriseOS\nQueen\tOpera\tSkip\t2\t200\tS\t1700000300\n"
@@ -2203,10 +2466,15 @@ Queen\tOpera\tSkip\t2\t200\tS\t1700000300
 
     #[test]
     fn rockbox_and_unknown_clients_on_an_ipod() {
-        let rockbox = vec!["#TZ/UNKNOWN".to_string(), "#CLIENT/Rockbox ipod6g $Revision$".to_string()];
+        let rockbox = vec![
+            "#TZ/UNKNOWN".to_string(),
+            "#CLIENT/Rockbox ipod6g $Revision$".to_string(),
+        ];
         assert!(log_time_zone_unknown(&rockbox));
         assert_eq!(log_media_player(&rockbox, true), "iPod (Rockbox)");
         assert_eq!(log_media_player(&[], true), "iPod");
+        let rockwheel = vec!["#TZ/UTC".to_string(), "#CLIENT/RockWheel 3.0.0".to_string()];
+        assert_eq!(log_media_player(&rockwheel, true), "iPod (RockWheel)");
         assert_eq!(log_client(&["#CLIENT/ ".to_string()]), None);
     }
 
@@ -2214,7 +2482,11 @@ Queen\tOpera\tSkip\t2\t200\tS\t1700000300
     fn scrobble_submit_batches_and_stops_at_first_failure() {
         let mut text = String::from("#AUDIOSCROBBLER/1.1\n");
         for i in 0..250 {
-            text.push_str(&format!("A\tAlb\tT{i}\t{}\t180\tL\t{}\n", i % 12 + 1, 1_700_000_000 + i));
+            text.push_str(&format!(
+                "A\tAlb\tT{i}\t{}\t180\tL\t{}\n",
+                i % 12 + 1,
+                1_700_000_000 + i
+            ));
         }
         text.push_str("A\tAlb\tOld\t1\t180\tL\t86400\n");
         text.push_str("A\tAlb\tSkip\t1\t180\tS\t1700009999\n");
@@ -2244,5 +2516,57 @@ Queen\tOpera\tSkip\t2\t200\tS\t1700000300
         let text = "#AUDIOSCROBBLER/1.1\nA\tB\tC\t3\t215\tL\t1700000000\ta1b2c3d4-0000-1111-2222-333344445555\n";
         let (header, entries) = parse_scrobbler_log(text);
         assert_eq!(scrobble_log_body(&header, &entries), text);
+    }
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+
+    #[test]
+    fn liked_albums_takes_one_track_per_album_device_first() {
+        let entry = |rel: &str| Entry {
+            rel_path: rel.into(),
+            artist: String::new(),
+            title: String::new(),
+            album: String::new(),
+            track_no: 0,
+        };
+        let mut plan = Plan::default();
+        for (key, rel) in [
+            ("a", "Aurora Vale/Night Ferry/01.mp3"),
+            ("b", "Aurora Vale/Night Ferry/02.mp3"),
+            ("c", "Static Gardens/Overgrown/03.mp3"),
+            ("d", "Mira Okonkwo/Field Notes/01.mp3"),
+        ] {
+            plan.matched.insert(key.into(), entry(rel));
+        }
+        plan.sinks.insert(
+            "device".into(),
+            SinkPlan {
+                add: vec!["a".into(), "b".into(), "c".into(), "zz".into()],
+                ..SinkPlan::default()
+            },
+        );
+        plan.sinks.insert(
+            "listenbrainz".into(),
+            SinkPlan {
+                add: vec!["d".into()],
+                ..SinkPlan::default()
+            },
+        );
+        assert_eq!(
+            plan.liked_albums(10),
+            vec![
+                "Aurora Vale/Night Ferry/01.mp3",
+                "Static Gardens/Overgrown/03.mp3"
+            ]
+        );
+        assert_eq!(plan.liked_albums(1).len(), 1);
+        plan.sinks.remove("device");
+        assert_eq!(
+            plan.liked_albums(10),
+            vec!["Mira Okonkwo/Field Notes/01.mp3"]
+        );
     }
 }

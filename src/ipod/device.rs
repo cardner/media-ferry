@@ -66,7 +66,9 @@ fn read_sysinfo(root: &Path) -> Vec<String> {
 }
 
 pub fn detect_model(root: &Path) -> Option<String> {
-    read_sysinfo(root).iter().find_map(|t| model_from_sysinfo(t))
+    read_sysinfo(root)
+        .iter()
+        .find_map(|t| model_from_sysinfo(t))
 }
 
 /// RepriseOS keeps its firmware, extensions and data in `Reprise/` at the iPod root.
@@ -78,6 +80,106 @@ pub fn has_repriseos(root: &Path) -> bool {
                 .any(|e| e.file_name().eq_ignore_ascii_case("Reprise") && e.path().is_dir())
         })
         .unwrap_or(false)
+}
+
+/// What `.rockbox/rockbox-info.txt` says of the Rockbox build on the iPod.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RockboxInfo {
+    /// `Distribution:` (first non-empty one): "RockWheel" since RockWheel 3.0;
+    /// empty for plain Rockbox.
+    pub distribution: String,
+    pub version: String,
+    /// `ipodvideo`, `ipodcolor`, `ipod6g`, …
+    pub target: String,
+    /// `Features:`, colon-separated (`albumart:…:covers_inbox`).
+    pub features: String,
+}
+
+impl RockboxInfo {
+    pub fn parse(text: &str) -> Self {
+        let mut info = RockboxInfo::default();
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once(':') else {
+                continue;
+            };
+            let value = value.trim().to_string();
+            let slot = match key.trim().to_ascii_lowercase().as_str() {
+                "distribution" => &mut info.distribution,
+                "version" => &mut info.version,
+                "target" => &mut info.target,
+                "features" => &mut info.features,
+                _ => continue,
+            };
+            if slot.is_empty() {
+                *slot = value;
+            }
+        }
+        info
+    }
+    pub fn is_rockwheel(&self) -> bool {
+        self.distribution.eq_ignore_ascii_case("rockwheel")
+    }
+}
+
+/// The Rockbox build installed on the iPod, if any (`.rockbox/rockbox-info.txt`).
+pub fn rockbox_info(root: &Path) -> Option<RockboxInfo> {
+    let dir = crate::walkman::child_named(root, ".rockbox")?;
+    std::fs::read_to_string(dir.join("rockbox-info.txt"))
+        .ok()
+        .map(|t| RockboxInfo::parse(&t))
+}
+
+/// RockWheel's own files, for a build older than 3.0 whose rockbox-info.txt
+/// has no `Distribution:` line (named in RockWheel's install.sh).
+fn has_rockwheel_state(root: &Path) -> bool {
+    let Some(dir) = crate::walkman::child_named(root, ".rockbox") else {
+        return false;
+    };
+    ["itunesdb_ids.dat", "health.log"]
+        .iter()
+        .any(|n| dir.join(n).is_file())
+        || dir.join("wps/iClassic-Square/About Backdrop.bmp").is_file()
+}
+
+/// The iPod's firmware from its files, newest first: RockWheel, RepriseOS
+/// (its `Reprise/` folder), Rockbox (`.rockbox/`), else Apple's.
+pub fn detect_firmware_uncached(root: &Path) -> crate::ipod::Firmware {
+    use crate::ipod::Firmware;
+    let info = rockbox_info(root);
+    if info.as_ref().is_some_and(RockboxInfo::is_rockwheel)
+        || (info.as_ref().is_some_and(|i| i.distribution.is_empty()) && has_rockwheel_state(root))
+    {
+        Firmware::RockWheel
+    } else if has_repriseos(root) {
+        Firmware::RepriseOs
+    } else if info.is_some()
+        || crate::walkman::child_named(root, ".rockbox").is_some_and(|d| d.is_dir())
+    {
+        Firmware::Rockbox
+    } else {
+        Firmware::Stock
+    }
+}
+
+/// `detect_firmware_uncached`, remembered for a few seconds per volume: the
+/// music path is asked for many times during one sync.
+pub fn detect_firmware(root: &Path) -> crate::ipod::Firmware {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    static SEEN: OnceLock<Mutex<HashMap<std::path::PathBuf, (crate::ipod::Firmware, Instant)>>> =
+        OnceLock::new();
+    let seen = SEEN.get_or_init(Default::default);
+    if let Some((fw, at)) = seen.lock().ok().and_then(|m| m.get(root).copied()) {
+        if at.elapsed() < Duration::from_secs(5) {
+            return fw;
+        }
+    }
+    let fw = detect_firmware_uncached(root);
+    if let Ok(mut m) = seen.lock() {
+        m.insert(root.to_path_buf(), (fw, Instant::now()));
+    }
+    fw
 }
 
 /// The iPod's FireWire GUID (16 hex digits), or None.
@@ -227,7 +329,10 @@ mod tests {
   |   }
 "#;
         assert_eq!(serials_from_ioreg(text), ["000A270021037278"]);
-        assert!(serials_from_ioreg("+-o Keyboard@1\n  \"USB Serial Number\" = \"0123456789ABCDEF\"\n").is_empty());
+        assert!(serials_from_ioreg(
+            "+-o Keyboard@1\n  \"USB Serial Number\" = \"0123456789ABCDEF\"\n"
+        )
+        .is_empty());
     }
 
     #[test]
@@ -241,6 +346,49 @@ mod tests {
     fn sysinfo_extended_plist() {
         let t = "<dict>\n\t<key>FireWireGUID</key>\n\t<string>000A27001234ABCD</string>\n</dict>";
         assert_eq!(guid_from_sysinfo(t).as_deref(), Some("000A27001234ABCD"));
+    }
+
+    #[test]
+    fn firmware_from_files() {
+        use crate::ipod::Firmware;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("iPod_Control/Music")).unwrap();
+        assert_eq!(detect_firmware_uncached(root), Firmware::Stock);
+        std::fs::create_dir_all(root.join("Reprise")).unwrap();
+        assert_eq!(detect_firmware_uncached(root), Firmware::RepriseOs);
+        std::fs::create_dir_all(root.join(".rockbox")).unwrap();
+        std::fs::write(
+            root.join(".rockbox/rockbox-info.txt"),
+            "Target: ipod6g\nVersion: 4.0\n",
+        )
+        .unwrap();
+        assert_eq!(
+            detect_firmware_uncached(root),
+            Firmware::RepriseOs,
+            "Reprise's Apple side wins over plain Rockbox"
+        );
+        std::fs::remove_dir_all(root.join("Reprise")).unwrap();
+        assert_eq!(detect_firmware_uncached(root), Firmware::Rockbox);
+        std::fs::write(
+            root.join(".rockbox/rockbox-info.txt"),
+            "Target: ipodvideo\nVersion: 3.0.0\nDistribution: RockWheel\nDistribution: other\n",
+        )
+        .unwrap();
+        assert_eq!(detect_firmware_uncached(root), Firmware::RockWheel);
+        let info = rockbox_info(root).unwrap();
+        assert_eq!(
+            (info.version.as_str(), info.target.as_str()),
+            ("3.0.0", "ipodvideo")
+        );
+        // pre-3.0 RockWheel: no Distribution line, but its health log
+        std::fs::write(
+            root.join(".rockbox/rockbox-info.txt"),
+            "Target: ipodvideo\n",
+        )
+        .unwrap();
+        std::fs::write(root.join(".rockbox/health.log"), "").unwrap();
+        assert_eq!(detect_firmware_uncached(root), Firmware::RockWheel);
     }
 
     #[test]

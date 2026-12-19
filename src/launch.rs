@@ -371,9 +371,8 @@ pub fn install_shortcut_to(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
         written.push(command.clone());
     }
     if let Some(app) = paths.get(1) {
-        match write_macos_app(app, &exe, &workdir, &png) {
-            Ok(()) => written.push(app.clone()),
-            Err(_) => {}
+        if write_macos_app(app, &exe, &workdir, &png).is_ok() {
+            written.push(app.clone());
         }
     }
     Ok(written)

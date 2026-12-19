@@ -121,7 +121,10 @@ impl Query {
     }
 
     fn is_empty(&self) -> bool {
-        self.plain.is_empty() && self.genre.is_empty() && self.year.is_empty() && self.artist.is_empty()
+        self.plain.is_empty()
+            && self.genre.is_empty()
+            && self.year.is_empty()
+            && self.artist.is_empty()
     }
 
     /// Does a row named `name` with these tags match?
@@ -131,8 +134,16 @@ impl Query {
         let year = |w: &str| tags.years.iter().any(|y| y.to_string().starts_with(w));
         self.genre.iter().all(|w| any(&tags.genres, w))
             && self.year.iter().all(|w| year(w))
-            && self.artist.iter().all(|w| name.contains(w.as_str()) || any(&tags.artists, w))
-            && self.plain.iter().all(|w| name.contains(w.as_str()) || any(&tags.genres, w) || any(&tags.artists, w) || year(w))
+            && self
+                .artist
+                .iter()
+                .all(|w| name.contains(w.as_str()) || any(&tags.artists, w))
+            && self.plain.iter().all(|w| {
+                name.contains(w.as_str())
+                    || any(&tags.genres, w)
+                    || any(&tags.artists, w)
+                    || year(w)
+            })
     }
 }
 
@@ -170,7 +181,6 @@ pub struct Playlist {
     pub hidden: Hidden,
 }
 
-
 #[derive(Clone, Debug, Default)]
 pub struct Tree {
     pub tracks: Vec<Track>,
@@ -187,7 +197,11 @@ impl Tree {
     /// From catalog rows (the library-wide exclusions already applied),
     /// library playlists `(file name, library rels)`, and whether a library
     /// file is on the player now.
-    pub fn from_rows(rows: Vec<FileRow>, playlists: Vec<(String, Vec<String>)>, on_device: &dyn Fn(&str) -> bool) -> Self {
+    pub fn from_rows(
+        rows: Vec<FileRow>,
+        playlists: Vec<(String, Vec<String>)>,
+        on_device: &dyn Fn(&str) -> bool,
+    ) -> Self {
         let mut rows: Vec<FileRow> = rows
             .into_iter()
             .filter(|r| storage::display_rel(&r.rel).contains('/') && storage::is_audio(&r.rel))
@@ -196,7 +210,11 @@ impl Tree {
             storage::fold_rel(&a.rel)
                 .rsplit_once('/')
                 .map(|x| x.0.to_string())
-                .cmp(&storage::fold_rel(&b.rel).rsplit_once('/').map(|x| x.0.to_string()))
+                .cmp(
+                    &storage::fold_rel(&b.rel)
+                        .rsplit_once('/')
+                        .map(|x| x.0.to_string()),
+                )
                 .then(a.track_no.cmp(&b.track_no))
                 .then_with(|| storage::fold_rel(&a.rel).cmp(&storage::fold_rel(&b.rel)))
         });
@@ -207,17 +225,34 @@ impl Tree {
             let rel = storage::display_rel(&r.rel);
             let (dir, file) = rel.rsplit_once('/').unwrap_or(("", &rel));
             let folder = rel.split('/').next().unwrap_or("").to_string();
-            let a = *artist_ix.entry(folder.to_ascii_lowercase()).or_insert_with(|| {
-                tree.artists.push(Artist { folder: folder.clone(), ..Artist::default() });
-                tree.artists.len() - 1
-            });
+            let a = *artist_ix
+                .entry(folder.to_ascii_lowercase())
+                .or_insert_with(|| {
+                    tree.artists.push(Artist {
+                        folder: folder.clone(),
+                        ..Artist::default()
+                    });
+                    tree.artists.len() - 1
+                });
             let al = *album_ix.entry(dir.to_ascii_lowercase()).or_insert_with(|| {
-                let name = if dir == folder { "(tracks without an album folder)".to_string() } else { dir[folder.len() + 1..].to_string() };
-                tree.albums.push(Album { path: dir.to_string(), name, artist: a, ..Album::default() });
+                let name = if dir == folder {
+                    "(tracks without an album folder)".to_string()
+                } else {
+                    dir[folder.len() + 1..].to_string()
+                };
+                tree.albums.push(Album {
+                    path: dir.to_string(),
+                    name,
+                    artist: a,
+                    ..Album::default()
+                });
                 tree.artists[a].albums.push(tree.albums.len() - 1);
                 tree.albums.len() - 1
             });
-            let stem = Path::new(file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let stem = Path::new(file)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
             let name = match (r.title.trim(), r.track_no) {
                 ("", _) => stem,
                 (t, n) if n > 0 => format!("{n:02}  {t}"),
@@ -238,7 +273,12 @@ impl Tree {
             }
             tags.tidy();
             tree.tracks.push(Track {
-                entry: FileEntry { rel_path: rel.clone(), size: r.size, mtime: r.mtime, content_key: r.content_key },
+                entry: FileEntry {
+                    rel_path: rel.clone(),
+                    size: r.size,
+                    mtime: r.mtime,
+                    content_key: r.content_key,
+                },
                 name,
                 album: al,
                 on_device: on,
@@ -257,12 +297,23 @@ impl Tree {
                 }
             }
             set.tidy();
-            let top = counts.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0))).map(|(g, _)| g).unwrap_or_default();
+            let top = counts
+                .into_iter()
+                .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
+                .map(|(g, _)| g)
+                .unwrap_or_default();
             // shown with the case the first track that has it uses
             let shown = tree.albums[al]
                 .tracks
                 .iter()
-                .find_map(|&t| tree.tracks[t].tags.genres.first().filter(|g| **g == top).map(|_| t))
+                .find_map(|&t| {
+                    tree.tracks[t]
+                        .tags
+                        .genres
+                        .first()
+                        .filter(|g| **g == top)
+                        .map(|_| t)
+                })
                 .map(|t| title_case(&tree.tracks[t].tags.genres[0]))
                 .unwrap_or_default();
             tree.albums[al].tags = set;
@@ -283,10 +334,18 @@ impl Tree {
                 tree.albums[al].artist = i;
             }
         }
-        let by_rel: HashMap<String, usize> =
-            tree.tracks.iter().enumerate().map(|(i, t)| (storage::fold_rel(&t.entry.rel_path), i)).collect();
+        let by_rel: HashMap<String, usize> = tree
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (storage::fold_rel(&t.entry.rel_path), i))
+            .collect();
         for (file, rels) in playlists {
-            let mut p = Playlist { name: strip_ext(&file).to_string(), file, ..Playlist::default() };
+            let mut p = Playlist {
+                name: strip_ext(&file).to_string(),
+                file,
+                ..Playlist::default()
+            };
             for rel in rels {
                 match by_rel.get(&storage::fold_rel(&rel)) {
                     Some(&i) => p.tracks.push(i),
@@ -303,7 +362,11 @@ impl Tree {
     /// Of the playlists with the same name, show only the one with the most
     /// tracks in the library; hide those with fewer than half in it.
     fn tidy_playlists(&mut self) {
-        let lists: Vec<_> = self.playlists.iter().map(|p| (p.origin, p.name.as_str(), p.tracks.len(), p.missing.len())).collect();
+        let lists: Vec<_> = self
+            .playlists
+            .iter()
+            .map(|p| (p.origin, p.name.as_str(), p.tracks.len(), p.missing.len()))
+            .collect();
         let verdicts = crate::playlists::hidden(&lists);
         for (p, h) in self.playlists.iter_mut().zip(verdicts) {
             p.hidden = h;
@@ -321,7 +384,11 @@ impl Tree {
     /// The active player's library, from the catalog; `held` is [`Tree::held`].
     pub fn load(config: &AppConfig, held: &HashSet<String>) -> Self {
         let src = config.source_dir();
-        let excluded: Vec<String> = config.excluded_albums().iter().map(|e| storage::fold_rel(e)).collect();
+        let excluded: Vec<String> = config
+            .excluded_albums()
+            .iter()
+            .map(|e| storage::fold_rel(e))
+            .collect();
         let rows: Vec<FileRow> = Catalog::open(None)
             .map(|cat| cat.files_for(catalog::KIND_SOURCE, Some(&src)))
             .unwrap_or_default()
@@ -337,15 +404,20 @@ impl Tree {
             sync::library_playlist_files(&dir)
                 .into_iter()
                 .map(|f| {
-                    let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let name = f
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
                     (name, sync::playlist_tracks(&f, &src))
                 })
                 .collect()
         } else {
             Vec::new()
         };
-        let mut tree = Tree::from_rows(rows, lists, &|rel| held.contains(&storage::fold_rel(&config.device_rel(rel))));
-        tree.add_remote(&RemoteCache::load(&src));
+        let mut tree = Tree::from_rows(rows, lists, &|rel| {
+            held.contains(&storage::fold_rel(&config.device_rel(rel)))
+        });
+        tree.add_remote(&RemoteCache::load_matched(&src));
         let state = crate::likes::State::load(&crate::paths::likes_state_path());
         if !state.liked.is_empty() {
             let index = crate::likes::LibraryIndex::from_catalog(&src);
@@ -356,9 +428,16 @@ impl Tree {
 
     /// Mark the liked songs (library rels).
     pub fn set_liked(&mut self, rels: &[String]) {
-        let by_rel: HashMap<String, usize> =
-            self.tracks.iter().enumerate().map(|(i, t)| (storage::fold_rel(&t.entry.rel_path), i)).collect();
-        self.liked = rels.iter().filter_map(|r| by_rel.get(&storage::fold_rel(r)).copied()).collect();
+        let by_rel: HashMap<String, usize> = self
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (storage::fold_rel(&t.entry.rel_path), i))
+            .collect();
+        self.liked = rels
+            .iter()
+            .filter_map(|r| by_rel.get(&storage::fold_rel(r)).copied())
+            .collect();
         self.liked.sort_unstable();
         self.liked.dedup();
     }
@@ -366,8 +445,12 @@ impl Tree {
     /// Replace the AudioMuse and Navidrome playlists with the cached ones.
     pub fn add_remote(&mut self, cache: &RemoteCache) {
         self.playlists.retain(|p| p.origin == Origin::Library);
-        let by_rel: HashMap<String, usize> =
-            self.tracks.iter().enumerate().map(|(i, t)| (storage::fold_rel(&t.entry.rel_path), i)).collect();
+        let by_rel: HashMap<String, usize> = self
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (storage::fold_rel(&t.entry.rel_path), i))
+            .collect();
         self.remote_ages.clear();
         for source in &cache.sources {
             let origin = match source.origin.as_str() {
@@ -377,7 +460,13 @@ impl Tree {
             };
             self.remote_ages.push((origin, source.fetched_at));
             for cached in &source.playlists {
-                let mut p = Playlist { origin, file: cached.name.clone(), name: cached.name.clone(), id: cached.id.clone(), ..Playlist::default() };
+                let mut p = Playlist {
+                    origin,
+                    file: cached.name.clone(),
+                    name: cached.name.clone(),
+                    id: cached.id.clone(),
+                    ..Playlist::default()
+                };
                 for rel in &cached.tracks {
                     match by_rel.get(&storage::fold_rel(rel)) {
                         Some(&i) => p.tracks.push(i),
@@ -388,7 +477,11 @@ impl Tree {
                 self.playlists.push(p);
             }
         }
-        self.playlists.sort_by(|a, b| a.origin.cmp(&b.origin).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        self.playlists.sort_by(|a, b| {
+            a.origin
+                .cmp(&b.origin)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
         self.tidy_playlists();
     }
 }
@@ -425,12 +518,20 @@ fn build_resolver(tree: &Tree) -> selection::Resolver {
             origin: p.origin.as_str().to_string(),
             name: p.file.clone(),
             id: p.id.clone(),
-            tracks: p.tracks.iter().map(|&i| tree.tracks[i].entry.rel_path.clone()).collect(),
+            tracks: p
+                .tracks
+                .iter()
+                .map(|&i| tree.tracks[i].entry.rel_path.clone())
+                .collect(),
         })
         .chain(std::iter::once(LibraryPlaylist {
             origin: selection::LIKES.into(),
             name: "Liked Songs".into(),
-            tracks: tree.liked.iter().map(|&i| tree.tracks[i].entry.rel_path.clone()).collect(),
+            tracks: tree
+                .liked
+                .iter()
+                .map(|&i| tree.tracks[i].entry.rel_path.clone())
+                .collect(),
             ..LibraryPlaylist::default()
         }))
         .collect();
@@ -494,7 +595,9 @@ pub enum Overlay {
 pub enum Outcome {
     Stay,
     /// Save the selection (and stay, or leave when `leave`).
-    Save { leave: bool },
+    Save {
+        leave: bool,
+    },
     /// Leave without saving.
     Leave,
     /// Read AudioMuse and Navidrome again (`p`), then [`Picker::set_remote`].
@@ -516,6 +619,9 @@ pub struct Picker {
     playlist: Option<usize>,
     /// The Playlists view shows only this source's playlists (`o` cycles).
     pub source: Option<Origin>,
+    /// The Playlists view also lists, dimmed, the playlists with fewer than
+    /// half their tracks in the library (`i` toggles).
+    pub show_incomplete: bool,
     pub filter: String,
     pub filtering: bool,
     pub cursor: usize,
@@ -548,6 +654,7 @@ impl Picker {
             album: None,
             playlist: None,
             source: None,
+            show_incomplete: false,
             filter: String::new(),
             filtering: false,
             cursor: 0,
@@ -573,13 +680,32 @@ impl Picker {
             .and_then(|r| r.device_scans.get(&config.dest_drive()))
             .map(|s| s.total_size())
             .unwrap_or(0);
-        (Tree::held(config, report), config.dest_budget_bytes(held_bytes))
+        (
+            Tree::held(config, report),
+            config.dest_budget_bytes(held_bytes),
+        )
     }
 
     pub fn load(config: &AppConfig, held: &HashSet<String>, budget: u64) -> Self {
         // the title names the model and firmware, as the status names the player
-        let kind = config.settings.active_profile().map(|p| p.device_kind.clone()).unwrap_or_default();
-        let mut p = Picker::new(Tree::load(config, held), config.selection(), budget, crate::sprites::kind_label(&kind).to_string());
+        let kind = config
+            .settings
+            .active_profile()
+            .map(|p| p.device_kind.clone())
+            .unwrap_or_default();
+        let mut p = Picker::new(
+            Tree::load(config, held),
+            config.selection(),
+            budget,
+            crate::sprites::kind_label(
+                &kind,
+                &config
+                    .settings
+                    .active_profile()
+                    .map(|p| p.model.clone())
+                    .unwrap_or_default(),
+            ),
+        );
         p.ipod = config.is_ipod();
         p.resolve();
         p
@@ -629,7 +755,11 @@ impl Picker {
 
     fn tracks_of(&self, item: Item) -> Vec<usize> {
         match item {
-            Item::Artist(a) => self.tree.artists[a].albums.iter().flat_map(|&al| self.tree.albums[al].tracks.clone()).collect(),
+            Item::Artist(a) => self.tree.artists[a]
+                .albums
+                .iter()
+                .flat_map(|&al| self.tree.albums[al].tracks.clone())
+                .collect(),
             Item::Album(al) => self.tree.albums[al].tracks.clone(),
             Item::Track(t) => vec![t],
             Item::Playlist(p) => self.tree.playlists[p].tracks.clone(),
@@ -645,15 +775,26 @@ impl Picker {
 
     fn rule_for(&self, item: Item) -> Option<Rule> {
         Some(match item {
-            Item::Artist(a) => Rule::Artist { artist: self.tree.artists[a].folder.clone() },
-            Item::Album(al) => Rule::Album { album: self.tree.albums[al].path.clone() },
+            Item::Artist(a) => Rule::Artist {
+                artist: self.tree.artists[a].folder.clone(),
+            },
+            Item::Album(al) => Rule::Album {
+                album: self.tree.albums[al].path.clone(),
+            },
             Item::Track(t) => {
                 let e = &self.tree.tracks[t].entry;
-                Rule::Track { track: e.rel_path.clone(), key: e.content_key.clone() }
+                Rule::Track {
+                    track: e.rel_path.clone(),
+                    key: e.content_key.clone(),
+                }
             }
             Item::Playlist(p) => {
                 let pl = &self.tree.playlists[p];
-                Rule::Playlist { playlist: pl.origin.as_str().into(), name: pl.name.clone(), id: pl.id.clone() }
+                Rule::Playlist {
+                    playlist: pl.origin.as_str().into(),
+                    name: pl.name.clone(),
+                    id: pl.id.clone(),
+                }
             }
             Item::Missing(..) => return None,
         })
@@ -666,22 +807,39 @@ impl Picker {
             p == scope || p.starts_with(&format!("{scope}/"))
         };
         match (item, rule) {
-            (Item::Artist(a), Rule::Artist { artist }) => storage::fold_rel(artist) == storage::fold_rel(&self.tree.artists[a].folder),
-            (Item::Artist(a), Rule::Album { album }) => under(album, &storage::fold_rel(&self.tree.artists[a].folder)),
-            (Item::Artist(a), Rule::Track { track, .. }) => under(track, &storage::fold_rel(&self.tree.artists[a].folder)),
-            (Item::Album(al), Rule::Album { album }) => storage::fold_rel(album) == storage::fold_rel(&self.tree.albums[al].path),
+            (Item::Artist(a), Rule::Artist { artist }) => {
+                storage::fold_rel(artist) == storage::fold_rel(&self.tree.artists[a].folder)
+            }
+            (Item::Artist(a), Rule::Album { album }) => {
+                under(album, &storage::fold_rel(&self.tree.artists[a].folder))
+            }
+            (Item::Artist(a), Rule::Track { track, .. }) => {
+                under(track, &storage::fold_rel(&self.tree.artists[a].folder))
+            }
+            (Item::Album(al), Rule::Album { album }) => {
+                storage::fold_rel(album) == storage::fold_rel(&self.tree.albums[al].path)
+            }
             (Item::Album(al), Rule::Track { track, .. }) => {
-                storage::fold_rel(track).rsplit_once('/').map(|x| x.0.to_string()) == Some(storage::fold_rel(&self.tree.albums[al].path))
+                storage::fold_rel(track)
+                    .rsplit_once('/')
+                    .map(|x| x.0.to_string())
+                    == Some(storage::fold_rel(&self.tree.albums[al].path))
             }
             (Item::Track(t), Rule::Track { track, key }) => {
                 let e = &self.tree.tracks[t].entry;
-                storage::fold_rel(track) == storage::fold_rel(&e.rel_path) || (!key.is_empty() && *key == e.content_key)
+                storage::fold_rel(track) == storage::fold_rel(&e.rel_path)
+                    || (!key.is_empty() && *key == e.content_key)
             }
             (Item::Playlist(p), Rule::Playlist { playlist, name, id }) => {
                 let pl = &self.tree.playlists[p];
-                let origin = if playlist.is_empty() { "library" } else { playlist.as_str() };
+                let origin = if playlist.is_empty() {
+                    "library"
+                } else {
+                    playlist.as_str()
+                };
                 origin.eq_ignore_ascii_case(pl.origin.as_str())
-                    && (strip_ext(name).to_lowercase() == pl.name.to_lowercase() || (!id.is_empty() && *id == pl.id))
+                    && (strip_ext(name).to_lowercase() == pl.name.to_lowercase()
+                        || (!id.is_empty() && *id == pl.id))
             }
             _ => false,
         }
@@ -714,32 +872,72 @@ impl Picker {
     /// rules at or under the row are dropped first, and a new rule is added
     /// only when the broader ones do not already give the wanted result.
     pub fn set_chosen(&mut self, item: Item, on: bool) {
-        let Some(rule) = self.rule_for(item) else { return };
+        let Some(rule) = self.rule_for(item) else {
+            return;
+        };
         if let Item::Playlist(p) = item {
             if self.wanted[p] == on {
                 return;
             }
-            let inc: Vec<bool> = self.sel.include.iter().map(|r| self.covers(item, r)).collect();
-            let exc: Vec<bool> = self.sel.exclude.iter().map(|r| self.covers(item, r)).collect();
+            let inc: Vec<bool> = self
+                .sel
+                .include
+                .iter()
+                .map(|r| self.covers(item, r))
+                .collect();
+            let exc: Vec<bool> = self
+                .sel
+                .exclude
+                .iter()
+                .map(|r| self.covers(item, r))
+                .collect();
             self.edit(|s| {
                 let mut i = 0;
-                s.include.retain(|_| { i += 1; !inc[i - 1] });
+                s.include.retain(|_| {
+                    i += 1;
+                    !inc[i - 1]
+                });
                 let mut i = 0;
-                s.exclude.retain(|_| { i += 1; !exc[i - 1] });
+                s.exclude.retain(|_| {
+                    i += 1;
+                    !exc[i - 1]
+                });
             });
             if self.wanted[p] != on {
-                self.edit(|s| if on { s.include.push(rule) } else { s.exclude.push(rule) });
+                self.edit(|s| {
+                    if on {
+                        s.include.push(rule)
+                    } else {
+                        s.exclude.push(rule)
+                    }
+                });
             }
             return;
         }
-        let inc: Vec<bool> = self.sel.include.iter().map(|r| self.covers(item, r)).collect();
-        let exc: Vec<bool> = self.sel.exclude.iter().map(|r| self.covers(item, r)).collect();
+        let inc: Vec<bool> = self
+            .sel
+            .include
+            .iter()
+            .map(|r| self.covers(item, r))
+            .collect();
+        let exc: Vec<bool> = self
+            .sel
+            .exclude
+            .iter()
+            .map(|r| self.covers(item, r))
+            .collect();
         if inc.iter().any(|c| *c) || exc.iter().any(|c| *c) {
             self.edit(|s| {
                 let mut i = 0;
-                s.include.retain(|_| { i += 1; !inc[i - 1] });
+                s.include.retain(|_| {
+                    i += 1;
+                    !inc[i - 1]
+                });
                 let mut i = 0;
-                s.exclude.retain(|_| { i += 1; !exc[i - 1] });
+                s.exclude.retain(|_| {
+                    i += 1;
+                    !exc[i - 1]
+                });
             });
         }
         let (n, total) = self.tally(item);
@@ -753,7 +951,11 @@ impl Picker {
     /// Space on marked rows: choose them all, or unchoose them all when every
     /// one is already chosen. x leaves them all out.
     pub fn set_marked(&mut self, on: Option<bool>) {
-        let items: Vec<Item> = self.items().into_iter().filter(|i| self.marks.contains(i)).collect();
+        let items: Vec<Item> = self
+            .items()
+            .into_iter()
+            .filter(|i| self.marks.contains(i))
+            .collect();
         let on = on.unwrap_or_else(|| !items.iter().all(|&i| self.fully_chosen(i)));
         for item in items {
             self.set_chosen(item, on);
@@ -762,7 +964,11 @@ impl Picker {
 
     /// `a`: mark every row in the list, or clear the marks when all are marked.
     pub fn mark_all(&mut self) {
-        let items: Vec<Item> = self.items().into_iter().filter(|i| !matches!(i, Item::Missing(..))).collect();
+        let items: Vec<Item> = self
+            .items()
+            .into_iter()
+            .filter(|i| !matches!(i, Item::Missing(..)))
+            .collect();
         if !items.is_empty() && items.iter().all(|i| self.marks.contains(i)) {
             self.marks.clear();
         } else {
@@ -786,7 +992,13 @@ impl Picker {
     }
 
     pub fn toggle_mode(&mut self) {
-        self.edit(|s| s.mode = if s.mode == Mode::All { Mode::Chosen } else { Mode::All });
+        self.edit(|s| {
+            s.mode = if s.mode == Mode::All {
+                Mode::Chosen
+            } else {
+                Mode::All
+            }
+        });
     }
 
     // ---- rows
@@ -809,21 +1021,40 @@ impl Picker {
             View::Albums => {
                 let albums: Vec<usize> = match self.artist {
                     Some(a) => self.tree.artists[a].albums.clone(),
-                    None => self.tree.artists.iter().flat_map(|a| a.albums.clone()).collect(),
+                    None => self
+                        .tree
+                        .artists
+                        .iter()
+                        .flat_map(|a| a.albums.clone())
+                        .collect(),
                 };
                 albums
                     .into_iter()
                     .filter(|&al| {
                         let a = &self.tree.albums[al];
-                        self.hit(&format!("{} {}", a.name, self.tree.artists[a.artist].folder), &a.tags)
+                        self.hit(
+                            &format!("{} {}", a.name, self.tree.artists[a.artist].folder),
+                            &a.tags,
+                        )
                     })
                     .map(Item::Album)
                     .collect()
             }
             View::Tracks => match self.album {
-                Some(al) => self.tree.albums[al].tracks.iter().copied().filter(|&t| self.hit(&self.tree.tracks[t].name, &self.tree.tracks[t].tags)).map(Item::Track).collect(),
+                Some(al) => self.tree.albums[al]
+                    .tracks
+                    .iter()
+                    .copied()
+                    .filter(|&t| self.hit(&self.tree.tracks[t].name, &self.tree.tracks[t].tags))
+                    .map(Item::Track)
+                    .collect(),
                 None if self.filter.chars().count() >= 2 => (0..self.tree.tracks.len())
-                    .filter(|&t| self.hit(&self.tree.tracks[t].entry.rel_path, &self.tree.tracks[t].tags))
+                    .filter(|&t| {
+                        self.hit(
+                            &self.tree.tracks[t].entry.rel_path,
+                            &self.tree.tracks[t].tags,
+                        )
+                    })
                     .take(2000)
                     .map(Item::Track)
                     .collect(),
@@ -832,8 +1063,18 @@ impl Picker {
             View::Playlists => match self.playlist {
                 Some(p) => {
                     let pl = &self.tree.playlists[p];
-                    let mut v: Vec<Item> = pl.tracks.iter().copied().filter(|&t| self.matches(&self.tree.tracks[t].entry.rel_path)).map(Item::Track).collect();
-                    v.extend((0..pl.missing.len()).filter(|&m| self.matches(&pl.missing[m])).map(|m| Item::Missing(p, m)));
+                    let mut v: Vec<Item> = pl
+                        .tracks
+                        .iter()
+                        .copied()
+                        .filter(|&t| self.matches(&self.tree.tracks[t].entry.rel_path))
+                        .map(Item::Track)
+                        .collect();
+                    v.extend(
+                        (0..pl.missing.len())
+                            .filter(|&m| self.matches(&pl.missing[m]))
+                            .map(|m| Item::Missing(p, m)),
+                    );
                     v
                 }
                 None => (0..self.tree.playlists.len())
@@ -845,7 +1086,8 @@ impl Picker {
     }
 
     /// Is the playlist in the Playlists view? Not a duplicate, from the
-    /// chosen source, and mostly in the library (or named by a rule).
+    /// chosen source, and mostly in the library (or named by a rule, or
+    /// mostly-missing ones are shown).
     fn listed(&self, p: usize) -> bool {
         let pl = &self.tree.playlists[p];
         if self.source.is_some_and(|o| o != pl.origin) {
@@ -854,7 +1096,15 @@ impl Picker {
         match pl.hidden {
             Hidden::No => true,
             Hidden::Duplicate => false,
-            Hidden::Missing => self.sel.include.iter().chain(&self.sel.exclude).any(|r| self.covers(Item::Playlist(p), r)),
+            Hidden::Missing => {
+                (self.show_incomplete && !pl.tracks.is_empty())
+                    || self
+                        .sel
+                        .include
+                        .iter()
+                        .chain(&self.sel.exclude)
+                        .any(|r| self.covers(Item::Playlist(p), r))
+            }
         }
     }
 
@@ -869,7 +1119,10 @@ impl Picker {
     /// All sources → each source with playlists → all again.
     fn next_source(&mut self) {
         let sources = self.sources();
-        self.source = match self.source.and_then(|o| sources.iter().position(|s| *s == o)) {
+        self.source = match self
+            .source
+            .and_then(|o| sources.iter().position(|s| *s == o))
+        {
             None => sources.first().copied(),
             Some(i) => sources.get(i + 1).copied(),
         };
@@ -877,14 +1130,17 @@ impl Picker {
         self.cursor = 0;
     }
 
-    /// (shown, duplicates hidden, mostly missing hidden) for the source shown.
-    fn playlist_counts(&self) -> (usize, usize, usize) {
-        let mut c = (0, 0, 0);
+    /// (shown, duplicates hidden, mostly missing hidden, mostly missing shown
+    /// dimmed) for the source shown.
+    fn playlist_counts(&self) -> (usize, usize, usize, usize) {
+        let mut c = (0, 0, 0, 0);
         for (p, pl) in self.tree.playlists.iter().enumerate() {
             if self.source.is_some_and(|o| o != pl.origin) {
                 continue;
             }
-            if self.listed(p) {
+            if pl.hidden == Hidden::Missing && self.listed(p) {
+                c.3 += 1;
+            } else if self.listed(p) {
                 c.0 += 1;
             } else if pl.hidden == Hidden::Duplicate {
                 c.1 += 1;
@@ -897,7 +1153,9 @@ impl Picker {
 
     fn current(&self) -> Option<Item> {
         let items = self.items();
-        items.get(self.cursor.min(items.len().saturating_sub(1))).copied()
+        items
+            .get(self.cursor.min(items.len().saturating_sub(1)))
+            .copied()
     }
 
     // ---- navigation
@@ -985,7 +1243,10 @@ impl Picker {
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         match self.overlay {
             Overlay::Help => {
-                if matches!(key.code, KeyCode::Esc | KeyCode::Char('?') | KeyCode::Enter | KeyCode::Char('q')) {
+                if matches!(
+                    key.code,
+                    KeyCode::Esc | KeyCode::Char('?') | KeyCode::Enter | KeyCode::Char('q')
+                ) {
                     self.overlay = Overlay::None;
                 }
                 return Outcome::Stay;
@@ -1004,9 +1265,15 @@ impl Picker {
             Overlay::Rules => {
                 let n = self.sel.include.len() + self.sel.exclude.len();
                 match key.code {
-                    KeyCode::Esc | KeyCode::Char('v') | KeyCode::Char('q') => self.overlay = Overlay::None,
-                    KeyCode::Up | KeyCode::Char('k') => self.rules_cursor = self.rules_cursor.saturating_sub(1),
-                    KeyCode::Down | KeyCode::Char('j') => self.rules_cursor = (self.rules_cursor + 1).min(n.saturating_sub(1)),
+                    KeyCode::Esc | KeyCode::Char('v') | KeyCode::Char('q') => {
+                        self.overlay = Overlay::None
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        self.rules_cursor = self.rules_cursor.saturating_sub(1)
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        self.rules_cursor = (self.rules_cursor + 1).min(n.saturating_sub(1))
+                    }
                     KeyCode::Char('d') | KeyCode::Delete | KeyCode::Backspace if n > 0 => {
                         let i = self.rules_cursor.min(n - 1);
                         let inc = self.sel.include.len();
@@ -1097,7 +1364,14 @@ impl Picker {
             KeyCode::Char('?') => self.overlay = Overlay::Help,
             KeyCode::Char('s') => return Outcome::Save { leave: false },
             KeyCode::Char('p') => return Outcome::PullPlaylists,
-            KeyCode::Char('o') if self.view == View::Playlists && self.playlist.is_none() => self.next_source(),
+            KeyCode::Char('o') if self.view == View::Playlists && self.playlist.is_none() => {
+                self.next_source()
+            }
+            KeyCode::Char('i') if self.view == View::Playlists && self.playlist.is_none() => {
+                self.show_incomplete = !self.show_incomplete;
+                self.marks.clear();
+                self.cursor = 0;
+            }
             KeyCode::Esc if !self.marks.is_empty() => self.marks.clear(),
             KeyCode::Esc | KeyCode::Char('q') => {
                 if self.dirty() {
@@ -1192,10 +1466,25 @@ impl Picker {
     fn row_text(&self, item: Item) -> RowText {
         let mode = self.sel.mode;
         let dev = |ts: &[usize]| {
-            let on = ts.iter().filter(|&&t| self.tree.tracks[t].on_device).count();
-            let glyph = if on == 0 { "  " } else if on == ts.len() { "● " } else { "◐ " };
-            let add = ts.iter().filter(|&&t| self.chosen[t] && !self.tree.tracks[t].on_device).count();
-            let rm = ts.iter().filter(|&&t| !self.chosen[t] && self.tree.tracks[t].on_device).count();
+            let on = ts
+                .iter()
+                .filter(|&&t| self.tree.tracks[t].on_device)
+                .count();
+            let glyph = if on == 0 {
+                "  "
+            } else if on == ts.len() {
+                "● "
+            } else {
+                "◐ "
+            };
+            let add = ts
+                .iter()
+                .filter(|&&t| self.chosen[t] && !self.tree.tracks[t].on_device)
+                .count();
+            let rm = ts
+                .iter()
+                .filter(|&&t| !self.chosen[t] && self.tree.tracks[t].on_device)
+                .count();
             let delta = match (add, rm) {
                 (0, 0) => String::new(),
                 (a, 0) => format!("+{a}"),
@@ -1204,7 +1493,8 @@ impl Picker {
             };
             (format!("{glyph}{delta}"), if rm > 0 { RED } else { GREEN })
         };
-        let size = |ts: &[usize]| human_size(ts.iter().map(|&t| self.tree.tracks[t].entry.size).sum());
+        let size =
+            |ts: &[usize]| human_size(ts.iter().map(|&t| self.tree.tracks[t].entry.size).sum());
         match item {
             Item::Artist(a) => {
                 let ts = self.tracks_of(item);
@@ -1214,7 +1504,15 @@ impl Picker {
                     box_: box_for(n, total, mode),
                     name: self.tree.artists[a].folder.clone(),
                     name_color: Color::Reset,
-                    detail: format!("{albums} album{}{}", if albums == 1 { "" } else { "s" }, if n > 0 && n < total { format!(" · {n} chosen") } else { String::new() }),
+                    detail: format!(
+                        "{albums} album{}{}",
+                        if albums == 1 { "" } else { "s" },
+                        if n > 0 && n < total {
+                            format!(" · {n} chosen")
+                        } else {
+                            String::new()
+                        }
+                    ),
                     count: total.to_string(),
                     size: size(&ts),
                     device: dev(&ts),
@@ -1234,7 +1532,11 @@ impl Picker {
                         if self.artist.is_none() {
                             parts.push(self.tree.artists[album.artist].folder.clone());
                         }
-                        let shown: Vec<String> = if album.genre.is_empty() { Vec::new() } else { vec![album.genre.clone()] };
+                        let shown: Vec<String> = if album.genre.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![album.genre.clone()]
+                        };
                         let tags = album.tags.label(&shown);
                         if !tags.is_empty() {
                             parts.push(tags);
@@ -1254,7 +1556,14 @@ impl Picker {
                 let track = &self.tree.tracks[t];
                 let album = &self.tree.albums[track.album];
                 let in_list = self.view == View::Playlists || self.album.is_none();
-                let mut detail = if in_list { format!("{} · {}", self.tree.artists[album.artist].folder, album.name) } else { String::new() };
+                let mut detail = if in_list {
+                    format!(
+                        "{} · {}",
+                        self.tree.artists[album.artist].folder, album.name
+                    )
+                } else {
+                    String::new()
+                };
                 if let (View::Playlists, Some(p)) = (self.view, self.playlist) {
                     let own = self.chosen[t] && !self.wanted[p];
                     if self.wanted[p] && !own {
@@ -1263,7 +1572,11 @@ impl Picker {
                 }
                 RowText {
                     box_: box_for(usize::from(self.chosen[t]), 1, mode),
-                    name: if self.tree.liked.binary_search(&t).is_ok() { format!("{} ♥", track.name) } else { track.name.clone() },
+                    name: if self.tree.liked.binary_search(&t).is_ok() {
+                        format!("{} ♥", track.name)
+                    } else {
+                        track.name.clone()
+                    },
                     name_color: Color::Reset,
                     detail,
                     count: String::new(),
@@ -1276,11 +1589,17 @@ impl Picker {
                 let pl = &self.tree.playlists[p];
                 let found = pl.tracks.len();
                 let on = self.wanted[p];
+                let thin = pl.hidden == Hidden::Missing;
                 RowText {
                     box_: if on { ("[x]", AMBER) } else { ("[ ]", MUTED) },
                     name: pl.name.clone(),
-                    name_color: Color::Reset,
-                    detail: format!("{} · {found}/{} in library", source_label(pl.origin), found + pl.missing.len()),
+                    name_color: if thin { MUTED } else { Color::Reset },
+                    detail: format!(
+                        "{} · {found}/{} in library{}",
+                        source_label(pl.origin),
+                        found + pl.missing.len(),
+                        if thin { " · mostly missing" } else { "" }
+                    ),
                     count: found.to_string(),
                     size: size(&pl.tracks),
                     device: (String::new(), GREEN),
@@ -1310,7 +1629,10 @@ impl Picker {
             View::Tracks => match self.album {
                 Some(al) => {
                     let album = &self.tree.albums[al];
-                    format!("Library › {} › {}", self.tree.artists[album.artist].folder, album.name)
+                    format!(
+                        "Library › {} › {}",
+                        self.tree.artists[album.artist].folder, album.name
+                    )
                 }
                 None => "Library › all tracks".into(),
             },
@@ -1326,17 +1648,38 @@ impl Picker {
                         .iter()
                         .map(|(o, t)| format!("{} {}", source_label(*o), crate::playlists::age(*t)))
                         .collect();
-                    let (shown, dupes, thin) = self.playlist_counts();
+                    let (shown, dupes, thin, dimmed) = self.playlist_counts();
                     let mut hidden = Vec::new();
                     if dupes > 0 {
-                        hidden.push(format!("{dupes} duplicate{}", if dupes == 1 { "" } else { "s" }));
+                        hidden.push(format!(
+                            "{dupes} duplicate{}",
+                            if dupes == 1 { "" } else { "s" }
+                        ));
                     }
                     if thin > 0 {
-                        hidden.push(format!("{thin} mostly missing"));
+                        hidden.push(format!(
+                            "{thin} mostly missing{}",
+                            if self.show_incomplete {
+                                ""
+                            } else {
+                                " (i shows)"
+                            }
+                        ));
                     }
-                    let hidden = if hidden.is_empty() { String::new() } else { format!(" · hidden: {}", hidden.join(", ")) };
+                    let mut hidden = if hidden.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · hidden: {}", hidden.join(", "))
+                    };
+                    if self.show_incomplete {
+                        hidden.push_str(&format!(" · {dimmed} mostly missing, dimmed (i hides)"));
+                    }
                     let from = self.source.map(source_label).unwrap_or("All sources");
-                    let pulled = if ages.is_empty() { "p pulls Navidrome and AudioMuse".into() } else { format!("{} · p pulls again", ages.join(" · ")) };
+                    let pulled = if ages.is_empty() {
+                        "p pulls Navidrome and AudioMuse".into()
+                    } else {
+                        format!("{} · p pulls again", ages.join(" · "))
+                    };
                     format!("{from} · {shown} shown{hidden} · {pulled}")
                 }
             },
@@ -1358,12 +1701,20 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
             Constraint::Length(2), // keys
         ])
         .split(area);
-    let rows = [rows[0], rows[2], rows[3], rows[4], rows[5], rows[7], rows[6]];
+    let rows = [
+        rows[0], rows[2], rows[3], rows[4], rows[5], rows[7], rows[6],
+    ];
 
-    frame.render_widget(Paragraph::new(theme::page_title("Choose music", &p.device_name)), rows[0]);
+    frame.render_widget(
+        Paragraph::new(theme::page_title("Choose music", &p.device_name)),
+        rows[0],
+    );
 
     let all = p.sel.mode == Mode::All;
-    let on = Style::default().fg(theme::INK).bg(AMBER).add_modifier(Modifier::BOLD);
+    let on = Style::default()
+        .fg(theme::INK)
+        .bg(AMBER)
+        .add_modifier(Modifier::BOLD);
     let off = Style::default().fg(theme::TEXT);
     let edge = Style::default().fg(theme::LINE);
     frame.render_widget(
@@ -1376,16 +1727,31 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
             Span::styled(" Only chosen music ", if all { off } else { on }),
             Span::styled("▏", edge),
             Span::styled(
-                if all { "  everything except [-] items   " } else { "  nothing except [x] items   " },
+                if all {
+                    "  everything except [-] items   "
+                } else {
+                    "  nothing except [x] items   "
+                },
                 Style::default().fg(DIM),
             ),
             kbd("L"),
             Span::styled(
-                format!(" ♥ liked songs always on: {}", if p.sel.likes { "yes" } else { "no" }),
-                if p.sel.likes { Style::default().fg(AMBER) } else { Style::default().fg(DIM) },
+                format!(
+                    " ♥ liked songs always on: {}",
+                    if p.sel.likes { "yes" } else { "no" }
+                ),
+                if p.sel.likes {
+                    Style::default().fg(AMBER)
+                } else {
+                    Style::default().fg(DIM)
+                },
             ),
             Span::styled(
-                if p.sel.likes { format!(" ({})", p.tree.liked.len()) } else { String::new() },
+                if p.sel.likes {
+                    format!(" ({})", p.tree.liked.len())
+                } else {
+                    String::new()
+                },
                 Style::default().fg(DIM),
             ),
         ])),
@@ -1399,23 +1765,42 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
         Span::raw("")
     };
     frame.render_widget(
-        Paragraph::new(Line::from(vec![state, kbd("s"), Span::raw(" Save ")])).alignment(ratatui::layout::Alignment::Right),
+        Paragraph::new(Line::from(vec![state, kbd("s"), Span::raw(" Save ")]))
+            .alignment(ratatui::layout::Alignment::Right),
         rows[1],
     );
 
     // the list box: tabs, crumbs + filter, header, rows
-    let block = Block::default().borders(Borders::ALL).border_style(Style::default().fg(theme::LINE));
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::LINE));
     let inner = block.inner(rows[2]);
     frame.render_widget(block, rows[2]);
     let parts = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Length(1), Constraint::Length(1), Constraint::Min(1)])
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
         .split(inner);
     let mut tabs: Vec<Span> = Vec::new();
     for (i, v) in VIEWS.iter().enumerate() {
         let here = *v == p.view;
-        let style = if here { Style::default().fg(theme::INK).bg(AMBER).add_modifier(Modifier::BOLD) } else { Style::default().add_modifier(Modifier::BOLD) };
-        let num = if here { style } else { Style::default().fg(AMBER).add_modifier(Modifier::BOLD) };
+        let style = if here {
+            Style::default()
+                .fg(theme::INK)
+                .bg(AMBER)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().add_modifier(Modifier::BOLD)
+        };
+        let num = if here {
+            style
+        } else {
+            Style::default().fg(AMBER).add_modifier(Modifier::BOLD)
+        };
         tabs.push(Span::styled(format!(" {} ", i + 1), num));
         tabs.push(Span::styled(format!("{} ", v.label()), style));
         tabs.push(Span::styled("│", Style::default().fg(theme::LINE)));
@@ -1425,26 +1810,58 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
     frame.render_widget(Paragraph::new(Line::from(tabs)), parts[0]);
 
     let filter_line = if p.filtering {
-        Line::from(vec![kbd("/"), Span::raw(format!(" {}", p.filter)), Span::styled("▏", Style::default().fg(AMBER)), Span::styled("   ⏎ or ↓ back to the list · esc clears", Style::default().fg(DIM))])
+        Line::from(vec![
+            kbd("/"),
+            Span::raw(format!(" {}", p.filter)),
+            Span::styled("▏", Style::default().fg(AMBER)),
+            Span::styled(
+                "   ⏎ or ↓ back to the list · esc clears",
+                Style::default().fg(DIM),
+            ),
+        ])
     } else if p.filter.is_empty() {
-        Line::from(vec![kbd("/"), Span::styled(" filter — type to narrow, ⏎ or ↓ back to the list, esc clears", Style::default().fg(DIM))])
+        Line::from(vec![
+            kbd("/"),
+            Span::styled(
+                " filter — type to narrow, ⏎ or ↓ back to the list, esc clears",
+                Style::default().fg(DIM),
+            ),
+        ])
     } else {
-        Line::from(vec![kbd("/"), Span::raw(format!(" {}", p.filter)), Span::styled("   / edit · esc in the filter clears", Style::default().fg(DIM))])
+        Line::from(vec![
+            kbd("/"),
+            Span::raw(format!(" {}", p.filter)),
+            Span::styled(
+                "   / edit · esc in the filter clears",
+                Style::default().fg(DIM),
+            ),
+        ])
     };
     frame.render_widget(Paragraph::new(filter_line), parts[1]);
     if !p.filter.is_empty() {
         let n = p.items().len();
         frame.render_widget(
-            Paragraph::new(Span::styled(format!("{n} match{} ", if n == 1 { "" } else { "es" }), Style::default().fg(DIM)))
-                .alignment(ratatui::layout::Alignment::Right),
+            Paragraph::new(Span::styled(
+                format!("{n} match{} ", if n == 1 { "" } else { "es" }),
+                Style::default().fg(DIM),
+            ))
+            .alignment(ratatui::layout::Alignment::Right),
             parts[1],
         );
     }
 
     let width = parts[3].width as usize;
     let (w_count, w_size, w_dev) = (7usize, 10usize, 11usize);
-    let w_detail = if width > 100 { 30 } else if width > 80 { 20 } else { 0 };
-    let w_name = width.saturating_sub(2 + 4 + w_detail + w_count + w_size + w_dev + 1).max(10);
+    let w_detail = if width > 100 {
+        30
+    } else if width > 80 {
+        20
+    } else {
+        0
+    };
+    let w_name = width
+        .saturating_sub(2 + 4 + w_detail + w_count + w_size + w_dev + 1)
+        .max(10);
     let name_head = match p.view {
         View::Artists => "artist",
         View::Albums => "album",
@@ -1455,12 +1872,19 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
     let head = format!(
         "      {}{}{}{}{}",
         pad(name_head, w_name),
-        if w_detail > 0 { pad("", w_detail) } else { String::new() },
+        if w_detail > 0 {
+            pad("", w_detail)
+        } else {
+            String::new()
+        },
         rpad("tracks", w_count),
         rpad("size", w_size),
         rpad("on player", w_dev)
     );
-    frame.render_widget(Paragraph::new(Span::styled(head, Style::default().fg(DIM))), parts[2]);
+    frame.render_widget(
+        Paragraph::new(Span::styled(head, Style::default().fg(DIM))),
+        parts[2],
+    );
 
     let items = p.items();
     let h = parts[3].height as usize;
@@ -1482,18 +1906,27 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
             }
             _ if !p.filter.is_empty() => "No matches. esc in the filter clears it.",
             View::Playlists if p.playlist.is_none() && !p.tree.playlists.is_empty() => {
-                "No playlists to show here: o shows another source (duplicates and mostly-missing ones are hidden)."
+                "No playlists to show here: o shows another source, i shows mostly-missing ones (duplicates stay hidden)."
             }
             View::Playlists => "No playlists yet: library playlists come from the playlist folder; p pulls Navidrome and AudioMuse.",
             _ => "Nothing here yet — index the library first (i on the dashboard).",
         };
-        lines.push(Line::from(Span::styled(format!("  {msg}"), Style::default().fg(DIM))));
+        lines.push(Line::from(Span::styled(
+            format!("  {msg}"),
+            Style::default().fg(DIM),
+        )));
     }
     for (i, item) in items.iter().enumerate().skip(off).take(h) {
         let r = p.row_text(*item);
         let here = i == cursor;
         let marked = p.marks.contains(item);
-        let bg = if here { CURSOR_BG } else if marked { MARK_BG } else { Color::Reset };
+        let bg = if here {
+            CURSOR_BG
+        } else if marked {
+            MARK_BG
+        } else {
+            Color::Reset
+        };
         let base = Style::default().bg(bg);
         let name = format!("{}{}", r.name, if r.openable { " ›" } else { "" });
         let gutter = match (here, marked) {
@@ -1504,7 +1937,10 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
         };
         let mut spans = vec![
             gutter,
-            Span::styled(format!("{} ", r.box_.0), base.fg(r.box_.1).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                format!("{} ", r.box_.0),
+                base.fg(r.box_.1).add_modifier(Modifier::BOLD),
+            ),
             Span::styled(pad(&name, w_name), base.fg(r.name_color)),
         ];
         if w_detail > 0 {
@@ -1519,41 +1955,73 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
 
     // totals and budget
     let (sel, add, rm) = p.totals();
-    let budget = if p.budget > 0 { format!(" of {} budget", human_size(p.budget)) } else { String::new() };
+    let budget = if p.budget > 0 {
+        format!(" of {} budget", human_size(p.budget))
+    } else {
+        String::new()
+    };
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::raw(" Selected "),
-            Span::styled(p.chosen_tracks().to_string(), Style::default().fg(AMBER).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                p.chosen_tracks().to_string(),
+                Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+            ),
             Span::raw(" tracks · "),
-            Span::styled(human_size(sel), Style::default().add_modifier(Modifier::BOLD)),
+            Span::styled(
+                human_size(sel),
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
             Span::raw(budget),
         ])),
         rows[3],
     );
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(format!("+{} to copy", human_size(add)), Style::default().fg(GREEN)),
+            Span::styled(
+                format!("+{} to copy", human_size(add)),
+                Style::default().fg(GREEN),
+            ),
             Span::raw("   "),
-            Span::styled(format!("−{} to remove ", human_size(rm)), Style::default().fg(RED)),
+            Span::styled(
+                format!("−{} to remove ", human_size(rm)),
+                Style::default().fg(RED),
+            ),
         ]))
         .alignment(ratatui::layout::Alignment::Right),
         rows[3],
     );
-    let ratio = if p.budget > 0 { sel as f64 / p.budget as f64 } else { 0.0 };
-    let bar_color = if ratio > 1.0 { Color::Rgb(255, 107, 107) } else if ratio > 0.9 { Color::Rgb(255, 159, 67) } else { AMBER };
+    let ratio = if p.budget > 0 {
+        sel as f64 / p.budget as f64
+    } else {
+        0.0
+    };
+    let bar_color = if ratio > 1.0 {
+        Color::Rgb(255, 107, 107)
+    } else if ratio > 0.9 {
+        Color::Rgb(255, 159, 67)
+    } else {
+        AMBER
+    };
     let bar_w = (rows[4].width as usize).saturating_sub(2);
     let filled = ((ratio.min(1.0)) * bar_w as f64).round() as usize;
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::raw(" "),
             Span::styled("█".repeat(filled), Style::default().fg(bar_color)),
-            Span::styled("░".repeat(bar_w.saturating_sub(filled)), Style::default().fg(Color::Rgb(48, 54, 61))),
+            Span::styled(
+                "░".repeat(bar_w.saturating_sub(filled)),
+                Style::default().fg(Color::Rgb(48, 54, 61)),
+            ),
         ])),
         rows[4],
     );
     let note = if ratio > 1.0 {
         Span::styled(
-            format!(" {} won't fit: the broadest choices are cut first", human_size(sel - p.budget)),
+            format!(
+                " {} won't fit: the broadest choices are cut first",
+                human_size(sel - p.budget)
+            ),
             Style::default().fg(RED),
         )
     } else {
@@ -1589,9 +2057,20 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
                 all.insert(9, ("o", "source", 9));
             }
         }
-        let width = |v: &[(&str, &str, i32)]| v.iter().map(|(k, l, _)| k.chars().count() + l.chars().count() + 6).sum::<usize>();
+        let width = |v: &[(&str, &str, i32)]| {
+            v.iter()
+                .map(|(k, l, _)| k.chars().count() + l.chars().count() + 6)
+                .sum::<usize>()
+        };
         while width(&all) > rows[5].width as usize {
-            let Some(i) = all.iter().enumerate().min_by_key(|(_, h)| h.2).map(|(i, _)| i) else { break };
+            let Some(i) = all
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, h)| h.2)
+                .map(|(i, _)| i)
+            else {
+                break;
+            };
             all.remove(i);
         }
         for (k, l, _) in all {
@@ -1599,8 +2078,15 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
         }
     } else {
         let n = p.items().iter().filter(|i| p.marks.contains(i)).count();
-        let all_on = p.items().iter().filter(|i| p.marks.contains(i)).all(|&i| p.fully_chosen(i));
-        keys.push(Span::styled(format!(" {n} marked   "), Style::default().fg(MARK_FG).add_modifier(Modifier::BOLD)));
+        let all_on = p
+            .items()
+            .iter()
+            .filter(|i| p.marks.contains(i))
+            .all(|&i| p.fully_chosen(i));
+        keys.push(Span::styled(
+            format!(" {n} marked   "),
+            Style::default().fg(MARK_FG).add_modifier(Modifier::BOLD),
+        ));
         for (k, l) in [
             ("space", if all_on { "unchoose all" } else { "choose all" }),
             ("x", "leave all out"),
@@ -1611,7 +2097,10 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
             keys.extend(hint(k, l));
         }
     }
-    let rule = Line::from(Span::styled("─".repeat(rows[5].width as usize), Style::default().fg(theme::RULE)));
+    let rule = Line::from(Span::styled(
+        "─".repeat(rows[5].width as usize),
+        Style::default().fg(theme::RULE),
+    ));
     frame.render_widget(Paragraph::new(vec![rule, Line::from(keys)]), rows[5]);
 
     match p.overlay {
@@ -1625,7 +2114,12 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
     let w = w.min(area.width);
     let h = h.min(area.height);
-    Rect { x: area.x + (area.width - w) / 2, y: area.y + (area.height - h) / 2, width: w, height: h }
+    Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + (area.height - h) / 2,
+        width: w,
+        height: h,
+    }
 }
 
 fn overlay_block(title: &str) -> Block<'static> {
@@ -1647,11 +2141,15 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         ("← ⌫ h", "up one level"),
         ("tab ⇧tab  1–4", "switch view"),
         ("/", "filter (⏎ back to the list, esc clears)"),
-        ("  genre: year: artist:", "filter by tag: /genre:jazz year:195"),
+        (
+            "  genre: year: artist:",
+            "filter by tag: /genre:jazz year:195",
+        ),
         ("m", "whole library ⇄ only chosen music"),
         ("L", "liked songs always on / off (♥ marks them)"),
         ("p", "pull Navidrome and AudioMuse playlists again"),
         ("o", "playlists from: all → library → AudioMuse → Navidrome"),
+        ("i", "mostly-missing playlists: hidden ⇄ shown dimmed"),
         ("v", "rules (d deletes one)"),
         ("s", "save"),
     ]
@@ -1659,8 +2157,14 @@ fn draw_help(frame: &mut Frame, area: Rect) {
     .map(|(k, l)| Line::from(vec![kbd(k), Span::raw(format!("  {l}"))]))
     .chain([
         Line::raw(""),
-        Line::from(Span::styled("⏎ drills down: artist › albums › tracks, playlist › its tracks.", Style::default().fg(DIM))),
-        Line::from(Span::styled("space only chooses — it never opens.   ? or esc closes", Style::default().fg(DIM))),
+        Line::from(Span::styled(
+            "⏎ drills down: artist › albums › tracks, playlist › its tracks.",
+            Style::default().fg(DIM),
+        )),
+        Line::from(Span::styled(
+            "space only chooses — it never opens.   ? or esc closes",
+            Style::default().fg(DIM),
+        )),
     ])
     .collect();
     frame.render_widget(Paragraph::new(rows).block(overlay_block("Keys")), r);
@@ -1670,16 +2174,35 @@ fn draw_leave(frame: &mut Frame, area: Rect) {
     let r = centered(area, 64, 7);
     frame.render_widget(Clear, r);
     let lines = vec![
-        Line::from(Span::styled("Your choices for this player are not saved yet.", Style::default().fg(DIM))),
+        Line::from(Span::styled(
+            "Your choices for this player are not saved yet.",
+            Style::default().fg(DIM),
+        )),
         Line::raw(""),
-        Line::from(vec![kbd("s"), Span::raw(" Save and leave   "), kbd("y"), Span::raw(" Discard and leave   "), kbd("n"), Span::raw(" Keep editing")]),
+        Line::from(vec![
+            kbd("s"),
+            Span::raw(" Save and leave   "),
+            kbd("y"),
+            Span::raw(" Discard and leave   "),
+            kbd("n"),
+            Span::raw(" Keep editing"),
+        ]),
     ];
-    frame.render_widget(Paragraph::new(lines).block(overlay_block("Leave with unsaved changes?")).wrap(Wrap { trim: false }), r);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(overlay_block("Leave with unsaved changes?"))
+            .wrap(Wrap { trim: false }),
+        r,
+    );
 }
 
 fn draw_rules(frame: &mut Frame, area: Rect, p: &Picker) {
     // a page of its own over the picker, under the title row
-    let r = Rect { y: area.y + 2, height: area.height.saturating_sub(2), ..area };
+    let r = Rect {
+        y: area.y + 2,
+        height: area.height.saturating_sub(2),
+        ..area
+    };
     frame.render_widget(Clear, r);
     let resolved = p.resolver.resolve(&p.sel);
     let unresolved: HashSet<&Rule> = resolved.unresolved.iter().collect();
@@ -1710,8 +2233,14 @@ fn draw_rules(frame: &mut Frame, area: Rect, p: &Picker) {
         Line::from(Span::styled("─".repeat(inner_w), Style::default().fg(theme::RULE))),
     ];
     let mut i = 0usize;
-    for (title, rules, sign, color) in [("Include", &p.sel.include, "+", GREEN), ("Exclude", &p.sel.exclude, "−", RED)] {
-        lines.push(Line::from(Span::styled(title, Style::default().fg(AMBER).add_modifier(Modifier::BOLD))));
+    for (title, rules, sign, color) in [
+        ("Include", &p.sel.include, "+", GREEN),
+        ("Exclude", &p.sel.exclude, "−", RED),
+    ] {
+        lines.push(Line::from(Span::styled(
+            title,
+            Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+        )));
         if rules.is_empty() {
             lines.push(Line::from(Span::styled("  none", Style::default().fg(DIM))));
         }
@@ -1722,17 +2251,30 @@ fn draw_rules(frame: &mut Frame, area: Rect, p: &Picker) {
                 Rule::Track { track, .. } => ("track", track.clone()),
                 Rule::Album { album } => ("album", album.clone()),
                 Rule::Artist { artist } => ("artist", artist.clone()),
-                Rule::Playlist { playlist, name, .. } => ("playlist", format!("{playlist} · {name}")),
+                Rule::Playlist { playlist, name, .. } => {
+                    ("playlist", format!("{playlist} · {name}"))
+                }
             };
             let (mark, note, nc) = if unresolved.contains(rule) {
                 ("!", "matches nothing — moved or deleted?".to_string(), RED)
             } else {
                 let n = counts.get(rule).copied().unwrap_or(0);
-                (sign, format!("{n} track{}", if n == 1 { "" } else { "s" }), theme::MUTED)
+                (
+                    sign,
+                    format!("{n} track{}", if n == 1 { "" } else { "s" }),
+                    theme::MUTED,
+                )
             };
             lines.push(Line::from(vec![
-                Span::styled(if here { "▸ " } else { "  " }, base.fg(AMBER).add_modifier(Modifier::BOLD)),
-                Span::styled(pad(mark, w_mark - 2), base.fg(if mark == "!" { RED } else { color }).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    if here { "▸ " } else { "  " },
+                    base.fg(AMBER).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    pad(mark, w_mark - 2),
+                    base.fg(if mark == "!" { RED } else { color })
+                        .add_modifier(Modifier::BOLD),
+                ),
                 Span::styled(pad(kind, w_kind), base),
                 Span::styled(pad(&value, w_value), base),
                 Span::styled(pad(&note, w_res), base.fg(nc)),
@@ -1746,7 +2288,13 @@ fn draw_rules(frame: &mut Frame, area: Rect, p: &Picker) {
             Span::styled(pad("  ♥", w_mark), Style::default().fg(GREEN)),
             Span::styled(pad("likes", w_kind), Style::default()),
             Span::styled(pad("liked songs always on", w_value), Style::default()),
-            Span::styled(format!("{} found in the library (L turns it off)", p.tree.liked.len()), Style::default().fg(theme::MUTED)),
+            Span::styled(
+                format!(
+                    "{} found in the library (L turns it off)",
+                    p.tree.liked.len()
+                ),
+                Style::default().fg(theme::MUTED),
+            ),
         ]));
         lines.push(Line::raw(""));
     }
@@ -1760,17 +2308,30 @@ fn draw_rules(frame: &mut Frame, area: Rect, p: &Picker) {
     while lines.len() + tail < body_h {
         lines.push(Line::raw(""));
     }
-    lines.push(Line::from(Span::styled("─".repeat(inner_w), Style::default().fg(theme::RULE))));
+    lines.push(Line::from(Span::styled(
+        "─".repeat(inner_w),
+        Style::default().fg(theme::RULE),
+    )));
     for n in notes {
-        lines.push(Line::from(Span::styled(n, Style::default().fg(theme::MUTED))));
+        lines.push(Line::from(Span::styled(
+            n,
+            Style::default().fg(theme::MUTED),
+        )));
     }
     let mut keys = Vec::new();
-    for (k, l) in [("↑↓", "move"), ("d", "delete rule"), ("esc", "back to the picker")] {
+    for (k, l) in [
+        ("↑↓", "move"),
+        ("d", "delete rule"),
+        ("esc", "back to the picker"),
+    ] {
         keys.extend(hint(k, l));
     }
     lines.push(Line::raw(""));
     lines.push(Line::from(keys));
-    frame.render_widget(Paragraph::new(lines).block(overlay_block("Choose music ▸ Rules")), r);
+    frame.render_widget(
+        Paragraph::new(lines).block(overlay_block("Choose music ▸ Rules")),
+        r,
+    );
 }
 
 #[cfg(test)]
@@ -1778,7 +2339,14 @@ mod tests {
     use super::*;
 
     fn row(rel: &str, n: i32, title: &str) -> FileRow {
-        FileRow { rel: rel.into(), size: 100, track_no: n, title: title.into(), content_key: format!("k-{rel}"), ..FileRow::default() }
+        FileRow {
+            rel: rel.into(),
+            size: 100,
+            track_no: n,
+            title: title.into(),
+            content_key: format!("k-{rel}"),
+            ..FileRow::default()
+        }
     }
 
     fn picker(mode: Mode) -> Picker {
@@ -1789,9 +2357,20 @@ mod tests {
             row("Bjork/Post/03.flac", 3, "Hyperballad"),
             row("loose.flac", 0, ""),
         ];
-        let lists = vec![("Road Trip.m3u8".to_string(), vec!["Bjork/Post/03.flac".to_string(), "Gone/x.flac".to_string()])];
+        let lists = vec![(
+            "Road Trip.m3u8".to_string(),
+            vec!["Bjork/Post/03.flac".to_string(), "Gone/x.flac".to_string()],
+        )];
         let tree = Tree::from_rows(rows, lists, &|rel| rel.starts_with("Radiohead/OK"));
-        Picker::new(tree, Selection { mode, ..Selection::default() }, 1000, "iPod".into())
+        Picker::new(
+            tree,
+            Selection {
+                mode,
+                ..Selection::default()
+            },
+            1000,
+            "iPod".into(),
+        )
     }
 
     fn press(p: &mut Picker, code: KeyCode) -> Outcome {
@@ -1801,9 +2380,25 @@ mod tests {
     #[test]
     fn tree_groups_by_folder_and_names_tracks() {
         let p = picker(Mode::Chosen);
-        assert_eq!(p.tree.artists.iter().map(|a| a.folder.as_str()).collect::<Vec<_>>(), ["Bjork", "Radiohead"]);
-        assert_eq!(p.tree.albums.len(), 3, "a file outside any folder is not listed");
-        let ok = p.tree.albums.iter().find(|a| a.name == "OK Computer").unwrap();
+        assert_eq!(
+            p.tree
+                .artists
+                .iter()
+                .map(|a| a.folder.as_str())
+                .collect::<Vec<_>>(),
+            ["Bjork", "Radiohead"]
+        );
+        assert_eq!(
+            p.tree.albums.len(),
+            3,
+            "a file outside any folder is not listed"
+        );
+        let ok = p
+            .tree
+            .albums
+            .iter()
+            .find(|a| a.name == "OK Computer")
+            .unwrap();
         assert_eq!(p.tree.tracks[ok.tracks[0]].name, "01  Airbag");
         assert!(p.tree.tracks[ok.tracks[0]].on_device);
         assert_eq!(p.tree.playlists[0].missing, ["Gone/x.flac"]);
@@ -1814,20 +2409,39 @@ mod tests {
         let mut p = picker(Mode::Chosen);
         press(&mut p, KeyCode::Down); // Radiohead
         press(&mut p, KeyCode::Char(' '));
-        assert_eq!(p.sel.include, vec![Rule::Artist { artist: "Radiohead".into() }]);
+        assert_eq!(
+            p.sel.include,
+            vec![Rule::Artist {
+                artist: "Radiohead".into()
+            }]
+        );
         assert_eq!(p.view, View::Artists, "space did not open anything");
         press(&mut p, KeyCode::Enter);
         assert_eq!(p.view, View::Albums);
         press(&mut p, KeyCode::Enter); // first album of Radiohead
         assert_eq!(p.view, View::Tracks);
-        assert_eq!(p.items().len(), 1, "Kid A, the first Radiohead album, has one track");
+        assert_eq!(
+            p.items().len(),
+            1,
+            "Kid A, the first Radiohead album, has one track"
+        );
         press(&mut p, KeyCode::Left);
         press(&mut p, KeyCode::Left);
-        assert_eq!((p.view, p.cursor), (View::Artists, 1), "back to the row we opened");
+        assert_eq!(
+            (p.view, p.cursor),
+            (View::Artists, 1),
+            "back to the row we opened"
+        );
         // playlists open too
         press(&mut p, KeyCode::Char('4'));
         press(&mut p, KeyCode::Enter);
-        assert_eq!(p.items(), vec![Item::Track(p.tree.playlists[0].tracks[0]), Item::Missing(0, 0)]);
+        assert_eq!(
+            p.items(),
+            vec![
+                Item::Track(p.tree.playlists[0].tracks[0]),
+                Item::Missing(0, 0)
+            ]
+        );
     }
 
     #[test]
@@ -1835,15 +2449,31 @@ mod tests {
         let mut p = picker(Mode::Chosen);
         let rh = Item::Artist(1);
         p.toggle(rh);
-        let ok = p.tree.albums.iter().position(|a| a.name == "OK Computer").unwrap();
+        let ok = p
+            .tree
+            .albums
+            .iter()
+            .position(|a| a.name == "OK Computer")
+            .unwrap();
         let tourist = p.tree.albums[ok].tracks[1];
         p.toggle(Item::Track(tourist));
-        assert_eq!(p.sel.exclude, vec![Rule::Track { track: "Radiohead/OK Computer/12.flac".into(), key: "k-Radiohead/OK Computer/12.flac".into() }]);
+        assert_eq!(
+            p.sel.exclude,
+            vec![Rule::Track {
+                track: "Radiohead/OK Computer/12.flac".into(),
+                key: "k-Radiohead/OK Computer/12.flac".into()
+            }]
+        );
         assert_eq!(p.tally(rh), (2, 3));
         // choosing the artist again clears the exclude beneath it
         p.toggle(rh);
         assert!(p.sel.exclude.is_empty());
-        assert_eq!(p.sel.include, vec![Rule::Artist { artist: "Radiohead".into() }]);
+        assert_eq!(
+            p.sel.include,
+            vec![Rule::Artist {
+                artist: "Radiohead".into()
+            }]
+        );
         assert_eq!(p.tally(rh), (3, 3));
         // and unchoosing it drops the include instead of adding an exclude
         p.toggle(rh);
@@ -1855,7 +2485,12 @@ mod tests {
         let mut p = picker(Mode::All);
         assert_eq!(p.chosen_tracks(), 4);
         p.toggle(Item::Artist(0));
-        assert_eq!(p.sel.exclude, vec![Rule::Artist { artist: "Bjork".into() }]);
+        assert_eq!(
+            p.sel.exclude,
+            vec![Rule::Artist {
+                artist: "Bjork".into()
+            }]
+        );
         assert_eq!(p.chosen_tracks(), 3);
         // even in whole-library mode a playlist is written only when chosen
         assert!(!p.wanted[0]);
@@ -1875,17 +2510,28 @@ mod tests {
         assert_eq!(p.items(), vec![Item::Artist(0)]);
         press(&mut p, KeyCode::Esc);
         assert_eq!(p.items().len(), 2, "esc in the filter clears it");
-        assert_eq!(press(&mut p, KeyCode::Esc), Outcome::Leave, "nothing changed: leave at once");
+        assert_eq!(
+            press(&mut p, KeyCode::Esc),
+            Outcome::Leave,
+            "nothing changed: leave at once"
+        );
         press(&mut p, KeyCode::Char(' '));
         assert_eq!(press(&mut p, KeyCode::Esc), Outcome::Stay);
         assert_eq!(p.overlay, Overlay::Leave);
-        assert_eq!(press(&mut p, KeyCode::Char('s')), Outcome::Save { leave: true });
+        assert_eq!(
+            press(&mut p, KeyCode::Char('s')),
+            Outcome::Save { leave: true }
+        );
     }
 
     #[test]
     fn totals_count_copies_and_removals() {
         let mut p = picker(Mode::Chosen);
-        assert_eq!(p.totals(), (0, 0, 200), "two OK Computer tracks on the player, none chosen");
+        assert_eq!(
+            p.totals(),
+            (0, 0, 200),
+            "two OK Computer tracks on the player, none chosen"
+        );
         p.toggle(Item::Artist(0));
         assert_eq!(p.totals(), (100, 100, 200));
     }
@@ -1900,7 +2546,10 @@ mod tests {
         assert_eq!(p.sel.include.len(), 2);
         press(&mut p, KeyCode::Char(' '));
         assert_eq!(p.chosen_tracks(), 0, "space again unchooses them all");
-        assert!(p.sel.include.is_empty() && p.sel.exclude.is_empty(), "no leftover rules");
+        assert!(
+            p.sel.include.is_empty() && p.sel.exclude.is_empty(),
+            "no leftover rules"
+        );
         // a mixed list: one chosen, one not → space chooses the rest
         p.toggle(Item::Artist(0));
         press(&mut p, KeyCode::Char(' '));
@@ -1921,11 +2570,22 @@ mod tests {
         let mut p = picker(Mode::Chosen);
         press(&mut p, KeyCode::Char('2')); // all albums
         p.key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
-        assert_eq!(p.marks.len(), 2, "shift+↓ marks the row it leaves and the row it lands on");
+        assert_eq!(
+            p.marks.len(),
+            2,
+            "shift+↓ marks the row it leaves and the row it lands on"
+        );
         press(&mut p, KeyCode::Char(' '));
-        let marked: Vec<Item> = p.items().into_iter().filter(|i| p.marks.contains(i)).collect();
+        let marked: Vec<Item> = p
+            .items()
+            .into_iter()
+            .filter(|i| p.marks.contains(i))
+            .collect();
         assert!(marked.iter().all(|&i| p.fully_chosen(i)));
-        assert!(!p.fully_chosen(p.items()[2]), "the unmarked album is untouched");
+        assert!(
+            !p.fully_chosen(p.items()[2]),
+            "the unmarked album is untouched"
+        );
         // a filtered list: a marks only the matches
         press(&mut p, KeyCode::Esc);
         press(&mut p, KeyCode::Char('/'));
@@ -1958,15 +2618,28 @@ mod tests {
             origin: Origin::Navidrome,
             playlists: vec![
                 list("1990s", "a", &["Radiohead/Kid A/01.flac"], 0),
-                list("1990s", "b", &["Radiohead/Kid A/01.flac", "Bjork/Post/03.flac"], 0),
+                list(
+                    "1990s",
+                    "b",
+                    &["Radiohead/Kid A/01.flac", "Bjork/Post/03.flac"],
+                    0,
+                ),
                 list("1990s", "c", &[], 0),
                 // the library's Road Trip has 1 of 2: this copy has 2 of 2
-                list("Road Trip", "d", &["Radiohead/Kid A/01.flac", "Bjork/Post/03.flac"], 0),
+                list(
+                    "Road Trip",
+                    "d",
+                    &["Radiohead/Kid A/01.flac", "Bjork/Post/03.flac"],
+                    0,
+                ),
                 list("Thin", "e", &["Bjork/Post/03.flac"], 2),
                 list("Empty", "f", &[], 3),
             ],
         });
-        cache.put(&Source { origin: Origin::AudioMuse, playlists: vec![list("Mix", "m", &["Bjork/Post/03.flac"], 1)] });
+        cache.put(&Source {
+            origin: Origin::AudioMuse,
+            playlists: vec![list("Mix", "m", &["Bjork/Post/03.flac"], 1)],
+        });
         let mut p = picker(Mode::All);
         p.set_remote(&cache);
         press(&mut p, KeyCode::Char('4'));
@@ -1974,22 +2647,67 @@ mod tests {
             p.items()
                 .into_iter()
                 .map(|i| match i {
-                    Item::Playlist(x) => format!("{}:{}", p.tree.playlists[x].origin.as_str(), p.tree.playlists[x].id),
+                    Item::Playlist(x) => format!(
+                        "{}:{}",
+                        p.tree.playlists[x].origin.as_str(),
+                        p.tree.playlists[x].id
+                    ),
                     _ => unreachable!(),
                 })
                 .collect()
         };
-        assert_eq!(shown(&p), ["audiomuse:m", "navidrome:b", "navidrome:d"], "one of each name, the fullest; none mostly missing");
-        assert!(p.crumbs().contains("3 shown · hidden: 3 duplicates, 2 mostly missing"), "{}", p.crumbs());
+        assert_eq!(
+            shown(&p),
+            ["audiomuse:m", "navidrome:b", "navidrome:d"],
+            "one of each name, the fullest; none mostly missing"
+        );
+        assert!(
+            p.crumbs()
+                .contains("3 shown · hidden: 3 duplicates, 2 mostly missing (i shows)"),
+            "{}",
+            p.crumbs()
+        );
+        // i: mostly-missing ones with any track in the library show, dimmed;
+        // one with none stays hidden
+        press(&mut p, KeyCode::Char('i'));
+        assert_eq!(
+            shown(&p),
+            ["audiomuse:m", "navidrome:b", "navidrome:d", "navidrome:e"]
+        );
+        assert!(
+            p.crumbs().contains(
+                "hidden: 3 duplicates, 1 mostly missing · 1 mostly missing, dimmed (i hides)"
+            ),
+            "{}",
+            p.crumbs()
+        );
+        let thin_row = p.row_text(Item::Playlist(
+            p.tree.playlists.iter().position(|pl| pl.id == "e").unwrap(),
+        ));
+        assert_eq!(thin_row.name_color, MUTED);
+        assert!(
+            thin_row.detail.ends_with("1/3 in library · mostly missing"),
+            "{}",
+            thin_row.detail
+        );
+        press(&mut p, KeyCode::Char('i'));
+        assert_eq!(shown(&p).len(), 3);
         // o: library → AudioMuse → Navidrome → all
         press(&mut p, KeyCode::Char('o'));
         assert_eq!(p.source, Some(Origin::Library));
-        assert!(shown(&p).is_empty(), "the library's Road Trip lost to Navidrome's");
+        assert!(
+            shown(&p).is_empty(),
+            "the library's Road Trip lost to Navidrome's"
+        );
         press(&mut p, KeyCode::Char('o'));
         assert_eq!(shown(&p), ["audiomuse:m"]);
         press(&mut p, KeyCode::Char('o'));
         assert_eq!(shown(&p), ["navidrome:b", "navidrome:d"]);
-        assert!(p.crumbs().starts_with("Navidrome · 2 shown"), "{}", p.crumbs());
+        assert!(
+            p.crumbs().starts_with("Navidrome · 2 shown"),
+            "{}",
+            p.crumbs()
+        );
         press(&mut p, KeyCode::Char('o'));
         assert_eq!(p.source, None);
         // a mostly-missing playlist a rule names stays, so it can be unchosen
@@ -2014,12 +2732,27 @@ mod tests {
         let mut p = picker(Mode::All);
         p.ipod = false;
         p.set_remote(&cache);
-        let late = p.tree.playlists.iter().position(|pl| pl.origin == Origin::Navidrome).unwrap();
+        let late = p
+            .tree
+            .playlists
+            .iter()
+            .position(|pl| pl.origin == Origin::Navidrome)
+            .unwrap();
         assert_eq!(p.tree.playlists[late].missing.len(), 1);
-        assert!(!p.wanted[late], "a Walkman takes Navidrome playlists only when chosen");
+        assert!(
+            !p.wanted[late],
+            "a Walkman takes Navidrome playlists only when chosen"
+        );
         p.toggle(Item::Playlist(late));
         assert!(p.wanted[late]);
-        assert_eq!(p.sel.include, vec![Rule::Playlist { playlist: "navidrome".into(), name: "Late".into(), id: "nd-1".into() }]);
+        assert_eq!(
+            p.sel.include,
+            vec![Rule::Playlist {
+                playlist: "navidrome".into(),
+                name: "Late".into(),
+                id: "nd-1".into()
+            }]
+        );
         p.toggle(Item::Playlist(late));
         assert!(!p.wanted[late] && p.sel.include.is_empty() && p.sel.exclude.is_empty());
         // in only-chosen mode, choosing it brings its track
@@ -2046,14 +2779,20 @@ mod tests {
             terminal.draw(|f| draw(f, f.area(), &p)).unwrap();
             let buf = terminal.backend().buffer().clone();
             let last: String = (0..w).map(|x| buf[(x, 19)].symbol().to_string()).collect();
-            assert!(last.contains("save") && last.contains("keys") && last.contains("choose"), "{w}: {last}");
+            assert!(
+                last.contains("save") && last.contains("keys") && last.contains("choose"),
+                "{w}: {last}"
+            );
         }
     }
 
     #[test]
     fn shift_l_keeps_liked_songs_on_the_player() {
         let mut p = picker(Mode::Chosen);
-        p.tree.set_liked(&["Bjork/Post/03.flac".to_string(), "Not/There.flac".to_string()]);
+        p.tree.set_liked(&[
+            "Bjork/Post/03.flac".to_string(),
+            "Not/There.flac".to_string(),
+        ]);
         p.resolver = build_resolver(&p.tree);
         p.resolve();
         assert_eq!(p.tree.liked.len(), 1);
@@ -2084,8 +2823,18 @@ mod tests {
             tagged("Jamal/Later/01.flac", "Soul Jazz", 1970, "Ahmad Jamal"),
             tagged("AFI/Sing/01.flac", "Post-Punk", 2003, "AFI"),
         ];
-        let mut p = Picker::new(Tree::from_rows(rows, vec![], &|_| false), Selection::default(), 0, String::new());
-        let names = |p: &Picker| p.items().iter().map(|&i| p.row_text(i).name).collect::<Vec<_>>();
+        let mut p = Picker::new(
+            Tree::from_rows(rows, vec![], &|_| false),
+            Selection::default(),
+            0,
+            String::new(),
+        );
+        let names = |p: &Picker| {
+            p.items()
+                .iter()
+                .map(|&i| p.row_text(i).name)
+                .collect::<Vec<_>>()
+        };
         p.set_view(View::Albums);
         p.filter = "genre:jazz".into();
         assert_eq!(names(&p), ["Later", "Live"]);
@@ -2096,7 +2845,11 @@ mod tests {
         p.filter = "punk".into();
         assert_eq!(names(&p), ["Sing"], "a plain word matches the genre too");
         p.filter.clear();
-        let live = p.items().into_iter().find(|&i| p.row_text(i).name == "Live").unwrap();
+        let live = p
+            .items()
+            .into_iter()
+            .find(|&i| p.row_text(i).name == "Live")
+            .unwrap();
         assert_eq!(p.row_text(live).detail, "Jamal · 1958 · Jazz");
         // artists roll their albums' tags up; the Tracks view searches them
         p.set_view(View::Artists);

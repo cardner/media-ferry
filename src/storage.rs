@@ -422,9 +422,8 @@ fn fs2_usage(path: &str) -> Option<(u64, u64)> {
         let mut free = 0u64;
         let mut total = 0u64;
         let mut total_free = 0u64;
-        let ok = unsafe {
-            GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, &mut total_free)
-        };
+        let ok =
+            unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, &mut total_free) };
         if ok == 0 {
             None
         } else {
@@ -434,7 +433,10 @@ fn fs2_usage(path: &str) -> Option<(u64, u64)> {
     #[cfg(unix)]
     {
         let out = Command::new("df").args(["-k", "-P", path]).output().ok()?;
-        let line = String::from_utf8_lossy(&out.stdout).lines().nth(1)?.to_string();
+        let line = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .nth(1)?
+            .to_string();
         let cols: Vec<&str> = line.split_whitespace().collect();
         if cols.len() < 4 {
             return None;
@@ -589,7 +591,11 @@ pub fn walk_source_dirs(root: &str, prev_dirs: &std::collections::HashMap<String
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
     // (path, folded rel, modified time)
-    let mut level = vec![(root_path.to_path_buf(), String::new(), mtime_secs(&root_meta))];
+    let mut level = vec![(
+        root_path.to_path_buf(),
+        String::new(),
+        mtime_secs(&root_meta),
+    )];
     // A share answers a few requests at once; more only queue on the server.
     let threads = if is_network_fs(root) { 8 } else { 0 };
     let Ok(mut pool) = rayon::ThreadPoolBuilder::new().num_threads(threads).build() else {
@@ -609,62 +615,77 @@ pub fn walk_source_dirs(root: &str, prev_dirs: &std::collections::HashMap<String
             match rayon::ThreadPoolBuilder::new().num_threads(1).build() {
                 Ok(single) => pool = single,
                 Err(_) => {
-                    out.failed.extend(level.into_iter().map(|(_, folded, _)| folded));
+                    out.failed
+                        .extend(level.into_iter().map(|(_, folded, _)| folded));
                     break;
                 }
             }
         }
-        type Visit = (Vec<(String, u64, f64)>, Vec<(PathBuf, String, f64)>, Vec<String>, bool);
+        type Visit = (
+            Vec<(String, u64, f64)>,
+            Vec<(PathBuf, String, f64)>,
+            Vec<String>,
+            bool,
+        );
         let batch = std::mem::take(&mut level);
-        let visits: Vec<(PathBuf, String, f64, bool, Visit)> = pool.install(|| batch
-            .into_par_iter()
-            .map(|(path, folded, mtime)| {
-                let same = mtime > 0.0
-                    && prev_dirs
-                        .get(&folded)
-                        .is_some_and(|prev| (prev - mtime).abs() < 1e-6);
-                let mut files = Vec::new();
-                let mut subdirs = Vec::new();
-                let mut unreadable = Vec::new();
-                let listed = list_dir(&path);
-                let failed = listed.is_none();
-                if let Some(items) = listed {
-                    for item in items {
-                        let Ok(ft) = item.file_type() else {
-                            continue;
-                        };
-                        let name = item.file_name().to_string_lossy().into_owned();
-                        if ft.is_dir() {
-                            if is_ignored_dir(&name) {
+        let visits: Vec<(PathBuf, String, f64, bool, Visit)> = pool.install(|| {
+            batch
+                .into_par_iter()
+                .map(|(path, folded, mtime)| {
+                    let same = mtime > 0.0
+                        && prev_dirs
+                            .get(&folded)
+                            .is_some_and(|prev| (prev - mtime).abs() < 1e-6);
+                    let mut files = Vec::new();
+                    let mut subdirs = Vec::new();
+                    let mut unreadable = Vec::new();
+                    let listed = list_dir(&path);
+                    let failed = listed.is_none();
+                    if let Some(items) = listed {
+                        for item in items {
+                            let Ok(ft) = item.file_type() else {
                                 continue;
-                            }
-                            let child = if folded.is_empty() {
-                                fold_rel(&name)
-                            } else {
-                                format!("{folded}/{}", fold_rel(&name))
                             };
-                            let child_mtime = item.metadata().map(|m| mtime_secs(&m)).unwrap_or(0.0);
-                            subdirs.push((item.path(), child, child_mtime));
-                        } else if ft.is_file() && !same {
-                            let full = item.path();
-                            let rel = full
-                                .strip_prefix(root_path)
-                                .unwrap_or(&full)
-                                .to_string_lossy()
-                                .into_owned();
-                            if !keep_walk_entry(&rel, false, FileKeep::Audio) {
-                                continue;
-                            }
-                            match item.metadata() {
-                                Ok(meta) => files.push((rel, meta.len(), mtime_secs(&meta))),
-                                Err(_) => unreadable.push(fold_rel(&rel)),
+                            let name = item.file_name().to_string_lossy().into_owned();
+                            if ft.is_dir() {
+                                if is_ignored_dir(&name) {
+                                    continue;
+                                }
+                                let child = if folded.is_empty() {
+                                    fold_rel(&name)
+                                } else {
+                                    format!("{folded}/{}", fold_rel(&name))
+                                };
+                                let child_mtime =
+                                    item.metadata().map(|m| mtime_secs(&m)).unwrap_or(0.0);
+                                subdirs.push((item.path(), child, child_mtime));
+                            } else if ft.is_file() && !same {
+                                let full = item.path();
+                                let rel = full
+                                    .strip_prefix(root_path)
+                                    .unwrap_or(&full)
+                                    .to_string_lossy()
+                                    .into_owned();
+                                if !keep_walk_entry(&rel, false, FileKeep::Audio) {
+                                    continue;
+                                }
+                                match item.metadata() {
+                                    Ok(meta) => files.push((rel, meta.len(), mtime_secs(&meta))),
+                                    Err(_) => unreadable.push(fold_rel(&rel)),
+                                }
                             }
                         }
                     }
-                }
-                (path, folded, mtime, same, (files, subdirs, unreadable, failed))
-            })
-            .collect());
+                    (
+                        path,
+                        folded,
+                        mtime,
+                        same,
+                        (files, subdirs, unreadable, failed),
+                    )
+                })
+                .collect()
+        });
         for (path, folded, mtime, same, (files, subdirs, unreadable, failed)) in visits {
             out.unreadable.extend(unreadable);
             if failed {
@@ -873,7 +894,8 @@ fn adb_cached_dir(uri: &str) -> bool {
     let Some((serial, path)) = parse_adb(uri) else {
         return false;
     };
-    let present = adb_shell(&serial, &format!("if [ -d \"{path}\" ]; then echo 1; fi")).trim() == "1";
+    let present =
+        adb_shell(&serial, &format!("if [ -d \"{path}\" ]; then echo 1; fi")).trim() == "1";
     if let Ok(mut cache) = ADB_DIR.lock() {
         cache.retain(|(k, _)| k != &key);
         cache.push((
@@ -950,8 +972,12 @@ fn parse_adb_stat_listing(
     for line in raw.lines() {
         let mut parts = line.trim().splitn(3, ' ');
         let Some(size_s) = parts.next() else { continue };
-        let Some(mtime_s) = parts.next() else { continue };
-        let Some(abs_path) = parts.next() else { continue };
+        let Some(mtime_s) = parts.next() else {
+            continue;
+        };
+        let Some(abs_path) = parts.next() else {
+            continue;
+        };
         let Ok(size) = size_s.parse::<u64>() else {
             continue;
         };
@@ -1008,6 +1034,13 @@ pub fn detect_android_mounts() -> (String, String) {
     detect_mtp()
 }
 
+/// `ro.product.model` of the Android player at `adb://<serial>/…`.
+pub fn adb_model(serial: &str) -> String {
+    adb_shell(serial, "getprop ro.product.model")
+        .trim()
+        .to_string()
+}
+
 fn looks_like_walkman_model(model: &str) -> bool {
     let upper = model.to_ascii_uppercase();
     upper.starts_with("NW-") || upper.contains("WALKMAN") || upper.contains("ZX")
@@ -1015,10 +1048,7 @@ fn looks_like_walkman_model(model: &str) -> bool {
 
 fn looks_like_sd_storage(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
-        "emulated" | "self" | "sdcard0" | "sdcard1"
-    ) {
+    if matches!(lower.as_str(), "emulated" | "self" | "sdcard0" | "sdcard1") {
         return false;
     }
     if lower.contains("sd") {
@@ -1064,18 +1094,21 @@ fn detect_adb() -> (String, String) {
     if chosen.is_empty() {
         return (String::new(), String::new());
     }
-    let mut internal = String::new();
-    for candidate in ["/sdcard/Music", "/storage/emulated/0/Music"] {
-        if adb_shell(&chosen, &format!("if [ -d \"{candidate}\" ]; then echo 1; fi")).trim()
+    // The first Music folder that exists; failing both, make the first.
+    const INTERNAL: [&str; 2] = ["/sdcard/Music", "/storage/emulated/0/Music"];
+    let existing = INTERNAL.into_iter().find(|candidate| {
+        adb_shell(
+            &chosen,
+            &format!("if [ -d \"{candidate}\" ]; then echo 1; fi"),
+        )
+        .trim()
             == "1"
-        {
-            internal = format!("adb://{chosen}{candidate}");
-            break;
-        }
-        adb_shell(&chosen, &format!("mkdir -p \"{candidate}\""));
-        internal = format!("adb://{chosen}{candidate}");
-        break;
-    }
+    });
+    let candidate = existing.unwrap_or_else(|| {
+        adb_shell(&chosen, &format!("mkdir -p \"{}\"", INTERNAL[0]));
+        INTERNAL[0]
+    });
+    let internal = format!("adb://{chosen}{candidate}");
     let mut sd = String::new();
     let listing = adb_shell(&chosen, "ls /storage 2>/dev/null");
     for name in listing.split_whitespace() {
@@ -1286,7 +1319,9 @@ fn parse_mtp_usage(raw: &str) -> Vec<(String, u64, u64)> {
     for line in raw.lines() {
         let mut parts = line.splitn(3, '\t');
         let Some(name) = parts.next() else { continue };
-        let Some(total_s) = parts.next() else { continue };
+        let Some(total_s) = parts.next() else {
+            continue;
+        };
         let Some(free_s) = parts.next() else { continue };
         let Ok(total) = total_s.parse::<u64>() else {
             continue;
@@ -1384,7 +1419,9 @@ fn parse_mtp_walk_output(raw: &str) -> Vec<(String, u64, f64)> {
         let mut parts = line.splitn(3, '\t');
         let Some(rel) = parts.next() else { continue };
         let Some(size_s) = parts.next() else { continue };
-        let Some(mtime_s) = parts.next() else { continue };
+        let Some(mtime_s) = parts.next() else {
+            continue;
+        };
         let Ok(size) = size_s.parse::<u64>() else {
             continue;
         };
@@ -1503,11 +1540,7 @@ pub fn copy_file(src: &str, dst: &str) -> io::Result<u64> {
     copy_file_progress(src, dst, &mut |_| {})
 }
 
-pub fn copy_file_progress(
-    src: &str,
-    dst: &str,
-    progress: &mut dyn FnMut(u64),
-) -> io::Result<u64> {
+pub fn copy_file_progress(src: &str, dst: &str, progress: &mut dyn FnMut(u64)) -> io::Result<u64> {
     if is_remote(dst) || is_remote(src) {
         if scheme(dst) == Scheme::Adb {
             let (serial, path) = parse_adb(dst).ok_or_else(|| io::Error::other("bad adb"))?;
@@ -1575,7 +1608,10 @@ mod tests {
         let unwanted = walk_dest_unwanted(&root_s);
         let _ = fs::remove_dir_all(&root);
         assert_eq!(audio, vec!["F19/6W0Q60.flac".to_string()]);
-        assert!(unwanted.is_empty(), "Fnn leftovers stay untouched: {unwanted:?}");
+        assert!(
+            unwanted.is_empty(),
+            "Fnn leftovers stay untouched: {unwanted:?}"
+        );
     }
     use crate::walkman;
 
@@ -1583,10 +1619,7 @@ mod tests {
     fn parse_mtp_listing_splits_internal_and_sd() {
         let raw = "WALKMAN\tSlvrWalkman\tInternal shared storage\n";
         let (internal, sd) = parse_mtp_listing(raw);
-        assert_eq!(
-            internal,
-            "mtp://WALKMAN/Internal shared storage/Music"
-        );
+        assert_eq!(internal, "mtp://WALKMAN/Internal shared storage/Music");
         assert_eq!(sd, "mtp://WALKMAN/SlvrWalkman/Music");
         assert_eq!(serial(&internal), "mtp-WALKMAN");
     }
