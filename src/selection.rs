@@ -175,7 +175,14 @@ impl Selection {
         dedup(&mut self.include);
         dedup(&mut self.exclude);
         let excluded: HashSet<Rule> = self.exclude.iter().cloned().collect();
-        self.include.retain(|r| !excluded.contains(r));
+        let probe = Selection {
+            exclude: self.exclude.clone(),
+            ..Selection::default()
+        };
+        self.include.retain(|r| {
+            !excluded.contains(r)
+                && !matches!(r, Rule::Playlist { playlist, name, id } if probe.names_playlist(&probe.exclude, playlist, name, id))
+        });
     }
 
     /// One-line summary for Settings and the dashboard.
@@ -304,6 +311,8 @@ pub struct Resolver {
     by_album: HashMap<String, Vec<usize>>,
     by_playlist: HashMap<String, Vec<usize>>,
     by_playlist_id: HashMap<String, Vec<usize>>,
+    /// Every playlist offered: (origin, name, id, its library files).
+    lists: Vec<(String, String, String, Vec<usize>)>,
     /// Sources whose playlists were offered.
     origins: HashSet<String>,
 }
@@ -346,6 +355,7 @@ impl Resolver {
         let mut by_playlist: HashMap<String, Vec<usize>> = HashMap::new();
         let mut by_playlist_id: HashMap<String, Vec<usize>> = HashMap::new();
         let mut origins: HashSet<String> = HashSet::new();
+        let mut lists = Vec::new();
         origins.insert("library".into());
         for p in playlists {
             let origin = origin_key(&p.origin);
@@ -354,6 +364,7 @@ impl Resolver {
                 .iter()
                 .filter_map(|t| by_rel.get(&storage::fold_rel(t)).copied())
                 .collect();
+            lists.push((origin.clone(), p.name.clone(), p.id.clone(), hits.clone()));
             if !p.id.is_empty() {
                 by_playlist_id
                     .entry(format!("{origin}\u{0}{}", p.id))
@@ -375,8 +386,43 @@ impl Resolver {
             by_album,
             by_playlist,
             by_playlist_id,
+            lists,
             origins,
         }
+    }
+
+    /// The files a playlist include adds: those of the playlists it names
+    /// (by name, else by id, as [`Self::matches`]) that no exclude names, the
+    /// same test that keeps an excluded playlist's file off the player. None:
+    /// nothing cached from that source; Some(None): every playlist it names
+    /// is excluded.
+    fn included_playlist_hits(&self, sel: &Selection, rule: &Rule) -> Option<Option<Vec<usize>>> {
+        let Rule::Playlist { playlist, name, id } = rule else {
+            return Some(self.matches(rule));
+        };
+        let origin = origin_key(playlist);
+        if !self.origins.contains(&origin) {
+            return None;
+        }
+        let key = playlist_key(name);
+        let of_origin = || self.lists.iter().filter(|l| l.0 == origin);
+        let mut named: Vec<_> = of_origin().filter(|l| playlist_key(&l.1) == key).collect();
+        if named.is_empty() && !id.is_empty() {
+            named = of_origin().filter(|l| &l.2 == id).collect();
+        }
+        if named.is_empty() {
+            return Some(Some(Vec::new()));
+        }
+        let kept: Vec<_> = named
+            .into_iter()
+            .filter(|l| !sel.names_playlist(&sel.exclude, &l.0, &l.1, &l.2))
+            .collect();
+        if kept.is_empty() {
+            return Some(None);
+        }
+        Some(Some(
+            kept.into_iter().flat_map(|l| l.3.iter().copied()).collect(),
+        ))
     }
 
     /// The files a rule names; None for playlists resolved elsewhere.
@@ -425,9 +471,14 @@ impl Resolver {
         let mut exc: Vec<u8> = vec![LEVEL_DEFAULT; n];
         let mut report = Resolved::default();
         for (ri, rule) in sel.include.iter().enumerate() {
-            let Some(hits) = self.matches(rule) else {
-                report.deferred.push(rule.clone());
-                continue;
+            // an excluded playlist adds no tracks, however the include names it
+            let hits = match self.included_playlist_hits(sel, rule) {
+                None => {
+                    report.deferred.push(rule.clone());
+                    continue;
+                }
+                Some(None) => continue,
+                Some(Some(hits)) => hits,
             };
             if hits.is_empty() {
                 report.unresolved.push(rule.clone());
@@ -735,6 +786,71 @@ mod tests {
         assert!(!all.wants_playlist("navidrome", "Gym", ""));
         assert!(!all.wants_library_playlist("Gym.m3u8"));
         assert!(!all.includes_playlist("navidrome", "Gym", ""));
+    }
+
+    #[test]
+    fn an_excluded_playlist_adds_no_tracks_however_the_include_names_it() {
+        let navi = LibraryPlaylist {
+            origin: "navidrome".into(),
+            name: "Late".into(),
+            id: "nd-7".into(),
+            tracks: vec!["Portishead/Dummy/11 Glory Box.flac".into()],
+        };
+        let artist = Rule::Artist {
+            artist: "Bjork".into(),
+        };
+        // the include names it by id with another name, the exclude by name in
+        // another case: not equal rules, but the same playlist
+        let include = Rule::Playlist {
+            playlist: "navidrome".into(),
+            name: "Late Night".into(),
+            id: "nd-7".into(),
+        };
+        let exclude = Rule::Playlist {
+            playlist: "Navidrome".into(),
+            name: "late".into(),
+            id: String::new(),
+        };
+        let sel = Selection {
+            mode: Mode::Chosen,
+            include: vec![artist.clone(), include],
+            exclude: vec![exclude],
+            likes: false,
+        };
+        assert!(
+            !sel.includes_playlist("navidrome", "Late", "nd-7"),
+            "its file stays off"
+        );
+        let r = resolve(&sel, &lib(LIB), &[navi]);
+        assert_eq!(
+            names(&r),
+            vec!["Bjork/Post/03 Hyperballad.flac"],
+            "and so do its tracks"
+        );
+        // saving drops an include an exclude cancels by name in another case
+        let mut sel = Selection {
+            mode: Mode::Chosen,
+            include: vec![
+                artist.clone(),
+                Rule::Playlist {
+                    playlist: "navidrome".into(),
+                    name: "Late".into(),
+                    id: "nd-7".into(),
+                },
+            ],
+            exclude: vec![Rule::Playlist {
+                playlist: "Navidrome".into(),
+                name: "late".into(),
+                id: String::new(),
+            }],
+            likes: false,
+        };
+        sel.normalize();
+        assert_eq!(
+            sel.include,
+            vec![artist],
+            "the cancelled include is dropped on save"
+        );
     }
 
     #[test]

@@ -1034,6 +1034,13 @@ pub fn detect_android_mounts() -> (String, String) {
     detect_mtp()
 }
 
+/// `ro.product.model` of the Android player at `adb://<serial>/…`.
+pub fn adb_model(serial: &str) -> String {
+    adb_shell(serial, "getprop ro.product.model")
+        .trim()
+        .to_string()
+}
+
 fn looks_like_walkman_model(model: &str) -> bool {
     let upper = model.to_ascii_uppercase();
     upper.starts_with("NW-") || upper.contains("WALKMAN") || upper.contains("ZX")

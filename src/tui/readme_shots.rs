@@ -190,6 +190,7 @@ fn readme_shots() {
         DetectedDevice {
             internal: internal.clone(),
             kind: KIND_STOCK.into(),
+            model: "NW-WM1A".into(),
             label: "WALKMAN".into(),
             internal_serial: "demo0001".into(),
             total: 64 << 30,

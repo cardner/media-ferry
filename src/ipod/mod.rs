@@ -23,7 +23,9 @@ pub mod otg;
 pub mod playcounts;
 pub mod ratings;
 pub mod remote;
+pub mod rockwheel;
 pub mod scrobble;
+pub mod tagcache;
 pub mod tags;
 
 use std::collections::{BTreeMap, HashMap};
@@ -177,6 +179,15 @@ pub fn short_path(rel: &str) -> String {
 }
 
 /// A path inside the music folder that is already in the `Fnn/` layout.
+/// Whether music in this folder (root-relative, or a full path) is stored
+/// under short `Fnn/NAME` paths: only inside `iPod_Control`, which Apple's
+/// firmware reads. A RockWheel iPod's `/Music` keeps the library's names.
+pub fn uses_short_names(folder: &str) -> bool {
+    folder
+        .split(['/', '\\'])
+        .any(|part| part.eq_ignore_ascii_case(device::CONTROL_DIR))
+}
+
 pub fn is_short_layout(rel: &str) -> bool {
     let first = rel
         .trim_start_matches('/')
@@ -1130,7 +1141,7 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
         t.last_played = r.last_played.max(remote_last);
         t.last_skipped = r.last_skipped;
         t.bookmark_ms = r.bookmark;
-        if opts.firmware == Firmware::Stock {
+        if matches!(opts.firmware, Firmware::Stock | Firmware::Rockbox) {
             t.stream_rate = 0;
             t.stream_channels = 0;
         }

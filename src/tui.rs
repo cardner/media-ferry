@@ -28,6 +28,7 @@ use crate::audiomuse;
 use crate::catalog;
 use crate::credentials::Credentials;
 use crate::eject;
+use crate::ferry;
 use crate::likes;
 use crate::listenbrainz::ListenBrainz;
 use crate::navidrome;
@@ -427,6 +428,8 @@ impl App {
         self.begin(title);
         let progress = Arc::clone(&self.progress);
         self.task = Some(thread::spawn(move || {
+            // Sleep suspends USB and drops a disk-mode player mid-copy.
+            let _awake = crate::keepawake::KeepAwake::new();
             let mut cb = |msg: &str, done: u64, total: u64| note(&progress, msg, done, total);
             work(&mut cb)
         }));
@@ -867,7 +870,7 @@ impl App {
                 self.spawn("Pulling playlists", move |progress| {
                     let mut status = |msg: &str| progress(msg, 0, 0);
                     let notes = crate::playlists::refresh_remote(&config, &mut status);
-                    let cache = crate::playlists::RemoteCache::load(&config.source_dir());
+                    let cache = crate::playlists::RemoteCache::load_matched(&config.source_dir());
                     TaskResult::PickerPlaylists { notes, cache }
                 });
             }
@@ -1260,11 +1263,32 @@ impl App {
             }
             "kind" => {
                 let Some(v) = walkman::canonical_device_kind(&answer) else {
-                    self.toast = "use cinder, android-walkman, stock, or ipod".into();
+                    self.toast = "use cinder, android-walkman, stock, ipod, or an iPod firmware (rockwheel, rockbox, repriseos, ipod-stock)".into();
                     self.screen = Screen::Settings;
                     return;
                 };
                 self.config.set_device_kind(v);
+                if let Some(fw) = walkman::canonical_ipod_firmware(&answer) {
+                    self.config.settings.active_profile_mut().ipod_firmware = fw.to_string();
+                }
+            }
+            "ipod_firmware" => {
+                if !self.config.is_ipod() {
+                    self.toast = "only an iPod has a firmware sub-type".into();
+                    self.screen = Screen::Settings;
+                    return;
+                }
+                let v = answer.trim().to_ascii_lowercase();
+                let saved = match crate::ipod::Firmware::parse_setting(&v) {
+                    Some(fw) => fw.name().to_string(),
+                    None if v == "auto" => String::new(),
+                    None => {
+                        self.toast = format!("use {}", crate::ipod::tags::FIRMWARE_CHOICES);
+                        self.screen = Screen::Settings;
+                        return;
+                    }
+                };
+                self.config.settings.active_profile_mut().ipod_firmware = saved;
             }
             "internal" => self.config.set_internal_drive(&answer),
             "sd" => self.config.set_sd_drive(&answer),
@@ -2109,6 +2133,10 @@ fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
         ("known", "Other players (⏎ choose)"),
         ("dest", "Destination (internal/sd/auto)"),
         ("kind", "Device (cinder / android-walkman / stock / ipod)"),
+        (
+            "ipod_firmware",
+            "iPod firmware (auto / stock / repriseos / rockbox / rockwheel)",
+        ),
         ("detect", "Walkman mounts"),
         ("internal", "Internal"),
         ("sd", "SD card"),
@@ -2229,6 +2257,7 @@ fn settings_value(app: &App, kind: &str) -> String {
         }
         "dest" => app.config.dest_choice(),
         "kind" => app.config.settings.device_kind(),
+        "ipod_firmware" => ipod_firmware_value(&app.config),
         "step_likes" | "step_navidrome" | "step_audiomuse" | "step_lb_plays" => {
             sync_step_value(&app.config, kind)
         }
@@ -2683,7 +2712,6 @@ fn draw_dashboard_footer(frame: &mut Frame, area: Rect, app: &App) {
 /// The "This player" panel: which player, its limit, the other players.
 fn player_lines(app: &App) -> Vec<Line<'static>> {
     let profile = app.config.settings.active_profile();
-    let kind = profile.map(|p| p.device_kind.clone()).unwrap_or_default();
     let max = profile.map(|p| p.internal_max_gb).unwrap_or(0.0);
     let saved = app.config.settings.devices.len();
     let row = |label: &str, value: Span<'static>, hint: &str| {
@@ -2705,7 +2733,7 @@ fn player_lines(app: &App) -> Vec<Line<'static>> {
             Span::raw(format!(
                 "{} · {}",
                 app.config.device_name(),
-                sprites::kind_label(&kind)
+                player_kind_label(app)
             )),
             "",
         ),
@@ -3158,7 +3186,7 @@ fn draw_settings(frame: &mut Frame, area: Rect, app: &App) {
             Constraint::Length(2),
         ])
         .split(area);
-    draw_page_header(frame, chunks[0], app, "Settings", player_kind_label(app));
+    draw_page_header(frame, chunks[0], app, "Settings", &player_kind_label(app));
     let fields = settings_fields(&app.config);
     let items: Vec<ListItem> = fields
         .iter()
@@ -3507,14 +3535,55 @@ fn draw_page_header(frame: &mut Frame, area: Rect, app: &App, name: &str, detail
     }
 }
 
-fn player_kind_label(app: &App) -> &'static str {
-    let kind = app
-        .config
+fn player_kind_label(app: &App) -> String {
+    let profile = app.config.settings.active_profile();
+    let kind = profile.map(|p| p.device_kind.as_str()).unwrap_or_default();
+    let firmware = profile
+        .filter(|p| p.device_kind == walkman::KIND_IPOD)
+        .and_then(|p| walkman::ipod_firmware_known(&p.internal_drive, &p.ipod_firmware))
+        .map(|f| f.short_label())
+        .unwrap_or_default();
+    sprites::device_label(
+        kind,
+        profile.map(|p| p.model.as_str()).unwrap_or_default(),
+        firmware,
+    )
+}
+
+/// The Settings value of the iPod firmware row: the saved choice, or what
+/// "auto" found on the connected iPod.
+fn ipod_firmware_value(config: &AppConfig) -> String {
+    let Some(profile) = config
         .settings
         .active_profile()
-        .map(|p| p.device_kind.clone())
+        .filter(|_| config.is_ipod())
+    else {
+        return "— (not an iPod)".into();
+    };
+    let firmware = config
+        .ipod_firmware()
+        .unwrap_or(crate::ipod::Firmware::Stock);
+    if crate::ipod::Firmware::parse_setting(&profile.ipod_firmware).is_some() {
+        return firmware.name().into();
+    }
+    if !config.dest_is_connected() {
+        return "auto (iPod not connected)".into();
+    }
+    let root = walkman::ipod_volume_of(&profile.internal_drive);
+    let version = crate::ipod::device::rockbox_info(&root)
+        .map(|i| i.version)
+        .filter(|v| {
+            !v.is_empty()
+                && firmware != crate::ipod::Firmware::Stock
+                && firmware != crate::ipod::Firmware::RepriseOs
+        })
+        .map(|v| format!(" {v}"))
         .unwrap_or_default();
-    sprites::kind_label(&kind)
+    format!(
+        "auto — {}{version} detected, music in {}",
+        firmware.label(),
+        firmware.music_folder()
+    )
 }
 
 fn draw_preview(frame: &mut Frame, area: Rect, app: &App) {
@@ -3529,7 +3598,7 @@ fn draw_preview(frame: &mut Frame, area: Rect, app: &App) {
         .split(area);
     let Some(page) = &app.preview else { return };
     frame.render_widget(
-        Paragraph::new(theme::page_title("Preview", player_kind_label(app))),
+        Paragraph::new(theme::page_title("Preview", &player_kind_label(app))),
         rows[0],
     );
     let counts = Line::from(vec![
@@ -3733,10 +3802,14 @@ struct DeviceEntry {
     key: Option<String>,
     name: String,
     kind: String,
+    /// Model the player reports, else the one its profile last saw.
+    model: String,
     device: Option<DetectedDevice>,
     active: bool,
     /// The music chosen for it (empty: the whole library).
     music: String,
+    /// iPod only: its firmware sub-type for the label (empty: unknown).
+    firmware: String,
 }
 
 /// Give the active player the music chosen for the player saved as `key`.
@@ -3776,13 +3849,24 @@ fn device_entries(config: &AppConfig) -> Vec<DeviceEntry> {
             .map(|p| p.name.clone())
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| device.label.clone());
-        // A plugged-in iPod carries `iPod_Control`: that beats whatever kind
-        // its saved profile says. Other kinds follow the profile, which also
-        // remembers what the user chose.
-        let kind = match profile {
-            Some(_) if device.kind == walkman::KIND_IPOD => device.kind.clone(),
-            Some(p) => p.device_kind.clone(),
-            None => device.kind.clone(),
+        // What the plugged-in volumes prove (Cinder or iPod files, Sony's
+        // stock ones) beats a stale saved kind; with no proof, as over adb,
+        // the profile's kind stands.
+        let kind = device.shown_kind(profile.map(|p| p.device_kind.as_str()));
+        let firmware = if kind == walkman::KIND_IPOD {
+            walkman::ipod_firmware_known(
+                &device.internal,
+                profile.map(|p| p.ipod_firmware.as_str()).unwrap_or(""),
+            )
+            .map(|f| f.short_label().to_string())
+            .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let model = if device.model.is_empty() {
+            profile.map(|p| p.model.clone()).unwrap_or_default()
+        } else {
+            device.model.clone()
         };
         if let Some(k) = &key {
             seen.push(k.clone());
@@ -3793,6 +3877,8 @@ fn device_entries(config: &AppConfig) -> Vec<DeviceEntry> {
             key,
             name,
             kind,
+            model,
+            firmware,
             device: Some(device.clone()),
         });
     }
@@ -3808,9 +3894,14 @@ fn device_entries(config: &AppConfig) -> Vec<DeviceEntry> {
                 profile.name.clone()
             },
             kind: profile.device_kind.clone(),
+            model: profile.model.clone(),
             device: None,
             active: *key == settings.active_device,
             music: music_badge(Some(profile)),
+            firmware: crate::ipod::Firmware::parse_setting(&profile.ipod_firmware)
+                .filter(|_| profile.device_kind == walkman::KIND_IPOD)
+                .map(|f| f.short_label().to_string())
+                .unwrap_or_default(),
         });
     }
     entries
@@ -3846,6 +3937,7 @@ thread_local! {
 }
 
 /// A picture id per player model and state, for the terminal's image cache.
+/// `kind` here names the picture (see `sprites::picture`).
 fn image_id(kind: &str, connected: bool) -> u32 {
     let model = match kind {
         walkman::KIND_IPOD => 0,
@@ -3992,7 +4084,7 @@ fn device_card_lines(entry: &DeviceEntry, width: usize) -> Vec<Line<'static>> {
     vec![
         Line::from(Span::styled(fit(&name, width), name_style)),
         Line::from(Span::styled(
-            sprites::kind_label(&entry.kind),
+            sprites::device_label(&entry.kind, &entry.model, &entry.firmware),
             Style::default().fg(if entry.device.is_some() {
                 kind_accent(&entry.kind)
             } else {
@@ -4096,7 +4188,7 @@ fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
                         },
                     ),
                     Span::styled(
-                        sprites::kind_label(&e.kind),
+                        sprites::device_label(&e.kind, &e.model, &e.firmware),
                         Style::default().fg(Color::DarkGray),
                     ),
                 ])
@@ -4136,23 +4228,24 @@ fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
         frame.render_widget(card_block, card);
         let sprite_h = sprite_px as u16 / 2;
         let connected = entry.device.is_some();
+        let art = sprites::picture(&entry.kind, &entry.model);
         if pictures {
             // The PNG itself, as wide as its shape needs at this height.
-            let cols = (f64::from(sprite_h) * sprites::aspect(&entry.kind) / CELL_ASPECT.get())
+            let cols = (f64::from(sprite_h) * sprites::aspect(art) / CELL_ASPECT.get())
                 .round()
                 .clamp(1.0, f64::from(body.width)) as u16;
             let placement = crate::termimg::Placement {
-                image: image_id(&entry.kind, connected),
+                image: image_id(art, connected),
                 x: body.x + (body.width - cols) / 2,
                 y: body.y,
                 cols,
                 rows: sprite_h,
             };
-            PLACEMENTS.with_borrow_mut(|p| p.push((placement, entry.kind.clone(), connected)));
+            PLACEMENTS.with_borrow_mut(|p| p.push((placement, art.to_string(), connected)));
         } else {
             frame.render_widget(
                 SpriteView {
-                    kind: &entry.kind,
+                    kind: art,
                     connected,
                     height: sprite_px,
                 },
@@ -4221,6 +4314,30 @@ fn art_panel_rect(body: Rect) -> Option<Rect> {
     }
     Some(Rect {
         x: body.x + body.width.saturating_sub(width),
+        y: body.y,
+        width,
+        height,
+    })
+}
+
+/// Indexing tasks show the ferry instead of album art.
+fn is_indexing(p: &Progress) -> bool {
+    p.title.starts_with("Indexing")
+}
+
+/// The ferry's panel, right of `body` and as tall: as wide as the logs leave
+/// room for, up to `ferry::MAX_WIDTH`, and tall enough for its rows.
+fn ferry_panel_rect(body: Rect) -> Option<Rect> {
+    let height = body.height;
+    let width = body
+        .width
+        .saturating_sub(ART_MIN_LOGS)
+        .min(ferry::MAX_WIDTH + 2);
+    if height < ferry::ROWS + 2 || width < ferry::MIN_WIDTH + 2 {
+        return None;
+    }
+    Some(Rect {
+        x: body.x + body.width - width,
         y: body.y,
         width,
         height,
@@ -4313,7 +4430,12 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         .split(area);
     let meters = split[0];
     let body = split[1];
-    let art_area = art_panel_rect(body);
+    let indexing = is_indexing(&p);
+    let art_area = if indexing {
+        ferry_panel_rect(body)
+    } else {
+        art_panel_rect(body)
+    };
     let logs_area = match art_area {
         Some(art) => Rect {
             x: body.x,
@@ -4470,7 +4592,19 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         ),
         logs_area,
     );
-    if let Some(art_area) = art_area {
+    if let (Some(art_area), true) = (art_area, indexing) {
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(Color::DarkGray));
+        let inner = block.inner(art_area);
+        frame.render_widget(block, art_area);
+        frame.render_widget(
+            ferry::Ferry {
+                ms: elapsed_ms(&p) as u64,
+            },
+            inner,
+        );
+    } else if let Some(art_area) = art_area {
         let block = Block::default()
             .title(" art ")
             .borders(Borders::ALL)
@@ -5428,6 +5562,7 @@ mod dest_bar_tests {
                 name: "WM1A".into(),
                 internal_serial: "cccc0003".into(),
                 device_kind: KIND_STOCK.into(),
+                model: "NW-WM1A".into(),
                 ..DeviceProfile::default()
             },
         );
@@ -5442,6 +5577,8 @@ mod dest_bar_tests {
                 sd_serial: "bbbb0002".into(),
                 total: 64 << 30,
                 free: 12 << 30,
+                model: "NW-ZX300".into(),
+                evident_kind: KIND_CINDER.into(),
             },
             DetectedDevice {
                 internal: "/Volumes/IPOD/Music".into(),
@@ -5529,7 +5666,8 @@ mod dest_bar_tests {
         let body = render(&app, 90, 30);
         assert!(body.contains("Players — 2 connected, 1 saved"), "{body}");
         assert!(body.contains("iPod · Rockbox"), "{body}");
-        assert!(body.contains("NW-A55 · Cinder"), "{body}");
+        assert!(body.contains("NW-ZX300 · Cinder"), "{body}");
+        assert!(body.contains("NW-WM1A · stock"), "{body}");
         assert!(body.contains("not connected"), "{body}");
         assert!(body.contains("Black Walkman ●"), "{body}");
         assert!(body.contains("/Volumes/WALKMAN + SD"), "{body}");
@@ -5602,16 +5740,17 @@ mod dest_bar_tests {
     /// the screen takes the pictures away.
     #[test]
     fn picture_terminals_get_the_pngs() {
-        use crate::walkman::{KIND_CINDER, KIND_IPOD, KIND_STOCK};
+        use crate::walkman::{KIND_ANDROID, KIND_IPOD, KIND_STOCK};
         let mut app = devices_app();
         super::IMAGE_PROTOCOL.set(Some(crate::termimg::Protocol::Kitty));
         super::PLACEMENTS.with_borrow_mut(Vec::clear);
         let body = render(&app, 120, 40);
         let placed = super::PLACEMENTS.take();
         let kinds: Vec<(&str, bool)> = placed.iter().map(|(_, k, c)| (k.as_str(), *c)).collect();
+        // The Cinder NW-ZX300 gets the ZX picture.
         assert_eq!(
             kinds,
-            [(KIND_CINDER, true), (KIND_IPOD, true), (KIND_STOCK, false)]
+            [(KIND_ANDROID, true), (KIND_IPOD, true), (KIND_STOCK, false)]
         );
         let ids: std::collections::HashSet<u32> = placed.iter().map(|p| p.0.image).collect();
         assert_eq!(ids.len(), 3);
@@ -5642,7 +5781,7 @@ mod dest_bar_tests {
     }
 
     /// A plugged-in iPod shows as an iPod even if its saved profile was
-    /// left with another kind.
+    /// left with another kind (and so does any kind its files prove).
     #[test]
     fn plugged_in_ipod_card_trusts_its_marker() {
         use crate::walkman::{DetectedDevice, KIND_ANDROID, KIND_IPOD};
@@ -5650,11 +5789,13 @@ mod dest_bar_tests {
         let profile = app.config.settings.devices.get_mut("aaaa0001").unwrap();
         profile.device_kind = KIND_ANDROID.into();
         app.config.detected[0].kind = KIND_IPOD.into();
+        app.config.detected[0].evident_kind = KIND_IPOD.into();
         let entries = super::device_entries(&app.config);
         assert_eq!(entries[0].kind, KIND_IPOD);
-        // Without the iPod marker, the profile's kind still wins.
+        // With no marker to prove a kind, the profile's kind still wins.
         app.config.detected[0] = DetectedDevice {
             kind: "cinder".into(),
+            evident_kind: String::new(),
             ..app.config.detected[0].clone()
         };
         assert_eq!(super::device_entries(&app.config)[0].kind, KIND_ANDROID);
@@ -5724,6 +5865,54 @@ mod dest_bar_tests {
         assert!(body.contains("Loading"), "{body}");
         assert!(body.contains("Scanning"), "{body}");
         assert!(body.contains("Detecting Walkman"), "{body}");
+    }
+
+    fn indexing_screen(width: u16) -> String {
+        let mut app = super::App::new();
+        app.screen = super::Screen::Loading;
+        app.busy = true;
+        {
+            let mut p = app.progress.lock().unwrap();
+            p.title = "Indexing library".into();
+            p.message = "library: Talk Talk/Spirit of Eden".into();
+            p.done = 12;
+            p.total = 400;
+            p.started = Some(Instant::now());
+        }
+        let backend = ratatui::backend::TestBackend::new(width, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| super::draw(f, &app)).unwrap();
+        let buf = terminal.backend().buffer();
+        let mut body = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                body.push_str(buf[(x, y)].symbol());
+            }
+        }
+        body
+    }
+
+    #[test]
+    fn indexing_shows_the_ferry_not_album_art() {
+        let wide = indexing_screen(120);
+        assert!(wide.matches('▀').count() > 48 * 10, "{wide}");
+        assert!(!wide.contains("no artwork"), "{wide}");
+        assert!(wide.contains("Talk Talk"), "{wide}");
+        // Too narrow for the logs and the ferry: logs only.
+        let narrow = indexing_screen(60);
+        assert_eq!(narrow.matches('▀').count(), 0, "{narrow}");
+    }
+
+    #[test]
+    fn ferry_panel_fits_beside_the_logs() {
+        let body = ratatui::layout::Rect::new(0, 0, 120, 20);
+        let r = super::ferry_panel_rect(body).unwrap();
+        assert_eq!(r.height, body.height);
+        assert_eq!(r.right(), body.right());
+        assert!(body.width - r.width >= super::ART_MIN_LOGS);
+        assert_eq!(r.width, crate::ferry::MAX_WIDTH + 2);
+        assert!(super::ferry_panel_rect(ratatui::layout::Rect::new(0, 0, 70, 20)).is_none());
+        assert!(super::ferry_panel_rect(ratatui::layout::Rect::new(0, 0, 120, 13)).is_none());
     }
 
     #[test]

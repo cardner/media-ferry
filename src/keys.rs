@@ -888,12 +888,38 @@ fn aac_key(file: &mut File) -> Option<String> {
     Some(format!("aac-0-{length}-{version}-{sr_idx}-{channels}"))
 }
 
+/// `01 Artist - Title` -> `Artist - Title`: a leading track number (`01 `,
+/// `1. `, `1-02 `, `03 - `) goes when an `Artist - Title` split still follows,
+/// so an artist named by digits (`311 - Down`, `1876 - Song`) is kept.
+fn strip_track_number(name: &str) -> String {
+    let digits = name
+        .bytes()
+        .take_while(|b| b.is_ascii_digit() || *b == b'-')
+        .count();
+    let number = &name[..digits];
+    let first = number.split('-').next().unwrap_or("");
+    if digits == 0
+        || first.is_empty()
+        || first.len() > 3
+        || number.ends_with('-') && number.len() == 1
+    {
+        return name.to_string();
+    }
+    let rest = name[digits..].trim_start_matches(['.', ' ']);
+    let rest = rest.strip_prefix("- ").unwrap_or(rest);
+    if rest.len() == name[digits..].len() || !rest.contains(" - ") {
+        return name.to_string();
+    }
+    rest.to_string()
+}
+
 pub fn tags_from_filename(rel: &str) -> Tags {
     let name = Path::new(rel)
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .replace('_', " ");
+    let name = strip_track_number(&name);
     let parts: Vec<&str> = name.splitn(2, " - ").collect();
     if parts.len() == 2 {
         Tags {
@@ -942,6 +968,37 @@ mod tests {
     use super::*;
     use std::fs::File;
     use std::io::Write;
+
+    #[test]
+    fn track_numbers_stay_out_of_filename_artists() {
+        let t = tags_from_filename(
+            "Courtney Barnett/Sometimes/01 Courtney Barnett - Elevator Operator.m4a",
+        );
+        assert_eq!(
+            (t.artist.as_str(), t.title.as_str()),
+            ("Courtney Barnett", "Elevator Operator")
+        );
+        let t = tags_from_filename("A/B/1-02 13th Floor Elevators - You're Gonna Miss Me.flac");
+        assert_eq!(t.artist, "13th Floor Elevators");
+        let t = tags_from_filename("A/B/03 - Blur - Essex Dogs.flac");
+        assert_eq!(
+            (t.artist.as_str(), t.title.as_str()),
+            ("Blur", "Essex Dogs")
+        );
+        let t = tags_from_filename("A/B/1. Ann - One.flac");
+        assert_eq!(t.artist, "Ann");
+        // digits that are the artist, not a track number
+        let t = tags_from_filename("311/Grassroots/311 - Down.mp3");
+        assert_eq!((t.artist.as_str(), t.title.as_str()), ("311", "Down"));
+        let t = tags_from_filename("1876/X/1876 - Song.mp3");
+        assert_eq!(t.artist, "1876");
+        // no artist in the name: the number stays with the title
+        let t = tags_from_filename("A/B/01 Elevator Operator.m4a");
+        assert_eq!(
+            (t.artist.as_str(), t.title.as_str()),
+            ("", "01 Elevator Operator")
+        );
+    }
 
     #[test]
     fn genre_year_and_album_artist_are_read() {

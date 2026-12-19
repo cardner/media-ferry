@@ -82,6 +82,15 @@ impl Manifest {
         self.records.get(&original)
     }
 
+    /// Every record, by the path it was saved under.
+    pub fn records(&self) -> impl Iterator<Item = (&String, &Record)> {
+        self.records.iter()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+
     pub fn rel_for_key(&self, content_key: &str) -> Option<&str> {
         self.by_key.get(content_key).map(|s| s.as_str())
     }

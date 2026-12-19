@@ -52,7 +52,7 @@ Cinder's import (`likes.rs`) replaces the liked set with the resolved rows and r
 
 ## On an iPod
 
-On an iPod (RepriseOS or Apple firmware) a like is a **5-star rating**: the firmware has no like button, and 4 stars or fewer is not a like.
+On an iPod (RepriseOS, Apple firmware or RockWheel) a like is a **5-star rating**: the firmware has no like button, and 4 stars or fewer is not a like.
 
 - Rate a track 5 stars in Now Playing to like it; lower the rating to unlike it.
 - The likes sync reads the ratings the iPod will have after its next sync (including a `Play Counts` file it has not merged yet).
@@ -60,5 +60,7 @@ On an iPod (RepriseOS or Apple firmware) a like is a **5-star rating**: the firm
 - A 5-star rating you gave on the iPod is never cleared by an unlike made elsewhere (the log says so).
 - New ratings reach the iPod with the next iTunesDB write: **Sync library** runs the likes sync just before writing the iTunesDB, and **5 Likes ▸ apply** rewrites it straight after.
 - `Liked Songs.m3u8` is still written as a playlist to browse.
+
+**On RockWheel:** there is no iTunesDB, so ratings live in RockWheel's own library database (`/.rockbox/database_idx.tcd`, 0–10 half stars; 10 is 5 stars). The likes sync reads them from there (`ipod::tagcache`) and writes 5-star likes straight back, at once, as the firmware itself marks a change. The same rules as above apply. The ratings it raised are remembered in `.walkman-sync/rockwheel_likes.json`, and a copy of the database from before each write is kept in `.walkman-sync/rockwheel/database_idx.tcd.prev`. RockWheel picks the new ratings up when it leaves USB mode. `Liked Songs.m3u8` goes to `/Music`. On-The-Go likes do not apply.
 
 **On-The-Go as a like button:** set `"ipod_on_the_go_likes": true` on the device in `sync.json`. Tracks you add to On-The-Go (hold the center button) are rated 5 stars, and so liked, on the next sync, and On-The-Go is then cleared. With it off (the default), On-The-Go is kept, and each iTunesDB rewrite points it at the same songs again: its file lists tracks by position, which a rewrite changes.
