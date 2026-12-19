@@ -4,6 +4,11 @@
 //! it, and the ferry swings round behind the barge to tow it back and fill up
 //! again.
 //!
+//! While likes are applied the same trip carries album covers instead
+//! ([`Cargo::Covers`]): the covers of the albums whose tracks are being liked,
+//! four to a load, with hearts for smoke, and the player's screen shows the
+//! last cover delivered.
+//!
 //! The scene is drawn on square pixels, two to a terminal cell (`▀`, top
 //! pixel as foreground, bottom as background), so 24 pixels are 12 rows. The
 //! world is wider than the view; the view follows the boat. Too narrow a view
@@ -13,6 +18,9 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::widgets::Widget;
+
+use image::imageops::FilterType;
+use image::RgbaImage;
 
 use crate::sprites::Rgb;
 
@@ -61,6 +69,65 @@ const WORLD: i32 = 200;
 const BARGE_LIBRARY: i32 = 30;
 const BARGE_PLAYER: i32 = 158;
 const CRATE_COUNT: usize = 6;
+/// Covers to a load: two rows of two.
+const COVER_COUNT: usize = 4;
+/// A cover's side in pixels.
+pub const COVER: usize = 5;
+/// The smoke while likes are applied.
+const HEART: [&str; 3] = ["X.X", "XXX", ".X."];
+
+/// An album cover shrunk to `COVER`×`COVER` pixels, row-major.
+pub type Cover = [Rgb; COVER * COVER];
+
+/// What the barge carries.
+#[derive(Clone, Copy, Debug)]
+pub enum Cargo<'a> {
+    /// Crates and notes, while indexing.
+    Crates,
+    /// Album covers and hearts, while likes are applied. With none to show,
+    /// plain covers in the crates' colours.
+    Covers(&'a [Cover]),
+}
+
+impl Cargo<'_> {
+    fn count(self) -> usize {
+        match self {
+            Cargo::Crates => CRATE_COUNT,
+            Cargo::Covers(_) => COVER_COUNT,
+        }
+    }
+
+    /// The `n`th cover carried, counting from the first trip.
+    fn cover(self, n: usize) -> Cover {
+        match self {
+            Cargo::Covers(covers) if !covers.is_empty() => covers[n % covers.len()],
+            _ => {
+                let c = CRATES[n % CRATES.len()];
+                let mut plain = [c; COVER * COVER];
+                plain[COVER * (COVER / 2) + COVER / 2] = INK;
+                plain
+            }
+        }
+    }
+}
+
+/// Shrink a decoded album cover to a `Cover`: the centre square, resampled.
+pub fn cover_from(img: &RgbaImage) -> Cover {
+    let (w, h) = (img.width(), img.height());
+    let side = w.min(h).max(1);
+    let square = image::imageops::crop_imm(img, (w - side) / 2, (h - side) / 2, side, side);
+    let small = image::imageops::resize(
+        &square.to_image(),
+        COVER as u32,
+        COVER as u32,
+        FilterType::Triangle,
+    );
+    let mut cover = [INK; COVER * COVER];
+    for (i, p) in small.pixels().enumerate() {
+        cover[i] = (p.0[0], p.0[1], p.0[2]);
+    }
+    cover
+}
 /// Where crates come out of the library and go into the player.
 const LIBRARY_DOOR: (f64, f64) = (9.0, 13.0);
 const PLAYER_DOOR: (f64, f64) = (189.0, 13.0);
@@ -176,7 +243,13 @@ fn behind_of(barge: i32) -> i32 {
     barge - 24
 }
 
+#[cfg(test)]
 fn state_at(ms: u64) -> State {
+    state_with(ms, CRATE_COUNT)
+}
+
+/// Where everything is at `ms` with `count` crates (or covers) to a load.
+fn state_with(ms: u64, count: usize) -> State {
     let (phase, u) = phase_at(ms);
     let mut s = State {
         phase,
@@ -184,13 +257,13 @@ fn state_at(ms: u64) -> State {
         ferry: ahead_of(BARGE_LIBRARY),
         dir: 1,
         behind: 0.0,
-        aboard: CRATE_COUNT,
+        aboard: count,
         lift: None,
         progress: u,
     };
     let crate_at = |u: f64| {
-        let k = ((u * CRATE_COUNT as f64) as usize).min(CRATE_COUNT - 1);
-        (k, u * CRATE_COUNT as f64 - k as f64)
+        let k = ((u * count as f64) as usize).min(count - 1);
+        (k, u * count as f64 - k as f64)
     };
     let travel = |from: i32, to: i32| lerp(from as f64, to as f64, ease(u)).round() as i32;
     match phase {
@@ -211,9 +284,9 @@ fn state_at(ms: u64) -> State {
             let (k, at) = crate_at(u);
             s.barge = BARGE_PLAYER;
             s.ferry = ahead_of(BARGE_PLAYER);
-            s.aboard = CRATE_COUNT - 1 - k;
+            s.aboard = count - 1 - k;
             s.lift = Some(Lift {
-                index: CRATE_COUNT - 1 - k,
+                index: count - 1 - k,
                 at,
                 loading: false,
             });
@@ -309,8 +382,9 @@ fn draw_ferry(f: &mut Frame, ox: i32, oy: i32, dir: i32) {
 
 /// Notes rising out of the funnel (draw them before the ferry, so they come
 /// out from inside it), a new one every `EVERY` ms, drifting astern far
-/// enough apart not to overlap, and fading through the grays.
-fn draw_smoke(f: &mut Frame, ox: i32, oy: i32, dir: i32, ms: u64) {
+/// enough apart not to overlap, and fading through the grays. Hearts in
+/// place of notes while likes are applied.
+fn draw_smoke(f: &mut Frame, ox: i32, oy: i32, dir: i32, ms: u64, hearts: bool) {
     const EVERY: i64 = 900;
     const LIFE: i64 = EVERY * 3;
     const DRIFT: f64 = 15.0;
@@ -322,13 +396,19 @@ fn draw_smoke(f: &mut Frame, ox: i32, oy: i32, dir: i32, ms: u64) {
         if !(0.0..=1.0).contains(&age) {
             continue;
         }
-        let note = NOTES[k as usize % NOTES.len()];
+        let note: &[&str] = if hearts {
+            &HEART
+        } else {
+            NOTES[k as usize % NOTES.len()]
+        };
         let h = note.len() as f64;
         let x = (funnel as f64 - dir as f64 * age * DRIFT + (age * 6.0 + k as f64).sin() * 0.6)
             .round() as i32;
         let rise = oy as f64 - h + 3.0;
         let y = (rise - age.sqrt() * rise).round() as i32;
-        let c = if age < 0.55 {
+        let c = if age < 0.55 && hearts {
+            RED
+        } else if age < 0.55 {
             NOTE_COLOURS[k as usize % NOTE_COLOURS.len()]
         } else if age < 0.8 {
             MUTED
@@ -345,15 +425,44 @@ fn draw_smoke(f: &mut Frame, ox: i32, oy: i32, dir: i32, ms: u64) {
     }
 }
 
-fn draw_crate(f: &mut Frame, x: i32, y: i32, k: usize) {
-    f.world(x, y, 3, 3, CRATES[k % CRATES.len()]);
-    f.dot(x + 1, y + 1, INK);
+/// Crate `k` (or the `k`th cover) with its top-left at (`x`, `y`).
+fn draw_crate(f: &mut Frame, x: i32, y: i32, k: usize, cargo: Cargo) {
+    match cargo {
+        Cargo::Crates => {
+            f.world(x, y, 3, 3, CRATES[k % CRATES.len()]);
+            f.dot(x + 1, y + 1, INK);
+        }
+        Cargo::Covers(_) => draw_cover(f, x, y, &cargo.cover(k), COVER),
+    }
+}
+
+/// The top `rows` rows of a cover, top-left at (`x`, `y`).
+fn draw_cover(f: &mut Frame, x: i32, y: i32, cover: &Cover, rows: usize) {
+    for j in 0..rows.min(COVER) {
+        for i in 0..COVER {
+            f.dot(x + i as i32, y + j as i32, cover[j * COVER + i]);
+        }
+    }
 }
 
 /// Top-left of crate `k`'s place on a barge at (`bx`, `by`): three a row,
-/// two rows.
-fn slot(bx: i32, by: i32, k: usize) -> (i32, i32) {
-    (bx + 1 + (k % 3) as i32 * 4, by - 3 - (k / 3) as i32 * 3)
+/// two rows; covers two a row, two rows, a pixel apart.
+fn slot(bx: i32, by: i32, k: usize, cargo: Cargo) -> (i32, i32) {
+    match cargo {
+        Cargo::Crates => (bx + 1 + (k % 3) as i32 * 4, by - 3 - (k / 3) as i32 * 3),
+        Cargo::Covers(_) => (
+            bx + 1 + (k % 2) as i32 * (COVER as i32 + 1),
+            by - COVER as i32 - (k / 2) as i32 * (COVER as i32 + 1),
+        ),
+    }
+}
+
+/// How wide the thing on the hook is.
+fn crate_width(cargo: Cargo) -> i32 {
+    match cargo {
+        Cargo::Crates => 3,
+        Cargo::Covers(_) => COVER as i32,
+    }
 }
 
 fn draw_sky(f: &mut Frame, ms: u64) {
@@ -380,8 +489,9 @@ fn draw_sea(f: &mut Frame, ms: u64) {
 }
 
 /// Quays, the library (shelves of record spines), the player (an iPod), and
-/// their cranes. `delivered` lights the player's screen, up to 7 pixels.
-fn draw_ports(f: &mut Frame, delivered: i32) {
+/// their cranes. `delivered` lights the player's screen, up to 7 pixels; with
+/// covers, the screen shows the last one delivered (`delivered` counts them).
+fn draw_ports(f: &mut Frame, delivered: usize, cargo: Cargo) {
     f.world(0, 16, 48, 5, RULE);
     f.world(0, 16, 48, 1, LINE);
     f.world(152, 16, 48, 5, RULE);
@@ -410,7 +520,13 @@ fn draw_ports(f: &mut Frame, delivered: i32) {
     // Player.
     f.world(187, 5, 11, 11, IPOD);
     f.world(189, 6, 7, 4, INK);
-    f.world(189, 9, delivered.clamp(0, 7), 1, AMBER);
+    match cargo {
+        Cargo::Crates => f.world(189, 9, (delivered % 8).min(7) as i32, 1, AMBER),
+        Cargo::Covers(_) if delivered > 0 => {
+            draw_cover(f, 190, 6, &cargo.cover(delivered - 1), 4);
+        }
+        Cargo::Covers(_) => {}
+    }
     f.world(191, 11, 3, 3, MUTED);
     f.dot(192, 12, IPOD);
     f.world(190, 14, 5, 2, INK);
@@ -420,13 +536,15 @@ fn draw_ports(f: &mut Frame, delivered: i32) {
     f.world(177, 3, 4, 2, LINE);
 }
 
-fn draw_barge(f: &mut Frame, bx: i32, by: i32, aboard: usize) {
+/// The barge with `aboard` of this trip's load; `first` numbers the trip's
+/// first cover.
+fn draw_barge(f: &mut Frame, bx: i32, by: i32, aboard: usize, first: usize, cargo: Cargo) {
     f.world(bx, by, 12, 1, MUTED);
     f.world(bx, by + 1, 12, 2, LINE);
     f.world(bx + 1, by + 3, 10, 1, LINE);
     for k in 0..aboard {
-        let (x, y) = slot(bx, by, k);
-        draw_crate(f, x, y, k);
+        let (x, y) = slot(bx, by, k, cargo);
+        draw_crate(f, x, y, first + k, cargo);
     }
 }
 
@@ -448,8 +566,8 @@ fn draw_line(f: &mut Frame, s: &State, by: i32, oy: i32) {
 
 /// The crate on the hook and the hook's cable: up from where it was, across
 /// under the jib, down to where it goes.
-fn draw_lift(f: &mut Frame, lift: Lift, bx: i32, by: i32) {
-    let (sx, sy) = slot(bx, by, lift.index);
+fn draw_lift(f: &mut Frame, lift: Lift, bx: i32, by: i32, first: usize, cargo: Cargo) {
+    let (sx, sy) = slot(bx, by, lift.index, cargo);
     let place = (sx as f64, sy as f64);
     let (from, to) = if lift.loading {
         (LIBRARY_DOOR, place)
@@ -465,23 +583,23 @@ fn draw_lift(f: &mut Frame, lift: Lift, bx: i32, by: i32) {
         (to.0, lerp(4.0, to.1, (at - 0.7) / 0.3))
     };
     let (x, y) = (x.round() as i32, y.round() as i32);
+    let mid = crate_width(cargo) / 2;
     for yy in 3..y {
-        f.dot(x + 1, yy, MUTED);
+        f.dot(x + mid, yy, MUTED);
     }
-    f.world(x, 3, 3, 1, TEXT);
-    draw_crate(f, x, y, lift.index);
+    f.world(x + mid - 1, 3, 3, 1, TEXT);
+    draw_crate(f, x, y, first + lift.index, cargo);
 }
 
-/// Pixels lit on the player's screen: crates delivered so far, trips
-/// counted, wrapping at 8.
-fn delivered(ms: u64, s: &State) -> i32 {
-    let trips = (ms / LOOP_MS) as i32 * CRATE_COUNT as i32;
+/// Crates (or covers) delivered so far, trips counted.
+fn delivered(ms: u64, s: &State, count: usize) -> usize {
+    let trips = (ms / LOOP_MS) as usize * count;
     let this_trip = match s.phase {
         Phase::Load | Phase::Tow => 0,
-        Phase::Unload => (CRATE_COUNT - 1 - s.aboard) as i32,
-        _ => CRATE_COUNT as i32,
+        Phase::Unload => count - 1 - s.aboard,
+        _ => count,
     };
-    ((trips + this_trip) % 8).min(7)
+    trips + this_trip
 }
 
 fn bob(ms: u64, lag: f64) -> i32 {
@@ -520,9 +638,12 @@ fn camera(s: &State, left: i32, right: i32, width: i32) -> i32 {
 }
 
 /// The voyage at `ms`, `width` pixels wide (at least `VOYAGE_WIDTH`).
-fn voyage(ms: u64, width: usize) -> Frame {
+fn voyage(ms: u64, width: usize, cargo: Cargo) -> Frame {
     let mut f = Frame::new(width);
-    let s = state_at(ms);
+    let count = cargo.count();
+    let s = state_with(ms, count);
+    let first = (ms / LOOP_MS) as usize * count;
+    let hearts = matches!(cargo, Cargo::Covers(_));
     let by = 17 + bob(ms, 0.9);
     let oy = 8 + bob(ms, 0.0) - (s.behind * 3.0).round() as i32;
 
@@ -531,61 +652,62 @@ fn voyage(ms: u64, width: usize) -> Frame {
     f.cam = camera(&s, left, right, width as i32);
 
     draw_sky(&mut f, ms);
-    draw_ports(&mut f, delivered(ms, &s));
+    draw_ports(&mut f, delivered(ms, &s, count), cargo);
     let passing = s.behind > 0.1;
     if passing {
-        draw_smoke(&mut f, s.ferry, oy, s.dir, ms);
+        draw_smoke(&mut f, s.ferry, oy, s.dir, ms, hearts);
         draw_ferry(&mut f, s.ferry, oy, s.dir);
     }
-    draw_barge(&mut f, s.barge, by, s.aboard);
+    draw_barge(&mut f, s.barge, by, s.aboard, first, cargo);
     if !passing {
-        draw_smoke(&mut f, s.ferry, oy, s.dir, ms);
+        draw_smoke(&mut f, s.ferry, oy, s.dir, ms, hearts);
         draw_ferry(&mut f, s.ferry, oy, s.dir);
         draw_line(&mut f, &s, by, oy);
     }
     if let Some(lift) = s.lift {
-        draw_lift(&mut f, lift, s.barge, by);
+        draw_lift(&mut f, lift, s.barge, by, first, cargo);
     }
     draw_sea(&mut f, ms);
     f
 }
 
 /// The icon on its own, bobbing, for views too narrow for the barge.
-fn icon(ms: u64, width: usize) -> Frame {
+fn icon(ms: u64, width: usize, hearts: bool) -> Frame {
     let mut f = Frame::new(width);
     f.cam = 0;
     draw_sky(&mut f, ms);
     let ox = (width as i32 - 24) / 2 + 3;
     let oy = 8 + bob(ms, 0.0);
-    draw_smoke(&mut f, ox, oy, 1, ms);
+    draw_smoke(&mut f, ox, oy, 1, ms, hearts);
     draw_ferry(&mut f, ox, oy, 1);
     draw_sea(&mut f, ms);
     f
 }
 
 /// The scene at `ms` for a view `width` pixels wide.
-pub fn frame(ms: u64, width: u16) -> Frame {
+pub fn frame(ms: u64, width: u16, cargo: Cargo) -> Frame {
     let width = width.clamp(MIN_WIDTH, MAX_WIDTH);
     if width >= VOYAGE_WIDTH {
-        voyage(ms, width as usize)
+        voyage(ms, width as usize, cargo)
     } else {
-        icon(ms, width as usize)
+        icon(ms, width as usize, matches!(cargo, Cargo::Covers(_)))
     }
 }
 
 /// Draws the scene `ms` into a trip, centred across its area and on its
 /// bottom edge, with more night sky above. Draws nothing in an area narrower
 /// than `MIN_WIDTH` or shorter than `ROWS`.
-pub struct Ferry {
+pub struct Ferry<'a> {
     pub ms: u64,
+    pub cargo: Cargo<'a>,
 }
 
-impl Widget for Ferry {
+impl Widget for Ferry<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         if area.width < MIN_WIDTH || area.height < ROWS {
             return;
         }
-        let f = frame(self.ms, area.width);
+        let f = frame(self.ms, area.width, self.cargo);
         let ink = Color::Rgb(INK.0, INK.1, INK.2);
         for y in area.top()..area.bottom() {
             for x in area.left()..area.right() {
@@ -708,7 +830,7 @@ mod tests {
     fn ferry_is_in_view_all_the_way() {
         for width in [VOYAGE_WIDTH, 60, MAX_WIDTH] {
             for ms in (0..LOOP_MS).step_by(250) {
-                let f = frame(ms, width);
+                let f = frame(ms, width, Cargo::Crates);
                 let amber = f.pixels.iter().filter(|&&c| c == AMBER).count();
                 // The hull and cabin, give or take the lift crate.
                 assert!(amber > 100, "width {width}, {ms} ms: {amber} amber pixels");
@@ -718,7 +840,7 @@ mod tests {
 
     #[test]
     fn narrow_views_get_the_icon() {
-        let f = frame(0, 40);
+        let f = frame(0, 40, Cargo::Crates);
         assert_eq!(f.width, 40);
         // No barge: its deck is the only muted run 12 wide.
         let muted = f.pixels.iter().filter(|&&c| c == MUTED).count();
@@ -726,18 +848,89 @@ mod tests {
         assert!(f.pixels.iter().filter(|&&c| c == AMBER).count() > 100);
     }
 
+    fn solid(c: Rgb) -> Cover {
+        [c; COVER * COVER]
+    }
+
+    #[test]
+    fn covers_are_the_centre_square_shrunk() {
+        let mut img = RgbaImage::from_pixel(30, 20, image::Rgba([0, 0, 255, 255]));
+        for y in 0..20 {
+            for x in 5..25 {
+                img.put_pixel(x, y, image::Rgba([200, 10, 10, 255]));
+            }
+        }
+        let cover = cover_from(&img);
+        assert!(cover.iter().all(|&c| c == (200, 10, 10)), "{cover:?}");
+    }
+
+    #[test]
+    fn the_barge_carries_covers_while_likes_apply() {
+        let (red, blue) = ((250, 0, 0), (0, 0, 250));
+        let covers = [solid(red), solid(blue)];
+        let cargo = Cargo::Covers(&covers);
+        // Mid-crossing: all four covers aboard, two of each.
+        let f = frame(start(Phase::Tow) + 3000, MAX_WIDTH, cargo);
+        let count = |c: Rgb| f.pixels.iter().filter(|&&p| p == c).count();
+        assert_eq!(count(red), 2 * COVER * COVER);
+        assert_eq!(count(blue), 2 * COVER * COVER);
+        // Indexing still carries crates.
+        let f = frame(start(Phase::Tow) + 3000, MAX_WIDTH, Cargo::Crates);
+        assert_eq!(f.pixels.iter().filter(|&&p| p == red).count(), 0);
+    }
+
+    #[test]
+    fn covers_cycle_across_trips_and_the_player_shows_the_last() {
+        let covers: Vec<Cover> = (0..6).map(|k| solid((10 * k as u8 + 1, 7, 9))).collect();
+        let cargo = Cargo::Covers(&covers);
+        assert_eq!(cargo.cover(4), covers[4]);
+        assert_eq!(cargo.cover(7), covers[1]);
+        // Back at the library after the first trip: four delivered, the
+        // fourth on the player's screen.
+        let s = state_with(start(Phase::Return) + 10, COVER_COUNT);
+        assert_eq!(delivered(start(Phase::Return) + 10, &s, COVER_COUNT), 4);
+        let mut f = Frame::new(WORLD as usize);
+        draw_ports(&mut f, 4, cargo);
+        assert_eq!(f.pixel(190, 6), covers[3][0]);
+    }
+
+    #[test]
+    fn no_covers_still_fills_the_barge() {
+        let f = frame(start(Phase::Tow) + 3000, MAX_WIDTH, Cargo::Covers(&[]));
+        let plain = f.pixels.iter().filter(|&&p| p == CRATES[0]).count();
+        assert!(plain >= COVER * COVER - 1, "{plain}");
+    }
+
+    #[test]
+    fn likes_smoke_is_hearts() {
+        // Notes and hearts differ in shape, so the frames differ above the ferry.
+        let ms = 2000;
+        let notes = frame(ms, 40, Cargo::Crates);
+        let hearts = frame(ms, 40, Cargo::Covers(&[]));
+        assert!(hearts.pixels.contains(&RED));
+        assert_ne!(notes.pixels, hearts.pixels);
+    }
+
     #[test]
     fn widget_fills_its_area_with_half_blocks() {
         let area = Rect::new(0, 0, 50, 14);
         let mut buf = Buffer::empty(area);
-        Ferry { ms: 1234 }.render(area, &mut buf);
+        Ferry {
+            ms: 1234,
+            cargo: Cargo::Crates,
+        }
+        .render(area, &mut buf);
         // The scene sits on the bottom edge; the sky above has no blocks.
         assert_eq!(buf[(25, 13)].symbol(), "▀");
         assert_eq!(buf[(25, 2)].symbol(), "▀");
         assert_ne!(buf[(25, 1)].symbol(), "▀");
         let small = Rect::new(0, 0, 20, 14);
         let mut buf = Buffer::empty(small);
-        Ferry { ms: 0 }.render(small, &mut buf);
+        Ferry {
+            ms: 0,
+            cargo: Cargo::Crates,
+        }
+        .render(small, &mut buf);
         assert_eq!(buf[(5, 5)].symbol(), " ");
     }
 }

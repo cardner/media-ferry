@@ -1183,6 +1183,43 @@ impl Plan {
     }
 }
 
+impl Plan {
+    /// One library track per album with a like to write, in plan order: the
+    /// device's new likes, else every sink's (for the likes ferry's covers).
+    pub fn liked_albums(&self, max: usize) -> Vec<String> {
+        let device: Vec<&String> = self
+            .sinks
+            .get("device")
+            .map(|s| s.add.iter().collect())
+            .unwrap_or_default();
+        let keys: Vec<&String> = if device.is_empty() {
+            self.sinks.values().flat_map(|s| s.add.iter()).collect()
+        } else {
+            device
+        };
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for key in keys {
+            let Some(entry) = self.matched.get(key) else {
+                continue;
+            };
+            let rel = entry.rel_path.replace('\\', "/");
+            let album = rel
+                .rsplit_once('/')
+                .map(|(dir, _)| dir)
+                .unwrap_or("")
+                .to_string();
+            if seen.insert(album) {
+                out.push(rel);
+                if out.len() >= max {
+                    break;
+                }
+            }
+        }
+        out
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ApplyResult {
     pub loved: u32,
@@ -2479,5 +2516,57 @@ Queen\tOpera\tSkip\t2\t200\tS\t1700000300
         let text = "#AUDIOSCROBBLER/1.1\nA\tB\tC\t3\t215\tL\t1700000000\ta1b2c3d4-0000-1111-2222-333344445555\n";
         let (header, entries) = parse_scrobbler_log(text);
         assert_eq!(scrobble_log_body(&header, &entries), text);
+    }
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+
+    #[test]
+    fn liked_albums_takes_one_track_per_album_device_first() {
+        let entry = |rel: &str| Entry {
+            rel_path: rel.into(),
+            artist: String::new(),
+            title: String::new(),
+            album: String::new(),
+            track_no: 0,
+        };
+        let mut plan = Plan::default();
+        for (key, rel) in [
+            ("a", "Aurora Vale/Night Ferry/01.mp3"),
+            ("b", "Aurora Vale/Night Ferry/02.mp3"),
+            ("c", "Static Gardens/Overgrown/03.mp3"),
+            ("d", "Mira Okonkwo/Field Notes/01.mp3"),
+        ] {
+            plan.matched.insert(key.into(), entry(rel));
+        }
+        plan.sinks.insert(
+            "device".into(),
+            SinkPlan {
+                add: vec!["a".into(), "b".into(), "c".into(), "zz".into()],
+                ..SinkPlan::default()
+            },
+        );
+        plan.sinks.insert(
+            "listenbrainz".into(),
+            SinkPlan {
+                add: vec!["d".into()],
+                ..SinkPlan::default()
+            },
+        );
+        assert_eq!(
+            plan.liked_albums(10),
+            vec![
+                "Aurora Vale/Night Ferry/01.mp3",
+                "Static Gardens/Overgrown/03.mp3"
+            ]
+        );
+        assert_eq!(plan.liked_albums(1).len(), 1);
+        plan.sinks.remove("device");
+        assert_eq!(
+            plan.liked_albums(10),
+            vec!["Mira Okonkwo/Field Notes/01.mp3"]
+        );
     }
 }

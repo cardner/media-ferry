@@ -231,6 +231,8 @@ struct Progress {
     probe_used: u64,
     probe_done: u64,
     probe_at: Option<Instant>,
+    /// Covers of the albums being liked, for the likes ferry.
+    covers: Arc<Vec<ferry::Cover>>,
 }
 
 /// The dashboard menu, grouped by task: (key, label, action, group). Services
@@ -715,6 +717,7 @@ impl App {
         }
         let mut session = self.likes.take().unwrap_or_default();
         let config = self.config.clone();
+        let progress = Arc::clone(&self.progress);
         let title = if dry_run {
             "Likes dry run"
         } else {
@@ -722,6 +725,14 @@ impl App {
         };
         self.spawn(title, move |p| {
             let mut status = |msg: &str| p(msg, 0, 0);
+            if session.plan.is_none() {
+                session.refresh(&mut status);
+            }
+            if let Some(plan) = &session.plan {
+                status("Finding album covers");
+                let covers = liked_covers(&config.source_dir(), plan);
+                progress.lock().unwrap().covers = Arc::new(covers);
+            }
             let result = session.apply(dry_run, &mut status);
             let mut logs = result.logs;
             // iPod: Liked Songs lists liked tracks it lacks; copy them now
@@ -4325,6 +4336,24 @@ fn is_indexing(p: &Progress) -> bool {
     p.title.starts_with("Indexing")
 }
 
+/// Applying likes shows the ferry too, carrying album covers.
+fn is_likes(p: &Progress) -> bool {
+    matches!(p.title.as_str(), "Applying likes" | "Likes dry run")
+}
+
+/// Albums the likes ferry carries, at most.
+const FERRY_ALBUMS: usize = 24;
+
+/// The covers of the albums with likes to write in `plan`, shrunk for the
+/// ferry's barge. Albums without art are left out.
+fn liked_covers(source_dir: &str, plan: &likes::Plan) -> Vec<ferry::Cover> {
+    plan.liked_albums(FERRY_ALBUMS)
+        .iter()
+        .filter_map(|rel| art::load_album_art(Path::new(&storage::join(source_dir, &[rel]))))
+        .map(|img| ferry::cover_from(&img))
+        .collect()
+}
+
 /// The ferry's panel, right of `body` and as tall: as wide as the logs leave
 /// room for, up to `ferry::MAX_WIDTH`, and tall enough for its rows.
 fn ferry_panel_rect(body: Rect) -> Option<Rect> {
@@ -4430,7 +4459,7 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         .split(area);
     let meters = split[0];
     let body = split[1];
-    let indexing = is_indexing(&p);
+    let indexing = is_indexing(&p) || is_likes(&p);
     let art_area = if indexing {
         ferry_panel_rect(body)
     } else {
@@ -4601,6 +4630,11 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         frame.render_widget(
             ferry::Ferry {
                 ms: elapsed_ms(&p) as u64,
+                cargo: if is_likes(&p) {
+                    ferry::Cargo::Covers(&p.covers)
+                } else {
+                    ferry::Cargo::Crates
+                },
             },
             inner,
         );
@@ -5901,6 +5935,33 @@ mod dest_bar_tests {
         // Too narrow for the logs and the ferry: logs only.
         let narrow = indexing_screen(60);
         assert_eq!(narrow.matches('▀').count(), 0, "{narrow}");
+    }
+
+    #[test]
+    fn applying_likes_shows_the_ferry_with_covers() {
+        let mut app = super::App::new();
+        app.screen = super::Screen::Loading;
+        app.busy = true;
+        let cover = [(250, 1, 2); crate::ferry::COVER * crate::ferry::COVER];
+        {
+            let mut p = app.progress.lock().unwrap();
+            p.title = "Applying likes".into();
+            p.message = "Reading likes from device, ListenBrainz and MusicBee".into();
+            p.started = Some(Instant::now());
+            p.covers = std::sync::Arc::new(vec![cover]);
+        }
+        assert!(super::is_likes(&app.progress.lock().unwrap()));
+        let backend = ratatui::backend::TestBackend::new(120, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| super::draw(f, &app)).unwrap();
+        let buf = terminal.backend().buffer();
+        let blocks = buf.content().iter().filter(|c| c.symbol() == "▀").count();
+        assert!(blocks > 48 * 10, "{blocks}");
+        let mut text = String::new();
+        for c in buf.content() {
+            text.push_str(c.symbol());
+        }
+        assert!(!text.contains("no artwork"));
     }
 
     #[test]
