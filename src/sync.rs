@@ -3020,10 +3020,59 @@ pub fn sync_library_with(
         progress("iPod: syncing likes", 0, 0);
         before_ipod_db(&mut result);
         write_ipod_database(config, &mut result, &report.stale_files, progress);
+        write_rockwheel_covers(config, &jobs, &mut result, progress);
         clean_ipod_apple_double(config, &mut result);
     }
     refresh_dest_usage(config);
     result
+}
+
+/// RockWheel: prepare the covers of the songs just copied, so the iPod's
+/// Updating Library takes them instead of decoding each picture itself
+/// (`ipod::covers_inbox`). The pictures are read from the library's files,
+/// which the copies match byte for byte.
+fn write_rockwheel_covers(
+    config: &AppConfig,
+    jobs: &[CopyJob],
+    result: &mut SyncResult,
+    progress: &mut dyn FnMut(&str, u64, u64),
+) {
+    let Some((root, _)) = ipod_layout(&config.dest_drive()) else {
+        return;
+    };
+    if crate::ipod::covers_inbox::inbox_side(&root).is_none() {
+        return;
+    }
+    let songs: Vec<PathBuf> = jobs
+        .iter()
+        .filter(|j| {
+            fs::metadata(&j.dst)
+                .map(|m| m.len() == j.transfer_bytes)
+                .unwrap_or(false)
+        })
+        .map(|j| PathBuf::from(&j.src))
+        .collect();
+    if songs.is_empty() {
+        return;
+    }
+    progress("iPod: preparing covers", 0, songs.len() as u64);
+    let total = songs.len();
+    let started = std::time::Instant::now();
+    // decoded in parallel: the step's bar shows only its start and end
+    match crate::ipod::covers_inbox::write_for_songs(&root, &songs, &|_, _| {}) {
+        Ok(Some(w)) => result.log(format!(
+            "iPod (RockWheel): covers of {} of {} song(s) prepared, {} picture(s) and {:.1} MB in .rockbox/{} in {:.1} s; the iPod takes them at Updating Library",
+            w.songs,
+            total,
+            w.pictures,
+            w.bytes as f64 / 1_048_576.0,
+            crate::ipod::covers_inbox::INBOX_NAME,
+            started.elapsed().as_secs_f64(),
+        )),
+        Ok(None) => {}
+        Err(e) => result.log(format!("iPod (RockWheel): covers not prepared: {e}")),
+    }
+    progress("iPod: preparing covers", total as u64, total as u64);
 }
 
 /// The iPod has no `iPod_Control/iTunes/iTunesDB` to rebuild: what that

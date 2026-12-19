@@ -91,6 +91,8 @@ pub struct RockboxInfo {
     pub version: String,
     /// `ipodvideo`, `ipodcolor`, `ipod6g`, …
     pub target: String,
+    /// `Features:`, colon-separated (`albumart:…:covers_inbox`).
+    pub features: String,
 }
 
 impl RockboxInfo {
@@ -105,6 +107,7 @@ impl RockboxInfo {
                 "distribution" => &mut info.distribution,
                 "version" => &mut info.version,
                 "target" => &mut info.target,
+                "features" => &mut info.features,
                 _ => continue,
             };
             if slot.is_empty() {

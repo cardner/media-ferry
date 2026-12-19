@@ -17,6 +17,7 @@ pub mod build;
 pub mod cache;
 pub mod chunk;
 pub mod collate;
+pub mod covers_inbox;
 pub mod device;
 pub mod hash58;
 pub mod otg;
