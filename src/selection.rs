@@ -123,7 +123,11 @@ impl Selection {
             return std::borrow::Cow::Borrowed(self);
         }
         let mut sel = self.clone();
-        sel.include.push(Rule::Playlist { playlist: LIKES.into(), name: "Liked Songs".into(), id: String::new() });
+        sel.include.push(Rule::Playlist {
+            playlist: LIKES.into(),
+            name: "Liked Songs".into(),
+            id: String::new(),
+        });
         std::borrow::Cow::Owned(sel)
     }
 
@@ -141,15 +145,21 @@ impl Selection {
 
     /// Is the playlist named by an include rule?
     pub fn includes_playlist(&self, origin: &str, name: &str, id: &str) -> bool {
-        !self.names_playlist(&self.exclude, origin, name, id) && self.names_playlist(&self.include, origin, name, id)
+        !self.names_playlist(&self.exclude, origin, name, id)
+            && self.names_playlist(&self.include, origin, name, id)
     }
 
     fn names_playlist(&self, rules: &[Rule], origin: &str, name: &str, id: &str) -> bool {
         let origin = origin_key(origin);
         let key = playlist_key(name);
         rules.iter().any(|r| match r {
-            Rule::Playlist { playlist, name: n, id: rid } => {
-                origin_key(playlist) == origin && (playlist_key(n) == key || (!id.is_empty() && rid == id))
+            Rule::Playlist {
+                playlist,
+                name: n,
+                id: rid,
+            } => {
+                origin_key(playlist) == origin
+                    && (playlist_key(n) == key || (!id.is_empty() && rid == id))
             }
             _ => false,
         })
@@ -183,21 +193,40 @@ impl Selection {
                     Rule::Playlist { .. } => c[3] += 1,
                 }
             }
-            let parts: Vec<String> = [("artist", c[0]), ("album", c[1]), ("track", c[2]), ("playlist", c[3])]
-                .into_iter()
-                .filter(|(_, n)| *n > 0)
-                .map(|(what, n)| format!("{n} {what}{}", if n == 1 { "" } else { "s" }))
-                .collect();
+            let parts: Vec<String> = [
+                ("artist", c[0]),
+                ("album", c[1]),
+                ("track", c[2]),
+                ("playlist", c[3]),
+            ]
+            .into_iter()
+            .filter(|(_, n)| *n > 0)
+            .map(|(what, n)| format!("{n} {what}{}", if n == 1 { "" } else { "s" }))
+            .collect();
             parts.join(", ")
         };
         let likes = if self.likes { " + liked songs" } else { "" };
         let base = match self.mode {
-            Mode::Chosen if self.include.is_empty() && self.exclude.is_empty() => "chosen: nothing yet".to_string(),
+            Mode::Chosen if self.include.is_empty() && self.exclude.is_empty() => {
+                "chosen: nothing yet".to_string()
+            }
             Mode::Chosen if self.exclude.is_empty() => format!("chosen: {}", count(&self.include)),
-            Mode::Chosen => format!("chosen: {}; left out: {}", count(&self.include), count(&self.exclude)),
-            Mode::All if self.include.is_empty() => format!("whole library, left out: {}", count(&self.exclude)),
-            Mode::All if self.include.is_empty() && self.exclude.is_empty() => "whole library".to_string(),
-            Mode::All => format!("whole library, left out: {}; kept: {}", count(&self.exclude), count(&self.include)),
+            Mode::Chosen => format!(
+                "chosen: {}; left out: {}",
+                count(&self.include),
+                count(&self.exclude)
+            ),
+            Mode::All if self.include.is_empty() => {
+                format!("whole library, left out: {}", count(&self.exclude))
+            }
+            Mode::All if self.include.is_empty() && self.exclude.is_empty() => {
+                "whole library".to_string()
+            }
+            Mode::All => format!(
+                "whole library, left out: {}; kept: {}",
+                count(&self.exclude),
+                count(&self.include)
+            ),
         };
         format!("{base}{likes}")
     }
@@ -217,7 +246,11 @@ fn playlist_key(name: &str) -> String {
 /// A playlist source's name as rules store it; empty means the library.
 fn origin_key(origin: &str) -> String {
     let o = origin.trim().to_ascii_lowercase();
-    if o.is_empty() { "library".into() } else { o }
+    if o.is_empty() {
+        "library".into()
+    } else {
+        o
+    }
 }
 
 /// A playlist offered to the resolver: its source (empty: the library), its
@@ -279,14 +312,31 @@ impl Resolver {
     /// `library` is every library file the player may hold (the library-wide
     /// exclusions already applied); `playlists` are the library playlists.
     pub fn new(library: Vec<FileEntry>, playlists: &[LibraryPlaylist]) -> Self {
-        let folded: Vec<String> = library.iter().map(|e| storage::fold_rel(&e.rel_path)).collect();
+        let folded: Vec<String> = library
+            .iter()
+            .map(|e| storage::fold_rel(&e.rel_path))
+            .collect();
         let mut by_artist: HashMap<String, Vec<usize>> = HashMap::new();
         let mut by_album: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, f) in folded.iter().enumerate() {
-            by_artist.entry(f.split('/').next().unwrap_or("").to_string()).or_default().push(i);
-            by_album.entry(f.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default()).or_default().push(i);
+            by_artist
+                .entry(f.split('/').next().unwrap_or("").to_string())
+                .or_default()
+                .push(i);
+            by_album
+                .entry(
+                    f.rsplit_once('/')
+                        .map(|(d, _)| d.to_string())
+                        .unwrap_or_default(),
+                )
+                .or_default()
+                .push(i);
         }
-        let by_rel: HashMap<String, usize> = folded.iter().enumerate().map(|(i, f)| (f.clone(), i)).collect();
+        let by_rel: HashMap<String, usize> = folded
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.clone(), i))
+            .collect();
         let by_key = library
             .iter()
             .enumerate()
@@ -299,21 +349,49 @@ impl Resolver {
         origins.insert("library".into());
         for p in playlists {
             let origin = origin_key(&p.origin);
-            let hits: Vec<usize> = p.tracks.iter().filter_map(|t| by_rel.get(&storage::fold_rel(t)).copied()).collect();
+            let hits: Vec<usize> = p
+                .tracks
+                .iter()
+                .filter_map(|t| by_rel.get(&storage::fold_rel(t)).copied())
+                .collect();
             if !p.id.is_empty() {
-                by_playlist_id.entry(format!("{origin}\u{0}{}", p.id)).or_default().extend(hits.iter().copied());
+                by_playlist_id
+                    .entry(format!("{origin}\u{0}{}", p.id))
+                    .or_default()
+                    .extend(hits.iter().copied());
             }
-            by_playlist.entry(format!("{origin}\u{0}{}", playlist_key(&p.name))).or_default().extend(hits);
+            by_playlist
+                .entry(format!("{origin}\u{0}{}", playlist_key(&p.name)))
+                .or_default()
+                .extend(hits);
             origins.insert(origin);
         }
-        Resolver { library, folded, by_rel, by_key, by_artist, by_album, by_playlist, by_playlist_id, origins }
+        Resolver {
+            library,
+            folded,
+            by_rel,
+            by_key,
+            by_artist,
+            by_album,
+            by_playlist,
+            by_playlist_id,
+            origins,
+        }
     }
 
     /// The files a rule names; None for playlists resolved elsewhere.
     fn matches(&self, rule: &Rule) -> Option<Vec<usize>> {
         Some(match rule {
-            Rule::Artist { artist } => self.by_artist.get(&storage::fold_rel(artist)).cloned().unwrap_or_default(),
-            Rule::Album { album } => self.by_album.get(&storage::fold_rel(album)).cloned().unwrap_or_default(),
+            Rule::Artist { artist } => self
+                .by_artist
+                .get(&storage::fold_rel(artist))
+                .cloned()
+                .unwrap_or_default(),
+            Rule::Album { album } => self
+                .by_album
+                .get(&storage::fold_rel(album))
+                .cloned()
+                .unwrap_or_default(),
             Rule::Track { track, key } => self
                 .by_rel
                 .get(&storage::fold_rel(track))
@@ -328,7 +406,11 @@ impl Resolver {
                 }
                 self.by_playlist
                     .get(&format!("{origin}\u{0}{}", playlist_key(name)))
-                    .or_else(|| (!id.is_empty()).then(|| self.by_playlist_id.get(&format!("{origin}\u{0}{id}"))).flatten())
+                    .or_else(|| {
+                        (!id.is_empty())
+                            .then(|| self.by_playlist_id.get(&format!("{origin}\u{0}{id}")))
+                            .flatten()
+                    })
                     .cloned()
                     .unwrap_or_default()
             }
@@ -374,7 +456,11 @@ impl Resolver {
         (0..n)
             .map(|i| {
                 let (level, rule) = inc[i].map_or((LEVEL_DEFAULT, None), |(l, r)| (l, Some(r)));
-                let keep = if level == LEVEL_DEFAULT && exc[i] == LEVEL_DEFAULT { sel.mode == Mode::All } else { level > exc[i] };
+                let keep = if level == LEVEL_DEFAULT && exc[i] == LEVEL_DEFAULT {
+                    sel.mode == Mode::All
+                } else {
+                    level > exc[i]
+                };
                 keep.then_some(rule)
             })
             .collect()
@@ -382,7 +468,10 @@ impl Resolver {
 
     /// Per file: whether it goes on the player. Cheap enough for every key.
     pub fn chosen(&self, sel: &Selection) -> Vec<bool> {
-        self.decide(&sel.effective(), None).into_iter().map(|d| d.is_some()).collect()
+        self.decide(&sel.effective(), None)
+            .into_iter()
+            .map(|d| d.is_some())
+            .collect()
     }
 
     pub fn resolve(&self, sel: &Selection) -> Resolved {
@@ -394,14 +483,24 @@ impl Resolver {
             .enumerate()
             .filter_map(|(i, d)| {
                 d.map(|rule| match rule {
-                    Some(ri) => (sel.include[ri].level(), i, Reason::Rule(sel.include[ri].clone())),
+                    Some(ri) => (
+                        sel.include[ri].level(),
+                        i,
+                        Reason::Rule(sel.include[ri].clone()),
+                    ),
                     None => (LEVEL_DEFAULT, i, Reason::Library),
                 })
             })
             .collect();
         // budget order: the most specific choices first, then by path
-        picked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| self.folded[a.1].cmp(&self.folded[b.1])));
-        out.files = picked.into_iter().map(|(_, i, reason)| (self.library[i].clone(), reason)).collect();
+        picked.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| self.folded[a.1].cmp(&self.folded[b.1]))
+        });
+        out.files = picked
+            .into_iter()
+            .map(|(_, i, reason)| (self.library[i].clone(), reason))
+            .collect();
         out
     }
 }
@@ -421,7 +520,12 @@ mod tests {
         paths
             .iter()
             .enumerate()
-            .map(|(i, p)| FileEntry { rel_path: p.to_string(), size: 10, mtime: 0.0, content_key: format!("k{i}") })
+            .map(|(i, p)| FileEntry {
+                rel_path: p.to_string(),
+                size: 10,
+                mtime: 0.0,
+                content_key: format!("k{i}"),
+            })
             .collect()
     }
 
@@ -451,11 +555,16 @@ mod tests {
     fn chosen_takes_only_what_is_named() {
         let sel = Selection {
             mode: Mode::Chosen,
-            include: vec![Rule::Album { album: "Portishead/Dummy".into() }],
+            include: vec![Rule::Album {
+                album: "Portishead/Dummy".into(),
+            }],
             exclude: vec![],
             likes: false,
         };
-        assert_eq!(names(&resolve(&sel, &lib(LIB), &[])), vec!["Portishead/Dummy/11 Glory Box.flac"]);
+        assert_eq!(
+            names(&resolve(&sel, &lib(LIB), &[])),
+            vec!["Portishead/Dummy/11 Glory Box.flac"]
+        );
     }
 
     #[test]
@@ -463,24 +572,41 @@ mod tests {
         let sel = Selection {
             mode: Mode::Chosen,
             include: vec![
-                Rule::Artist { artist: "radiohead".into() },
-                Rule::Track { track: "Radiohead/Kid A/01 Everything.flac".into(), key: String::new() },
+                Rule::Artist {
+                    artist: "radiohead".into(),
+                },
+                Rule::Track {
+                    track: "Radiohead/Kid A/01 Everything.flac".into(),
+                    key: String::new(),
+                },
             ],
             exclude: vec![
-                Rule::Album { album: "Radiohead/Kid A".into() },
-                Rule::Track { track: "Radiohead/OK Computer/12 The Tourist.flac".into(), key: String::new() },
+                Rule::Album {
+                    album: "Radiohead/Kid A".into(),
+                },
+                Rule::Track {
+                    track: "Radiohead/OK Computer/12 The Tourist.flac".into(),
+                    key: String::new(),
+                },
             ],
             likes: false,
         };
         // album exclude beats the artist include, but the track include beats the album exclude
         assert_eq!(
             names(&resolve(&sel, &lib(LIB), &[])),
-            vec!["Radiohead/Kid A/01 Everything.flac", "Radiohead/OK Computer/01 Airbag.flac"]
+            vec![
+                "Radiohead/Kid A/01 Everything.flac",
+                "Radiohead/OK Computer/01 Airbag.flac"
+            ]
         );
         let tie = Selection {
             mode: Mode::Chosen,
-            include: vec![Rule::Album { album: "Portishead/Dummy".into() }],
-            exclude: vec![Rule::Album { album: "Portishead/Dummy".into() }],
+            include: vec![Rule::Album {
+                album: "Portishead/Dummy".into(),
+            }],
+            exclude: vec![Rule::Album {
+                album: "Portishead/Dummy".into(),
+            }],
             likes: false,
         };
         assert!(resolve(&tie, &lib(LIB), &[]).files.is_empty());
@@ -490,23 +616,44 @@ mod tests {
     fn whole_library_minus_excludes() {
         let sel = Selection {
             mode: Mode::All,
-            include: vec![Rule::Album { album: "Radiohead/Kid A".into() }],
-            exclude: vec![Rule::Artist { artist: "Radiohead".into() }],
+            include: vec![Rule::Album {
+                album: "Radiohead/Kid A".into(),
+            }],
+            exclude: vec![Rule::Artist {
+                artist: "Radiohead".into(),
+            }],
             likes: false,
         };
         assert_eq!(
             names(&resolve(&sel, &lib(LIB), &[])),
-            vec!["Bjork/Post/03 Hyperballad.flac", "Portishead/Dummy/11 Glory Box.flac", "Radiohead/Kid A/01 Everything.flac"]
+            vec![
+                "Bjork/Post/03 Hyperballad.flac",
+                "Portishead/Dummy/11 Glory Box.flac",
+                "Radiohead/Kid A/01 Everything.flac"
+            ]
         );
     }
 
     #[test]
     fn playlist_brings_tracks_past_an_exclude() {
-        let pl = LibraryPlaylist { name: "Road Trip.m3u8".into(), tracks: vec!["Bjork/Post/03 Hyperballad.flac".into(), "Not/In/Library.flac".into()], ..LibraryPlaylist::default() };
+        let pl = LibraryPlaylist {
+            name: "Road Trip.m3u8".into(),
+            tracks: vec![
+                "Bjork/Post/03 Hyperballad.flac".into(),
+                "Not/In/Library.flac".into(),
+            ],
+            ..LibraryPlaylist::default()
+        };
         let sel = Selection {
             mode: Mode::Chosen,
-            include: vec![Rule::Playlist { playlist: "library".into(), name: "road trip".into(), id: String::new() }],
-            exclude: vec![Rule::Artist { artist: "Bjork".into() }],
+            include: vec![Rule::Playlist {
+                playlist: "library".into(),
+                name: "road trip".into(),
+                id: String::new(),
+            }],
+            exclude: vec![Rule::Artist {
+                artist: "Bjork".into(),
+            }],
             likes: false,
         };
         let r = resolve(&sel, &lib(LIB), &[pl]);
@@ -520,16 +667,30 @@ mod tests {
         let sel = Selection {
             mode: Mode::Chosen,
             include: vec![
-                Rule::Track { track: "Old/Place/Hyperballad.flac".into(), key: "k4".into() },
-                Rule::Album { album: "Gone/Album".into() },
-                Rule::Playlist { playlist: "navidrome".into(), name: "Late".into(), id: "x".into() },
+                Rule::Track {
+                    track: "Old/Place/Hyperballad.flac".into(),
+                    key: "k4".into(),
+                },
+                Rule::Album {
+                    album: "Gone/Album".into(),
+                },
+                Rule::Playlist {
+                    playlist: "navidrome".into(),
+                    name: "Late".into(),
+                    id: "x".into(),
+                },
             ],
             exclude: vec![],
             likes: false,
         };
         let r = resolve(&sel, &lib(LIB), &[]);
         assert_eq!(names(&r), vec!["Bjork/Post/03 Hyperballad.flac"]);
-        assert_eq!(r.unresolved, vec![Rule::Album { album: "Gone/Album".into() }]);
+        assert_eq!(
+            r.unresolved,
+            vec![Rule::Album {
+                album: "Gone/Album".into()
+            }]
+        );
         assert_eq!(r.deferred.len(), 1);
     }
 
@@ -541,11 +702,28 @@ mod tests {
             id: "nd-7".into(),
             tracks: vec!["Portishead/Dummy/11 Glory Box.flac".into()],
         };
-        let same_name_in_library = LibraryPlaylist { name: "Late.m3u8".into(), tracks: vec!["Bjork/Post/03 Hyperballad.flac".into()], ..LibraryPlaylist::default() };
-        let rule = Rule::Playlist { playlist: "navidrome".into(), name: "Late".into(), id: "nd-7".into() };
-        let sel = Selection { mode: Mode::Chosen, include: vec![rule], exclude: vec![], likes: false };
+        let same_name_in_library = LibraryPlaylist {
+            name: "Late.m3u8".into(),
+            tracks: vec!["Bjork/Post/03 Hyperballad.flac".into()],
+            ..LibraryPlaylist::default()
+        };
+        let rule = Rule::Playlist {
+            playlist: "navidrome".into(),
+            name: "Late".into(),
+            id: "nd-7".into(),
+        };
+        let sel = Selection {
+            mode: Mode::Chosen,
+            include: vec![rule],
+            exclude: vec![],
+            likes: false,
+        };
         let r = resolve(&sel, &lib(LIB), &[navi, same_name_in_library]);
-        assert_eq!(names(&r), vec!["Portishead/Dummy/11 Glory Box.flac"], "by id, and not the library's Late");
+        assert_eq!(
+            names(&r),
+            vec!["Portishead/Dummy/11 Glory Box.flac"],
+            "by id, and not the library's Late"
+        );
         assert!(r.deferred.is_empty());
         // a source with nothing cached is deferred, not unresolved
         assert_eq!(resolve(&sel, &lib(LIB), &[]).deferred.len(), 1);
@@ -562,33 +740,75 @@ mod tests {
     #[test]
     fn normalize_drops_repeats_and_cancelled_includes() {
         let a = Rule::Artist { artist: "A".into() };
-        let b = Rule::Album { album: "B/C".into() };
-        let mut sel = Selection { mode: Mode::Chosen, include: vec![a.clone(), a.clone(), b.clone()], exclude: vec![b.clone(), b.clone()], likes: false };
+        let b = Rule::Album {
+            album: "B/C".into(),
+        };
+        let mut sel = Selection {
+            mode: Mode::Chosen,
+            include: vec![a.clone(), a.clone(), b.clone()],
+            exclude: vec![b.clone(), b.clone()],
+            likes: false,
+        };
         let before = resolve(&sel, &lib(LIB), &[]).files.len();
         sel.normalize();
         assert_eq!(sel.include, vec![a]);
         assert_eq!(sel.exclude, vec![b]);
-        assert_eq!(resolve(&sel, &lib(LIB), &[]).files.len(), before, "same music");
+        assert_eq!(
+            resolve(&sel, &lib(LIB), &[]).files.len(),
+            before,
+            "same music"
+        );
     }
 
     #[test]
     fn liked_songs_come_along_when_asked() {
-        let liked = LibraryPlaylist { origin: LIKES.into(), name: "Liked Songs".into(), tracks: vec!["Bjork/Post/03 Hyperballad.flac".into()], ..LibraryPlaylist::default() };
+        let liked = LibraryPlaylist {
+            origin: LIKES.into(),
+            name: "Liked Songs".into(),
+            tracks: vec!["Bjork/Post/03 Hyperballad.flac".into()],
+            ..LibraryPlaylist::default()
+        };
         let mut sel = Selection {
             mode: Mode::Chosen,
-            include: vec![Rule::Artist { artist: "Portishead".into() }],
-            exclude: vec![Rule::Artist { artist: "Bjork".into() }],
+            include: vec![Rule::Artist {
+                artist: "Portishead".into(),
+            }],
+            exclude: vec![Rule::Artist {
+                artist: "Bjork".into(),
+            }],
             likes: false,
         };
-        assert_eq!(resolve(&sel, &lib(LIB), std::slice::from_ref(&liked)).files.len(), 1);
+        assert_eq!(
+            resolve(&sel, &lib(LIB), std::slice::from_ref(&liked))
+                .files
+                .len(),
+            1
+        );
         sel.likes = true;
         let r = resolve(&sel, &lib(LIB), &[liked]);
-        assert_eq!(names(&r), vec!["Bjork/Post/03 Hyperballad.flac", "Portishead/Dummy/11 Glory Box.flac"], "past the artist exclude");
+        assert_eq!(
+            names(&r),
+            vec![
+                "Bjork/Post/03 Hyperballad.flac",
+                "Portishead/Dummy/11 Glory Box.flac"
+            ],
+            "past the artist exclude"
+        );
         assert_eq!(r.files[0].1.describe(), "likes playlist “Liked Songs”");
         assert!(!sel.is_default());
-        assert_eq!(sel.summary(), "chosen: 1 artist; left out: 1 artist + liked songs");
-        assert!(sel.include.len() == 1, "the rule is not saved, only the switch");
-        let json = serde_json::to_string(&Selection { likes: true, ..Selection::default() }).unwrap();
+        assert_eq!(
+            sel.summary(),
+            "chosen: 1 artist; left out: 1 artist + liked songs"
+        );
+        assert!(
+            sel.include.len() == 1,
+            "the rule is not saved, only the switch"
+        );
+        let json = serde_json::to_string(&Selection {
+            likes: true,
+            ..Selection::default()
+        })
+        .unwrap();
         assert_eq!(json, r#"{"mode":"all","likes":true}"#);
     }
 
@@ -596,7 +816,10 @@ mod tests {
     fn budget_order_puts_specific_choices_first() {
         let sel = Selection {
             mode: Mode::All,
-            include: vec![Rule::Track { track: "Portishead/Dummy/11 Glory Box.flac".into(), key: String::new() }],
+            include: vec![Rule::Track {
+                track: "Portishead/Dummy/11 Glory Box.flac".into(),
+                key: String::new(),
+            }],
             exclude: vec![],
             likes: false,
         };
@@ -610,9 +833,24 @@ mod tests {
         let json = r#"{"mode":"chosen","include":[{"artist":"Radiohead"},{"album":"A/B"},{"track":"A/B/c.flac","key":"flac-1"},{"playlist":"library","name":"Road Trip"}],"exclude":[{"track":"A/B/d.flac"}]}"#;
         let sel: Selection = serde_json::from_str(json).unwrap();
         assert_eq!(sel.mode, Mode::Chosen);
-        assert_eq!(sel.include[0], Rule::Artist { artist: "Radiohead".into() });
-        assert_eq!(sel.include[3], Rule::Playlist { playlist: "library".into(), name: "Road Trip".into(), id: String::new() });
+        assert_eq!(
+            sel.include[0],
+            Rule::Artist {
+                artist: "Radiohead".into()
+            }
+        );
+        assert_eq!(
+            sel.include[3],
+            Rule::Playlist {
+                playlist: "library".into(),
+                name: "Road Trip".into(),
+                id: String::new()
+            }
+        );
         assert_eq!(serde_json::to_string(&sel).unwrap(), json);
-        assert_eq!(sel.summary(), "chosen: 1 artist, 1 album, 1 track, 1 playlist; left out: 1 track");
+        assert_eq!(
+            sel.summary(),
+            "chosen: 1 artist, 1 album, 1 track, 1 playlist; left out: 1 track"
+        );
     }
 }

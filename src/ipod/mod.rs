@@ -147,7 +147,11 @@ pub fn short_path(rel: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
     let rel = rel.replace('\\', "/");
     // macOS and SMB shares hand out decomposed names, playlists composed ones
-    let key: String = rel.trim_matches('/').nfc().collect::<String>().to_lowercase();
+    let key: String = rel
+        .trim_matches('/')
+        .nfc()
+        .collect::<String>()
+        .to_lowercase();
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in key.bytes() {
         h ^= u64::from(b);
@@ -174,21 +178,36 @@ pub fn short_path(rel: &str) -> String {
 
 /// A path inside the music folder that is already in the `Fnn/` layout.
 pub fn is_short_layout(rel: &str) -> bool {
-    let first = rel.trim_start_matches('/').split('/').next().unwrap_or("").as_bytes();
-    rel.contains('/') && first.len() == 3 && (first[0] | 0x20) == b'f' && first[1].is_ascii_digit() && first[2].is_ascii_digit()
+    let first = rel
+        .trim_start_matches('/')
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .as_bytes();
+    rel.contains('/')
+        && first.len() == 3
+        && (first[0] | 0x20) == b'f'
+        && first[1].is_ascii_digit()
+        && first[2].is_ascii_digit()
 }
 
 /// Move every media file in `folder` (root-relative, e.g. "iPod_Control/Music")
 /// that is not yet in the `Fnn/` layout to its `short_path`. Files are renamed,
 /// never copied or deleted; the iPod cache follows them so they keep their
 /// track ids and play counts. Returns (old, new) root-relative paths.
-pub fn migrate_to_short_paths(root: &Path, folder: &str, logs: &mut Vec<String>) -> Vec<(String, String)> {
+pub fn migrate_to_short_paths(
+    root: &Path,
+    folder: &str,
+    logs: &mut Vec<String>,
+) -> Vec<(String, String)> {
     let mut moved = Vec::new();
     let found = scan(root, &[folder.to_string()]);
     let prefix = format!("{}/", folder.trim_matches('/'));
     let mut clashes = 0usize;
     for old in found.keys() {
-        let Some(inner) = old.strip_prefix(&prefix) else { continue };
+        let Some(inner) = old.strip_prefix(&prefix) else {
+            continue;
+        };
         if is_short_layout(inner) {
             continue;
         }
@@ -201,10 +220,15 @@ pub fn migrate_to_short_paths(root: &Path, folder: &str, logs: &mut Vec<String>)
     }
     let moved = relocate(root, moved);
     if !moved.is_empty() {
-        logs.push(format!("iPod: moved {} file(s) to short Fnn/ paths", moved.len()));
+        logs.push(format!(
+            "iPod: moved {} file(s) to short Fnn/ paths",
+            moved.len()
+        ));
     }
     if clashes > 0 {
-        logs.push(format!("iPod: {clashes} file(s) not moved: their short name is taken"));
+        logs.push(format!(
+            "iPod: {clashes} file(s) not moved: their short name is taken"
+        ));
     }
     moved
 }
@@ -253,8 +277,17 @@ pub fn relocate(root: &Path, pairs: Vec<(String, String)>) -> Vec<(String, Strin
 
 /// Loose key for spotting the same song stored twice under different names.
 fn same_song_key(tg: &tags::TagInfo) -> Option<String> {
-    let fold = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
-    let artist = if tg.album_artist.is_empty() { &tg.artist } else { &tg.album_artist };
+    let fold = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let artist = if tg.album_artist.is_empty() {
+        &tg.artist
+    } else {
+        &tg.album_artist
+    };
     let (a, b, t) = (fold(artist), fold(&tg.album), fold(&tg.title));
     (!t.is_empty() && !b.is_empty()).then(|| format!("{a}\u{1}{b}\u{1}{t}"))
 }
@@ -275,7 +308,9 @@ pub fn scan(root: &Path, folders: &[String]) -> BTreeMap<String, (u64, i64)> {
             if !tags::is_media(&name) {
                 continue;
             }
-            let Ok(rel) = entry.path().strip_prefix(root) else { continue };
+            let Ok(rel) = entry.path().strip_prefix(root) else {
+                continue;
+            };
             let rel = rel.to_string_lossy().replace('\\', "/");
             if let Ok(md) = entry.metadata() {
                 found.insert(rel, (md.len(), mtime_secs(&md)));
@@ -297,17 +332,29 @@ fn relocate_rows(
     let tail_of_found = |p: &str| {
         folders.iter().find_map(|f| {
             let f = f.trim_matches('/');
-            (p.len() > f.len() && p.as_bytes()[f.len()] == b'/' && p[..f.len()].eq_ignore_ascii_case(f))
-                .then(|| p[f.len() + 1..].to_lowercase())
+            (p.len() > f.len()
+                && p.as_bytes()[f.len()] == b'/'
+                && p[..f.len()].eq_ignore_ascii_case(f))
+            .then(|| p[f.len() + 1..].to_lowercase())
         })
     };
-    let by_tail: HashMap<String, &String> =
-        found.keys().filter_map(|p| Some((tail_of_found(p)?, p))).collect();
-    let stale: Vec<String> = rows.keys().filter(|p| !found.contains_key(*p)).cloned().collect();
+    let by_tail: HashMap<String, &String> = found
+        .keys()
+        .filter_map(|p| Some((tail_of_found(p)?, p)))
+        .collect();
+    let stale: Vec<String> = rows
+        .keys()
+        .filter(|p| !found.contains_key(*p))
+        .cloned()
+        .collect();
     let mut moved = 0;
     for old in stale {
-        let Some((_, tail)) = old.split_once('/') else { continue };
-        let Some(new) = by_tail.get(&tail.to_lowercase()) else { continue };
+        let Some((_, tail)) = old.split_once('/') else {
+            continue;
+        };
+        let Some(new) = by_tail.get(&tail.to_lowercase()) else {
+            continue;
+        };
         if rows.contains_key(*new) || found[*new].0 != rows[&old].size {
             continue;
         }
@@ -337,7 +384,11 @@ pub fn fits(rel: &str) -> bool {
 }
 
 fn fold(text: &str) -> String {
-    text.nfkc().collect::<String>().to_lowercase().trim().to_string()
+    text.nfkc()
+        .collect::<String>()
+        .to_lowercase()
+        .trim()
+        .to_string()
 }
 
 /// One spelling per name. The firmware sorts case-insensitively but lists each
@@ -356,7 +407,11 @@ pub fn unify_spellings(tracks: &mut [Track]) -> usize {
         counts
             .into_iter()
             .map(|(k, c)| {
-                let best = c.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0))).unwrap().0;
+                let best = c
+                    .into_iter()
+                    .max_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)))
+                    .unwrap()
+                    .0;
                 (k, best)
             })
             .collect()
@@ -368,8 +423,18 @@ pub fn unify_spellings(tracks: &mut [Track]) -> usize {
             .map(|v| (fold(&v), v))
             .collect(),
     );
-    let genres = canonical(tracks.iter().map(|t| (fold(&t.genre), t.genre.clone())).collect());
-    let composers = canonical(tracks.iter().map(|t| (fold(&t.composer), t.composer.clone())).collect());
+    let genres = canonical(
+        tracks
+            .iter()
+            .map(|t| (fold(&t.genre), t.genre.clone()))
+            .collect(),
+    );
+    let composers = canonical(
+        tracks
+            .iter()
+            .map(|t| (fold(&t.composer), t.composer.clone()))
+            .collect(),
+    );
     let mut changed = vec![false; tracks.len()];
     let pick = |map: &HashMap<String, String>, v: &str| -> String {
         if v.is_empty() {
@@ -379,18 +444,38 @@ pub fn unify_spellings(tracks: &mut [Track]) -> usize {
         }
     };
     for (i, t) in tracks.iter_mut().enumerate() {
-        let before = (t.artist.clone(), t.album_artist.clone(), t.genre.clone(), t.composer.clone());
+        let before = (
+            t.artist.clone(),
+            t.album_artist.clone(),
+            t.genre.clone(),
+            t.composer.clone(),
+        );
         t.artist = pick(&names, &t.artist);
         t.album_artist = pick(&names, &t.album_artist);
         t.genre = pick(&genres, &t.genre);
         t.composer = pick(&composers, &t.composer);
-        changed[i] = before != (t.artist.clone(), t.album_artist.clone(), t.genre.clone(), t.composer.clone());
+        changed[i] = before
+            != (
+                t.artist.clone(),
+                t.album_artist.clone(),
+                t.genre.clone(),
+                t.composer.clone(),
+            );
     }
     let album_key = |t: &Track| {
-        let who = if t.album_artist.is_empty() { &t.artist } else { &t.album_artist };
+        let who = if t.album_artist.is_empty() {
+            &t.artist
+        } else {
+            &t.album_artist
+        };
         (fold(who), fold(&t.album))
     };
-    let albums = canonical(tracks.iter().map(|t| (album_key(t), t.album.clone())).collect());
+    let albums = canonical(
+        tracks
+            .iter()
+            .map(|t| (album_key(t), t.album.clone()))
+            .collect(),
+    );
     for (i, t) in tracks.iter_mut().enumerate() {
         if t.album.is_empty() {
             continue;
@@ -423,7 +508,12 @@ pub fn artists_by_album_artist(tracks: &mut [Track]) -> usize {
         r"(?i)^[\s,;/&+(\[]*(?:(?:(feat\.?|ft\.?|featuring)|(vs\.?|versus)|(with|and|x))\s+)?",
     )
     .expect("joiner");
-    let alnum = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let alnum = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
     let mut changed = 0;
     for t in tracks.iter_mut() {
         let album_artist = t.album_artist.trim();
@@ -439,9 +529,12 @@ pub fn artists_by_album_artist(tracks: &mut [Track]) -> usize {
         let n = album_artist.chars().count();
         let head: String = artist.chars().take(n).collect();
         let rest: String = artist.chars().skip(n).collect();
-        let prefixed = fold(&head) == fold(album_artist) && !rest.starts_with(char::is_alphanumeric);
+        let prefixed =
+            fold(&head) == fold(album_artist) && !rest.starts_with(char::is_alphanumeric);
         let credit = if prefixed {
-            let caps = joiner.captures(&rest).expect("joiner matches the empty string");
+            let caps = joiner
+                .captures(&rest)
+                .expect("joiner matches the empty string");
             let name = rest[caps.get(0).map_or(0, |m| m.end())..].trim();
             let name = name.trim_end_matches([')', ']']).trim();
             if name.is_empty() {
@@ -483,7 +576,9 @@ pub(crate) fn normpath(p: &str) -> String {
 }
 
 fn playlist_key(p: &str) -> String {
-    const DASHES: [char; 7] = ['\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}'];
+    const DASHES: [char; 7] = [
+        '\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}',
+    ];
     p.nfc()
         .collect::<String>()
         .to_lowercase()
@@ -507,12 +602,17 @@ pub fn read_playlists(
     let mut found_any = false;
     let mut result: Vec<(String, Vec<u32>)> = Vec::new();
     for folder in folders {
-        let Ok(entries) = fs::read_dir(root.join(folder)) else { continue };
+        let Ok(entries) = fs::read_dir(root.join(folder)) else {
+            continue;
+        };
         let mut files: Vec<PathBuf> = entries
             .flatten()
             .map(|e| e.path())
             .filter(|p| {
-                let n = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let n = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 let ext = tags::ext_of(&n);
                 !n.starts_with('.') && (ext == ".m3u" || ext == ".m3u8") && p.is_file()
             })
@@ -557,7 +657,10 @@ pub fn read_playlists(
             for m in missing.iter().take(5) {
                 out.log(format!("    not found: {m}"));
             }
-            if let Some(existing) = result.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(&name)) {
+            if let Some(existing) = result
+                .iter_mut()
+                .find(|(n, _)| n.eq_ignore_ascii_case(&name))
+            {
                 existing.1 = members;
             } else {
                 result.push((name, members));
@@ -583,20 +686,37 @@ const LAST_WRITE_META: &str = "last_db_write";
 
 /// Queue `Play Counts` plays as scrobbles for tracks ListenBrainz has plays of
 /// (any stored remote figure), minus plays a scrobble log already holds.
-fn queue_device_scrobbles(root: &Path, cache: &Cache, plays: &[(Row, u32, i64)], out: &mut Outcome) {
-    let Ok(known) = cache.remote_plays() else { return };
+fn queue_device_scrobbles(
+    root: &Path,
+    cache: &Cache,
+    plays: &[(Row, u32, i64)],
+    out: &mut Outcome,
+) {
+    let Ok(known) = cache.remote_plays() else {
+        return;
+    };
     let plays: Vec<scrobble::DevicePlay> = plays
         .iter()
         .filter(|(r, _, _)| known.contains_key(&r.id))
-        .map(|(row, plays, last_played)| scrobble::DevicePlay { row, plays: *plays, last_played: *last_played })
+        .map(|(row, plays, last_played)| scrobble::DevicePlay {
+            row,
+            plays: *plays,
+            last_played: *last_played,
+        })
         .collect();
     if plays.is_empty() {
         return;
     }
-    let since = cache.get_meta(LAST_WRITE_META).and_then(|v| v.as_i64()).unwrap_or(0);
+    let since = cache
+        .get_meta(LAST_WRITE_META)
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
     let q = scrobble::queue(&plays, &scrobble::read_logs(root), since);
     if let Err(e) = scrobble::append(&root.join(scrobble::LOG), scrobble::LOG_HEADER, &q.entries) {
-        out.log(format!("Play Counts: could not add plays to {}: {e}", scrobble::LOG));
+        out.log(format!(
+            "Play Counts: could not add plays to {}: {e}",
+            scrobble::LOG
+        ));
         return;
     }
     out.queued_scrobbles = q.entries.len();
@@ -608,12 +728,14 @@ fn queue_device_scrobbles(root: &Path, cache: &Cache, plays: &[(Row, u32, i64)],
             q.already_logged
         );
         if q.dropped > 0 {
-            line.push_str(&format!("; {} left out (no room before the last sync)", q.dropped));
+            line.push_str(&format!(
+                "; {} left out (no room before the last sync)",
+                q.dropped
+            ));
         }
         out.log(line);
     }
 }
-
 
 /// Refresh the stored remote plays from `opts.plays_source` (not on a dry run)
 /// and return them by track id. A failed fetch keeps the stored figures.
@@ -633,7 +755,10 @@ fn remote_plays(
     let Some(source) = opts.plays_source.as_ref().filter(|_| !opts.dry_run) else {
         return stored;
     };
-    let since = cache.get_meta(REMOTE_SEEN_META).and_then(|v| v.as_i64()).unwrap_or(0);
+    let since = cache
+        .get_meta(REMOTE_SEEN_META)
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
     let fetched = match source.fetch(since) {
         Ok(f) => f,
         Err(e) => {
@@ -642,14 +767,22 @@ fn remote_plays(
         }
     };
     let (fresh, report) = remote::match_plays(rows.values(), &fetched, &stored);
-    let newest = fetched.recent.iter().map(|l| l.last_played).max().unwrap_or(0).max(since);
+    let newest = fetched
+        .recent
+        .iter()
+        .map(|l| l.last_played)
+        .max()
+        .unwrap_or(0)
+        .max(since);
     if cache.set_remote_plays(&fresh).is_err() {
         out.log("ListenBrainz play counts: could not save them in the iPod cache");
     }
     let _ = cache.set_meta(REMOTE_SEEN_META, serde_json::json!(newest));
     let _ = cache.commit();
     if fetched.counts.is_empty() {
-        out.log("ListenBrainz play counts: no stats yet (ListenBrainz computes them about once a day)");
+        out.log(
+            "ListenBrainz play counts: no stats yet (ListenBrainz computes them about once a day)",
+        );
     } else {
         out.log(format!(
             "ListenBrainz play counts: {} of {} top recordings matched {} iPod tracks",
@@ -682,7 +815,11 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
     let guid = opts
         .guid
         .clone()
-        .or_else(|| cache.get_meta("guid").and_then(|v| v.as_str().map(str::to_string)))
+        .or_else(|| {
+            cache
+                .get_meta("guid")
+                .and_then(|v| v.as_str().map(str::to_string))
+        })
         .or_else(|| device::detect_guid(root));
     let Some(guid) = guid else {
         return out.fail("Could not find the iPod's FireWire GUID (iPod_Control/Device/SysInfo). Set ipod_guid in sync.json (16 hex digits, the iPod's USB serial).");
@@ -729,14 +866,20 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
                     ));
                 } else {
                     let ids: Vec<u32> = mhits.iter().map(|m| m.get_u32(0x10)).collect();
-                    let by_id: HashMap<u32, String> = rows.values().map(|r| (r.id, r.path.clone())).collect();
+                    let by_id: HashMap<u32, String> =
+                        rows.values().map(|r| (r.id, r.path.clone())).collect();
                     let mut device_plays: Vec<(Row, u32, i64)> = Vec::new();
                     for (pc, id) in entries.iter().zip(ids) {
-                        let Some(row) = by_id.get(&id).and_then(|p| rows.get_mut(p)) else { continue };
+                        let Some(row) = by_id.get(&id).and_then(|p| rows.get_mut(p)) else {
+                            continue;
+                        };
                         if pc.plays > 0 {
                             device_plays.push((row.clone(), pc.plays, pc.last_played));
                         }
-                        if pc.plays > 0 || pc.skips > 0 || pc.rating.is_some_and(|r| r != row.rating) {
+                        if pc.plays > 0
+                            || pc.skips > 0
+                            || pc.rating.is_some_and(|r| r != row.rating)
+                        {
                             out.merged_plays += 1;
                         }
                         row.playcount += pc.plays;
@@ -777,14 +920,18 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
         let by_id: HashMap<u32, String> = rows.values().map(|r| (r.id, r.path.clone())).collect();
         let mut rated = 0;
         for id in otg_files.iter().flat_map(|f| f.ids()) {
-            let Some(row) = by_id.get(&id).and_then(|p| rows.get_mut(p)) else { continue };
+            let Some(row) = by_id.get(&id).and_then(|p| rows.get_mut(p)) else {
+                continue;
+            };
             if row.rating < ratings::LIKED {
                 row.rating = ratings::LIKED;
                 let _ = cache.put(row);
                 rated += 1;
             }
         }
-        out.log(format!("On-The-Go: {rated} track(s) rated 5 stars (liked); On-The-Go will be cleared"));
+        out.log(format!(
+            "On-The-Go: {rated} track(s) rated 5 stars (liked); On-The-Go will be cleared"
+        ));
     }
 
     // 2. scan the disk and work out what changed
@@ -796,10 +943,18 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
         .filter(|(p, (s, m))| rows.get(*p).map_or(true, |r| !unchanged(r, *s, *m)))
         .map(|(p, _)| p.clone())
         .collect();
-    out.log(format!("iPod: {} files, {} new or changed", found.len(), todo.len()));
+    out.log(format!(
+        "iPod: {} files, {} new or changed",
+        found.len(),
+        todo.len()
+    ));
     let mut results: HashMap<String, (Option<tags::TagInfo>, Option<String>)> = HashMap::new();
     for (n, p) in todo.iter().enumerate() {
-        progress(&format!("iPod: reading tags {p}"), n as u64, todo.len() as u64);
+        progress(
+            &format!("iPod: reading tags {p}"),
+            n as u64,
+            todo.len() as u64,
+        );
         let r = match tags::read(&root.join(p)) {
             Ok(t) => (Some(t), None),
             Err(e) => (None, Some(e.to_string())),
@@ -818,7 +973,11 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
     // Files the sync removed on purpose (a narrower selection) are expected.
     let unexpected = gone
         .keys()
-        .filter(|p| !opts.expected_removed.contains(&p.replace('\\', "/").to_lowercase()))
+        .filter(|p| {
+            !opts
+                .expected_removed
+                .contains(&p.replace('\\', "/").to_lowercase())
+        })
         .count();
     if unexpected > 200usize.max(rows.len() / 10) && !opts.allow_mass_removal {
         out.mass_removal_blocked = true;
@@ -834,8 +993,17 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
         .filter(|r| r.tags.is_some())
         .map(|r| (r.content_key(), r.path.clone()))
         .collect();
-    let meta_next = cache.get_meta("next_id").and_then(|v| v.as_u64()).unwrap_or(1000) as u32;
-    let mut next_id = rows.values().map(|r| r.id).max().unwrap_or(0).max(meta_next.saturating_sub(1)) + 1;
+    let meta_next = cache
+        .get_meta("next_id")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(1000) as u32;
+    let mut next_id = rows
+        .values()
+        .map(|r| r.id)
+        .max()
+        .unwrap_or(0)
+        .max(meta_next.saturating_sub(1))
+        + 1;
     let mut rng = Rng::from_entropy();
     for p in &todo {
         let (size, mtime) = found[p];
@@ -846,8 +1014,16 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
                 old
             }
             None => {
-                let probe = Row { size, tags: t.clone(), ..Default::default() };
-                let src = if t.is_some() { moved_from.remove(&probe.content_key()) } else { None };
+                let probe = Row {
+                    size,
+                    tags: t.clone(),
+                    ..Default::default()
+                };
+                let src = if t.is_some() {
+                    moved_from.remove(&probe.content_key())
+                } else {
+                    None
+                };
                 match src.and_then(|path| gone.remove(&path)) {
                     Some(old) => {
                         let _ = cache.delete(&old.path);
@@ -857,7 +1033,12 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
                     }
                     None => {
                         out.added += 1;
-                        let row = Row { id: next_id, dbid: rng.id63(), added: now(), ..Default::default() };
+                        let row = Row {
+                            id: next_id,
+                            dbid: rng.id63(),
+                            added: now(),
+                            ..Default::default()
+                        };
                         next_id += 1;
                         row
                     }
@@ -881,7 +1062,11 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
     let _ = cache.commit();
 
     // 3b. plays counted elsewhere (ListenBrainz), matched now that tags are current
-    let remote = if opts.remote_plays { remote_plays(&cache, &rows, opts, &mut out) } else { HashMap::new() };
+    let remote = if opts.remote_plays {
+        remote_plays(&cache, &rows, opts, &mut out)
+    } else {
+        HashMap::new()
+    };
     out.remote_tracks = remote.values().filter(|v| v.0 > 0).count();
 
     // 4. build the track list
@@ -895,7 +1080,12 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
     let mut keep_copy: HashMap<String, (u32, String)> = HashMap::new();
     for p in found.keys() {
         let r = &rows[p];
-        if let Some(key) = r.tags.as_ref().filter(|tg| tags::playable(&tags::ext_of(p), tg, opts.firmware)).and_then(same_song_key) {
+        if let Some(key) = r
+            .tags
+            .as_ref()
+            .filter(|tg| tags::playable(&tags::ext_of(p), tg, opts.firmware))
+            .and_then(same_song_key)
+        {
             let e = keep_copy.entry(key).or_insert((r.id, p.clone()));
             if r.id < e.0 {
                 *e = (r.id, p.clone());
@@ -905,7 +1095,12 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
     let mut aliases: Vec<(String, String)> = Vec::new();
     for p in found.keys() {
         let r = &rows[p];
-        if let Some((_, kept)) = r.tags.as_ref().and_then(same_song_key).and_then(|k| keep_copy.get(&k)) {
+        if let Some((_, kept)) = r
+            .tags
+            .as_ref()
+            .and_then(same_song_key)
+            .and_then(|k| keep_copy.get(&k))
+        {
             if kept != p && fits(kept) {
                 aliases.push((p.clone(), kept.clone()));
                 continue;
@@ -948,9 +1143,16 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
         }
     }
     if !aliases.is_empty() {
-        out.log(format!("  {} duplicate track(s) hidden: same song stored twice", aliases.len()));
+        out.log(format!(
+            "  {} duplicate track(s) hidden: same song stored twice",
+            aliases.len()
+        ));
     }
-    let by_album_artist = if opts.album_artists { artists_by_album_artist(&mut tracks) } else { 0 };
+    let by_album_artist = if opts.album_artists {
+        artists_by_album_artist(&mut tracks)
+    } else {
+        0
+    };
     let respelled = unify_spellings(&mut tracks);
     let mut pl_folders = vec![PLAYLISTS.to_string()];
     pl_folders.extend(opts.folders.iter().cloned());
@@ -961,18 +1163,32 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
     let mut artwork_db: Option<Vec<u8>> = None;
     if opts.artwork {
         let dbids: HashMap<u32, u64> = tracks.iter().map(|t| (t.id, t.dbid)).collect();
-        let listed: HashMap<u32, &String> =
-            included.iter().filter(|(p, id)| rows.get(*p).is_some_and(|r| r.id == **id)).map(|(p, id)| (*id, p)).collect();
+        let listed: HashMap<u32, &String> = included
+            .iter()
+            .filter(|(p, id)| rows.get(*p).is_some_and(|r| r.id == **id))
+            .map(|(p, id)| (*id, p))
+            .collect();
         let art_tracks: Vec<artwork_write::ArtTrack> = listed
             .iter()
             .filter_map(|(id, p)| {
                 let mut a = artwork_write::ArtTrack::new(*id, *dbids.get(id)?, p);
-                let inner = opts.folders.iter().find_map(|f| p.strip_prefix(&format!("{f}/")));
+                let inner = opts
+                    .folders
+                    .iter()
+                    .find_map(|f| p.strip_prefix(&format!("{f}/")));
                 if inner.is_some_and(is_short_layout) {
                     // many albums share an Fnn folder: group by album tags
                     if let Some(tg) = &rows[*p].tags {
-                        let artist = if tg.album_artist.is_empty() { &tg.artist } else { &tg.album_artist };
-                        a.group = format!("album:{}|{}", artist.to_lowercase(), tg.album.to_lowercase());
+                        let artist = if tg.album_artist.is_empty() {
+                            &tg.artist
+                        } else {
+                            &tg.album_artist
+                        };
+                        a.group = format!(
+                            "album:{}|{}",
+                            artist.to_lowercase(),
+                            tg.album.to_lowercase()
+                        );
                     }
                     a.cover_dir = opts.cover_dirs.get(&p.to_lowercase()).cloned();
                 }
@@ -992,7 +1208,10 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
                     out.log(format!("    no art: {d}"));
                 }
                 if art.without_art.len() > 20 {
-                    out.log(format!("    ... and {} more albums without art", art.without_art.len() - 20));
+                    out.log(format!(
+                        "    ... and {} more albums without art",
+                        art.without_art.len() - 20
+                    ));
                 }
                 artwork_db = art.artwork_db;
             }
@@ -1033,7 +1252,10 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
         ));
     }
     if !skipped_fmt.is_empty() {
-        let list: Vec<String> = skipped_fmt.iter().map(|(e, n)| format!("{n} {e}")).collect();
+        let list: Vec<String> = skipped_fmt
+            .iter()
+            .map(|(e, n)| format!("{n} {e}"))
+            .collect();
         out.log(format!(
             "  not playable on {} firmware, left out of the iPod menus (Rockbox still plays them): {}",
             opts.firmware.name(),
@@ -1044,7 +1266,10 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
         out.log(format!("  unreadable: {p}: {e}"));
     }
     if errors.len() > 20 {
-        out.log(format!("  ... and {} more unreadable files", errors.len() - 20));
+        out.log(format!(
+            "  ... and {} more unreadable files",
+            errors.len() - 20
+        ));
     }
     for p in &too_long {
         out.log(format!("  path too long for the iPod, left out: {p}"));
@@ -1057,7 +1282,10 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
         return out;
     }
     if !itunes.is_dir() {
-        return out.fail(format!("{} is no longer mounted; nothing written", root.display()));
+        return out.fail(format!(
+            "{} is no longer mounted; nothing written",
+            root.display()
+        ));
     }
     let bak = itunes.join("iTunesDB.bak");
     if !bak.exists() {
@@ -1089,7 +1317,10 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
             .unwrap_or_default();
         for f in &otg_files {
             if let Err(e) = write_atomic(&f.path, &f.remapped(&new_ids)) {
-                out.log(format!("On-The-Go: could not update {}: {e}", f.path.display()));
+                out.log(format!(
+                    "On-The-Go: could not update {}: {e}",
+                    f.path.display()
+                ));
             }
         }
     }
@@ -1114,7 +1345,11 @@ pub(crate) mod tests {
 
     #[test]
     fn fat_mtime_tolerance() {
-        let row = Row { size: 10, mtime: 1_000_000, ..Default::default() };
+        let row = Row {
+            size: 10,
+            mtime: 1_000_000,
+            ..Default::default()
+        };
         assert!(unchanged(&row, 10, 1_000_002));
         assert!(unchanged(&row, 10, 1_000_000 + 3600));
         assert!(unchanged(&row, 10, 1_000_000 - 14 * 3600));
@@ -1132,14 +1367,20 @@ pub(crate) mod tests {
 
     #[test]
     fn spellings_unify() {
-        let mk = |artist: &str, album: &str| Track { artist: artist.into(), album: album.into(), ..Default::default() };
+        let mk = |artist: &str, album: &str| Track {
+            artist: artist.into(),
+            album: album.into(),
+            ..Default::default()
+        };
         let mut ts = vec![
             mk("System of a Down", "Toxicity"),
             mk("System of a Down", "Toxicity"),
             mk("System Of A Down", "toxicity"),
         ];
         assert_eq!(unify_spellings(&mut ts), 1);
-        assert!(ts.iter().all(|t| t.artist == "System of a Down" && t.album == "Toxicity"));
+        assert!(ts
+            .iter()
+            .all(|t| t.artist == "System of a Down" && t.album == "Toxicity"));
     }
 
     #[test]
@@ -1164,10 +1405,16 @@ pub(crate) mod tests {
             t("Eleven", "Solo", ""),
             t("Twelve", "Someone", "Various Artists"),
             t("Thirteen", "DRAKE", "Drake"),
-            Track { compilation: true, ..t("Fourteen", "Someone", "Mixtape DJ") },
+            Track {
+                compilation: true,
+                ..t("Fourteen", "Someone", "Mixtape DJ")
+            },
         ];
         assert_eq!(artists_by_album_artist(&mut ts), 9);
-        let got: Vec<(&str, &str)> = ts.iter().map(|t| (t.title.as_str(), t.artist.as_str())).collect();
+        let got: Vec<(&str, &str)> = ts
+            .iter()
+            .map(|t| (t.title.as_str(), t.artist.as_str()))
+            .collect();
         assert_eq!(
             got,
             [
@@ -1206,7 +1453,8 @@ pub(crate) mod tests {
         ]
         .into();
         let mut out = Outcome::default();
-        let pls = read_playlists(root, &["Playlists".into(), "Music".into()], &ids, &mut out).unwrap();
+        let pls =
+            read_playlists(root, &["Playlists".into(), "Music".into()], &ids, &mut out).unwrap();
         assert_eq!(pls, vec![("Mix".to_string(), vec![1000, 1001])]);
         assert!(read_playlists(root, &["Playlists".into()], &ids, &mut out).is_none());
     }
@@ -1226,7 +1474,11 @@ pub(crate) mod tests {
         let guid = "000A27001234ABCD";
         fs::create_dir_all(root.join("iPod_Control/iTunes")).unwrap();
         fs::create_dir_all(root.join("iPod_Control/Device")).unwrap();
-        fs::write(root.join("iPod_Control/Device/SysInfo"), format!("FirewireGuid: 0x{guid}\n")).unwrap();
+        fs::write(
+            root.join("iPod_Control/Device/SysInfo"),
+            format!("FirewireGuid: 0x{guid}\n"),
+        )
+        .unwrap();
         let fwid = hash58::parse_guid(guid).unwrap();
         let signed = hash58::sign(&chunk::tests::template(), &fwid).unwrap();
         fs::write(root.join("iPod_Control/iTunes/iTunesDB"), &signed).unwrap();
@@ -1242,7 +1494,11 @@ pub(crate) mod tests {
         assert!(root.join("iPod_Control/iTunes/iTunesDB.bak").exists());
         assert!(root.join(CACHE_PATH).exists());
         // A DB signed for another iPod is refused.
-        let other = hash58::sign(&chunk::tests::template(), &hash58::parse_guid("000A27001234ABCE").unwrap()).unwrap();
+        let other = hash58::sign(
+            &chunk::tests::template(),
+            &hash58::parse_guid("000A27001234ABCE").unwrap(),
+        )
+        .unwrap();
         fs::write(root.join("iPod_Control/iTunes/iTunesDB"), other).unwrap();
         let out = sync_db(root, &Options::default(), &mut |_, _, _| {});
         assert!(!out.ok);
@@ -1286,13 +1542,25 @@ pub(crate) mod tests {
                 recent: vec![play("Song 0", 0, 1_700_000_000)],
             })
         });
-        let opts = Options { remote_plays: true, plays_source: Some(source.clone()), ..Default::default() };
+        let opts = Options {
+            remote_plays: true,
+            plays_source: Some(source.clone()),
+            ..Default::default()
+        };
         let out = sync_db(root, &opts, &mut |_, _, _| {});
         assert!(out.ok, "{:?}", out.logs);
         assert_eq!(out.remote_tracks, 2);
-        assert!(out.logs.iter().any(|l| l.contains("2 of 2 top recordings matched 2 iPod tracks")), "{:?}", out.logs);
+        assert!(
+            out.logs
+                .iter()
+                .any(|l| l.contains("2 of 2 top recordings matched 2 iPod tracks")),
+            "{:?}",
+            out.logs
+        );
         let counts = |root: &Path| -> Vec<u32> {
-            let db = ITunesDb::from_bytes(&fs::read(root.join("iPod_Control/iTunes/iTunesDB")).unwrap()).unwrap();
+            let db =
+                ITunesDb::from_bytes(&fs::read(root.join("iPod_Control/iTunes/iTunesDB")).unwrap())
+                    .unwrap();
             let mut v: Vec<u32> = db.tracks().iter().map(|m| m.get_u32(0x50)).collect();
             v.sort();
             v
@@ -1309,9 +1577,17 @@ pub(crate) mod tests {
 
         // a failed fetch keeps the stored counts
         let failing = remote::PlaysSource::new(|_| Err("offline".into()));
-        let opts = Options { remote_plays: true, plays_source: Some(failing), ..Default::default() };
+        let opts = Options {
+            remote_plays: true,
+            plays_source: Some(failing),
+            ..Default::default()
+        };
         let out = sync_db(root, &opts, &mut |_, _, _| {});
-        assert!(out.logs.iter().any(|l| l.contains("not updated: offline")), "{:?}", out.logs);
+        assert!(
+            out.logs.iter().any(|l| l.contains("not updated: offline")),
+            "{:?}",
+            out.logs
+        );
         assert_eq!(counts(root), vec![9, 25]);
     }
 
@@ -1322,7 +1598,11 @@ pub(crate) mod tests {
         fixture_ipod(root, "000A27001234ABCD");
         fs::create_dir_all(root.join("Music/A")).unwrap();
         for n in 1..=3 {
-            fs::write(root.join(format!("Music/A/0{n}.wav")), wav(44_100, 16, 100 * n)).unwrap();
+            fs::write(
+                root.join(format!("Music/A/0{n}.wav")),
+                wav(44_100, 16, 100 * n),
+            )
+            .unwrap();
         }
         assert!(sync_db(root, &Options::default(), &mut |_, _, _| {}).ok);
         let t = now() - 1_000;
@@ -1341,15 +1621,31 @@ pub(crate) mod tests {
             // ListenBrainz knows Song 0 and Song 1, not Song 2
             let ids: HashMap<&str, u32> = titles.iter().map(|(id, t)| (t.as_str(), *id)).collect();
             cache
-                .set_remote_plays(&HashMap::from([(ids["Song 0"], (5, 0)), (ids["Song 1"], (0, t - 50_000))]))
+                .set_remote_plays(&HashMap::from([
+                    (ids["Song 0"], (5, 0)),
+                    (ids["Song 1"], (0, t - 50_000)),
+                ]))
                 .unwrap();
-            cache.set_meta(LAST_WRITE_META, serde_json::json!(t - 10_000)).unwrap();
+            cache
+                .set_meta(LAST_WRITE_META, serde_json::json!(t - 10_000))
+                .unwrap();
             cache.close().unwrap();
         }
         // RepriseOS logged one Song 0 play; one Song 1 play was already uploaded
-        fs::write(root.join(scrobble::LOG), format!("#AUDIOSCROBBLER/1.1\n#CLIENT/RepriseOS\nQueen\tOpera\tSong 0\t\t100\tL\t{}\n", t - 500)).unwrap();
+        fs::write(
+            root.join(scrobble::LOG),
+            format!(
+                "#AUDIOSCROBBLER/1.1\n#CLIENT/RepriseOS\nQueen\tOpera\tSong 0\t\t100\tL\t{}\n",
+                t - 500
+            ),
+        )
+        .unwrap();
         fs::create_dir_all(root.join(".walkman-sync")).unwrap();
-        fs::write(root.join(scrobble::SENT_LOG), format!("Queen\tOpera\tSong 1\t\t100\tL\t{}\n", t - 300)).unwrap();
+        fs::write(
+            root.join(scrobble::SENT_LOG),
+            format!("Queen\tOpera\tSong 1\t\t100\tL\t{}\n", t - 300),
+        )
+        .unwrap();
         // Play Counts in iTunesDB order: Song 0 ×3, Song 1 ×1, Song 2 ×2
         let order: Vec<u32> = db_track_ids(root).into_iter().map(|(id, _)| id).collect();
         let (hlen, elen) = (0x60usize, 0x1Cusize);
@@ -1359,7 +1655,11 @@ pub(crate) mod tests {
         pc[8..12].copy_from_slice(&(elen as u32).to_le_bytes());
         pc[12..16].copy_from_slice(&(order.len() as u32).to_le_bytes());
         for (i, id) in order.iter().enumerate() {
-            let plays: u32 = match titles[id].as_str() { "Song 0" => 3, "Song 1" => 1, _ => 2 };
+            let plays: u32 = match titles[id].as_str() {
+                "Song 0" => 3,
+                "Song 1" => 1,
+                _ => 2,
+            };
             let o = hlen + i * elen;
             pc[o..o + 4].copy_from_slice(&plays.to_le_bytes());
             pc[o + 4..o + 8].copy_from_slice(&((t + MAC_EPOCH_OFFSET) as u32).to_le_bytes());
@@ -1367,18 +1667,33 @@ pub(crate) mod tests {
         }
         fs::write(root.join("iPod_Control/iTunes/Play Counts"), &pc).unwrap();
 
-        let opts = Options { remote_plays: true, ..Default::default() };
+        let opts = Options {
+            remote_plays: true,
+            ..Default::default()
+        };
         let out = sync_db(root, &opts, &mut |_, _, _| {});
         assert!(out.ok, "{:?}", out.logs);
         assert_eq!(out.queued_scrobbles, 2, "{:?}", out.logs);
-        let (header, entries) = crate::likes::parse_scrobbler_log(&fs::read_to_string(root.join(scrobble::LOG)).unwrap());
+        let (header, entries) = crate::likes::parse_scrobbler_log(
+            &fs::read_to_string(root.join(scrobble::LOG)).unwrap(),
+        );
         assert_eq!(header[1], "#CLIENT/RepriseOS");
-        let queued: Vec<(&str, i64)> = entries.iter().skip(1).map(|e| (e.track.as_str(), e.timestamp)).collect();
+        let queued: Vec<(&str, i64)> = entries
+            .iter()
+            .skip(1)
+            .map(|e| (e.track.as_str(), e.timestamp))
+            .collect();
         assert_eq!(queued, vec![("Song 0", t - 100), ("Song 0", t)]);
         assert!(!root.join("iPod_Control/iTunes/Play Counts").exists());
         assert!(!root.join(scrobble::SENT_LOG).exists());
         let cache = Cache::open(&root.join(CACHE_PATH)).unwrap();
-        assert!(cache.get_meta(LAST_WRITE_META).and_then(|v| v.as_i64()).unwrap() >= t + 1_000);
+        assert!(
+            cache
+                .get_meta(LAST_WRITE_META)
+                .and_then(|v| v.as_i64())
+                .unwrap()
+                >= t + 1_000
+        );
     }
 
     fn otg_fixture() -> (tempfile::TempDir, Vec<u32>) {
@@ -1387,25 +1702,42 @@ pub(crate) mod tests {
         fixture_ipod(root, "000A27001234ABCD");
         fs::create_dir_all(root.join("Music/A")).unwrap();
         for n in 0..3u32 {
-            fs::write(root.join(format!("Music/A/0{n}.wav")), wav(44_100, 16, 100 + n)).unwrap();
+            fs::write(
+                root.join(format!("Music/A/0{n}.wav")),
+                wav(44_100, 16, 100 + n),
+            )
+            .unwrap();
         }
         assert!(sync_db(root, &Options::default(), &mut |_, _, _| {}).ok);
         let order: Vec<u32> = db_track_ids(root).into_iter().map(|(id, _)| id).collect();
         // On-The-Go holds the 2nd and 3rd tracks
-        fs::write(root.join("iPod_Control/iTunes/OTGPlaylistInfo"), otg::tests::otg_file(&[1, 2])).unwrap();
+        fs::write(
+            root.join("iPod_Control/iTunes/OTGPlaylistInfo"),
+            otg::tests::otg_file(&[1, 2]),
+        )
+        .unwrap();
         (dir, order)
     }
 
     fn otg_ids(root: &Path) -> Vec<u32> {
         let order: Vec<u32> = db_track_ids(root).into_iter().map(|(id, _)| id).collect();
-        otg::read(&root.join("iPod_Control/iTunes"), &order).iter().flat_map(|f| f.ids().collect::<Vec<_>>()).collect()
+        otg::read(&root.join("iPod_Control/iTunes"), &order)
+            .iter()
+            .flat_map(|f| f.ids().collect::<Vec<_>>())
+            .collect()
     }
 
     #[test]
     fn on_the_go_follows_its_tracks_through_a_rewrite() {
         let (dir, order) = otg_fixture();
         let root = dir.path();
-        let path_of = |id: u32| db_track_ids(root).into_iter().find(|(i, _)| *i == id).unwrap().1;
+        let path_of = |id: u32| {
+            db_track_ids(root)
+                .into_iter()
+                .find(|(i, _)| *i == id)
+                .unwrap()
+                .1
+        };
         // remove the first track: every later track moves up one place
         let first = path_of(order[0]).trim_start_matches(':').replace(':', "/");
         fs::remove_file(root.join(first)).unwrap();
@@ -1413,7 +1745,10 @@ pub(crate) mod tests {
         assert_eq!(db_track_ids(root).len(), 2);
         assert_eq!(otg_ids(root), vec![order[1], order[2]]);
         let cache = Cache::open(&root.join(CACHE_PATH)).unwrap();
-        assert!(cache.rows().unwrap().values().all(|r| r.rating == 0), "not liked when the setting is off");
+        assert!(
+            cache.rows().unwrap().values().all(|r| r.rating == 0),
+            "not liked when the setting is off"
+        );
     }
 
     #[test]
@@ -1421,17 +1756,38 @@ pub(crate) mod tests {
         let (dir, order) = otg_fixture();
         let root = dir.path();
         let pending = ratings::read(root, true).unwrap();
-        let liked: Vec<u32> = pending.iter().filter(|t| t.rating == ratings::LIKED).map(|t| t.row.id).collect();
+        let liked: Vec<u32> = pending
+            .iter()
+            .filter(|t| t.rating == ratings::LIKED)
+            .map(|t| t.row.id)
+            .collect();
         assert_eq!(liked.len(), 2, "pending On-The-Go counts as 5 stars");
-        assert!(ratings::read(root, false).unwrap().iter().all(|t| t.rating == 0));
+        assert!(ratings::read(root, false)
+            .unwrap()
+            .iter()
+            .all(|t| t.rating == 0));
 
-        let opts = Options { otg_likes: true, ..Default::default() };
+        let opts = Options {
+            otg_likes: true,
+            ..Default::default()
+        };
         let out = sync_db(root, &opts, &mut |_, _, _| {});
-        assert!(out.logs.iter().any(|l| l.contains("On-The-Go: 2 track(s) rated 5 stars")), "{:?}", out.logs);
+        assert!(
+            out.logs
+                .iter()
+                .any(|l| l.contains("On-The-Go: 2 track(s) rated 5 stars")),
+            "{:?}",
+            out.logs
+        );
         assert!(!root.join("iPod_Control/iTunes/OTGPlaylistInfo").exists());
         let cache = Cache::open(&root.join(CACHE_PATH)).unwrap();
-        let mut five: Vec<u32> =
-            cache.rows().unwrap().values().filter(|r| r.rating == ratings::LIKED).map(|r| r.id).collect();
+        let mut five: Vec<u32> = cache
+            .rows()
+            .unwrap()
+            .values()
+            .filter(|r| r.rating == ratings::LIKED)
+            .map(|r| r.id)
+            .collect();
         five.sort();
         let mut want = vec![order[1], order[2]];
         want.sort();
@@ -1446,7 +1802,11 @@ pub(crate) mod tests {
     fn dry_run_on_real_ipod() {
         let root = std::env::var("MEDIA_FERRY_IPOD_ROOT").expect("set MEDIA_FERRY_IPOD_ROOT");
         let firmware = Firmware::resolve("", Path::new(&root));
-        let opts = Options { dry_run: true, firmware, ..Default::default() };
+        let opts = Options {
+            dry_run: true,
+            firmware,
+            ..Default::default()
+        };
         let out = sync_db(Path::new(&root), &opts, &mut |_, _, _| {});
         eprintln!("firmware: {}", firmware.name());
         for line in &out.logs {
@@ -1480,7 +1840,11 @@ pub(crate) mod tests {
     pub(crate) fn fixture_ipod(root: &Path, guid: &str) -> [u8; 8] {
         fs::create_dir_all(root.join("iPod_Control/iTunes")).unwrap();
         fs::create_dir_all(root.join("iPod_Control/Device")).unwrap();
-        fs::write(root.join("iPod_Control/Device/SysInfo"), format!("FirewireGuid: 0x{guid}\n")).unwrap();
+        fs::write(
+            root.join("iPod_Control/Device/SysInfo"),
+            format!("FirewireGuid: 0x{guid}\n"),
+        )
+        .unwrap();
         let fwid = hash58::parse_guid(guid).unwrap();
         let signed = hash58::sign(&chunk::tests::template(), &fwid).unwrap();
         fs::write(root.join("iPod_Control/iTunes/iTunesDB"), &signed).unwrap();
@@ -1493,8 +1857,14 @@ pub(crate) mod tests {
         db.tracks()
             .iter()
             .map(|m| {
-                let loc = m.find(b"mhod").find(|o| o.get_u32(12) == build::LOCATION).unwrap();
-                let units: Vec<u16> = loc.body[16..].chunks(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
+                let loc = m
+                    .find(b"mhod")
+                    .find(|o| o.get_u32(12) == build::LOCATION)
+                    .unwrap();
+                let units: Vec<u16> = loc.body[16..]
+                    .chunks(2)
+                    .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                    .collect();
                 (m.get_u32(0x10), String::from_utf16_lossy(&units))
             })
             .collect()
@@ -1521,21 +1891,41 @@ pub(crate) mod tests {
         assert!(out.ok, "{:?}", out.logs);
         let bytes = fs::read(root.join("iPod_Control/iTunes/iTunesDB")).unwrap();
         let db = ITunesDb::from_bytes(&bytes).unwrap();
-        let links: Vec<(u32, u32)> = db.tracks().iter().map(|m| (m.get_u32(0x160), m.get_u32(0x80))).collect();
-        assert_eq!(links, vec![(0x64, cover.len() as u32); 2], "both tracks share one image");
+        let links: Vec<(u32, u32)> = db
+            .tracks()
+            .iter()
+            .map(|m| (m.get_u32(0x160), m.get_u32(0x80)))
+            .collect();
+        assert_eq!(
+            links,
+            vec![(0x64, cover.len() as u32); 2],
+            "both tracks share one image"
+        );
         let art = fs::read(root.join("iPod_Control/Artwork/ArtworkDB")).unwrap();
         let (s, _) = artwork::dump_artwork_db(&art).unwrap();
         assert_eq!(s.images.len(), 1);
         assert_eq!(s.images[0].0, 0x64);
-        let first_dbid: Vec<u64> = db.tracks().iter().map(|m| m.get_u32(0x70) as u64 | (m.get_u32(0x74) as u64) << 32).collect();
-        assert!(first_dbid.contains(&s.images[0].1), "image names one of the album's tracks");
+        let first_dbid: Vec<u64> = db
+            .tracks()
+            .iter()
+            .map(|m| m.get_u32(0x70) as u64 | (m.get_u32(0x74) as u64) << 32)
+            .collect();
+        assert!(
+            first_dbid.contains(&s.images[0].1),
+            "image names one of the album's tracks"
+        );
 
         // ipod_artwork: false leaves Artwork/ alone and links nothing
-        let opts = Options { artwork: false, ..Default::default() };
+        let opts = Options {
+            artwork: false,
+            ..Default::default()
+        };
         fs::remove_dir_all(root.join("iPod_Control/Artwork")).unwrap();
         assert!(sync_db(root, &opts, &mut noop).ok);
         assert!(!root.join("iPod_Control/Artwork").exists());
-        let db = ITunesDb::from_bytes(&fs::read(root.join("iPod_Control/iTunes/iTunesDB")).unwrap()).unwrap();
+        let db =
+            ITunesDb::from_bytes(&fs::read(root.join("iPod_Control/iTunes/iTunesDB")).unwrap())
+                .unwrap();
         assert!(db.tracks().iter().all(|m| m.get_u32(0x160) == 0));
     }
 
@@ -1545,15 +1935,35 @@ pub(crate) mod tests {
         let root = dir.path();
         let fwid = fixture_ipod(root, "000A27001234ABCD");
         fs::create_dir_all(root.join("Music/Artist/Album")).unwrap();
-        fs::write(root.join("Music/Artist/Album/01 One.wav"), wav(44_100, 16, 200)).unwrap();
-        fs::write(root.join("Music/Artist/Album/02 Two.wav"), wav(44_100, 16, 300)).unwrap();
-        fs::write(root.join("Music/Artist/Album/03 HiRes.wav"), wav(96_000, 24, 100)).unwrap();
-        fs::write(root.join("Music/Mix.m3u8"), "Artist/Album/02 Two.wav\nArtist/Album/01 One.wav\n").unwrap();
+        fs::write(
+            root.join("Music/Artist/Album/01 One.wav"),
+            wav(44_100, 16, 200),
+        )
+        .unwrap();
+        fs::write(
+            root.join("Music/Artist/Album/02 Two.wav"),
+            wav(44_100, 16, 300),
+        )
+        .unwrap();
+        fs::write(
+            root.join("Music/Artist/Album/03 HiRes.wav"),
+            wav(96_000, 24, 100),
+        )
+        .unwrap();
+        fs::write(
+            root.join("Music/Mix.m3u8"),
+            "Artist/Album/02 Two.wav\nArtist/Album/01 One.wav\n",
+        )
+        .unwrap();
 
         let out = sync_db(root, &Options::default(), &mut |_, _, _| {});
         assert!(out.ok, "{:?}", out.logs);
         assert_eq!((out.tracks, out.added), (2, 3), "{:?}", out.logs);
-        assert!(out.logs.iter().any(|l| l.contains("1 .wav")), "hi-res WAV left out on stock: {:?}", out.logs);
+        assert!(
+            out.logs.iter().any(|l| l.contains("1 .wav")),
+            "hi-res WAV left out on stock: {:?}",
+            out.logs
+        );
         let first = db_track_ids(root);
         assert_eq!(
             first,
@@ -1575,14 +1985,21 @@ pub(crate) mod tests {
 
         // Move a file: it keeps its track id.
         fs::create_dir_all(root.join("Music/Artist/Other")).unwrap();
-        fs::rename(root.join("Music/Artist/Album/02 Two.wav"), root.join("Music/Artist/Other/02 Two.wav")).unwrap();
+        fs::rename(
+            root.join("Music/Artist/Album/02 Two.wav"),
+            root.join("Music/Artist/Other/02 Two.wav"),
+        )
+        .unwrap();
         let out = sync_db(root, &Options::default(), &mut |_, _, _| {});
         assert!(out.ok, "{:?}", out.logs);
         assert_eq!((out.moved, out.removed), (1, 0), "{:?}", out.logs);
         assert!(db_track_ids(root).contains(&(1001, ":Music:Artist:Other:02 Two.wav".to_string())));
 
         // RepriseOS firmware includes the hi-res file.
-        let opts = Options { firmware: Firmware::RepriseOs, ..Default::default() };
+        let opts = Options {
+            firmware: Firmware::RepriseOs,
+            ..Default::default()
+        };
         let out = sync_db(root, &opts, &mut |_, _, _| {});
         assert_eq!(out.tracks, 3, "{:?}", out.logs);
     }
@@ -1602,10 +2019,18 @@ pub(crate) mod tests {
 
         fs::create_dir_all(root.join("iPod_Control/Music")).unwrap();
         fs::rename(root.join("Music/A"), root.join("iPod_Control/Music/A")).unwrap();
-        let opts = Options { folders: vec!["iPod_Control/Music".into()], ..Default::default() };
+        let opts = Options {
+            folders: vec!["iPod_Control/Music".into()],
+            ..Default::default()
+        };
         let out = sync_db(root, &opts, &mut |_, _, _| {});
         assert!(out.ok, "{:?}", out.logs);
-        assert_eq!((out.moved, out.added, out.removed), (2, 0, 0), "{:?}", out.logs);
+        assert_eq!(
+            (out.moved, out.added, out.removed),
+            (2, 0, 0),
+            "{:?}",
+            out.logs
+        );
         let after = db_track_ids(root);
         assert_eq!(after.iter().map(|(id, _)| *id).collect::<Vec<_>>(), before);
         assert_eq!(after[0].1, ":iPod_Control:Music:A:1.wav");
@@ -1639,13 +2064,22 @@ pub(crate) mod tests {
         assert!(is_short_layout(&p), "{p}");
         assert_eq!(p.len(), "F00/ABCDEF.mp3".len());
         assert!(p.ends_with(".mp3"));
-        assert_eq!(p, short_path("anti-flag/the bright lights of america/01 good and ready.mp3"));
-        assert_ne!(p, short_path("Anti-Flag/The Bright Lights of America/02 Vices.mp3"));
+        assert_eq!(
+            p,
+            short_path("anti-flag/the bright lights of america/01 good and ready.mp3")
+        );
+        assert_ne!(
+            p,
+            short_path("Anti-Flag/The Bright Lights of America/02 Vices.mp3")
+        );
         // the longest location the iTunesDB gets stays far inside RepriseOS's budget
         assert!(format!(":iPod_Control:Music:{p}").len() <= 36);
         assert!(is_short_layout("F49/GOZS.m4a") && !is_short_layout("Fugazi/13 Songs/x.flac"));
         // composed and decomposed spellings of a name are one file
-        assert_eq!(short_path("Spanish Love Songs/07 El Ni\u{f1}o.flac"), short_path("Spanish Love Songs/07 El Nin\u{303}o.flac"));
+        assert_eq!(
+            short_path("Spanish Love Songs/07 El Ni\u{f1}o.flac"),
+            short_path("Spanish Love Songs/07 El Nin\u{303}o.flac")
+        );
     }
 
     #[test]
@@ -1657,24 +2091,44 @@ pub(crate) mod tests {
         fs::create_dir_all(music.join("Artist/Album")).unwrap();
         fs::write(music.join("Artist/Album/01 One.wav"), wav(44_100, 16, 200)).unwrap();
         fs::write(music.join("Artist/Album/._01 One.wav"), b"appledouble").unwrap();
-        let opts = Options { folders: vec!["iPod_Control/Music".into()], ..Default::default() };
+        let opts = Options {
+            folders: vec!["iPod_Control/Music".into()],
+            ..Default::default()
+        };
         assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
         let before = db_track_ids(root);
 
         let mut logs = Vec::new();
         let moved = migrate_to_short_paths(root, "iPod_Control/Music", &mut logs);
         let short = short_path("Artist/Album/01 One.wav");
-        assert_eq!(moved, [("iPod_Control/Music/Artist/Album/01 One.wav".to_string(), format!("iPod_Control/Music/{short}"))]);
+        assert_eq!(
+            moved,
+            [(
+                "iPod_Control/Music/Artist/Album/01 One.wav".to_string(),
+                format!("iPod_Control/Music/{short}")
+            )]
+        );
         assert!(music.join(&short).is_file());
         assert!(!music.join("Artist/Album/._01 One.wav").exists());
-        assert!(migrate_to_short_paths(root, "iPod_Control/Music", &mut logs).is_empty(), "already moved");
+        assert!(
+            migrate_to_short_paths(root, "iPod_Control/Music", &mut logs).is_empty(),
+            "already moved"
+        );
 
         let out = sync_db(root, &opts, &mut |_, _, _| {});
         assert!(out.ok, "{:?}", out.logs);
-        assert_eq!(out.updated + out.added, 0, "the cache followed the move: {:?}", out.logs);
+        assert_eq!(
+            out.updated + out.added,
+            0,
+            "the cache followed the move: {:?}",
+            out.logs
+        );
         let after = db_track_ids(root);
         assert_eq!(after[0].0, before[0].0);
-        assert_eq!(after[0].1, format!(":iPod_Control:Music:{}", short.replace('/', ":")));
+        assert_eq!(
+            after[0].1,
+            format!(":iPod_Control:Music:{}", short.replace('/', ":"))
+        );
     }
 
     #[test]
@@ -1684,16 +2138,44 @@ pub(crate) mod tests {
         fixture_ipod(root, "000A27001234ABCD");
         let music = root.join("Music");
         fs::create_dir_all(music.join("A")).unwrap();
-        fs::write(music.join("A/08 Fall Victim.wav"), tagged_wav("Fall Victim", "Alkaline Trio", "Crimson")).unwrap();
-        fs::write(music.join("A/1-08 Fall Victim.wav"), tagged_wav("Fall Victim", "Alkaline Trio", "Crimson")).unwrap();
-        fs::write(music.join("A/09 Prayer.wav"), tagged_wav("I Was a Prayer", "Alkaline Trio", "Crimson")).unwrap();
-        fs::write(music.join("Mix.m3u8"), "A/1-08 Fall Victim.wav\nA/09 Prayer.wav\n").unwrap();
+        fs::write(
+            music.join("A/08 Fall Victim.wav"),
+            tagged_wav("Fall Victim", "Alkaline Trio", "Crimson"),
+        )
+        .unwrap();
+        fs::write(
+            music.join("A/1-08 Fall Victim.wav"),
+            tagged_wav("Fall Victim", "Alkaline Trio", "Crimson"),
+        )
+        .unwrap();
+        fs::write(
+            music.join("A/09 Prayer.wav"),
+            tagged_wav("I Was a Prayer", "Alkaline Trio", "Crimson"),
+        )
+        .unwrap();
+        fs::write(
+            music.join("Mix.m3u8"),
+            "A/1-08 Fall Victim.wav\nA/09 Prayer.wav\n",
+        )
+        .unwrap();
         let out = sync_db(root, &Options::default(), &mut |_, _, _| {});
         assert!(out.ok, "{:?}", out.logs);
         assert_eq!(out.tracks, 2, "{:?}", out.logs);
-        assert!(out.logs.iter().any(|l| l.contains("1 duplicate track(s) hidden")), "{:?}", out.logs);
+        assert!(
+            out.logs
+                .iter()
+                .any(|l| l.contains("1 duplicate track(s) hidden")),
+            "{:?}",
+            out.logs
+        );
         // the playlist naming the hidden copy still gets the song
-        assert!(out.logs.iter().any(|l| l.contains("playlist \"Mix\": 2 tracks")), "{:?}", out.logs);
+        assert!(
+            out.logs
+                .iter()
+                .any(|l| l.contains("playlist \"Mix\": 2 tracks")),
+            "{:?}",
+            out.logs
+        );
     }
 
     #[test]
@@ -1704,13 +2186,21 @@ pub(crate) mod tests {
         let cache = Cache::open(&root.join(CACHE_PATH)).unwrap();
         for i in 0..250u32 {
             cache
-                .put(&Row { path: format!("Music/{i}.wav"), id: 1000 + i, dbid: 1 + i as u64, ..Default::default() })
+                .put(&Row {
+                    path: format!("Music/{i}.wav"),
+                    id: 1000 + i,
+                    dbid: 1 + i as u64,
+                    ..Default::default()
+                })
                 .unwrap();
         }
         cache.close().unwrap();
         let out = sync_db(root, &Options::default(), &mut |_, _, _| {});
         assert!(!out.ok && out.mass_removal_blocked);
-        let opts = Options { allow_mass_removal: true, ..Default::default() };
+        let opts = Options {
+            allow_mass_removal: true,
+            ..Default::default()
+        };
         let out = sync_db(root, &opts, &mut |_, _, _| {});
         assert!(out.ok, "{:?}", out.logs);
         assert_eq!(out.removed, 250);
@@ -1724,13 +2214,21 @@ pub(crate) mod tests {
         let cache = Cache::open(&root.join(CACHE_PATH)).unwrap();
         for i in 0..250u32 {
             cache
-                .put(&Row { path: format!("Music/F01/T{i}.wav"), id: 1000 + i, dbid: 1 + i as u64, ..Default::default() })
+                .put(&Row {
+                    path: format!("Music/F01/T{i}.wav"),
+                    id: 1000 + i,
+                    dbid: 1 + i as u64,
+                    ..Default::default()
+                })
                 .unwrap();
         }
         cache.close().unwrap();
         // the sync removed 240 of them on purpose; 10 vanished unexplained
         let expected = (0..240u32).map(|i| format!("music/f01/t{i}.wav")).collect();
-        let opts = Options { expected_removed: expected, ..Default::default() };
+        let opts = Options {
+            expected_removed: expected,
+            ..Default::default()
+        };
         let out = sync_db(root, &opts, &mut |_, _, _| {});
         assert!(out.ok && !out.mass_removal_blocked, "{:?}", out.logs);
         assert_eq!(out.removed, 250);

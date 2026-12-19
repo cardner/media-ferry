@@ -44,10 +44,38 @@ pub fn genre_name(value: &str) -> String {
     }
     let n = if num.is_empty() { text } else { num };
     const ID3: [&str; 32] = [
-        "Blues", "Classic Rock", "Country", "Dance", "Disco", "Funk", "Grunge", "Hip-Hop", "Jazz", "Metal",
-        "New Age", "Oldies", "Other", "Pop", "R&B", "Rap", "Reggae", "Rock", "Techno", "Industrial",
-        "Alternative", "Ska", "Death Metal", "Pranks", "Soundtrack", "Euro-Techno", "Ambient", "Trip-Hop",
-        "Vocal", "Jazz+Funk", "Fusion", "Trance",
+        "Blues",
+        "Classic Rock",
+        "Country",
+        "Dance",
+        "Disco",
+        "Funk",
+        "Grunge",
+        "Hip-Hop",
+        "Jazz",
+        "Metal",
+        "New Age",
+        "Oldies",
+        "Other",
+        "Pop",
+        "R&B",
+        "Rap",
+        "Reggae",
+        "Rock",
+        "Techno",
+        "Industrial",
+        "Alternative",
+        "Ska",
+        "Death Metal",
+        "Pranks",
+        "Soundtrack",
+        "Euro-Techno",
+        "Ambient",
+        "Trip-Hop",
+        "Vocal",
+        "Jazz+Funk",
+        "Fusion",
+        "Trance",
     ];
     match n.parse::<usize>() {
         Ok(i) if i < ID3.len() => ID3[i].to_string(),
@@ -93,12 +121,30 @@ pub fn enrich(path: &Path) -> Option<Enrichment> {
             Some(Enrichment { key, tags })
         }
         "mp3" => mp3_enrich(&mut file),
-        "wav" => wav_key(&mut file).map(|key| Enrichment { key, ..Enrichment::default() }),
-        "aiff" | "aif" => aiff_key(&mut file).map(|key| Enrichment { key, ..Enrichment::default() }),
-        "dsf" => dsf_key(&mut file).map(|key| Enrichment { key, ..Enrichment::default() }),
-        "dff" => dff_key(&mut file).map(|key| Enrichment { key, ..Enrichment::default() }),
-        "m4a" | "alac" => mp4_key(&mut file).map(|key| Enrichment { key, ..Enrichment::default() }),
-        "aac" => aac_key(&mut file).map(|key| Enrichment { key, ..Enrichment::default() }),
+        "wav" => wav_key(&mut file).map(|key| Enrichment {
+            key,
+            ..Enrichment::default()
+        }),
+        "aiff" | "aif" => aiff_key(&mut file).map(|key| Enrichment {
+            key,
+            ..Enrichment::default()
+        }),
+        "dsf" => dsf_key(&mut file).map(|key| Enrichment {
+            key,
+            ..Enrichment::default()
+        }),
+        "dff" => dff_key(&mut file).map(|key| Enrichment {
+            key,
+            ..Enrichment::default()
+        }),
+        "m4a" | "alac" => mp4_key(&mut file).map(|key| Enrichment {
+            key,
+            ..Enrichment::default()
+        }),
+        "aac" => aac_key(&mut file).map(|key| Enrichment {
+            key,
+            ..Enrichment::default()
+        }),
         _ => sniff_enrich(&mut file),
     }
 }
@@ -112,19 +158,34 @@ fn sniff_enrich(file: &mut File) -> Option<Enrichment> {
         return Some(Enrichment { key, tags });
     }
     if n >= 12 && &magic[..4] == b"RIFF" && &magic[8..12] == b"WAVE" {
-        return wav_key(file).map(|key| Enrichment { key, ..Enrichment::default() });
+        return wav_key(file).map(|key| Enrichment {
+            key,
+            ..Enrichment::default()
+        });
     }
     if n >= 12 && &magic[..4] == b"FORM" && (&magic[8..12] == b"AIFF" || &magic[8..12] == b"AIFC") {
-        return aiff_key(file).map(|key| Enrichment { key, ..Enrichment::default() });
+        return aiff_key(file).map(|key| Enrichment {
+            key,
+            ..Enrichment::default()
+        });
     }
     if n >= 4 && &magic[..4] == b"DSD " {
-        return dsf_key(file).map(|key| Enrichment { key, ..Enrichment::default() });
+        return dsf_key(file).map(|key| Enrichment {
+            key,
+            ..Enrichment::default()
+        });
     }
     if n >= 4 && &magic[..4] == b"FRM8" {
-        return dff_key(file).map(|key| Enrichment { key, ..Enrichment::default() });
+        return dff_key(file).map(|key| Enrichment {
+            key,
+            ..Enrichment::default()
+        });
     }
     if n >= 8 && &magic[4..8] == b"ftyp" {
-        return mp4_key(file).map(|key| Enrichment { key, ..Enrichment::default() });
+        return mp4_key(file).map(|key| Enrichment {
+            key,
+            ..Enrichment::default()
+        });
     }
     if n >= 3 && (magic.starts_with(b"ID3") || magic[0] == 0xff && (magic[1] & 0xe0) == 0xe0) {
         return mp3_enrich(file);
@@ -225,7 +286,9 @@ fn set_field(tags: &mut Tags, name: &str, value: &str) {
             tags.track_no = head.parse().unwrap_or(0);
         }
         "GENRE" if tags.genre.is_empty() => tags.genre = value.to_string(),
-        "DATE" | "YEAR" | "ORIGINALDATE" | "ORIGINALYEAR" if tags.year == 0 => tags.year = year_of(value),
+        "DATE" | "YEAR" | "ORIGINALDATE" | "ORIGINALYEAR" if tags.year == 0 => {
+            tags.year = year_of(value)
+        }
         _ => {}
     }
 }
@@ -631,7 +694,9 @@ fn dsf_key(file: &mut File) -> Option<String> {
         return None;
     }
     let digest = hash_prefix(file, data_off, data_len)?;
-    Some(format!("dsf-{rate}-{channels}-{bits}-{samples}-{data_len}-{digest}"))
+    Some(format!(
+        "dsf-{rate}-{channels}-{bits}-{samples}-{data_len}-{digest}"
+    ))
 }
 
 fn dff_key(file: &mut File) -> Option<String> {
@@ -882,10 +947,22 @@ mod tests {
     fn genre_year_and_album_artist_are_read() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.flac");
-        let bytes = test_flac([7; 16], &["ARTIST=Ahmad Jamal", "TITLE=Poinciana", "ALBUMARTIST=Ahmad Jamal Trio", "GENRE=Jazz", "DATE=1958-01-16"]);
+        let bytes = test_flac(
+            [7; 16],
+            &[
+                "ARTIST=Ahmad Jamal",
+                "TITLE=Poinciana",
+                "ALBUMARTIST=Ahmad Jamal Trio",
+                "GENRE=Jazz",
+                "DATE=1958-01-16",
+            ],
+        );
         File::create(&path).unwrap().write_all(&bytes).unwrap();
         let tags = enrich(&path).unwrap().tags;
-        assert_eq!((tags.genre.as_str(), tags.year, tags.album_artist.as_str()), ("Jazz", 1958, "Ahmad Jamal Trio"));
+        assert_eq!(
+            (tags.genre.as_str(), tags.year, tags.album_artist.as_str()),
+            ("Jazz", 1958, "Ahmad Jamal Trio")
+        );
         assert_eq!(year_of("05/21/1997"), 1997);
         assert_eq!(year_of("n/a"), 0);
         assert_eq!(genre_name("(8)"), "Jazz");

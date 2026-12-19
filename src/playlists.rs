@@ -160,8 +160,18 @@ impl Device {
     /// A stock Walkman: `.m3u` files beside the music, in its music folder.
     pub fn stock(music: &Path) -> Self {
         let root = music.parent().unwrap_or(music).to_path_buf();
-        let dir = music.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        Self { root, scan: vec![dir.clone()], dir, ext: ".m3u", ipod_folder: None, label: "Walkman" }
+        let dir = music
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Self {
+            root,
+            scan: vec![dir.clone()],
+            dir,
+            ext: ".m3u",
+            ipod_folder: None,
+            label: "Walkman",
+        }
     }
 
     fn line(&self, rel: &str) -> String {
@@ -172,7 +182,11 @@ impl Device {
     }
 
     fn shown(&self, base: &str, name: &str) -> String {
-        if base.is_empty() { format!("/{name}") } else { format!("/{base}/{name}") }
+        if base.is_empty() {
+            format!("/{name}")
+        } else {
+            format!("/{base}/{name}")
+        }
     }
 }
 
@@ -200,10 +214,20 @@ pub struct IpodPlan {
 pub(crate) fn file_stem(name: &str) -> String {
     let cleaned: String = name
         .chars()
-        .map(|c| if matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '_' } else { c })
+        .map(|c| {
+            if matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect();
     let cleaned = cleaned.trim().trim_end_matches('.').trim();
-    if cleaned.is_empty() { "Playlist".into() } else { cleaned.to_string() }
+    if cleaned.is_empty() {
+        "Playlist".into()
+    } else {
+        cleaned.to_string()
+    }
 }
 
 fn strip_playlist_ext(name: &str) -> &str {
@@ -249,13 +273,20 @@ fn same_tracks(a: &HashSet<String>, b: &HashSet<String>) -> bool {
 
 /// A playlist line for a library file on the iPod.
 fn ipod_line(folder: &str, rel: &str) -> String {
-    format!("/{folder}/{}", crate::ipod::short_path(&rel.replace('\\', "/")))
+    format!(
+        "/{folder}/{}",
+        crate::ipod::short_path(&rel.replace('\\', "/"))
+    )
 }
 
 // ── state ──────────────────────────────────────────────────────
 
 fn read_state(root: &Path) -> BTreeMap<String, Origin> {
-    let read = |rel: &str| fs::read_to_string(root.join(rel)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let read = |rel: &str| {
+        fs::read_to_string(root.join(rel))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    };
     if let Some(v) = read(STATE) {
         return v
             .get("files")
@@ -283,10 +314,15 @@ fn write_state(root: &Path, owned: &BTreeMap<String, Origin>) -> std::io::Result
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let files: serde_json::Map<String, Value> =
-        owned.iter().map(|(n, o)| (n.clone(), Value::String(o.as_str().into()))).collect();
+    let files: serde_json::Map<String, Value> = owned
+        .iter()
+        .map(|(n, o)| (n.clone(), Value::String(o.as_str().into())))
+        .collect();
     let body = serde_json::json!({ "files": files });
-    fs::write(path, serde_json::to_string_pretty(&body).unwrap_or_default() + "\n")?;
+    fs::write(
+        path,
+        serde_json::to_string_pretty(&body).unwrap_or_default() + "\n",
+    )?;
     let _ = fs::remove_file(root.join(OLD_NAVIDROME_STATE));
     Ok(())
 }
@@ -315,7 +351,9 @@ struct Candidate {
 }
 
 fn playlist_files(dir: &Path) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
     let mut names: Vec<String> = entries
         .flatten()
         .filter(|e| e.path().is_file())
@@ -328,7 +366,10 @@ fn playlist_files(dir: &Path) -> Vec<String> {
 
 fn read_tracks(path: &Path) -> HashSet<String> {
     let raw = fs::read(path).unwrap_or_default();
-    String::from_utf8_lossy(&raw).lines().filter_map(line_key).collect()
+    String::from_utf8_lossy(&raw)
+        .lines()
+        .filter_map(line_key)
+        .collect()
 }
 
 /// Decide every playlist file under `<root>/Playlists`. `folder` is the
@@ -346,11 +387,24 @@ pub fn plan_device(dev: &Device, sources: Vec<Source>) -> IpodPlan {
 /// [`plan_device`], where `left_out(origin, name)` names playlists the
 /// player's selection leaves out: a copy this app wrote is removed even when
 /// its source was not read this time.
-pub fn plan_device_with(dev: &Device, sources: Vec<Source>, left_out: &dyn Fn(Origin, &str) -> bool) -> IpodPlan {
+pub fn plan_device_with(
+    dev: &Device,
+    sources: Vec<Source>,
+    left_out: &dyn Fn(Origin, &str) -> bool,
+) -> IpodPlan {
     let root = dev.root.as_path();
-    let mut plan = IpodPlan { root: root.to_path_buf(), dir: dev.dir.clone(), ..IpodPlan::default() };
+    let mut plan = IpodPlan {
+        root: root.to_path_buf(),
+        dir: dev.dir.clone(),
+        ..IpodPlan::default()
+    };
     let state = read_state(root);
-    let owner = |file: &str| state.iter().find(|(n, _)| n.eq_ignore_ascii_case(file)).map(|(_, o)| *o);
+    let owner = |file: &str| {
+        state
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(file))
+            .map(|(_, o)| *o)
+    };
     let read: HashSet<Origin> = sources.iter().map(|s| s.origin).collect();
 
     // what is on the iPod now
@@ -379,7 +433,12 @@ pub fn plan_device_with(dev: &Device, sources: Vec<Source>, left_out: &dyn Fn(Or
                         });
                     }
                 }
-                None => others.push(DeviceFile { base: base.to_string(), name, key, tracks }),
+                None => others.push(DeviceFile {
+                    base: base.to_string(),
+                    name,
+                    key,
+                    tracks,
+                }),
             }
         }
     }
@@ -390,14 +449,21 @@ pub fn plan_device_with(dev: &Device, sources: Vec<Source>, left_out: &dyn Fn(Or
         for p in source.playlists {
             let key = name_key(&p.name);
             if RESERVED.contains(&key.as_str()) {
-                plan.logs.push(format!("{label} {:?}: skipped (the likes sync writes Liked Songs)", p.name));
+                plan.logs.push(format!(
+                    "{label} {:?}: skipped (the likes sync writes Liked Songs)",
+                    p.name
+                ));
                 continue;
             }
             if p.tracks.is_empty() {
                 plan.logs.push(if p.missing.is_empty() {
                     format!("{label} {:?}: skipped, empty", p.name)
                 } else {
-                    format!("{label} {:?}: skipped, none of its {} track(s) are in the library", p.name, p.missing.len())
+                    format!(
+                        "{label} {:?}: skipped, none of its {} track(s) are in the library",
+                        p.name,
+                        p.missing.len()
+                    )
                 });
                 continue;
             }
@@ -436,7 +502,10 @@ pub fn plan_device_with(dev: &Device, sources: Vec<Source>, left_out: &dyn Fn(Or
     let mut kept: Vec<Candidate> = Vec::new();
     for c in candidates {
         let label = c.origin.label();
-        if let Some(f) = others.iter().find(|f| f.key == c.key || same_tracks(&c.tracks, &f.tracks)) {
+        if let Some(f) = others
+            .iter()
+            .find(|f| f.key == c.key || same_tracks(&c.tracks, &f.tracks))
+        {
             plan.logs.push(format!(
                 "{label} {:?}: skipped, already on the {} as {} ({} track(s) there, {} here)",
                 c.name,
@@ -471,7 +540,11 @@ pub fn plan_device_with(dev: &Device, sources: Vec<Source>, left_out: &dyn Fn(Or
         .filter(|f| f.base == dev.dir)
         .map(|f| f.name.to_lowercase())
         .collect();
-    used.extend(kept.iter().filter_map(|k| k.file.as_ref()).map(|f| f.to_lowercase()));
+    used.extend(
+        kept.iter()
+            .filter_map(|k| k.file.as_ref())
+            .map(|f| f.to_lowercase()),
+    );
     for k in kept {
         let file_name = match k.file {
             Some(file) => file,
@@ -489,7 +562,11 @@ pub fn plan_device_with(dev: &Device, sources: Vec<Source>, left_out: &dyn Fn(Or
         };
         used.insert(file_name.to_lowercase());
         plan.owned.insert(file_name.clone(), k.origin);
-        plan.listing.push(Listed { file_name: file_name.clone(), origin: k.origin, tracks: k.matched });
+        plan.listing.push(Listed {
+            file_name: file_name.clone(),
+            origin: k.origin,
+            tracks: k.matched,
+        });
         if let Some(body) = k.body {
             plan.write.push(PlannedFile {
                 file_name,
@@ -501,10 +578,20 @@ pub fn plan_device_with(dev: &Device, sources: Vec<Source>, left_out: &dyn Fn(Or
             });
         }
     }
-    plan.listing.sort_by(|a, b| a.origin.cmp(&b.origin).then(a.file_name.to_lowercase().cmp(&b.file_name.to_lowercase())));
-    plan.others = others.iter().map(|f| (dev.shown(&f.base, &f.name), f.tracks.len())).collect();
+    plan.listing.sort_by(|a, b| {
+        a.origin
+            .cmp(&b.origin)
+            .then(a.file_name.to_lowercase().cmp(&b.file_name.to_lowercase()))
+    });
+    plan.others = others
+        .iter()
+        .map(|f| (dev.shown(&f.base, &f.name), f.tracks.len()))
+        .collect();
     let keep: HashSet<String> = plan.owned.keys().map(|f| f.to_lowercase()).collect();
-    plan.remove = owned_files.into_iter().filter(|f| !keep.contains(&f.to_lowercase())).collect();
+    plan.remove = owned_files
+        .into_iter()
+        .filter(|f| !keep.contains(&f.to_lowercase()))
+        .collect();
     plan.remove.sort();
     plan.remove.dedup();
     plan
@@ -515,7 +602,12 @@ pub fn plan_device_with(dev: &Device, sources: Vec<Source>, left_out: &dyn Fn(Or
 pub fn summary(plan: &IpodPlan) -> Vec<String> {
     let mut rows = Vec::new();
     for f in &plan.write {
-        let mut line = format!("{} — {} track(s) ({})", f.file_name, f.matched, f.origin.label());
+        let mut line = format!(
+            "{} — {} track(s) ({})",
+            f.file_name,
+            f.matched,
+            f.origin.label()
+        );
         if !f.missing.is_empty() {
             line.push_str(&format!(", {} not in the library", f.missing.len()));
         }
@@ -552,12 +644,19 @@ pub fn listing_rows(plan: &IpodPlan) -> Vec<String> {
         rows.push(String::new());
         rows.push(format!("{heading} — {}", lists.len()));
         for l in lists {
-            rows.push(format!("  {}  {} track(s)", strip_playlist_ext(&l.file_name), l.tracks));
+            rows.push(format!(
+                "  {}  {} track(s)",
+                strip_playlist_ext(&l.file_name),
+                l.tracks
+            ));
         }
     }
     if !plan.others.is_empty() {
         rows.push(String::new());
-        rows.push(format!("Other tools (left as they are) — {}", plan.others.len()));
+        rows.push(format!(
+            "Other tools (left as they are) — {}",
+            plan.others.len()
+        ));
         for (path, n) in &plan.others {
             rows.push(format!("  {path}  {n} track(s)"));
         }
@@ -565,7 +664,12 @@ pub fn listing_rows(plan: &IpodPlan) -> Vec<String> {
     let changed: Vec<&PlannedFile> = plan
         .write
         .iter()
-        .filter(|f| fs::read_to_string(plan.root.join(&plan.dir).join(&f.file_name)).ok().as_deref() != Some(f.body.as_str()))
+        .filter(|f| {
+            fs::read_to_string(plan.root.join(&plan.dir).join(&f.file_name))
+                .ok()
+                .as_deref()
+                != Some(f.body.as_str())
+        })
         .collect();
     if !changed.is_empty() || !plan.remove.is_empty() {
         rows.push(String::new());
@@ -599,7 +703,10 @@ pub fn ipod_listing(config: &AppConfig) -> Option<Vec<String>> {
         match chosen_library_source(config, &index) {
             Some(s) => vec![s],
             None => {
-                notes.push("Playlist folder not reachable: library playlists shown as on the iPod".to_string());
+                notes.push(
+                    "Playlist folder not reachable: library playlists shown as on the iPod"
+                        .to_string(),
+                );
                 Vec::new()
             }
         }
@@ -623,7 +730,8 @@ pub fn apply(plan: &IpodPlan) -> Result<(usize, usize), String> {
         if fs::read_to_string(&path).ok().as_deref() == Some(f.body.as_str()) {
             continue;
         }
-        storage::write_text(&path.to_string_lossy(), &f.body).map_err(|e| format!("{}: {e}", path.display()))?;
+        storage::write_text(&path.to_string_lossy(), &f.body)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         written += 1;
     }
     let mut removed = 0usize;
@@ -656,7 +764,9 @@ pub enum Hidden {
 /// one with fewer than half its tracks in the library does not count.
 pub fn hidden(lists: &[(Origin, &str, usize, usize)]) -> Vec<Hidden> {
     let mut best: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    let rank = |&(o, _, found, missing): &(Origin, &str, usize, usize)| (found, std::cmp::Reverse(missing), std::cmp::Reverse(o));
+    let rank = |&(o, _, found, missing): &(Origin, &str, usize, usize)| {
+        (found, std::cmp::Reverse(missing), std::cmp::Reverse(o))
+    };
     for (i, l) in lists.iter().enumerate() {
         match best.get(l.1) {
             Some(&b) if rank(l) <= rank(&lists[b]) => {}
@@ -684,11 +794,18 @@ pub fn hidden(lists: &[(Origin, &str, usize, usize)]) -> Vec<Hidden> {
 /// Drop the duplicates and mostly-missing playlists [`hidden`] finds across
 /// `sources`; a mostly-missing one `named` (by an include rule) stays.
 /// Returns (duplicates, mostly missing) dropped.
-pub fn drop_hidden(sources: &mut [Source], named: &dyn Fn(Origin, &SourcePlaylist) -> bool) -> (usize, usize) {
+pub fn drop_hidden(
+    sources: &mut [Source],
+    named: &dyn Fn(Origin, &SourcePlaylist) -> bool,
+) -> (usize, usize) {
     let verdicts = {
         let lists: Vec<(Origin, &str, usize, usize)> = sources
             .iter()
-            .flat_map(|s| s.playlists.iter().map(move |p| (s.origin, p.name.as_str(), p.tracks.len(), p.missing.len())))
+            .flat_map(|s| {
+                s.playlists
+                    .iter()
+                    .map(move |p| (s.origin, p.name.as_str(), p.tracks.len(), p.missing.len()))
+            })
             .collect();
         hidden(&lists)
     };
@@ -696,18 +813,20 @@ pub fn drop_hidden(sources: &mut [Source], named: &dyn Fn(Origin, &SourcePlaylis
     let (mut dupes, mut thin) = (0, 0);
     for source in sources.iter_mut() {
         let origin = source.origin;
-        source.playlists.retain(|p| match verdicts.next().unwrap_or_default() {
-            Hidden::No => true,
-            Hidden::Duplicate => {
-                dupes += 1;
-                false
-            }
-            Hidden::Missing if named(origin, p) => true,
-            Hidden::Missing => {
-                thin += 1;
-                false
-            }
-        });
+        source
+            .playlists
+            .retain(|p| match verdicts.next().unwrap_or_default() {
+                Hidden::No => true,
+                Hidden::Duplicate => {
+                    dupes += 1;
+                    false
+                }
+                Hidden::Missing if named(origin, p) => true,
+                Hidden::Missing => {
+                    thin += 1;
+                    false
+                }
+            });
     }
     (dupes, thin)
 }
@@ -718,7 +837,9 @@ pub fn hidden_notes((dupes, thin): (usize, usize), notes: &mut Vec<String>) {
         notes.push(format!("{dupes} playlist(s) skipped: another with the same name has more tracks in the library"));
     }
     if thin > 0 {
-        notes.push(format!("{thin} playlist(s) skipped: fewer than half their tracks are in the library"));
+        notes.push(format!(
+            "{thin} playlist(s) skipped: fewer than half their tracks are in the library"
+        ));
     }
 }
 
@@ -726,7 +847,11 @@ pub fn hidden_notes((dupes, thin): (usize, usize), notes: &mut Vec<String>) {
 
 /// Library playlists (`playlist_dir`, Liked Songs excluded). None when the
 /// folder cannot be read, so their files on the iPod are kept.
-pub fn library_source(playlist_dir: &str, source_dir: &str, index: &LibraryIndex) -> Option<Source> {
+pub fn library_source(
+    playlist_dir: &str,
+    source_dir: &str,
+    index: &LibraryIndex,
+) -> Option<Source> {
     if playlist_dir.is_empty() || !Path::new(playlist_dir).is_dir() {
         return None;
     }
@@ -737,12 +862,20 @@ pub fn library_source(playlist_dir: &str, source_dir: &str, index: &LibraryIndex
                 .file_name()
                 .map(|n| strip_playlist_ext(&n.to_string_lossy()).to_string())
                 .unwrap_or_default();
-            let mut p = SourcePlaylist { name, ..SourcePlaylist::default() };
+            let mut p = SourcePlaylist {
+                name,
+                ..SourcePlaylist::default()
+            };
             for rel in crate::sync::playlist_tracks(&path, source_dir) {
                 let found = index
                     .by_rel_path(&rel)
                     .map(|e| e.rel_path.clone())
-                    .or_else(|| Path::new(source_dir).join(&rel).is_file().then(|| rel.clone()));
+                    .or_else(|| {
+                        Path::new(source_dir)
+                            .join(&rel)
+                            .is_file()
+                            .then(|| rel.clone())
+                    });
                 match found {
                     Some(r) => p.tracks.push(r.replace('\\', "/")),
                     None => p.missing.push(rel),
@@ -751,7 +884,10 @@ pub fn library_source(playlist_dir: &str, source_dir: &str, index: &LibraryIndex
             p
         })
         .collect();
-    Some(Source { origin: Origin::Library, playlists })
+    Some(Source {
+        origin: Origin::Library,
+        playlists,
+    })
 }
 
 /// The library playlists chosen for the active player (all of them unless its
@@ -760,7 +896,9 @@ pub fn library_source(playlist_dir: &str, source_dir: &str, index: &LibraryIndex
 pub fn chosen_library_source(config: &AppConfig, index: &LibraryIndex) -> Option<Source> {
     let mut source = library_source(&config.playlist_dir(), &config.source_dir(), index)?;
     let sel = config.selection();
-    source.playlists.retain(|p| sel.wants_library_playlist(&p.name));
+    source
+        .playlists
+        .retain(|p| sel.wants_library_playlist(&p.name));
     Some(source)
 }
 
@@ -769,7 +907,11 @@ pub fn audiomuse_source(mixes: &[crate::audiomuse::Playlist], index: &LibraryInd
     let playlists = mixes
         .iter()
         .map(|mix| {
-            let mut p = SourcePlaylist { name: mix.name.clone(), id: mix.id.clone(), ..SourcePlaylist::default() };
+            let mut p = SourcePlaylist {
+                name: mix.name.clone(),
+                id: mix.id.clone(),
+                ..SourcePlaylist::default()
+            };
             for t in &mix.tracks {
                 match index.resolve(&t.artist, &t.title) {
                     Some(e) => p.tracks.push(e.rel_path.replace('\\', "/")),
@@ -779,7 +921,10 @@ pub fn audiomuse_source(mixes: &[crate::audiomuse::Playlist], index: &LibraryInd
             p
         })
         .collect();
-    Source { origin: Origin::AudioMuse, playlists }
+    Source {
+        origin: Origin::AudioMuse,
+        playlists,
+    }
 }
 
 /// Navidrome playlists. With AudioMuse set up, AudioMuse's own mixes stored in
@@ -793,10 +938,17 @@ pub fn navidrome_source(
     let mut out = Vec::new();
     for list in playlists {
         if skip_audiomuse && crate::audiomuse::classify(&list.name).0 != "playlist" {
-            logs.push(format!("Navidrome playlist {:?}: skipped (an AudioMuse mix; the AudioMuse pull writes it)", list.name));
+            logs.push(format!(
+                "Navidrome playlist {:?}: skipped (an AudioMuse mix; the AudioMuse pull writes it)",
+                list.name
+            ));
             continue;
         }
-        let mut p = SourcePlaylist { name: list.name.clone(), id: list.id.clone(), ..SourcePlaylist::default() };
+        let mut p = SourcePlaylist {
+            name: list.name.clone(),
+            id: list.id.clone(),
+            ..SourcePlaylist::default()
+        };
         for song in &list.songs {
             match crate::navidrome::match_song(index, song) {
                 Some(e) => p.tracks.push(e.rel_path.replace('\\', "/")),
@@ -805,7 +957,10 @@ pub fn navidrome_source(
         }
         out.push(p);
     }
-    Source { origin: Origin::Navidrome, playlists: out }
+    Source {
+        origin: Origin::Navidrome,
+        playlists: out,
+    }
 }
 
 // ── sync step ──────────────────────────────────────────────────
@@ -815,7 +970,11 @@ pub fn ipod_target(config: &AppConfig) -> Option<(PathBuf, String)> {
     if !config.is_ipod() {
         return None;
     }
-    let dest = if config.dest_is_connected() { config.dest_drive() } else { config.internal_drive() };
+    let dest = if config.dest_is_connected() {
+        config.dest_drive()
+    } else {
+        config.internal_drive()
+    };
     crate::sync::ipod_layout(&dest)
 }
 
@@ -823,18 +982,24 @@ pub fn ipod_target(config: &AppConfig) -> Option<(PathBuf, String)> {
 /// up) Navidrome playlists, so their tracks join the copy. AudioMuse mixes
 /// already on the iPod are kept as they are.
 pub fn sync_step(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Vec<String> {
-    let Some((root, folder)) = ipod_target(config) else { return Vec::new() };
+    let Some((root, folder)) = ipod_target(config) else {
+        return Vec::new();
+    };
     let mut logs = vec!["Playlists:".to_string()];
     let index = LibraryIndex::from_catalog(&config.source_dir());
     if index.entries.is_empty() {
-        logs.push("  the library is not indexed yet (Index library first); playlists on the iPod kept".into());
+        logs.push(
+            "  the library is not indexed yet (Index library first); playlists on the iPod kept"
+                .into(),
+        );
         return logs;
     }
     let mut notes = Vec::new();
     let mut sources = Vec::new();
     match chosen_library_source(config, &index) {
         Some(s) => sources.push(s),
-        None => notes.push("playlist folder not reachable; library playlists on the iPod kept".to_string()),
+        None => notes
+            .push("playlist folder not reachable; library playlists on the iPod kept".to_string()),
     }
     let steps = &config.settings.sync_steps;
     if steps.audiomuse && crate::audiomuse::configured(config) {
@@ -846,9 +1011,12 @@ pub fn sync_step(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Vec<Stri
     }
     if steps.navidrome && crate::navidrome::configured(config) {
         match crate::navidrome::fetch(&config.credentials, progress) {
-            Ok(lists) => {
-                sources.push(navidrome_source(&lists, &index, config.credentials.audiomuse_ready(), &mut notes))
-            }
+            Ok(lists) => sources.push(navidrome_source(
+                &lists,
+                &index,
+                config.credentials.audiomuse_ready(),
+                &mut notes,
+            )),
             Err(e) => notes.push(format!("{e}; Navidrome playlists on the iPod kept")),
         }
     }
@@ -870,20 +1038,32 @@ pub fn sync_step(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Vec<Stri
 /// The player's selection applied to what was read: playlists it leaves out
 /// are dropped from their source (so the plan removes this app's copy) and
 /// removed even when their source was not read.
-pub fn plan_chosen(config: &AppConfig, dev: &Device, mut sources: Vec<Source>, notes: &mut Vec<String>) -> IpodPlan {
+pub fn plan_chosen(
+    config: &AppConfig,
+    dev: &Device,
+    mut sources: Vec<Source>,
+    notes: &mut Vec<String>,
+) -> IpodPlan {
     let sel = config.selection();
     // only the playlists chosen in Choose music go on the player
     for source in &mut sources {
         let before = source.playlists.len();
         let origin = source.origin;
-        source.playlists.retain(|p| sel.wants_playlist(origin.as_str(), &p.name, &p.id));
+        source
+            .playlists
+            .retain(|p| sel.wants_playlist(origin.as_str(), &p.name, &p.id));
         let gone = before - source.playlists.len();
         if gone > 0 && origin != Origin::Library {
-            notes.push(format!("{gone} {}(s) not chosen for this player", origin.label()));
+            notes.push(format!(
+                "{gone} {}(s) not chosen for this player",
+                origin.label()
+            ));
         }
     }
     // as Choose music shows them: one per name, none mostly missing
-    let dropped = drop_hidden(&mut sources, &|origin, p| sel.includes_playlist(origin.as_str(), &p.name, &p.id));
+    let dropped = drop_hidden(&mut sources, &|origin, p| {
+        sel.includes_playlist(origin.as_str(), &p.name, &p.id)
+    });
     hidden_notes(dropped, notes);
     let left_out = |origin: Origin, name: &str| !sel.wants_playlist(origin.as_str(), name, "");
     plan_device_with(dev, sources, &left_out)
@@ -924,7 +1104,10 @@ pub struct CachedPlaylist {
 }
 
 fn now_secs() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 impl RemoteCache {
@@ -932,10 +1115,14 @@ impl RemoteCache {
         #[cfg(test)]
         {
             // tests never read or write the real cache
-            return TEST_CACHE.with(|c| c.borrow().clone()).unwrap_or_else(|| std::env::temp_dir().join("media-ferry-no-cache.json"));
+            return TEST_CACHE
+                .with(|c| c.borrow().clone())
+                .unwrap_or_else(|| std::env::temp_dir().join("media-ferry-no-cache.json"));
         }
         #[allow(unreachable_code)]
-        crate::paths::data_root().join(".sony-sync").join("remote_playlists.json")
+        crate::paths::data_root()
+            .join(".sony-sync")
+            .join("remote_playlists.json")
     }
 
     /// The cache for `library` (empty when there is none or it is for another library).
@@ -944,11 +1131,17 @@ impl RemoteCache {
     }
 
     pub fn load_from(path: &Path, library: &str) -> Self {
-        let cache: RemoteCache = fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let cache: RemoteCache = fs::read_to_string(path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
         if storage::fold_path(&cache.library) == storage::fold_path(library) {
             cache
         } else {
-            RemoteCache { library: library.to_string(), sources: Vec::new() }
+            RemoteCache {
+                library: library.to_string(),
+                sources: Vec::new(),
+            }
         }
     }
 
@@ -970,7 +1163,12 @@ impl RemoteCache {
             playlists: source
                 .playlists
                 .iter()
-                .map(|p| CachedPlaylist { name: p.name.clone(), id: p.id.clone(), tracks: p.tracks.clone(), missing: p.missing.clone() })
+                .map(|p| CachedPlaylist {
+                    name: p.name.clone(),
+                    id: p.id.clone(),
+                    tracks: p.tracks.clone(),
+                    missing: p.missing.clone(),
+                })
                 .collect(),
         });
         self.sources.sort_by(|a, b| a.origin.cmp(&b.origin));
@@ -987,7 +1185,12 @@ impl RemoteCache {
             playlists: c
                 .playlists
                 .iter()
-                .map(|p| SourcePlaylist { name: p.name.clone(), id: p.id.clone(), tracks: p.tracks.clone(), missing: p.missing.clone() })
+                .map(|p| SourcePlaylist {
+                    name: p.name.clone(),
+                    id: p.id.clone(),
+                    tracks: p.tracks.clone(),
+                    missing: p.missing.clone(),
+                })
                 .collect(),
         })
     }
@@ -997,12 +1200,14 @@ impl RemoteCache {
         self.sources
             .iter()
             .flat_map(|s| {
-                s.playlists.iter().map(|p| crate::selection::LibraryPlaylist {
-                    origin: s.origin.clone(),
-                    name: p.name.clone(),
-                    id: p.id.clone(),
-                    tracks: p.tracks.clone(),
-                })
+                s.playlists
+                    .iter()
+                    .map(|p| crate::selection::LibraryPlaylist {
+                        origin: s.origin.clone(),
+                        name: p.name.clone(),
+                        id: p.id.clone(),
+                        tracks: p.tracks.clone(),
+                    })
             })
             .collect()
     }
@@ -1029,7 +1234,10 @@ pub fn age(fetched_at: u64) -> String {
 /// Keep what was read from AudioMuse and Navidrome (before the selection
 /// trims it) for the Choose music screen and Walkman syncs.
 pub fn remember(config: &AppConfig, sources: &[Source], notes: &mut Vec<String>) {
-    let remote: Vec<&Source> = sources.iter().filter(|s| s.origin != Origin::Library).collect();
+    let remote: Vec<&Source> = sources
+        .iter()
+        .filter(|s| s.origin != Origin::Library)
+        .collect();
     if remote.is_empty() {
         return;
     }
@@ -1039,7 +1247,10 @@ pub fn remember(config: &AppConfig, sources: &[Source], notes: &mut Vec<String>)
         cache.put(s);
     }
     if let Err(e) = cache.save_to(&path) {
-        notes.push(format!("could not save the playlist cache {}: {e}", path.display()));
+        notes.push(format!(
+            "could not save the playlist cache {}: {e}",
+            path.display()
+        ));
     }
 }
 
@@ -1066,7 +1277,12 @@ pub fn refresh_remote(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Vec
         match crate::navidrome::fetch(&config.credentials, progress) {
             Ok(lists) => {
                 notes.push(format!("Navidrome: {} playlist(s)", lists.len()));
-                sources.push(navidrome_source(&lists, &index, config.credentials.audiomuse_ready(), &mut Vec::new()));
+                sources.push(navidrome_source(
+                    &lists,
+                    &index,
+                    config.credentials.audiomuse_ready(),
+                    &mut Vec::new(),
+                ));
             }
             Err(e) => notes.push(e),
         }
@@ -1083,7 +1299,11 @@ pub fn stock_device(config: &AppConfig) -> Option<Device> {
     if !config.is_stock() {
         return None;
     }
-    let dest = if config.dest_is_connected() { config.dest_drive() } else { config.internal_drive() };
+    let dest = if config.dest_is_connected() {
+        config.dest_drive()
+    } else {
+        config.internal_drive()
+    };
     if dest.is_empty() || storage::is_remote(&dest) || !Path::new(&dest).is_dir() {
         return None;
     }
@@ -1102,7 +1322,10 @@ pub fn synced_library_source(plan: &crate::sync::LibraryPlan) -> Source {
             ..SourcePlaylist::default()
         })
         .collect();
-    Source { origin: Origin::Library, playlists }
+    Source {
+        origin: Origin::Library,
+        playlists,
+    }
 }
 
 /// Sync on a stock Walkman, after the copy: the library playlists by the
@@ -1116,7 +1339,12 @@ pub fn stock_sync_step(dev: &Device, plan: &crate::sync::LibraryPlan) -> Vec<Str
             origin: Origin::Navidrome,
             playlists: remote
                 .iter()
-                .map(|r| SourcePlaylist { name: r.name.clone(), id: r.id.clone(), tracks: r.tracks.clone(), ..SourcePlaylist::default() })
+                .map(|r| SourcePlaylist {
+                    name: r.name.clone(),
+                    id: r.id.clone(),
+                    tracks: r.tracks.clone(),
+                    ..SourcePlaylist::default()
+                })
                 .collect(),
         });
     }
@@ -1168,23 +1396,31 @@ pub fn pull_ipod(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Pulled {
     };
     let index = LibraryIndex::from_catalog(&config.source_dir());
     if index.entries.is_empty() {
-        pulled.error = "The library is not indexed yet (Index library first); playlists on the iPod kept".into();
+        pulled.error =
+            "The library is not indexed yet (Index library first); playlists on the iPod kept"
+                .into();
         return pulled;
     }
     let mut sources = Vec::new();
     let mut notes = Vec::new();
     match chosen_library_source(config, &index) {
         Some(s) => {
-            pulled.rows.push(format!("Library: {} playlist(s)", s.playlists.len()));
+            pulled
+                .rows
+                .push(format!("Library: {} playlist(s)", s.playlists.len()));
             sources.push(s);
         }
-        None => pulled.rows.push("Library: playlist folder not reachable; its playlists on the iPod kept".into()),
+        None => pulled
+            .rows
+            .push("Library: playlist folder not reachable; its playlists on the iPod kept".into()),
     }
     if crate::audiomuse::configured(config) {
         progress("Fetching AudioMuse mixes…");
         match crate::audiomuse::fetch_mixes(config) {
             Ok(mixes) => {
-                pulled.rows.push(format!("AudioMuse: {} mix(es)", mixes.len()));
+                pulled
+                    .rows
+                    .push(format!("AudioMuse: {} mix(es)", mixes.len()));
                 sources.push(audiomuse_source(&mixes, &index));
             }
             Err(e) => pulled.rows.push(format!("{e}; its mixes on the iPod kept")),
@@ -1193,10 +1429,19 @@ pub fn pull_ipod(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Pulled {
     if crate::navidrome::configured(config) {
         match crate::navidrome::fetch(&config.credentials, progress) {
             Ok(lists) => {
-                pulled.rows.push(format!("Navidrome: {} playlist(s)", lists.len()));
-                sources.push(navidrome_source(&lists, &index, config.credentials.audiomuse_ready(), &mut notes));
+                pulled
+                    .rows
+                    .push(format!("Navidrome: {} playlist(s)", lists.len()));
+                sources.push(navidrome_source(
+                    &lists,
+                    &index,
+                    config.credentials.audiomuse_ready(),
+                    &mut notes,
+                ));
             }
-            Err(e) => pulled.rows.push(format!("{e}; its playlists on the iPod kept")),
+            Err(e) => pulled
+                .rows
+                .push(format!("{e}; its playlists on the iPod kept")),
         }
     }
     remember(config, &sources, &mut notes);
@@ -1218,16 +1463,31 @@ mod tests {
             missing: (0..missing).map(|i| format!("gone {i}")).collect(),
         };
         let mut sources = vec![
-            Source { origin: Origin::Library, playlists: vec![pl("Road Trip", "", 2, 0), pl("Old", "", 1, 3)] },
+            Source {
+                origin: Origin::Library,
+                playlists: vec![pl("Road Trip", "", 2, 0), pl("Old", "", 1, 3)],
+            },
             Source {
                 origin: Origin::Navidrome,
-                playlists: vec![pl("1990s", "a", 3, 0), pl("1990s", "b", 5, 0), pl("1990s", "c", 5, 1), pl("Road Trip", "d", 2, 0), pl("Thin", "e", 1, 2)],
+                playlists: vec![
+                    pl("1990s", "a", 3, 0),
+                    pl("1990s", "b", 5, 0),
+                    pl("1990s", "c", 5, 1),
+                    pl("Road Trip", "d", 2, 0),
+                    pl("Thin", "e", 1, 2),
+                ],
             },
         ];
         let dropped = drop_hidden(&mut sources, &|_, p| p.id == "e");
         assert_eq!(dropped, (3, 1));
-        let left: Vec<(Origin, String)> =
-            sources.iter().flat_map(|s| s.playlists.iter().map(move |p| (s.origin, format!("{}{}", p.name, p.id)))).collect();
+        let left: Vec<(Origin, String)> = sources
+            .iter()
+            .flat_map(|s| {
+                s.playlists
+                    .iter()
+                    .map(move |p| (s.origin, format!("{}{}", p.name, p.id)))
+            })
+            .collect();
         assert_eq!(
             left,
             [(Origin::Library, "Road Trip".into()), (Origin::Navidrome, "1990sb".into()), (Origin::Navidrome, "Thine".into())],
@@ -1244,11 +1504,18 @@ mod tests {
     const FOLDER: &str = "iPod_Control/Music";
 
     fn pl(name: &str, tracks: &[&str]) -> SourcePlaylist {
-        SourcePlaylist { name: name.into(), tracks: tracks.iter().map(|t| t.to_string()).collect(), ..SourcePlaylist::default() }
+        SourcePlaylist {
+            name: name.into(),
+            tracks: tracks.iter().map(|t| t.to_string()).collect(),
+            ..SourcePlaylist::default()
+        }
     }
 
     fn src(origin: Origin, lists: Vec<SourcePlaylist>) -> Source {
-        Source { origin, playlists: lists }
+        Source {
+            origin,
+            playlists: lists,
+        }
     }
 
     fn ipod() -> (tempfile::TempDir, PathBuf) {
@@ -1269,7 +1536,10 @@ mod tests {
     }
 
     fn written(plan: &IpodPlan) -> Vec<(&str, Origin)> {
-        plan.write.iter().map(|f| (f.file_name.as_str(), f.origin)).collect()
+        plan.write
+            .iter()
+            .map(|f| (f.file_name.as_str(), f.origin))
+            .collect()
     }
 
     fn ten(prefix: &str) -> Vec<String> {
@@ -1280,20 +1550,33 @@ mod tests {
     fn a_playlist_left_out_is_removed_even_when_its_source_was_not_read() {
         let (_tmp, root) = ipod();
         let dev = Device::ipod(&root, FOLDER);
-        let plan = plan_device(&dev, vec![src(Origin::Navidrome, vec![pl("Gym", &["A/1.flac"]), pl("Late", &["A/2.flac"])])]);
+        let plan = plan_device(
+            &dev,
+            vec![src(
+                Origin::Navidrome,
+                vec![pl("Gym", &["A/1.flac"]), pl("Late", &["A/2.flac"])],
+            )],
+        );
         apply(&plan).unwrap();
         // Navidrome unreachable this time, but the selection now leaves Gym out
-        let left_out = |o: Origin, name: &str| o == Origin::Navidrome && name.eq_ignore_ascii_case("gym");
+        let left_out =
+            |o: Origin, name: &str| o == Origin::Navidrome && name.eq_ignore_ascii_case("gym");
         let plan = plan_device_with(&dev, vec![], &left_out);
         assert_eq!(plan.remove, vec!["Gym.m3u8"]);
-        assert!(plan.owned.contains_key("Late.m3u8"), "the rest of the unread source is kept");
+        assert!(
+            plan.owned.contains_key("Late.m3u8"),
+            "the rest of the unread source is kept"
+        );
     }
 
     #[test]
     fn remote_cache_round_trips_and_ignores_another_library() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("cache.json");
-        let mut cache = RemoteCache { library: "/music".into(), ..RemoteCache::default() };
+        let mut cache = RemoteCache {
+            library: "/music".into(),
+            ..RemoteCache::default()
+        };
         let mut list = pl("Late", &["A/1.flac"]);
         list.id = "nd-1".into();
         cache.put(&src(Origin::Navidrome, vec![list]));
@@ -1302,7 +1585,10 @@ mod tests {
         cache.save_to(&path).unwrap();
         let back = RemoteCache::load_from(&path, "/music");
         assert_eq!(back.sources.len(), 2, "a second read replaces the first");
-        assert_eq!(back.source(Origin::Navidrome).unwrap().playlists[0].name, "Gym");
+        assert_eq!(
+            back.source(Origin::Navidrome).unwrap().playlists[0].name,
+            "Gym"
+        );
         assert_eq!(back.resolver_lists().len(), 2);
         assert!(RemoteCache::load_from(&path, "/other").sources.is_empty());
         assert_eq!(age(now_secs() - 3 * 86_400), "3 days ago");
@@ -1317,19 +1603,38 @@ mod tests {
         fs::write(music.join("Mix.m3u8"), "#EXTM3U\nA/1.flac\n").unwrap();
         fs::write(music.join("Mine.m3u"), "#EXTM3U\nB/1.flac\n").unwrap();
         let five = ten("R")[..5].to_vec();
-        fs::write(music.join("Other.m3u"), format!("#EXTM3U\n{}\n", five.join("\n"))).unwrap();
+        fs::write(
+            music.join("Other.m3u"),
+            format!("#EXTM3U\n{}\n", five.join("\n")),
+        )
+        .unwrap();
         let five: Vec<&str> = five.iter().map(|t| t.as_str()).collect();
         let dev = Device::stock(&music);
         assert_eq!(dev.dir, "MUSIC");
 
-        let lists = || vec![pl("Mix", &["A\\1.flac", "A/2.flac"]), pl("Mine", &["C/1.flac"]), pl("Road", &five)];
+        let lists = || {
+            vec![
+                pl("Mix", &["A\\1.flac", "A/2.flac"]),
+                pl("Mine", &["C/1.flac"]),
+                pl("Road", &five),
+            ]
+        };
         let plan = plan_device(&dev, vec![src(Origin::Library, lists())]);
         // Mine.m3u is named like a library playlist: an older copy, taken over
-        assert_eq!(written(&plan), vec![("Mix.m3u", Origin::Library), ("Mine.m3u", Origin::Library)]);
+        assert_eq!(
+            written(&plan),
+            vec![("Mix.m3u", Origin::Library), ("Mine.m3u", Origin::Library)]
+        );
         assert_eq!(plan.write[0].body, "#EXTM3U\nA/1.flac\nA/2.flac\n");
         assert_eq!(plan.remove, vec!["Mix.m3u8"]);
         // another tool's playlist with the same tracks blocks a duplicate
-        assert!(plan.logs.iter().any(|l| l.contains("already on the Walkman as /MUSIC/Other.m3u")), "{:?}", plan.logs);
+        assert!(
+            plan.logs
+                .iter()
+                .any(|l| l.contains("already on the Walkman as /MUSIC/Other.m3u")),
+            "{:?}",
+            plan.logs
+        );
         apply(&plan).unwrap();
         assert!(music.join("Mix.m3u").is_file() && !music.join("Mix.m3u8").exists());
         assert!(music.join("Other.m3u").is_file() && !music.join("Road.m3u").exists());
@@ -1338,7 +1643,13 @@ mod tests {
 
         // an AudioMuse pull: the mix named like the library playlist is skipped,
         // and the library's files are kept though the library was not read
-        let plan = plan_device(&dev, vec![src(Origin::AudioMuse, vec![pl("Mix", &["Z/1.flac"]), pl("Late", &["A/2.flac"])])]);
+        let plan = plan_device(
+            &dev,
+            vec![src(
+                Origin::AudioMuse,
+                vec![pl("Mix", &["Z/1.flac"]), pl("Late", &["A/2.flac"])],
+            )],
+        );
         assert_eq!(written(&plan), vec![("Late.m3u", Origin::AudioMuse)]);
         assert!(plan.remove.is_empty(), "{:?}", plan.remove);
         apply(&plan).unwrap();
@@ -1367,20 +1678,42 @@ mod tests {
             &root,
             FOLDER,
             vec![
-                src(Origin::Navidrome, vec![pl("Road Trip", &["A/1.flac"]), pl("GYM", &["A/1.flac", "A/2.flac"]), pl("Gym", &["A/1.flac"])]),
-                src(Origin::Library, vec![pl("road trip", &["A/1.flac", "A/3.flac"])]),
+                src(
+                    Origin::Navidrome,
+                    vec![
+                        pl("Road Trip", &["A/1.flac"]),
+                        pl("GYM", &["A/1.flac", "A/2.flac"]),
+                        pl("Gym", &["A/1.flac"]),
+                    ],
+                ),
+                src(
+                    Origin::Library,
+                    vec![pl("road trip", &["A/1.flac", "A/3.flac"])],
+                ),
                 src(Origin::AudioMuse, vec![pl("Late", &["A/4.flac"])]),
             ],
         );
         assert_eq!(
             written(&plan),
-            vec![("road trip.m3u8", Origin::Library), ("Late.m3u8", Origin::AudioMuse), ("GYM.m3u8", Origin::Navidrome)],
+            vec![
+                ("road trip.m3u8", Origin::Library),
+                ("Late.m3u8", Origin::AudioMuse),
+                ("GYM.m3u8", Origin::Navidrome)
+            ],
             "{:?}",
             plan.logs
         );
-        assert!(plan.logs.iter().any(|l| l.contains("\"Road Trip\": skipped, same as library playlist")), "{:?}", plan.logs);
+        assert!(
+            plan.logs
+                .iter()
+                .any(|l| l.contains("\"Road Trip\": skipped, same as library playlist")),
+            "{:?}",
+            plan.logs
+        );
         let short = crate::ipod::short_path("A/1.flac");
-        assert!(plan.write[0].body.starts_with(&format!("#EXTM3U\n/iPod_Control/Music/{short}\n")));
+        assert!(plan.write[0]
+            .body
+            .starts_with(&format!("#EXTM3U\n/iPod_Control/Music/{short}\n")));
     }
 
     #[test]
@@ -1400,7 +1733,11 @@ mod tests {
                         pl("Weekend", &nine),
                         pl("Two", &all[..2]),
                         pl("Empty", &[]),
-                        SourcePlaylist { name: "Elsewhere".into(), missing: vec!["Q – gone".into()], ..Default::default() },
+                        SourcePlaylist {
+                            name: "Elsewhere".into(),
+                            missing: vec!["Q – gone".into()],
+                            ..Default::default()
+                        },
                         pl("Liked Songs", &all),
                     ],
                 ),
@@ -1409,11 +1746,22 @@ mod tests {
         let names: Vec<&str> = plan.write.iter().map(|f| f.file_name.as_str()).collect();
         assert_eq!(names, vec!["Saturday.m3u8", "Two.m3u8"], "{:?}", plan.logs);
         // two alike playlists from one source are both kept
-        let alike = plan_ipod(&root, FOLDER, vec![src(Origin::Navidrome, vec![pl("Daily Mix 3", &all), pl("Artist Radio 3", &all)])]);
+        let alike = plan_ipod(
+            &root,
+            FOLDER,
+            vec![src(
+                Origin::Navidrome,
+                vec![pl("Daily Mix 3", &all), pl("Artist Radio 3", &all)],
+            )],
+        );
         assert_eq!(alike.write.len(), 2, "{:?}", alike.logs);
         let logs = plan.logs.join("\n");
         assert!(logs.contains("\"Weekend\": skipped, same as library playlist \"Saturday\" (10 track(s) there, 9 here)"), "{logs}");
-        assert!(logs.contains("\"Empty\": skipped, empty") && logs.contains("\"Elsewhere\": skipped, none"), "{logs}");
+        assert!(
+            logs.contains("\"Empty\": skipped, empty")
+                && logs.contains("\"Elsewhere\": skipped, none"),
+            "{logs}"
+        );
         assert!(logs.contains("Liked Songs"), "{logs}");
     }
 
@@ -1422,9 +1770,24 @@ mod tests {
         let (_tmp, root) = ipod();
         file(&root, "Playlists", "Gym.m3u8", &["A/1.flac"]);
         file(&root, FOLDER, "Liked Songs.m3u8", &["A/1.flac"]);
-        let plan = plan_ipod(&root, FOLDER, vec![src(Origin::Navidrome, vec![pl("gym", &["A/2.flac"]), pl("Liked songs", &["A/2.flac"])])]);
-        assert!(plan.write.is_empty() && plan.remove.is_empty(), "{:?}", plan.logs);
-        assert!(plan.logs[1].contains("already on the iPod as /Playlists/Gym.m3u8"), "{:?}", plan.logs);
+        let plan = plan_ipod(
+            &root,
+            FOLDER,
+            vec![src(
+                Origin::Navidrome,
+                vec![pl("gym", &["A/2.flac"]), pl("Liked songs", &["A/2.flac"])],
+            )],
+        );
+        assert!(
+            plan.write.is_empty() && plan.remove.is_empty(),
+            "{:?}",
+            plan.logs
+        );
+        assert!(
+            plan.logs[1].contains("already on the iPod as /Playlists/Gym.m3u8"),
+            "{:?}",
+            plan.logs
+        );
         // reserved name, whatever the case
         assert!(plan.logs[0].contains("Liked songs"), "{:?}", plan.logs);
     }
@@ -1440,9 +1803,20 @@ mod tests {
         let plan = plan_ipod(
             &root,
             FOLDER,
-            vec![src(Origin::Library, vec![pl("Mix", &["A/1.flac"])]), src(Origin::AudioMuse, vec![pl("Late", &["A/3.flac"])])],
+            vec![
+                src(Origin::Library, vec![pl("Mix", &["A/1.flac"])]),
+                src(Origin::AudioMuse, vec![pl("Late", &["A/3.flac"])]),
+            ],
         );
-        assert_eq!(written(&plan), vec![("Mix.m3u8", Origin::Library), ("Late.m3u8", Origin::AudioMuse)], "{:?}", plan.logs);
+        assert_eq!(
+            written(&plan),
+            vec![
+                ("Mix.m3u8", Origin::Library),
+                ("Late.m3u8", Origin::AudioMuse)
+            ],
+            "{:?}",
+            plan.logs
+        );
         assert_eq!(plan.remove, vec!["Mix.m3u".to_string()]);
         let (w, r) = apply(&plan).unwrap();
         assert_eq!((w, r), (1, 1)); // Late.m3u8 was already right
@@ -1465,12 +1839,29 @@ mod tests {
         let plan = plan_ipod(
             &root,
             FOLDER,
-            vec![src(Origin::Library, vec![pl("Fresh", &["A/1.flac"])]), src(Origin::Navidrome, vec![pl("late_automatic", &["A/8.flac"])])],
+            vec![
+                src(Origin::Library, vec![pl("Fresh", &["A/1.flac"])]),
+                src(Origin::Navidrome, vec![pl("late_automatic", &["A/8.flac"])]),
+            ],
         );
-        assert_eq!(written(&plan), vec![("Fresh.m3u8", Origin::Library)], "{:?}", plan.logs);
-        assert_eq!(plan.remove, vec!["Gone.m3u8".to_string(), "Old Nav.m3u8".to_string()]);
+        assert_eq!(
+            written(&plan),
+            vec![("Fresh.m3u8", Origin::Library)],
+            "{:?}",
+            plan.logs
+        );
+        assert_eq!(
+            plan.remove,
+            vec!["Gone.m3u8".to_string(), "Old Nav.m3u8".to_string()]
+        );
         assert_eq!(plan.owned.get("Late.m3u8"), Some(&Origin::AudioMuse));
-        assert!(plan.logs.iter().any(|l| l.contains("same as AudioMuse mix \"Late\"")), "{:?}", plan.logs);
+        assert!(
+            plan.logs
+                .iter()
+                .any(|l| l.contains("same as AudioMuse mix \"Late\"")),
+            "{:?}",
+            plan.logs
+        );
     }
 
     #[test]
@@ -1481,8 +1872,17 @@ mod tests {
         owned.insert("Road Trip.m3u8".to_string(), Origin::Navidrome);
         write_state(&root, &owned).unwrap();
         // Navidrome not read this time, but the library wins the name and the file
-        let plan = plan_ipod(&root, FOLDER, vec![src(Origin::Library, vec![pl("Road Trip", &["A/2.flac"])])]);
-        assert_eq!(written(&plan), vec![("Road Trip.m3u8", Origin::Library)], "{:?}", plan.logs);
+        let plan = plan_ipod(
+            &root,
+            FOLDER,
+            vec![src(Origin::Library, vec![pl("Road Trip", &["A/2.flac"])])],
+        );
+        assert_eq!(
+            written(&plan),
+            vec![("Road Trip.m3u8", Origin::Library)],
+            "{:?}",
+            plan.logs
+        );
         assert!(plan.remove.is_empty());
         assert_eq!(plan.owned.get("Road Trip.m3u8"), Some(&Origin::Library));
     }
@@ -1491,17 +1891,44 @@ mod tests {
     fn listing_groups_by_source_and_shows_changes() {
         let (_tmp, root) = ipod();
         file(&root, "Playlists", "Nav.m3u8", &["A/5.flac"]);
-        file(&root, "Playlists", "Foreign.m3u8", &["A/9.flac", "A/8.flac"]);
+        file(
+            &root,
+            "Playlists",
+            "Foreign.m3u8",
+            &["A/9.flac", "A/8.flac"],
+        );
         let mut owned = BTreeMap::new();
         owned.insert("Nav.m3u8".to_string(), Origin::Navidrome);
         write_state(&root, &owned).unwrap();
-        let plan = plan_ipod(&root, FOLDER, vec![src(Origin::Library, vec![pl("Mix", &["A/1.flac"]), pl("Empty", &[])])]);
+        let plan = plan_ipod(
+            &root,
+            FOLDER,
+            vec![src(
+                Origin::Library,
+                vec![pl("Mix", &["A/1.flac"]), pl("Empty", &[])],
+            )],
+        );
         let rows = listing_rows(&plan).join("\n");
-        assert!(rows.starts_with("On the iPod: 2 playlist(s) from Media Ferry, 1 from other tools"), "{rows}");
-        assert!(rows.contains("Library playlists — 1\n  Mix  1 track(s)"), "{rows}");
-        assert!(rows.contains("Navidrome playlists (as last pulled) — 1\n  Nav  1 track(s)"), "{rows}");
-        assert!(rows.contains("/Playlists/Foreign.m3u8  2 track(s)"), "{rows}");
-        assert!(rows.contains("Next sync changes\n  Mix.m3u8 — written"), "{rows}");
+        assert!(
+            rows.starts_with("On the iPod: 2 playlist(s) from Media Ferry, 1 from other tools"),
+            "{rows}"
+        );
+        assert!(
+            rows.contains("Library playlists — 1\n  Mix  1 track(s)"),
+            "{rows}"
+        );
+        assert!(
+            rows.contains("Navidrome playlists (as last pulled) — 1\n  Nav  1 track(s)"),
+            "{rows}"
+        );
+        assert!(
+            rows.contains("/Playlists/Foreign.m3u8  2 track(s)"),
+            "{rows}"
+        );
+        assert!(
+            rows.contains("Next sync changes\n  Mix.m3u8 — written"),
+            "{rows}"
+        );
         assert!(rows.contains("Skipped — 1"), "{rows}");
     }
 
@@ -1509,42 +1936,87 @@ mod tests {
     fn the_old_navidrome_record_is_read_and_replaced() {
         let (_tmp, root) = ipod();
         fs::create_dir_all(root.join(".walkman-sync")).unwrap();
-        fs::write(root.join(OLD_NAVIDROME_STATE), r#"{"files":["Gym (Navidrome).m3u8"]}"#).unwrap();
+        fs::write(
+            root.join(OLD_NAVIDROME_STATE),
+            r#"{"files":["Gym (Navidrome).m3u8"]}"#,
+        )
+        .unwrap();
         file(&root, "Playlists", "Gym (Navidrome).m3u8", &["A/1.flac"]);
         file(&root, "Playlists", "Gym.m3u", &["A/1.flac"]);
-        let plan = plan_ipod(&root, FOLDER, vec![src(Origin::Library, vec![pl("Gym", &["A/1.flac"])]), src(Origin::Navidrome, vec![])]);
+        let plan = plan_ipod(
+            &root,
+            FOLDER,
+            vec![
+                src(Origin::Library, vec![pl("Gym", &["A/1.flac"])]),
+                src(Origin::Navidrome, vec![]),
+            ],
+        );
         assert_eq!(written(&plan), vec![("Gym.m3u8", Origin::Library)]);
-        assert_eq!(plan.remove, vec!["Gym (Navidrome).m3u8".to_string(), "Gym.m3u".to_string()]);
+        assert_eq!(
+            plan.remove,
+            vec!["Gym (Navidrome).m3u8".to_string(), "Gym.m3u".to_string()]
+        );
         apply(&plan).unwrap();
         assert!(!root.join(OLD_NAVIDROME_STATE).exists());
-        assert_eq!(read_state(&root).into_iter().collect::<Vec<_>>(), vec![("Gym.m3u8".to_string(), Origin::Library)]);
+        assert_eq!(
+            read_state(&root).into_iter().collect::<Vec<_>>(),
+            vec![("Gym.m3u8".to_string(), Origin::Library)]
+        );
     }
 
     #[test]
     fn sources_match_library_files() {
         let index = LibraryIndex::from_entries(
             "/lib",
-            vec![Entry { rel_path: "Queen/Opera/01 Night.flac".into(), artist: "Queen".into(), title: "Night".into(), album: String::new(), track_no: 1 }],
+            vec![Entry {
+                rel_path: "Queen/Opera/01 Night.flac".into(),
+                artist: "Queen".into(),
+                title: "Night".into(),
+                album: String::new(),
+                track_no: 1,
+            }],
         );
         let mix = crate::audiomuse::Playlist {
             name: "Late".into(),
             tracks: vec![
-                crate::audiomuse::Track { artist: "Queen".into(), title: "Night".into(), album: String::new() },
-                crate::audiomuse::Track { artist: "Nope".into(), title: "Gone".into(), album: String::new() },
+                crate::audiomuse::Track {
+                    artist: "Queen".into(),
+                    title: "Night".into(),
+                    album: String::new(),
+                },
+                crate::audiomuse::Track {
+                    artist: "Nope".into(),
+                    title: "Gone".into(),
+                    album: String::new(),
+                },
             ],
             ..Default::default()
         };
         let s = audiomuse_source(&[mix], &index);
-        assert_eq!(s.playlists[0].tracks, vec!["Queen/Opera/01 Night.flac".to_string()]);
+        assert_eq!(
+            s.playlists[0].tracks,
+            vec!["Queen/Opera/01 Night.flac".to_string()]
+        );
         assert_eq!(s.playlists[0].missing, vec!["Nope – Gone".to_string()]);
 
         let nav = crate::navidrome::Playlist {
             name: "Bus_instant".into(),
-            songs: vec![crate::navidrome::Song { artist: "Queen".into(), title: "Night".into(), ..Default::default() }],
+            songs: vec![crate::navidrome::Song {
+                artist: "Queen".into(),
+                title: "Night".into(),
+                ..Default::default()
+            }],
             ..Default::default()
         };
         let mut logs = Vec::new();
-        assert!(navidrome_source(&[nav.clone()], &index, true, &mut logs).playlists.is_empty());
-        assert_eq!(navidrome_source(&[nav], &index, false, &mut logs).playlists[0].tracks.len(), 1);
+        assert!(navidrome_source(&[nav.clone()], &index, true, &mut logs)
+            .playlists
+            .is_empty());
+        assert_eq!(
+            navidrome_source(&[nav], &index, false, &mut logs).playlists[0]
+                .tracks
+                .len(),
+            1
+        );
     }
 }

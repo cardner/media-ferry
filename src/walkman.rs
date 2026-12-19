@@ -106,7 +106,10 @@ pub struct DeviceProfile {
     pub keep_existing: bool,
     /// What goes on this player: the whole library (default) or chosen
     /// artists, albums, tracks and playlists. See `selection.rs`.
-    #[serde(default, skip_serializing_if = "crate::selection::Selection::is_default")]
+    #[serde(
+        default,
+        skip_serializing_if = "crate::selection::Selection::is_default"
+    )]
     pub selection: crate::selection::Selection,
 }
 
@@ -218,7 +221,11 @@ pub struct SyncSteps {
 
 impl Default for SyncSteps {
     fn default() -> Self {
-        Self { likes: true, navidrome: true, audiomuse: false }
+        Self {
+            likes: true,
+            navidrome: true,
+            audiomuse: false,
+        }
     }
 }
 
@@ -464,14 +471,21 @@ fn serial_marker(path: &str) -> Option<String> {
 }
 
 pub fn source_serial(path: &str) -> String {
-    let folded = storage::fold_path(&std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path)).to_string_lossy());
+    let folded = storage::fold_path(
+        &std::fs::canonicalize(path)
+            .unwrap_or_else(|_| PathBuf::from(path))
+            .to_string_lossy(),
+    );
     let mut hasher = Sha1::new();
     hasher.update(folded.as_bytes());
     hex::encode(&hasher.finalize()[..8])
 }
 
 pub fn is_fat_serial(serial: &str) -> bool {
-    serial.len() == 8 && serial.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    serial.len() == 8
+        && serial
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 /// 32-bit volume serial from a FAT12/16/32 or exFAT boot sector, matching
@@ -588,7 +602,9 @@ fn macos_fat_boot_serial(root: &str) -> Option<String> {
             rest.starts_with("/dev/").then(|| rest.to_string())
         })?;
         let raw = node.replacen("/dev/disk", "/dev/rdisk", 1);
-        let mut file = fs::File::open(&raw).or_else(|_| fs::File::open(&node)).ok()?;
+        let mut file = fs::File::open(&raw)
+            .or_else(|_| fs::File::open(&node))
+            .ok()?;
         use std::io::Read;
         let mut sector = [0u8; 512];
         file.read_exact(&mut sector).ok()?;
@@ -721,7 +737,9 @@ pub fn drive_root_of(path: &str) -> String {
         use std::os::unix::fs::MetadataExt;
         let dev = meta.dev();
         loop {
-            let Some(parent) = current.parent() else { break };
+            let Some(parent) = current.parent() else {
+                break;
+            };
             let Ok(pm) = fs::metadata(parent) else { break };
             if pm.dev() != dev {
                 break;
@@ -754,7 +772,9 @@ pub fn resolve_library_path(path: &str) -> String {
     let rest = &parts[2..];
     let mut candidates = vec![
         PathBuf::from("/Volumes").join(share),
-        PathBuf::from("/Volumes").join(share).join(rest.iter().collect::<PathBuf>()),
+        PathBuf::from("/Volumes")
+            .join(share)
+            .join(rest.iter().collect::<PathBuf>()),
     ];
     candidates.push(PathBuf::from("/Volumes").join(parts[0]).join(share));
     for c in candidates {
@@ -829,7 +849,11 @@ pub fn ipod_music_path(saved: &str) -> String {
         return saved.to_string();
     }
     let leaf = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-    let root = if leaf.eq_ignore_ascii_case("music") { path.parent() } else { Some(path) };
+    let root = if leaf.eq_ignore_ascii_case("music") {
+        path.parent()
+    } else {
+        Some(path)
+    };
     root.and_then(ipod_music_dir)
         .map(|m| m.to_string_lossy().into_owned())
         .unwrap_or_else(|| saved.to_string())
@@ -849,7 +873,12 @@ pub fn volume_root(music_path: &str) -> String {
     if music_path.starts_with("adb://") || music_path.starts_with("mtp://") {
         let folded = music_path.replace('\\', "/");
         let folded = folded.trim_end_matches('/');
-        if folded.rsplit('/').next().unwrap_or("").eq_ignore_ascii_case("music") {
+        if folded
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .eq_ignore_ascii_case("music")
+        {
             return storage::parent(folded);
         }
         return folded.to_string();
@@ -951,11 +980,20 @@ pub fn evident_device_kind(internal_root: &str, sd_root: &str) -> Option<&'stati
     if mounted.is_empty() {
         return None;
     }
-    if mounted.iter().any(|path| has_named_marker(path, CINDER_MARKERS)) {
+    if mounted
+        .iter()
+        .any(|path| has_named_marker(path, CINDER_MARKERS))
+    {
         Some(KIND_CINDER)
-    } else if mounted.iter().any(|path| has_named_marker(path, IPOD_MARKERS)) {
+    } else if mounted
+        .iter()
+        .any(|path| has_named_marker(path, IPOD_MARKERS))
+    {
         Some(KIND_IPOD)
-    } else if mounted.iter().any(|path| has_named_marker(path, STOCK_MARKERS)) {
+    } else if mounted
+        .iter()
+        .any(|path| has_named_marker(path, STOCK_MARKERS))
+    {
         Some(KIND_STOCK)
     } else {
         Some(KIND_ANDROID)
@@ -1045,7 +1083,9 @@ fn collect_macos() -> Vec<VolumeCandidate> {
     };
     for entry in read.flatten() {
         let path = entry.path();
-        let Ok(meta) = fs::metadata(&path) else { continue };
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
         if !meta.is_dir() || meta.dev() == boot_dev {
             continue;
         }
@@ -1087,7 +1127,9 @@ fn pick_walkman_roots(candidates: &[VolumeCandidate]) -> (String, String) {
     }
     let others: Vec<&VolumeCandidate> = candidates
         .iter()
-        .filter(|c| internal.is_empty() || storage::fold_path(&c.root) != storage::fold_path(&internal))
+        .filter(|c| {
+            internal.is_empty() || storage::fold_path(&c.root) != storage::fold_path(&internal)
+        })
         .collect();
     let mut card: Option<&VolumeCandidate> = None;
     if !internal.is_empty() {
@@ -1101,11 +1143,7 @@ fn pick_walkman_roots(candidates: &[VolumeCandidate]) -> (String, String) {
         card = others
             .iter()
             .copied()
-            .filter(|c| {
-                SD_LABELS
-                    .iter()
-                    .any(|l| c.label.eq_ignore_ascii_case(l))
-            })
+            .filter(|c| SD_LABELS.iter().any(|l| c.label.eq_ignore_ascii_case(l)))
             .max_by_key(|c| c.total);
     }
     if card.is_none() {
@@ -1180,7 +1218,10 @@ impl DetectedDevice {
 
 /// Every volume that carries a player marker (Cinder, stock Sony, iPod, …).
 pub fn marked_volumes() -> Vec<VolumeCandidate> {
-    collect_candidates().into_iter().filter(is_walkman).collect()
+    collect_candidates()
+        .into_iter()
+        .filter(is_walkman)
+        .collect()
 }
 
 /// Players when more than one marked volume is mounted. An SD card is paired
@@ -1399,7 +1440,12 @@ pub fn bind_live_device(
         apply_evident_kind(profile, internal_drive, sd_drive, created, inferred_kind);
         before
     };
-    if settings.devices.get(&key).map(|p| p.name.is_empty()).unwrap_or(false) {
+    if settings
+        .devices
+        .get(&key)
+        .map(|p| p.name.is_empty())
+        .unwrap_or(false)
+    {
         let names: Vec<String> = settings
             .devices
             .iter()
@@ -1608,7 +1654,12 @@ mod kind_tests {
         assert_eq!(ipod_music_path(&plain), music);
         assert_eq!(ipod_music_path(&drive), music);
         assert_eq!(ipod_music_path(&music), music);
-        let other = tmp.path().join("missing").join("Music").to_string_lossy().into_owned();
+        let other = tmp
+            .path()
+            .join("missing")
+            .join("Music")
+            .to_string_lossy()
+            .into_owned();
         assert_eq!(ipod_music_path(&other), other);
     }
 
@@ -1692,7 +1743,10 @@ mod kind_tests {
         fs::create_dir_all(share.join("MUSIC")).unwrap();
         let music = share.join("MUSIC").to_string_lossy().into_owned();
         assert_eq!(evident_device_kind("", &music), Some(KIND_ANDROID));
-        let mut profile = DeviceProfile { device_kind: KIND_IPOD.into(), ..DeviceProfile::default() };
+        let mut profile = DeviceProfile {
+            device_kind: KIND_IPOD.into(),
+            ..DeviceProfile::default()
+        };
         apply_evident_kind(&mut profile, "", &music, false, KIND_ANDROID);
         assert_eq!(profile.device_kind, KIND_IPOD);
         // A new profile still takes the guess, and a saved Android stays Android.
@@ -1718,7 +1772,10 @@ mod kind_tests {
             free: 0,
             drive_type: DRIVE_REMOVABLE,
         };
-        let candidates = [volume(&ipod, "SKINNY-BOY", 1 << 30), volume(&other, "SD", 8 << 40)];
+        let candidates = [
+            volume(&ipod, "SKINNY-BOY", 1 << 30),
+            volume(&other, "SD", 8 << 40),
+        ];
         let (internal, sd) = pick_walkman_roots(&candidates);
         assert_eq!(internal, ipod.to_string_lossy());
         assert_eq!(sd, "");
