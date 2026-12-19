@@ -66,7 +66,9 @@ fn read_sysinfo(root: &Path) -> Vec<String> {
 }
 
 pub fn detect_model(root: &Path) -> Option<String> {
-    read_sysinfo(root).iter().find_map(|t| model_from_sysinfo(t))
+    read_sysinfo(root)
+        .iter()
+        .find_map(|t| model_from_sysinfo(t))
 }
 
 /// RepriseOS keeps its firmware, extensions and data in `Reprise/` at the iPod root.
@@ -227,7 +229,10 @@ mod tests {
   |   }
 "#;
         assert_eq!(serials_from_ioreg(text), ["000A270021037278"]);
-        assert!(serials_from_ioreg("+-o Keyboard@1\n  \"USB Serial Number\" = \"0123456789ABCDEF\"\n").is_empty());
+        assert!(serials_from_ioreg(
+            "+-o Keyboard@1\n  \"USB Serial Number\" = \"0123456789ABCDEF\"\n"
+        )
+        .is_empty());
     }
 
     #[test]

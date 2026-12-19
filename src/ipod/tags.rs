@@ -147,7 +147,11 @@ fn split(values: impl Iterator<Item = String>) -> Vec<String> {
 }
 
 fn leading_int(s: &str) -> u32 {
-    let digits: String = s.trim().chars().take_while(|c| c.is_ascii_digit()).collect();
+    let digits: String = s
+        .trim()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
     digits.parse().unwrap_or(0)
 }
 
@@ -195,7 +199,10 @@ pub fn read(path: &Path) -> Result<TagInfo> {
             .unwrap_or_default(),
         ..Default::default()
     };
-    if let Some(t) = tags.iter().find(|t| t.get_string(&ItemKey::TrackArtist).is_some()) {
+    if let Some(t) = tags
+        .iter()
+        .find(|t| t.get_string(&ItemKey::TrackArtist).is_some())
+    {
         out.artists = t
             .get_strings(&ItemKey::TrackArtist)
             .map(|a| a.trim().to_string())
@@ -203,18 +210,45 @@ pub fn read(path: &Path) -> Result<TagInfo> {
             .collect();
     }
     out.artist = out.artists.join(" & ");
-    if let Some(t) = tags.iter().find(|t| t.get_string(&ItemKey::Genre).is_some()) {
+    if let Some(t) = tags
+        .iter()
+        .find(|t| t.get_string(&ItemKey::Genre).is_some())
+    {
         out.genres = split(t.get_strings(&ItemKey::Genre).map(str::to_string));
     }
     for t in &tags {
-        out.track = if out.track == 0 { t.track().unwrap_or(0) } else { out.track };
-        out.tracks = if out.tracks == 0 { t.track_total().unwrap_or(0) } else { out.tracks };
-        out.disc = if out.disc == 0 { t.disk().unwrap_or(0) } else { out.disc };
-        out.discs = if out.discs == 0 { t.disk_total().unwrap_or(0) } else { out.discs };
-        out.year = if out.year == 0 { t.year().unwrap_or(0) } else { out.year };
+        out.track = if out.track == 0 {
+            t.track().unwrap_or(0)
+        } else {
+            out.track
+        };
+        out.tracks = if out.tracks == 0 {
+            t.track_total().unwrap_or(0)
+        } else {
+            out.tracks
+        };
+        out.disc = if out.disc == 0 {
+            t.disk().unwrap_or(0)
+        } else {
+            out.disc
+        };
+        out.discs = if out.discs == 0 {
+            t.disk_total().unwrap_or(0)
+        } else {
+            out.discs
+        };
+        out.year = if out.year == 0 {
+            t.year().unwrap_or(0)
+        } else {
+            out.year
+        };
     }
     if out.year == 0 {
-        for key in [ItemKey::RecordingDate, ItemKey::Year, ItemKey::OriginalReleaseDate] {
+        for key in [
+            ItemKey::RecordingDate,
+            ItemKey::Year,
+            ItemKey::OriginalReleaseDate,
+        ] {
             let y = leading_int(&first_string(&tags, &key));
             if y > 0 {
                 out.year = y.min(9999);
@@ -225,12 +259,19 @@ pub fn read(path: &Path) -> Result<TagInfo> {
     let comp = first_string(&tags, &ItemKey::FlagCompilation).to_ascii_lowercase();
     out.compilation = matches!(comp.as_str(), "1" | "true" | "yes");
     let bpm = first_string(&tags, &ItemKey::IntegerBpm);
-    let bpm = if bpm.is_empty() { first_string(&tags, &ItemKey::Bpm) } else { bpm };
+    let bpm = if bpm.is_empty() {
+        first_string(&tags, &ItemKey::Bpm)
+    } else {
+        bpm
+    };
     out.bpm = leading_int(&bpm);
 
     let props = tagged.properties();
     out.length_ms = props.duration().as_millis().min(u32::MAX as u128) as u32;
-    out.bitrate = props.audio_bitrate().or(props.overall_bitrate()).unwrap_or(0);
+    out.bitrate = props
+        .audio_bitrate()
+        .or(props.overall_bitrate())
+        .unwrap_or(0);
     out.samplerate = props.sample_rate().unwrap_or(0);
     out.channels = props.channels().unwrap_or(0) as u32;
     out.bits = props.bit_depth().unwrap_or(0) as u32;
@@ -288,8 +329,18 @@ mod tests {
 
     #[test]
     fn playability_by_firmware() {
-        let cd = TagInfo { bits: 16, samplerate: 44_100, channels: 2, ..Default::default() };
-        let hires = TagInfo { bits: 24, samplerate: 96_000, channels: 2, ..Default::default() };
+        let cd = TagInfo {
+            bits: 16,
+            samplerate: 44_100,
+            channels: 2,
+            ..Default::default()
+        };
+        let hires = TagInfo {
+            bits: 24,
+            samplerate: 96_000,
+            channels: 2,
+            ..Default::default()
+        };
         assert!(playable(".mp3", &cd, Firmware::Stock));
         assert!(playable(".wav", &cd, Firmware::Stock));
         assert!(!playable(".wav", &hires, Firmware::Stock));
@@ -299,7 +350,10 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("Reprise/Firmware")).unwrap();
         assert_eq!(Firmware::resolve("", dir.path()), Firmware::RepriseOs);
         assert_eq!(Firmware::resolve("stock", dir.path()), Firmware::Stock);
-        assert_eq!(Firmware::resolve("RepriseOS", Path::new("/nonexistent")), Firmware::RepriseOs);
+        assert_eq!(
+            Firmware::resolve("RepriseOS", Path::new("/nonexistent")),
+            Firmware::RepriseOs
+        );
         assert!(playable(".flac", &hires, Firmware::RepriseOs));
         assert!(!playable(".dsf", &cd, Firmware::RepriseOs));
     }
