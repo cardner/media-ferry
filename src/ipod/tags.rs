@@ -17,42 +17,107 @@ use lofty::mp4::{Mp4Codec, Mp4File};
 use lofty::tag::{Accessor, ItemKey, Tag};
 use serde::{Deserialize, Serialize};
 
-/// Which firmware plays the music on the Apple side.
+/// The iPod's sub-type: which firmware lists its music, and so where the
+/// music goes and whether an iTunesDB is written.
+///
+/// | firmware  | music folder         | names     | iTunesDB          |
+/// |-----------|----------------------|-----------|-------------------|
+/// | Stock     | `iPod_Control/Music` | `Fnn/` 8.3 | required          |
+/// | RepriseOs | `iPod_Control/Music` | `Fnn/` 8.3 | required          |
+/// | Rockbox   | `iPod_Control/Music` | `Fnn/` 8.3 | for the Apple side, optional |
+/// | RockWheel | `Music`              | library's  | never (reads tags) |
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Firmware {
     /// Apple's own 1.x/2.x firmware: MP3, AAC, ALAC and 16-bit WAV.
     Stock,
     /// The RepriseOS fork, which also decodes Opus, Vorbis, FLAC and hi-res WAV.
     RepriseOs,
+    /// Rockbox dual-booting Apple's firmware: Rockbox reads the files, the
+    /// Apple side the iTunesDB (which lists only what stock firmware plays).
+    Rockbox,
+    /// RockWheel (a Rockbox fork). It lists `iPod_Control/Music` only from an
+    /// iTunesDB Finder wrote; music anywhere else is "sideloaded" and indexed
+    /// from its tags. So this app copies to `/Music` and writes no iTunesDB.
+    RockWheel,
 }
 
+pub const FIRMWARE_CHOICES: &str = "auto, stock, repriseos, rockbox or rockwheel";
+
 impl Firmware {
+    pub const ALL: [Firmware; 4] = [
+        Firmware::Stock,
+        Firmware::RepriseOs,
+        Firmware::Rockbox,
+        Firmware::RockWheel,
+    ];
+
+    /// An explicit setting, or None for "auto"/empty/unknown.
+    pub fn parse_setting(raw: &str) -> Option<Self> {
+        match raw
+            .trim()
+            .to_ascii_lowercase()
+            .replace([' ', '_'], "-")
+            .as_str()
+        {
+            "stock" | "apple" => Some(Firmware::Stock),
+            "repriseos" | "reprise" | "reprise-os" => Some(Firmware::RepriseOs),
+            "rockbox" | "rockbox-ipod" => Some(Firmware::Rockbox),
+            "rockwheel" | "rock-wheel" => Some(Firmware::RockWheel),
+            _ => None,
+        }
+    }
     pub fn parse(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "repriseos" | "reprise" | "reprise-os" => Firmware::RepriseOs,
-            _ => Firmware::Stock,
-        }
+        Self::parse_setting(raw).unwrap_or(Firmware::Stock)
     }
-    /// `ipod_firmware` from sync.json: "stock" or "repriseos" force a choice; empty
-    /// (the default) means RepriseOS when the iPod has its `Reprise/` folder.
+    /// `ipod_firmware` from sync.json: a name forces a choice; empty or
+    /// "auto" (the default) reads the iPod (see `device::detect_firmware`).
     pub fn resolve(raw: &str, root: &std::path::Path) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "stock" | "apple" => Firmware::Stock,
-            "" | "auto" => {
-                if super::device::has_repriseos(root) {
-                    Firmware::RepriseOs
-                } else {
-                    Firmware::Stock
-                }
-            }
-            other => Firmware::parse(other),
-        }
+        Self::parse_setting(raw).unwrap_or_else(|| super::device::detect_firmware_uncached(root))
     }
+    /// The value saved in sync.json.
     pub fn name(self) -> &'static str {
         match self {
             Firmware::Stock => "stock",
             Firmware::RepriseOs => "repriseos",
+            Firmware::Rockbox => "rockbox",
+            Firmware::RockWheel => "rockwheel",
         }
+    }
+    /// For people: "RockWheel", "Apple firmware".
+    pub fn label(self) -> &'static str {
+        match self {
+            Firmware::Stock => "Apple firmware",
+            Firmware::RepriseOs => "RepriseOS",
+            Firmware::Rockbox => "Rockbox",
+            Firmware::RockWheel => "RockWheel",
+        }
+    }
+    /// Short form under the player's sprite.
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Firmware::Stock => "stock",
+            other => other.label(),
+        }
+    }
+    /// Root-relative music folder this firmware lists.
+    pub fn music_folder(self) -> &'static str {
+        match self {
+            Firmware::RockWheel => "Music",
+            _ => "iPod_Control/Music",
+        }
+    }
+    /// Whether a sync rebuilds `iPod_Control/iTunes/iTunesDB`.
+    pub fn writes_itunesdb(self) -> bool {
+        self != Firmware::RockWheel
+    }
+    /// Whether the iPod shows nothing without an iTunesDB. Rockbox still plays
+    /// the files from its own database, so a missing one is only a warning.
+    pub fn needs_itunesdb(self) -> bool {
+        matches!(self, Firmware::Stock | Firmware::RepriseOs)
+    }
+    /// The decoders on the side that reads the iTunesDB.
+    fn plays_everything(self) -> bool {
+        matches!(self, Firmware::RepriseOs | Firmware::RockWheel)
     }
 }
 
@@ -95,7 +160,7 @@ pub fn playable(ext: &str, t: &TagInfo, firmware: Firmware) -> bool {
     let Some((_, _, needs_reprise)) = format(ext) else {
         return false;
     };
-    if firmware == Firmware::RepriseOs {
+    if firmware.plays_everything() {
         return true;
     }
     if needs_reprise {

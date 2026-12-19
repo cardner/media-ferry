@@ -533,14 +533,45 @@ const NW_ZX500_32: [&str; HEIGHT / 2] = [
     "EOOOOOOOOOOOOE.",
 ];
 
-/// Model and firmware shown under the sprite.
-pub fn kind_label(kind: &str) -> &'static str {
+/// Which picture a player gets, named by the kind whose art it is: the
+/// family its reported model belongs to (any NW-ZX looks like the ZX500,
+/// any NW-WM1 like the WM1A, any NW-A like the A55), else its kind's own.
+pub fn picture(kind: &str, model: &str) -> &'static str {
+    let family = model.trim().to_ascii_uppercase();
+    let family = family.strip_prefix("NW-").unwrap_or(&family);
     match kind {
-        KIND_IPOD => "iPod · Rockbox",
-        KIND_STOCK => "WM1A · stock",
-        KIND_ANDROID => "ZX500 · Android",
-        _ => "NW-A55 · Cinder",
+        KIND_IPOD => KIND_IPOD,
+        _ if family.starts_with("ZX") => KIND_ANDROID,
+        _ if family.starts_with("WM1") => KIND_STOCK,
+        _ if family.starts_with('A') => crate::walkman::KIND_CINDER,
+        KIND_STOCK => KIND_STOCK,
+        KIND_ANDROID => KIND_ANDROID,
+        _ => crate::walkman::KIND_CINDER,
     }
+}
+
+/// Model and firmware shown under the sprite: the model the player reported
+/// (`NW-ZX300 · Cinder`), or just "Walkman" / "iPod" when it reported none.
+pub fn kind_label(kind: &str, model: &str) -> String {
+    device_label(kind, model, "")
+}
+
+/// `kind_label` with an iPod's firmware sub-type (`RockWheel`, `RepriseOS`,
+/// `stock`, …) in place of the generic "Rockbox"; empty when unknown.
+pub fn device_label(kind: &str, model: &str, ipod_firmware: &str) -> String {
+    let firmware = match kind {
+        KIND_IPOD if !ipod_firmware.is_empty() => ipod_firmware,
+        KIND_IPOD => "Rockbox",
+        KIND_STOCK => "stock",
+        KIND_ANDROID => "Android",
+        _ => "Cinder",
+    };
+    let model = match model.trim() {
+        "" if kind == KIND_IPOD => "iPod",
+        "" => "Walkman",
+        model => model,
+    };
+    format!("{model} · {firmware}")
 }
 
 #[cfg(test)]
@@ -594,7 +625,33 @@ mod tests {
             assert_eq!(widths.iter().max(), Some(&widths[2]));
             assert_eq!(widths.iter().min(), Some(&widths[3]));
         }
-        assert_eq!(kind_label(KIND_STOCK), "WM1A · stock");
+        assert_eq!(kind_label(KIND_STOCK, ""), "Walkman · stock");
+        assert_eq!(kind_label(KIND_CINDER, "NW-ZX300"), "NW-ZX300 · Cinder");
+        assert_eq!(kind_label(KIND_ANDROID, "NW-ZX507"), "NW-ZX507 · Android");
+        assert_eq!(kind_label(KIND_IPOD, ""), "iPod · Rockbox");
+        assert_eq!(device_label(KIND_IPOD, "", "RockWheel"), "iPod · RockWheel");
+        assert_eq!(
+            device_label(KIND_CINDER, "", "RockWheel"),
+            "Walkman · Cinder"
+        );
+    }
+
+    #[test]
+    fn picture_follows_the_model_family() {
+        assert_eq!(
+            picture(KIND_CINDER, "NW-ZX300"),
+            KIND_ANDROID,
+            "ZX300 looks like the ZX500"
+        );
+        assert_eq!(picture(KIND_STOCK, "NW-ZX300"), KIND_ANDROID);
+        assert_eq!(picture(KIND_CINDER, "NW-WM1Z"), KIND_STOCK);
+        assert_eq!(picture(KIND_ANDROID, "NW-A105"), KIND_CINDER);
+        assert_eq!(picture(KIND_CINDER, "NW-A55"), KIND_CINDER);
+        // No model: the kind's own picture.
+        assert_eq!(picture(KIND_CINDER, ""), KIND_CINDER);
+        assert_eq!(picture(KIND_STOCK, ""), KIND_STOCK);
+        assert_eq!(picture(KIND_ANDROID, ""), KIND_ANDROID);
+        assert_eq!(picture(KIND_IPOD, "NW-ZX300"), KIND_IPOD);
     }
 
     /// Every cell is one colour, top and bottom, so the screen never needs a

@@ -230,7 +230,7 @@ pub(crate) fn file_stem(name: &str) -> String {
     }
 }
 
-fn strip_playlist_ext(name: &str) -> &str {
+pub(crate) fn strip_playlist_ext(name: &str) -> &str {
     let lower = name.to_ascii_lowercase();
     for ext in [".m3u8", ".m3u"] {
         if lower.ends_with(ext) {
@@ -273,10 +273,12 @@ fn same_tracks(a: &HashSet<String>, b: &HashSet<String>) -> bool {
 
 /// A playlist line for a library file on the iPod.
 fn ipod_line(folder: &str, rel: &str) -> String {
-    format!(
-        "/{folder}/{}",
-        crate::ipod::short_path(&rel.replace('\\', "/"))
-    )
+    let rel = rel.replace('\\', "/");
+    if crate::ipod::uses_short_names(folder) {
+        format!("/{folder}/{}", crate::ipod::short_path(&rel))
+    } else {
+        format!("/{folder}/{rel}")
+    }
 }
 
 // ── state ──────────────────────────────────────────────────────
@@ -623,6 +625,25 @@ pub fn summary(plan: &IpodPlan) -> Vec<String> {
     rows
 }
 
+/// [`summary`] after [`apply_changes`]: only the playlists it wrote, then
+/// those it removed and why others were skipped; one written as it already
+/// was is not listed.
+pub fn changed_summary(plan: &IpodPlan, written: &[String]) -> Vec<String> {
+    let changed: HashSet<&str> = written.iter().map(String::as_str).collect();
+    let only = IpodPlan {
+        write: plan
+            .write
+            .iter()
+            .filter(|f| changed.contains(f.file_name.as_str()))
+            .cloned()
+            .collect(),
+        remove: plan.remove.clone(),
+        logs: plan.logs.clone(),
+        ..IpodPlan::default()
+    };
+    summary(&only)
+}
+
 /// The Playlists screen: what the iPod holds by source, what the next sync
 /// changes, and what it skips.
 pub fn listing_rows(plan: &IpodPlan) -> Vec<String> {
@@ -722,9 +743,14 @@ pub fn ipod_listing(config: &AppConfig) -> Option<Vec<String>> {
 /// Write the planned files (only those that changed), remove the others and
 /// save the record. Returns (written, removed).
 pub fn apply(plan: &IpodPlan) -> Result<(usize, usize), String> {
+    apply_changes(plan).map(|(written, removed)| (written.len(), removed))
+}
+
+/// [`apply`], returning the file names it wrote (those that changed).
+pub fn apply_changes(plan: &IpodPlan) -> Result<(Vec<String>, usize), String> {
     let dir = plan.root.join(&plan.dir);
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let mut written = 0usize;
+    let mut written = Vec::new();
     for f in &plan.write {
         let path = dir.join(&f.file_name);
         if fs::read_to_string(&path).ok().as_deref() == Some(f.body.as_str()) {
@@ -732,7 +758,7 @@ pub fn apply(plan: &IpodPlan) -> Result<(usize, usize), String> {
         }
         storage::write_text(&path.to_string_lossy(), &f.body)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        written += 1;
+        written.push(f.file_name.clone());
     }
     let mut removed = 0usize;
     for f in &plan.remove {
@@ -743,6 +769,48 @@ pub fn apply(plan: &IpodPlan) -> Result<(usize, usize), String> {
     }
     write_state(&plan.root, &plan.owned).map_err(|e| format!("could not save {STATE}: {e}"))?;
     Ok((written, removed))
+}
+
+/// iPod, after the copy: drop the lines of the playlists this app owns whose
+/// file is not on the iPod (cut by the budget, or the copy failed), so no
+/// playlist names a song it cannot play. The next sync writes the full list
+/// again and trims it to what is there then. Other tools' playlists are left
+/// alone. Returns (files changed, lines dropped).
+pub fn trim_to_device(root: &Path) -> (usize, usize) {
+    let dir = root.join(crate::ipod::PLAYLISTS);
+    let (mut files, mut dropped) = (0usize, 0usize);
+    for name in read_state(root).into_keys() {
+        let path = dir.join(&name);
+        let Ok(raw) = fs::read(&path) else { continue };
+        let text = String::from_utf8_lossy(&raw);
+        let mut kept: Vec<&str> = Vec::new();
+        let mut gone = 0usize;
+        for line in text.lines() {
+            let entry = line.trim().trim_start_matches('\u{feff}').trim_matches('"');
+            if entry.starts_with('/') && !root.join(entry.trim_start_matches('/')).is_file() {
+                gone += 1;
+                // its #EXTINF goes with it
+                if kept
+                    .last()
+                    .is_some_and(|l| l.trim_start().starts_with("#EXTINF"))
+                {
+                    kept.pop();
+                }
+                continue;
+            }
+            kept.push(line);
+        }
+        if gone == 0 {
+            continue;
+        }
+        let mut body = kept.join("\n");
+        body.push('\n');
+        if storage::write_text(&path.to_string_lossy(), &body).is_ok() {
+            files += 1;
+            dropped += gone;
+        }
+    }
+    (files, dropped)
 }
 
 // ── which playlists are worth having ───────────────────────────
@@ -759,19 +827,21 @@ pub enum Hidden {
 }
 
 /// For playlists `(origin, name, tracks in the library, tracks missing)`:
-/// of those with exactly the same name only the one with the most tracks in
-/// the library counts (then the fewest missing, then the earlier source);
-/// one with fewer than half its tracks in the library does not count.
+/// of those with the same [`name_key`] (the key [`plan_device_with`] uses, so
+/// "Mix" and "mix" are one name) only the one with the most tracks in the
+/// library counts (then the fewest missing, then the earlier source); one
+/// with fewer than half its tracks in the library does not count.
 pub fn hidden(lists: &[(Origin, &str, usize, usize)]) -> Vec<Hidden> {
-    let mut best: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut best: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let rank = |&(o, _, found, missing): &(Origin, &str, usize, usize)| {
         (found, std::cmp::Reverse(missing), std::cmp::Reverse(o))
     };
     for (i, l) in lists.iter().enumerate() {
-        match best.get(l.1) {
+        let key = name_key(l.1);
+        match best.get(&key) {
             Some(&b) if rank(l) <= rank(&lists[b]) => {}
             _ => {
-                best.insert(l.1, i);
+                best.insert(key, i);
             }
         }
     }
@@ -1010,29 +1080,90 @@ pub fn sync_step(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Vec<Stri
         }
     }
     if steps.navidrome && crate::navidrome::configured(config) {
-        match crate::navidrome::fetch(&config.credentials, progress) {
-            Ok(lists) => sources.push(navidrome_source(
-                &lists,
-                &index,
-                config.credentials.audiomuse_ready(),
-                &mut notes,
-            )),
+        // only the chosen playlists' songs are downloaded (and any not cached
+        // yet, so Choose music can offer them); the rest keep their cached
+        // tracks, so the cache still holds every playlist on the server
+        let mut cache = RemoteCache::load(&config.source_dir());
+        cache.rematch(&index);
+        let cached = cache.get(Origin::Navidrome);
+        let sel = config.selection();
+        let wanted = |name: &str, id: &str| {
+            sel.includes_playlist(Origin::Navidrome.as_str(), name, id)
+                || cached_playlist(cached, name, id).is_none()
+        };
+        match crate::navidrome::fetch_where(&config.credentials, progress, &wanted) {
+            Ok((fetched, listed)) => {
+                let skip_audiomuse = config.credentials.audiomuse_ready();
+                let mut source = navidrome_source(&fetched, &index, skip_audiomuse, &mut notes);
+                source
+                    .playlists
+                    .extend(reuse_cached(&listed, &fetched, cached, skip_audiomuse));
+                sources.push(source)
+            }
             Err(e) => notes.push(format!("{e}; Navidrome playlists on the iPod kept")),
         }
     }
     remember(config, &sources, &mut notes);
     let plan = plan_chosen(config, &Device::ipod(&root, &folder), sources, &mut notes);
-    match apply(&plan) {
-        Ok((written, removed)) => logs.push(format!(
-            "  {} playlist(s): {written} written, {} unchanged, {removed} removed",
-            plan.owned.len(),
-            plan.write.len() - written
-        )),
-        Err(e) => logs.push(format!("  {e}")),
+    match apply_changes(&plan) {
+        Ok((written, removed)) => {
+            logs.push(format!(
+                "  {} playlist(s): {} written, {} unchanged, {removed} removed",
+                plan.owned.len(),
+                written.len(),
+                plan.owned.len() - written.len()
+            ));
+            logs.extend(notes.into_iter().map(|l| format!("  {l}")));
+            logs.extend(
+                changed_summary(&plan, &written)
+                    .into_iter()
+                    .map(|l| format!("  {l}")),
+            );
+        }
+        Err(e) => {
+            logs.push(format!("  {e}"));
+            logs.extend(notes.into_iter().map(|l| format!("  {l}")));
+        }
     }
-    logs.extend(notes.into_iter().map(|l| format!("  {l}")));
-    logs.extend(summary(&plan).into_iter().map(|l| format!("  {l}")));
     logs
+}
+
+/// A cached playlist of `cached`, by id, else by name.
+fn cached_playlist<'a>(
+    cached: Option<&'a CachedSource>,
+    name: &str,
+    id: &str,
+) -> Option<&'a CachedPlaylist> {
+    let lists = &cached?.playlists;
+    lists
+        .iter()
+        .find(|c| !id.is_empty() && c.id == id)
+        .or_else(|| lists.iter().find(|c| c.name == name))
+}
+
+/// The playlists the server listed but whose songs were not downloaded, with
+/// the tracks the cache has for them (named as the server names them now).
+fn reuse_cached(
+    listed: &[(String, String)],
+    fetched: &[crate::navidrome::Playlist],
+    cached: Option<&CachedSource>,
+    skip_audiomuse: bool,
+) -> Vec<SourcePlaylist> {
+    let got: HashSet<&str> = fetched.iter().map(|p| p.id.as_str()).collect();
+    listed
+        .iter()
+        .filter(|(id, _)| !got.contains(id.as_str()))
+        .filter(|(_, name)| !(skip_audiomuse && crate::audiomuse::classify(name).0 != "playlist"))
+        .filter_map(|(id, name)| {
+            let c = cached_playlist(cached, name, id)?;
+            Some(SourcePlaylist {
+                name: name.clone(),
+                id: id.clone(),
+                tracks: c.tracks.clone(),
+                missing: c.missing.clone(),
+            })
+        })
+        .collect()
 }
 
 /// The player's selection applied to what was read: playlists it leaves out
@@ -1151,6 +1282,47 @@ impl RemoteCache {
         }
         let body = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
         fs::write(path, body)
+    }
+
+    /// [`Self::load`], with the songs kept as missing matched again against
+    /// the library as it is now (indexed or tagged since the last pull), so
+    /// what counts as in the library never depends on when it was pulled.
+    pub fn load_matched(library: &str) -> Self {
+        let mut cache = Self::load(library);
+        if cache
+            .sources
+            .iter()
+            .any(|s| s.playlists.iter().any(|p| !p.missing.is_empty()))
+        {
+            cache.rematch(&LibraryIndex::from_catalog(library));
+        }
+        cache
+    }
+
+    /// Move each missing "artist – title" the library now has into the
+    /// playlist's tracks, in place. Returns how many were found. Not saved.
+    pub fn rematch(&mut self, index: &LibraryIndex) -> usize {
+        let mut found = 0;
+        for p in self.sources.iter_mut().flat_map(|s| s.playlists.iter_mut()) {
+            let mut still = Vec::new();
+            for m in std::mem::take(&mut p.missing) {
+                let hit = m
+                    .split_once(" – ")
+                    .and_then(|(artist, title)| index.resolve(artist, title));
+                match hit {
+                    Some(e) => {
+                        let rel = e.rel_path.replace('\\', "/");
+                        if !p.tracks.contains(&rel) {
+                            p.tracks.push(rel);
+                        }
+                        found += 1;
+                    }
+                    None => still.push(m),
+                }
+            }
+            p.missing = still;
+        }
+        found
     }
 
     /// Replace what is kept for one source with what was just read.
@@ -1496,6 +1668,289 @@ mod tests {
         let mut notes = Vec::new();
         hidden_notes(dropped, &mut notes);
         assert_eq!(notes.len(), 2);
+    }
+
+    #[test]
+    fn playlists_not_downloaded_keep_their_cached_tracks() {
+        let cp = |name: &str, id: &str, track: &str| CachedPlaylist {
+            name: name.into(),
+            id: id.into(),
+            tracks: vec![track.into()],
+            missing: vec![],
+        };
+        let cached = CachedSource {
+            origin: "navidrome".into(),
+            fetched_at: 0,
+            playlists: vec![
+                cp("Gym", "nd-2", "C/3.flac"),
+                cp("Old Name", "nd-3", "D/4.flac"),
+                cp("Late", "nd-1", "B/2.flac"),
+            ],
+        };
+        let listed: Vec<(String, String)> = [
+            ("nd-1", "Late"),
+            ("nd-2", "Gym"),
+            ("nd-3", "New Name"),
+            ("nd-4", "Late_instant"),
+        ]
+        .iter()
+        .map(|(i, n)| (i.to_string(), n.to_string()))
+        .collect();
+        let fetched = vec![crate::navidrome::Playlist {
+            id: "nd-1".into(),
+            name: "Late".into(),
+            songs: vec![],
+        }];
+        let reused = reuse_cached(&listed, &fetched, Some(&cached), true);
+        let got: Vec<(&str, &str, &str)> = reused
+            .iter()
+            .map(|p| (p.name.as_str(), p.id.as_str(), p.tracks[0].as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [("Gym", "nd-2", "C/3.flac"), ("New Name", "nd-3", "D/4.flac")],
+            "the fetched one is not repeated, a renamed one is found by id, an AudioMuse mix is left out"
+        );
+        assert!(
+            cached_playlist(Some(&cached), "Brand New", "nd-9").is_none(),
+            "an uncached one is downloaded"
+        );
+    }
+
+    #[test]
+    fn untagged_library_files_are_found_by_folder_and_bare_title() {
+        assert_eq!(
+            crate::likes::strip_leading_track_no_for_tests("01 Ecruteak City"),
+            Some("Ecruteak City")
+        );
+        assert_eq!(
+            crate::likes::strip_leading_track_no_for_tests("2-03 Song"),
+            Some("Song")
+        );
+        assert_eq!(
+            crate::likes::strip_leading_track_no_for_tests(
+                "06_Passenger Seat".replace('_', " ").as_str()
+            ),
+            Some("Passenger Seat")
+        );
+        assert_eq!(
+            crate::likes::strip_leading_track_no_for_tests("Ecruteak City"),
+            None
+        );
+        let untagged = |rel: &str, title: &str| Entry {
+            rel_path: rel.into(),
+            artist: String::new(),
+            title: title.into(),
+            album: String::new(),
+            track_no: 0,
+        };
+        let index = LibraryIndex::from_entries(
+            "/lib",
+            vec![
+                untagged(
+                    "Super Lofi 64/Poké Lofi/01 Ecruteak City.flac",
+                    "01 Ecruteak City",
+                ),
+                untagged("Jay-Z/Album/99 Problems.flac", "99 Problems"),
+            ],
+        );
+        assert_eq!(
+            index
+                .resolve("Super Lofi 64", "Ecruteak City")
+                .map(|e| e.rel_path.as_str()),
+            Some("Super Lofi 64/Poké Lofi/01 Ecruteak City.flac")
+        );
+        assert!(
+            index.resolve("Jay-Z", "99 Problems").is_some(),
+            "a title that starts with a number is still found whole"
+        );
+    }
+
+    #[test]
+    fn a_leading_the_on_either_side_does_not_stop_a_match() {
+        let entry = |rel: &str, artist: &str, title: &str| Entry {
+            rel_path: rel.into(),
+            artist: artist.into(),
+            title: title.into(),
+            album: String::new(),
+            track_no: 0,
+        };
+        let index = LibraryIndex::from_entries(
+            "/lib",
+            vec![
+                entry(
+                    "The Smashing Pumpkins/Mellon Collie/1-Cupid de Locke.m4a",
+                    "",
+                    "1-Cupid de Locke",
+                ),
+                entry(
+                    "Flaming Lips/Yoshimi/Fight Test.flac",
+                    "Flaming Lips",
+                    "Fight Test",
+                ),
+                entry(
+                    "The The/Soul Mining/Uncertain Smile.flac",
+                    "The The",
+                    "Uncertain Smile",
+                ),
+            ],
+        );
+        let found = |a: &str, t: &str| index.resolve(a, t).map(|e| e.rel_path.clone());
+        assert_eq!(
+            found("Smashing Pumpkins", "Cupid de Locke").as_deref(),
+            Some("The Smashing Pumpkins/Mellon Collie/1-Cupid de Locke.m4a"),
+            "the folder has The, the playlist does not"
+        );
+        assert!(
+            found("The Flaming Lips", "Fight Test").is_some(),
+            "the playlist has The"
+        );
+        assert!(
+            found("The The", "Uncertain Smile").is_some(),
+            "The The is still The The"
+        );
+        assert!(
+            found("Smashing Pumpkins", "Fight Test").is_none(),
+            "the title must still match"
+        );
+    }
+
+    #[test]
+    fn missing_songs_the_library_now_has_are_matched_on_load() {
+        let untagged = |rel: &str, title: &str| Entry {
+            rel_path: rel.into(),
+            artist: String::new(),
+            title: title.into(),
+            album: String::new(),
+            track_no: 0,
+        };
+        let index = LibraryIndex::from_entries(
+            "/lib",
+            vec![untagged(
+                "Joe Webb/Neath Beat/11 Uncle Paul.flac",
+                "11 Uncle Paul",
+            )],
+        );
+        let mut cache = RemoteCache::default();
+        cache.put(&Source {
+            origin: Origin::Navidrome,
+            playlists: vec![SourcePlaylist {
+                name: "Morning".into(),
+                tracks: vec!["A/B/1.flac".into()],
+                missing: vec!["Joe Webb – Uncle Paul".into(), "Nobody – Nothing".into()],
+                ..SourcePlaylist::default()
+            }],
+        });
+        assert_eq!(cache.rematch(&index), 1);
+        let p = &cache.get(Origin::Navidrome).unwrap().playlists[0];
+        assert_eq!(
+            p.tracks,
+            ["A/B/1.flac", "Joe Webb/Neath Beat/11 Uncle Paul.flac"]
+        );
+        assert_eq!(p.missing, ["Nobody – Nothing"]);
+    }
+
+    #[test]
+    fn the_sync_log_lists_only_playlists_that_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pl = |name: &str, t: &str| SourcePlaylist {
+            name: name.into(),
+            tracks: vec![t.into()],
+            ..SourcePlaylist::default()
+        };
+        let sources = || {
+            vec![Source {
+                origin: Origin::Library,
+                playlists: vec![pl("Mix", "A/1.flac"), pl("Gym", "A/2.flac")],
+            }]
+        };
+        let plan = plan_ipod(root, FOLDER, sources());
+        let (written, _) = apply_changes(&plan).unwrap();
+        assert_eq!(written.len(), 2);
+        assert_eq!(changed_summary(&plan, &written).len(), 2);
+        // nothing changed: nothing listed
+        let plan = plan_ipod(root, FOLDER, sources());
+        let (written, _) = apply_changes(&plan).unwrap();
+        assert!(written.is_empty());
+        assert!(
+            changed_summary(&plan, &written).is_empty(),
+            "{:?}",
+            changed_summary(&plan, &written)
+        );
+        assert_eq!(summary(&plan).len(), 2, "the preview still lists them all");
+    }
+
+    #[test]
+    fn owned_ipod_playlists_lose_lines_for_songs_not_on_the_ipod() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let music = root.join(FOLDER).join("A/B");
+        fs::create_dir_all(&music).unwrap();
+        fs::write(music.join("1.flac"), "x").unwrap();
+        let lists = root.join(crate::ipod::PLAYLISTS);
+        fs::create_dir_all(&lists).unwrap();
+        let body = format!("#EXTM3U\n/{FOLDER}/A/B/1.flac\n#EXTINF:1,Two\n/{FOLDER}/A/B/2.flac\n");
+        fs::write(lists.join("Mix.m3u8"), &body).unwrap();
+        fs::write(lists.join("Theirs.m3u8"), &body).unwrap();
+        write_state(
+            root,
+            &BTreeMap::from([("Mix.m3u8".to_string(), Origin::Library)]),
+        )
+        .unwrap();
+        assert_eq!(trim_to_device(root), (1, 1));
+        assert_eq!(
+            fs::read_to_string(lists.join("Mix.m3u8")).unwrap(),
+            format!("#EXTM3U\n/{FOLDER}/A/B/1.flac\n")
+        );
+        assert_eq!(
+            fs::read_to_string(lists.join("Theirs.m3u8")).unwrap(),
+            body,
+            "another tool's playlist is left alone"
+        );
+        assert_eq!(trim_to_device(root), (0, 0));
+    }
+
+    #[test]
+    fn names_differing_only_in_case_or_punctuation_are_one_playlist() {
+        let lists = [
+            (Origin::Library, "Mix", 2, 0),
+            (Origin::Navidrome, "mix", 5, 0),
+            (Origin::Library, "Road-Trip", 4, 0),
+            (Origin::Navidrome, "road trip", 4, 0),
+        ];
+        assert_eq!(
+            hidden(&lists),
+            [Hidden::Duplicate, Hidden::No, Hidden::No, Hidden::Duplicate],
+            "the fullest copy wins whatever its case; on a tie, the library"
+        );
+    }
+
+    #[test]
+    fn sync_keeps_the_fuller_copy_of_a_name_whatever_its_case() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join(crate::ipod::PLAYLISTS)).unwrap();
+        let pl = |name: &str, n: usize| SourcePlaylist {
+            name: name.into(),
+            tracks: (0..n).map(|i| format!("A/B/{i}.flac")).collect(),
+            ..SourcePlaylist::default()
+        };
+        let mut sources = vec![
+            Source {
+                origin: Origin::Library,
+                playlists: vec![pl("Mix", 2)],
+            },
+            Source {
+                origin: Origin::Navidrome,
+                playlists: vec![pl("mix", 5)],
+            },
+        ];
+        drop_hidden(&mut sources, &|_, _| true);
+        let plan = plan_ipod(root, FOLDER, sources);
+        assert_eq!(plan.write.len(), 1);
+        assert_eq!(plan.write[0].origin, Origin::Navidrome);
+        assert_eq!(plan.write[0].matched, 5);
     }
 
     use super::*;

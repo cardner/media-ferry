@@ -417,7 +417,7 @@ impl Tree {
         let mut tree = Tree::from_rows(rows, lists, &|rel| {
             held.contains(&storage::fold_rel(&config.device_rel(rel)))
         });
-        tree.add_remote(&RemoteCache::load(&src));
+        tree.add_remote(&RemoteCache::load_matched(&src));
         let state = crate::likes::State::load(&crate::paths::likes_state_path());
         if !state.liked.is_empty() {
             let index = crate::likes::LibraryIndex::from_catalog(&src);
@@ -619,6 +619,9 @@ pub struct Picker {
     playlist: Option<usize>,
     /// The Playlists view shows only this source's playlists (`o` cycles).
     pub source: Option<Origin>,
+    /// The Playlists view also lists, dimmed, the playlists with fewer than
+    /// half their tracks in the library (`i` toggles).
+    pub show_incomplete: bool,
     pub filter: String,
     pub filtering: bool,
     pub cursor: usize,
@@ -651,6 +654,7 @@ impl Picker {
             album: None,
             playlist: None,
             source: None,
+            show_incomplete: false,
             filter: String::new(),
             filtering: false,
             cursor: 0,
@@ -693,7 +697,14 @@ impl Picker {
             Tree::load(config, held),
             config.selection(),
             budget,
-            crate::sprites::kind_label(&kind).to_string(),
+            crate::sprites::kind_label(
+                &kind,
+                &config
+                    .settings
+                    .active_profile()
+                    .map(|p| p.model.clone())
+                    .unwrap_or_default(),
+            ),
         );
         p.ipod = config.is_ipod();
         p.resolve();
@@ -1075,7 +1086,8 @@ impl Picker {
     }
 
     /// Is the playlist in the Playlists view? Not a duplicate, from the
-    /// chosen source, and mostly in the library (or named by a rule).
+    /// chosen source, and mostly in the library (or named by a rule, or
+    /// mostly-missing ones are shown).
     fn listed(&self, p: usize) -> bool {
         let pl = &self.tree.playlists[p];
         if self.source.is_some_and(|o| o != pl.origin) {
@@ -1084,12 +1096,15 @@ impl Picker {
         match pl.hidden {
             Hidden::No => true,
             Hidden::Duplicate => false,
-            Hidden::Missing => self
-                .sel
-                .include
-                .iter()
-                .chain(&self.sel.exclude)
-                .any(|r| self.covers(Item::Playlist(p), r)),
+            Hidden::Missing => {
+                (self.show_incomplete && !pl.tracks.is_empty())
+                    || self
+                        .sel
+                        .include
+                        .iter()
+                        .chain(&self.sel.exclude)
+                        .any(|r| self.covers(Item::Playlist(p), r))
+            }
         }
     }
 
@@ -1115,14 +1130,17 @@ impl Picker {
         self.cursor = 0;
     }
 
-    /// (shown, duplicates hidden, mostly missing hidden) for the source shown.
-    fn playlist_counts(&self) -> (usize, usize, usize) {
-        let mut c = (0, 0, 0);
+    /// (shown, duplicates hidden, mostly missing hidden, mostly missing shown
+    /// dimmed) for the source shown.
+    fn playlist_counts(&self) -> (usize, usize, usize, usize) {
+        let mut c = (0, 0, 0, 0);
         for (p, pl) in self.tree.playlists.iter().enumerate() {
             if self.source.is_some_and(|o| o != pl.origin) {
                 continue;
             }
-            if self.listed(p) {
+            if pl.hidden == Hidden::Missing && self.listed(p) {
+                c.3 += 1;
+            } else if self.listed(p) {
                 c.0 += 1;
             } else if pl.hidden == Hidden::Duplicate {
                 c.1 += 1;
@@ -1349,6 +1367,11 @@ impl Picker {
             KeyCode::Char('o') if self.view == View::Playlists && self.playlist.is_none() => {
                 self.next_source()
             }
+            KeyCode::Char('i') if self.view == View::Playlists && self.playlist.is_none() => {
+                self.show_incomplete = !self.show_incomplete;
+                self.marks.clear();
+                self.cursor = 0;
+            }
             KeyCode::Esc if !self.marks.is_empty() => self.marks.clear(),
             KeyCode::Esc | KeyCode::Char('q') => {
                 if self.dirty() {
@@ -1566,14 +1589,16 @@ impl Picker {
                 let pl = &self.tree.playlists[p];
                 let found = pl.tracks.len();
                 let on = self.wanted[p];
+                let thin = pl.hidden == Hidden::Missing;
                 RowText {
                     box_: if on { ("[x]", AMBER) } else { ("[ ]", MUTED) },
                     name: pl.name.clone(),
-                    name_color: Color::Reset,
+                    name_color: if thin { MUTED } else { Color::Reset },
                     detail: format!(
-                        "{} · {found}/{} in library",
+                        "{} · {found}/{} in library{}",
                         source_label(pl.origin),
-                        found + pl.missing.len()
+                        found + pl.missing.len(),
+                        if thin { " · mostly missing" } else { "" }
                     ),
                     count: found.to_string(),
                     size: size(&pl.tracks),
@@ -1623,7 +1648,7 @@ impl Picker {
                         .iter()
                         .map(|(o, t)| format!("{} {}", source_label(*o), crate::playlists::age(*t)))
                         .collect();
-                    let (shown, dupes, thin) = self.playlist_counts();
+                    let (shown, dupes, thin, dimmed) = self.playlist_counts();
                     let mut hidden = Vec::new();
                     if dupes > 0 {
                         hidden.push(format!(
@@ -1632,13 +1657,23 @@ impl Picker {
                         ));
                     }
                     if thin > 0 {
-                        hidden.push(format!("{thin} mostly missing"));
+                        hidden.push(format!(
+                            "{thin} mostly missing{}",
+                            if self.show_incomplete {
+                                ""
+                            } else {
+                                " (i shows)"
+                            }
+                        ));
                     }
-                    let hidden = if hidden.is_empty() {
+                    let mut hidden = if hidden.is_empty() {
                         String::new()
                     } else {
                         format!(" · hidden: {}", hidden.join(", "))
                     };
+                    if self.show_incomplete {
+                        hidden.push_str(&format!(" · {dimmed} mostly missing, dimmed (i hides)"));
+                    }
                     let from = self.source.map(source_label).unwrap_or("All sources");
                     let pulled = if ages.is_empty() {
                         "p pulls Navidrome and AudioMuse".into()
@@ -1871,7 +1906,7 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
             }
             _ if !p.filter.is_empty() => "No matches. esc in the filter clears it.",
             View::Playlists if p.playlist.is_none() && !p.tree.playlists.is_empty() => {
-                "No playlists to show here: o shows another source (duplicates and mostly-missing ones are hidden)."
+                "No playlists to show here: o shows another source, i shows mostly-missing ones (duplicates stay hidden)."
             }
             View::Playlists => "No playlists yet: library playlists come from the playlist folder; p pulls Navidrome and AudioMuse.",
             _ => "Nothing here yet — index the library first (i on the dashboard).",
@@ -2114,6 +2149,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         ("L", "liked songs always on / off (♥ marks them)"),
         ("p", "pull Navidrome and AudioMuse playlists again"),
         ("o", "playlists from: all → library → AudioMuse → Navidrome"),
+        ("i", "mostly-missing playlists: hidden ⇄ shown dimmed"),
         ("v", "rules (d deletes one)"),
         ("s", "save"),
     ]
@@ -2627,10 +2663,35 @@ mod tests {
         );
         assert!(
             p.crumbs()
-                .contains("3 shown · hidden: 3 duplicates, 2 mostly missing"),
+                .contains("3 shown · hidden: 3 duplicates, 2 mostly missing (i shows)"),
             "{}",
             p.crumbs()
         );
+        // i: mostly-missing ones with any track in the library show, dimmed;
+        // one with none stays hidden
+        press(&mut p, KeyCode::Char('i'));
+        assert_eq!(
+            shown(&p),
+            ["audiomuse:m", "navidrome:b", "navidrome:d", "navidrome:e"]
+        );
+        assert!(
+            p.crumbs().contains(
+                "hidden: 3 duplicates, 1 mostly missing · 1 mostly missing, dimmed (i hides)"
+            ),
+            "{}",
+            p.crumbs()
+        );
+        let thin_row = p.row_text(Item::Playlist(
+            p.tree.playlists.iter().position(|pl| pl.id == "e").unwrap(),
+        ));
+        assert_eq!(thin_row.name_color, MUTED);
+        assert!(
+            thin_row.detail.ends_with("1/3 in library · mostly missing"),
+            "{}",
+            thin_row.detail
+        );
+        press(&mut p, KeyCode::Char('i'));
+        assert_eq!(shown(&p).len(), 3);
         // o: library → AudioMuse → Navidrome → all
         press(&mut p, KeyCode::Char('o'));
         assert_eq!(p.source, Some(Origin::Library));

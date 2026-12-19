@@ -69,6 +69,27 @@ fn unicodedata_combining(c: char) -> bool {
 }
 
 // Compiled once: these run for every library track when an index is built.
+fn track_no_re() -> &'static Regex {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^\d{1,3}(?:[-.]\d{1,3})?(?:\s*[-._]\s*|\s+)(\S.*)$").expect("valid regex")
+    })
+}
+
+/// A file-name title without its leading track number ("01 Song",
+/// "2-03 Song", "06_Song" → "Song"); None when it has none.
+fn strip_leading_track_no(title: &str) -> Option<&str> {
+    track_no_re()
+        .captures(title.trim())
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str())
+}
+
+#[cfg(test)]
+pub(crate) fn strip_leading_track_no_for_tests(title: &str) -> Option<&str> {
+    strip_leading_track_no(title)
+}
+
 fn noise_re() -> &'static Regex {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     RE.get_or_init(|| {
@@ -438,7 +459,19 @@ pub struct LibraryIndex {
     by_key: HashMap<String, usize>,
     by_loose: HashMap<String, usize>,
     by_folder: HashMap<String, usize>,
+    /// Artist (tag or folder) without a leading "The", for the last try.
+    by_bare: HashMap<String, usize>,
     by_rel: HashMap<String, usize>,
+}
+
+/// `artist` (already normalized) without a leading "the ": "The Smashing
+/// Pumpkins" and "Smashing Pumpkins" are one artist.
+fn drop_the(artist: &str) -> &str {
+    artist
+        .strip_prefix("the ")
+        .map(str::trim_start)
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(artist)
 }
 
 impl LibraryIndex {
@@ -511,6 +544,36 @@ impl LibraryIndex {
                 norm_title(&entry.title)
             ))
             .or_insert(idx);
+        // untagged (the title is the file name): "01 Ecruteak City" is also
+        // found as "Ecruteak City" under its folder's artist
+        if entry.artist.is_empty() {
+            if let Some(bare) = strip_leading_track_no(&entry.title) {
+                self.by_folder
+                    .entry(format!(
+                        "{}{UNIT}{}",
+                        folder_artist.to_lowercase(),
+                        norm_title(bare)
+                    ))
+                    .or_insert(idx);
+            }
+        }
+        let bare_title = if entry.artist.is_empty() {
+            strip_leading_track_no(&entry.title)
+        } else {
+            None
+        };
+        let artists = [
+            norm_artist(&entry.artist),
+            primary_artist(&entry.artist),
+            norm_artist(folder_artist),
+        ];
+        for artist in artists.iter().filter(|a| !a.is_empty()) {
+            for title in std::iter::once(entry.title.as_str()).chain(bare_title) {
+                self.by_bare
+                    .entry(format!("{}{UNIT}{}", drop_the(artist), norm_title(title)))
+                    .or_insert(idx);
+            }
+        }
         self.by_rel.entry(rel_key(&entry.rel_path)).or_insert(idx);
         self.entries.push(entry);
     }
@@ -550,6 +613,12 @@ impl LibraryIndex {
                 return self.entries.get(i);
             }
         }
+        for cand in artist_candidates(artist) {
+            let k = format!("{}{UNIT}{}", drop_the(&cand), norm_title(title));
+            if let Some(&i) = self.by_bare.get(&k) {
+                return self.entries.get(i);
+            }
+        }
         None
     }
 }
@@ -569,7 +638,7 @@ impl DeviceVolume {
     /// Where a library file is on this volume, relative to its music folder:
     /// an iPod stores it under a short `Fnn/NAME` path.
     pub fn device_rel(&self, rel: &str) -> String {
-        if self.ipod {
+        if self.ipod && crate::ipod::uses_short_names(&self.music_dir()) {
             crate::ipod::short_path(rel)
         } else {
             rel.to_string()
@@ -586,6 +655,10 @@ impl DeviceVolume {
             .to_string();
         if leaf.eq_ignore_ascii_case("music") {
             return self.root.clone();
+        }
+        if self.ipod && !storage::is_remote(&self.root) {
+            // RockWheel keeps it in /Music, the others in iPod_Control/Music
+            return walkman::ipod_music_path_for(&self.root, "");
         }
         if self.android && !storage::is_remote(&self.root) {
             if let Some(music) = walkman::ipod_music_dir(Path::new(&self.root)) {
@@ -908,8 +981,14 @@ fn write_ipod_ratings(
     match ratings::queue_likes(root, &liked, otg_likes) {
         Ok(w) => {
             result.log(format!(
-                "iPod: {} track(s) set to 5 stars, {} put back to their earlier rating (on the next iTunesDB write)",
-                w.liked, w.restored
+                "iPod: {} track(s) set to 5 stars, {} put back to their earlier rating ({})",
+                w.liked,
+                w.restored,
+                if w.written_now {
+                    "written to RockWheel's library now"
+                } else {
+                    "on the next iTunesDB write"
+                }
             ));
             if !w.kept.is_empty() {
                 result.log(format!(
@@ -1794,6 +1873,8 @@ pub fn log_media_player(header: &[String], ipod: bool) -> String {
     let client = log_client(header).unwrap_or("").to_ascii_lowercase();
     if client.starts_with("repriseos") {
         "iPod (RepriseOS)".into()
+    } else if client.starts_with("rockwheel") {
+        "iPod (RockWheel)".into()
     } else if client.starts_with("rockbox") {
         "iPod (Rockbox)".into()
     } else {
@@ -2349,6 +2430,8 @@ Queen\tOpera\tSkip\t2\t200\tS\t1700000300
         assert!(log_time_zone_unknown(&rockbox));
         assert_eq!(log_media_player(&rockbox, true), "iPod (Rockbox)");
         assert_eq!(log_media_player(&[], true), "iPod");
+        let rockwheel = vec!["#TZ/UTC".to_string(), "#CLIENT/RockWheel 3.0.0".to_string()];
+        assert_eq!(log_media_player(&rockwheel, true), "iPod (RockWheel)");
         assert_eq!(log_client(&["#CLIENT/ ".to_string()]), None);
     }
 

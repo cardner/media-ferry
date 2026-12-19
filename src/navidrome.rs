@@ -284,11 +284,26 @@ pub fn parse_playlist(resp: &Value) -> Playlist {
 }
 
 pub fn fetch(creds: &Credentials, progress: &mut dyn FnMut(&str)) -> Result<Vec<Playlist>, String> {
+    fetch_where(creds, progress, &|_, _| true).map(|(fetched, _)| fetched)
+}
+
+/// The playlists downloaded, and every playlist on the server as `(id, name)`.
+pub type Fetched = (Vec<Playlist>, Vec<(String, String)>);
+
+/// Every playlist on the server listed as `(id, name)` (one request), and the
+/// songs of only those `wanted(name, id)` picks (one request each).
+pub fn fetch_where(
+    creds: &Credentials,
+    progress: &mut dyn FnMut(&str),
+    wanted: &dyn Fn(&str, &str) -> bool,
+) -> Result<Fetched, String> {
     progress("Navidrome: listing playlists…");
     let list = parse_playlist_list(&call(creds, "getPlaylists", "")?);
+    let picked: Vec<&(String, String)> =
+        list.iter().filter(|(id, name)| wanted(name, id)).collect();
     let mut out = Vec::new();
-    for (n, (id, name)) in list.iter().enumerate() {
-        progress(&format!("Navidrome: {} ({}/{})", name, n + 1, list.len()));
+    for (n, (id, name)) in picked.iter().enumerate() {
+        progress(&format!("Navidrome: {} ({}/{})", name, n + 1, picked.len()));
         let mut playlist =
             parse_playlist(&call(creds, "getPlaylist", &format!("&id={}", encode(id)))?);
         if playlist.name.is_empty() {
@@ -296,7 +311,7 @@ pub fn fetch(creds: &Credentials, progress: &mut dyn FnMut(&str)) -> Result<Vec<
         }
         out.push(playlist);
     }
-    Ok(out)
+    Ok((out, list))
 }
 
 // ── matching and files ─────────────────────────────────────────
