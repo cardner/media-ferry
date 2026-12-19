@@ -65,7 +65,7 @@ fn base(value: &str) -> String {
 }
 
 fn unicodedata_combining(c: char) -> bool {
-    u8::from(unicode_normalization::char::canonical_combining_class(c)) != 0
+    unicode_normalization::char::canonical_combining_class(c) != 0
 }
 
 // Compiled once: these run for every library track when an index is built.
@@ -2108,8 +2108,10 @@ mod stock_tests {
         let mut liked = std::collections::BTreeMap::new();
         liked.insert(keep.clone(), keep_meta);
         liked.insert(drop.clone(), drop_meta);
-        let mut state = State::default();
-        state.liked = liked.clone();
+        let mut state = State {
+            liked: liked.clone(),
+            ..State::default()
+        };
         state.set_snapshot(&config.device_snapshot_key(), liked);
         state.stock_playlist_paths.insert(
             stock_playlist_key(&config.device_id, "internal"),
@@ -2178,8 +2180,10 @@ mod stock_tests {
             ..stock_config(&root_s)
         };
         let index = LibraryIndex::default();
-        let mut state = State::default();
-        state.path = root.join("state.json");
+        let mut state = State {
+            path: root.join("state.json"),
+            ..State::default()
+        };
         let lb = |tracks: &[&str]| SourceView {
             name: "listenbrainz".into(),
             available: true,
@@ -2329,8 +2333,10 @@ mod stock_tests {
         fs::write(root.join("MUSIC").join("Liked Songs.m3u8"), "old").unwrap();
         let root_s = root.to_string_lossy().into_owned();
         let config = stock_config(&root_s);
-        let mut state = State::default();
-        state.path = root.join("state.json");
+        let mut state = State {
+            path: root.join("state.json"),
+            ..State::default()
+        };
         let mut plan = Plan::default();
         plan.playlist
             .insert(root_s.clone(), vec!["Artist/01.flac".into()]);

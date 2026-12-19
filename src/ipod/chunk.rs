@@ -34,10 +34,10 @@ pub fn put_u64(b: &mut [u8], o: usize, v: u64) {
 }
 
 fn is_list(tag: &[u8; 4]) -> bool {
-    LIST_TAGS.iter().any(|t| *t == tag)
+    LIST_TAGS.contains(&tag)
 }
 fn is_leaf(tag: &[u8; 4]) -> bool {
-    LEAF_TAGS.iter().any(|t| *t == tag)
+    LEAF_TAGS.contains(&tag)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

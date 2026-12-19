@@ -424,11 +424,13 @@ fn dest_walk_marks_sidecars_and_extra_audio_stale() {
 }
 
 fn test_app_config(src: &Path, music: &Path, playlists: &Path) -> AppConfig {
-    let mut settings = SyncSettings::default();
-    settings.source_dir = src.to_string_lossy().into_owned();
-    settings.playlist_dir = playlists.to_string_lossy().into_owned();
-    settings.auto_detect_drives = false;
-    settings.active_device = "test".into();
+    let mut settings = SyncSettings {
+        source_dir: src.to_string_lossy().into_owned(),
+        playlist_dir: playlists.to_string_lossy().into_owned(),
+        auto_detect_drives: false,
+        active_device: "test".into(),
+        ..SyncSettings::default()
+    };
     settings.devices.insert(
         "test".into(),
         walkman::DeviceProfile {
@@ -541,7 +543,9 @@ fn plan_diff_buckets_add_modify_remove_unchanged() {
     assert_eq!(diff.unchanged_bytes, 5000);
 }
 
-/// Set a folder's modified time to a fixed past instant.
+/// Set a folder's modified time to a fixed past instant. `File::set_times`
+/// is Rust 1.75, a release past the crate's 1.74 floor; only the tests use it.
+#[allow(clippy::incompatible_msrv)]
 fn age_dir(dir: &Path, unix_secs: u64) {
     let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(unix_secs);
     fs::File::open(dir)

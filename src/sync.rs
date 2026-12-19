@@ -1132,7 +1132,7 @@ pub fn catalog_index_line(config: &AppConfig, report: &ScanReport) -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
-    let lib_old = src.is_none_or(|s| now - s.scanned_at > 24.0 * 3600.0);
+    let lib_old = src.map_or(true, |s| now - s.scanned_at > 24.0 * 3600.0);
     if !report.library_walked && lib_old {
         hints.push("i to re-index library");
     }
@@ -1149,12 +1149,15 @@ pub fn catalog_index_line(config: &AppConfig, report: &ScanReport) -> String {
     )
 }
 
+/// A progress callback: message, done, total.
+pub type ProgressFn<'a> = &'a mut dyn FnMut(&str, u64, u64);
+
 pub fn build_library_plan(
     config: &AppConfig,
     result: &mut SyncResult,
     device_scans: &HashMap<String, DeviceScan>,
     cat: &Catalog,
-    mut progress: Option<&mut dyn FnMut(&str, u64, u64)>,
+    mut progress: Option<ProgressFn<'_>>,
 ) -> Option<LibraryPlan> {
     let src = config.source_dir();
     let playlists = config.playlist_dir();
@@ -2587,37 +2590,34 @@ fn execute_copies_ordered(
             if let Some(parent) = Path::new(&job.dst).parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            match fs::rename(&job.adopt_from, &job.dst) {
-                Ok(()) => {
-                    result.copied += 1;
-                    let size = fs::metadata(&job.dst)
-                        .map(|m| m.len())
-                        .unwrap_or(job.transfer_bytes);
-                    manifest.remember(
+            if let Ok(()) = fs::rename(&job.adopt_from, &job.dst) {
+                result.copied += 1;
+                let size = fs::metadata(&job.dst)
+                    .map(|m| m.len())
+                    .unwrap_or(job.transfer_bytes);
+                manifest.remember(
+                    &job.rel_path,
+                    job.transfer_bytes,
+                    job.source_mtime,
+                    size,
+                    &job.content_key,
+                );
+                if let Some(cat) = &cat {
+                    cat.upsert_dest_file(
+                        dest_kind,
+                        &dest,
                         &job.rel_path,
-                        job.transfer_bytes,
-                        job.source_mtime,
                         size,
+                        storage::now_mtime(&job.dst),
                         &job.content_key,
                     );
-                    if let Some(cat) = &cat {
-                        cat.upsert_dest_file(
-                            dest_kind,
-                            &dest,
-                            &job.rel_path,
-                            size,
-                            storage::now_mtime(&job.dst),
-                            &job.content_key,
-                        );
-                        if let Some(old_rel) = dest_relative(&job.adopt_from, &dest) {
-                            cat.forget_dest_file(dest_kind, &dest, &old_rel);
-                        }
+                    if let Some(old_rel) = dest_relative(&job.adopt_from, &dest) {
+                        cat.forget_dest_file(dest_kind, &dest, &old_rel);
                     }
-                    done += job.transfer_bytes;
-                    progress(&label, done, total);
-                    continue;
                 }
-                Err(_) => {}
+                done += job.transfer_bytes;
+                progress(&label, done, total);
+                continue;
             }
         }
         match storage::copy_file_progress(&job.src, &job.dst, &mut |n| {
@@ -2907,14 +2907,13 @@ fn cleanup_stale_files(
             continue;
         }
         result.log(line.clone());
-        if !dry_run {
-            if storage::remove(&path).is_ok() {
+        if !dry_run
+            && storage::remove(&path).is_ok() {
                 manifest.forget(rel);
                 if let Some(cat) = &cat {
                     cat.forget_dest_file(dest_kind, &dest, rel);
                 }
             }
-        }
         progress(&line, done + 1, total);
     }
     if !dry_run {
@@ -3747,14 +3746,18 @@ mod tests {
             .insert(storage::fold_rel(&sep(&["Keep", "old.flac"])), (3, 0.0));
         scan.files
             .insert(storage::fold_rel(&sep(&["Gone", "x.flac"])), (8, 0.0));
-        let mut report = ScanReport::default();
-        report.plan = Some(plan);
-        report.stale_files = vec![sep(&["Gone", "x.flac"])];
+        let mut report = ScanReport {
+            plan: Some(plan),
+            stale_files: vec![sep(&["Gone", "x.flac"])],
+            ..ScanReport::default()
+        };
         report.device_scans.insert(dest.clone(), scan);
 
-        let mut settings = crate::walkman::SyncSettings::default();
-        settings.auto_detect_drives = false;
-        settings.active_device = "test".into();
+        let mut settings = crate::walkman::SyncSettings {
+            auto_detect_drives: false,
+            active_device: "test".into(),
+            ..crate::walkman::SyncSettings::default()
+        };
         settings.devices.insert(
             "test".into(),
             crate::walkman::DeviceProfile {
@@ -3839,15 +3842,19 @@ mod tests {
             .insert("Keep".into(), vec![keep_old.clone()]);
         scan.artist_files.insert("Gone".into(), vec![gone.clone()]);
 
-        let mut report = ScanReport::default();
-        report.plan = Some(plan);
-        report.stale_files = vec![gone.clone()];
+        let mut report = ScanReport {
+            plan: Some(plan),
+            stale_files: vec![gone.clone()],
+            ..ScanReport::default()
+        };
         report.device_scans.insert(dest_s.clone(), scan);
 
-        let mut settings = crate::walkman::SyncSettings::default();
-        settings.source_dir = src_s;
-        settings.auto_detect_drives = false;
-        settings.active_device = "test".into();
+        let mut settings = crate::walkman::SyncSettings {
+            source_dir: src_s,
+            auto_detect_drives: false,
+            active_device: "test".into(),
+            ..crate::walkman::SyncSettings::default()
+        };
         settings.devices.insert(
             "test".into(),
             crate::walkman::DeviceProfile {
@@ -3949,9 +3956,11 @@ mod tests {
     }
 
     fn test_config(dest: &str, kind: &str) -> AppConfig {
-        let mut settings = crate::walkman::SyncSettings::default();
-        settings.auto_detect_drives = false;
-        settings.active_device = "wm".into();
+        let mut settings = crate::walkman::SyncSettings {
+            auto_detect_drives: false,
+            active_device: "wm".into(),
+            ..crate::walkman::SyncSettings::default()
+        };
         settings.devices.insert(
             "wm".into(),
             crate::walkman::DeviceProfile {
