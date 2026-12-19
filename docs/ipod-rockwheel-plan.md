@@ -168,3 +168,36 @@ RockWheel):
 - The Video 5G has no hash58 support. A stock 5G with an iTunesDB would still fail its signature check.
 - The first sync after the migration plans `+N add` in its preview. The files are then moved, not
   copied: the existing `jobs.retain` drops them.
+
+## 7. Covers prepared on the computer
+
+After a sync, RockWheel's Updating Library decodes every new embedded picture itself. On purplePod
+that took 248 s of a 361 s update: 147 pictures at 1.5–2.5 s each (`covers: … decoded in …` in
+`.rockbox/health.log`).
+
+RockWheel 3.0 can instead take covers from `.rockbox/covers_inbox.dat`, which the computer writes
+(format: RockWheel's `apps/covers_table.h`). The build says it reads that file with `covers_inbox`
+in the `Features:` line of `rockbox-info.txt`. `ipod::covers_inbox` writes it after each RockWheel
+sync, for the songs that sync copied:
+
+- **Finding the picture.** The picture's bytes are found as the firmware's tag reader finds them
+  (`picture_span`: FLAC PICTURE blocks by rank, the MP4 `covr` atom, the ID3v2.3/2.4 APIC frame).
+  The bytes are read from the library file, which the copy matches byte for byte. A song is left
+  to the iPod when the firmware's choice can't be copied exactly: a Vorbis-comment picture,
+  unsynchronised or compressed ID3 frames, or ID3v2.2.
+- **What is written.** Only the required large block: the picture fitted into the screen height
+  (240 px on the Video and 6G, 176 on the Color/Photo), never enlarged, RGB565 little-endian. The
+  iPod makes its Cover Flow, frame and list sizes from it.
+- **Several syncs before the iPod reads it.** An inbox the iPod hasn't read yet is merged into the
+  next one, not replaced.
+- **Duplicates.** Two different pictures with the same size and quick key are both left out, as
+  the firmware asks.
+
+Checked on purplePod's files:
+- For the 60 FLAC songs the iPod had already made covers of, the picture offset, size, CRC and
+  Adler from `picture_span` all match `covers_songs.dat`.
+- The firmware's own `covers_table.c` accepts the whole file made from 1,162 songs (335 pictures,
+  36.6 MB): header, index, every block, and lookups by quick key and by sums.
+- **Still to check on the device:** after the next sync's Updating Library, `health.log` should
+  show `covers: the computer's N pictures, by media-ferry` and `N taken from the computer's`.
+  M4A and MP3 offsets have been checked only against the parser's rules, not yet on the iPod.
