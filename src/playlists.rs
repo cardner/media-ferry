@@ -2464,7 +2464,7 @@ mod tests {
             ..Default::default()
         };
         let mut logs = Vec::new();
-        assert!(navidrome_source(&[nav.clone()], &index, true, &mut logs)
+        assert!(navidrome_source(std::slice::from_ref(&nav), &index, true, &mut logs)
             .playlists
             .is_empty());
         assert_eq!(

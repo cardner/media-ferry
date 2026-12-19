@@ -529,12 +529,12 @@ pub fn get_volume_serial(path: &str) -> String {
     if let Some(marker) = serial_marker(path) {
         return marker;
     }
-    if path.starts_with("adb://") {
-        let id = path[6..].split('/').next().unwrap_or("");
+    if let Some(rest) = path.strip_prefix("adb://") {
+        let id = rest.split('/').next().unwrap_or("");
         return format!("adb-{id}");
     }
-    if path.starts_with("mtp://") {
-        let id = path[6..].split('/').next().unwrap_or("");
+    if let Some(rest) = path.strip_prefix("mtp://") {
+        let id = rest.split('/').next().unwrap_or("");
         return format!("mtp-{id}");
     }
     let root = drive_root_of(path);
@@ -1705,8 +1705,8 @@ pub fn default_device_name(internal_drive: &str, sd_drive: &str, existing: &[Str
         if path.is_empty() {
             continue;
         }
-        if path.starts_with("mtp://") {
-            if let Some(id) = path[6..].split('/').next() {
+        if let Some(rest) = path.strip_prefix("mtp://") {
+            if let Some(id) = rest.split('/').next() {
                 if !id.is_empty() {
                     label = id.to_string();
                     break;

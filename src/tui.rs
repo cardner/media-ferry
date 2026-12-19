@@ -701,7 +701,7 @@ impl App {
         if self.busy {
             return;
         }
-        let mut session = self.likes.take().unwrap_or_else(likes::Session::new);
+        let mut session = self.likes.take().unwrap_or_default();
         self.spawn("Loading likes", move |p| {
             let mut status = |msg: &str| p(msg, 0, 0);
             let plan = session.refresh(&mut status);
@@ -713,7 +713,7 @@ impl App {
         if self.busy {
             return;
         }
-        let mut session = self.likes.take().unwrap_or_else(likes::Session::new);
+        let mut session = self.likes.take().unwrap_or_default();
         let config = self.config.clone();
         let title = if dry_run {
             "Likes dry run"
@@ -2175,7 +2175,7 @@ fn sync_step_on(config: &AppConfig, kind: &str) -> bool {
         "step_lb_plays" => config
             .settings
             .active_profile()
-            .is_none_or(|p| p.ipod_listenbrainz_plays),
+            .map_or(true, |p| p.ipod_listenbrainz_plays),
         _ => false,
     }
 }

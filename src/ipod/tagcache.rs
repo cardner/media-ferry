@@ -261,7 +261,7 @@ pub(crate) mod tests {
         let mut tagfiles: std::collections::HashMap<usize, Vec<u8>> = Default::default();
         let mut idx = Vec::new();
         let magic = (MAGIC_RW | 3) as i32;
-        for v in [magic, 0, songs.len() as i32, 1, 2, 0, 32, entry_size as i32] {
+        for v in [magic, 0, songs.len() as i32, 1, 2, 0, 32, entry_size] {
             idx.extend_from_slice(&v.to_le_bytes());
         }
         let mut put = |tag: usize, text: &str, id: usize| -> i32 {

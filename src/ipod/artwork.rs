@@ -413,7 +413,9 @@ pub fn device_report(root: &Path) -> Vec<String> {
                     s.albums,
                     s.formats
                 ));
-                let mut per_format: BTreeMap<u32, (usize, std::collections::BTreeSet<(u16, u16, u32)>)> = BTreeMap::new();
+                // Per format: images, and their distinct (width, height, size).
+                type Shapes = std::collections::BTreeSet<(u16, u16, u32)>;
+                let mut per_format: BTreeMap<u32, (usize, Shapes)> = BTreeMap::new();
                 let mut bad = 0;
                 for (_, _, _, thumbs) in &s.images {
                     for t in thumbs {

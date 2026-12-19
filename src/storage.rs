@@ -1094,22 +1094,21 @@ fn detect_adb() -> (String, String) {
     if chosen.is_empty() {
         return (String::new(), String::new());
     }
-    let mut internal = String::new();
-    for candidate in ["/sdcard/Music", "/storage/emulated/0/Music"] {
-        if adb_shell(
+    // The first Music folder that exists; failing both, make the first.
+    const INTERNAL: [&str; 2] = ["/sdcard/Music", "/storage/emulated/0/Music"];
+    let existing = INTERNAL.into_iter().find(|candidate| {
+        adb_shell(
             &chosen,
             &format!("if [ -d \"{candidate}\" ]; then echo 1; fi"),
         )
         .trim()
             == "1"
-        {
-            internal = format!("adb://{chosen}{candidate}");
-            break;
-        }
-        adb_shell(&chosen, &format!("mkdir -p \"{candidate}\""));
-        internal = format!("adb://{chosen}{candidate}");
-        break;
-    }
+    });
+    let candidate = existing.unwrap_or_else(|| {
+        adb_shell(&chosen, &format!("mkdir -p \"{}\"", INTERNAL[0]));
+        INTERNAL[0]
+    });
+    let internal = format!("adb://{chosen}{candidate}");
     let mut sd = String::new();
     let listing = adb_shell(&chosen, "ls /storage 2>/dev/null");
     for name in listing.split_whitespace() {
