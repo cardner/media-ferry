@@ -19,6 +19,7 @@ pub mod navidrome;
 pub mod paths;
 pub mod picker;
 pub mod playlists;
+pub mod rain;
 pub mod selection;
 pub mod sprites;
 pub mod storage;

@@ -32,6 +32,7 @@ use crate::ferry;
 use crate::likes;
 use crate::listenbrainz::ListenBrainz;
 use crate::navidrome;
+use crate::rain;
 use crate::sprites;
 use crate::storage;
 use crate::sync::{self, AppConfig, ScanReport};
@@ -116,6 +117,10 @@ struct App {
 struct ArtCache {
     key: Option<(String, u16, u16)>,
     raster: Option<ArtRaster>,
+    /// The last album's cover, falling away just after the album changed.
+    prev: Option<ArtRaster>,
+    changed_at: Option<Instant>,
+    seed: u64,
 }
 
 enum TaskResult {
@@ -233,6 +238,10 @@ struct Progress {
     probe_at: Option<Instant>,
     /// Covers of the albums being liked, for the likes ferry.
     covers: Arc<Vec<ferry::Cover>>,
+    /// What the sync will copy, for the art panel's track rain.
+    copy_plan: Arc<rain::CopyPlan>,
+    /// Where the copy loop is within each album.
+    album_run: rain::AlbumRun,
 }
 
 /// The dashboard menu, grouped by task: (key, label, action, group). Services
@@ -1060,6 +1069,7 @@ impl App {
                 // an iPod's likes (5-star ratings) ride along in the same iTunesDB write
                 self.likes = None;
                 self.likes_plan = None;
+                let progress = Arc::clone(&self.progress);
                 self.spawn("Syncing", move |p| {
                     // iPod playlists first (library, plus Navidrome / AudioMuse when
                     // switched on in Settings), so their tracks join the plan
@@ -1069,6 +1079,11 @@ impl App {
                         crate::playlists::sync_step(&config, &mut status)
                     };
                     let report = dest_scan_report(&mut config, p);
+                    if let Some(plan) = &report.plan {
+                        let jobs = sync::build_copy_jobs(&config, plan, &report.device_scans);
+                        progress.lock().unwrap().copy_plan =
+                            Arc::new(rain::CopyPlan::from_jobs(&jobs));
+                    }
                     let sync_likes = config.settings.sync_steps.likes;
                     let mut likes_step = |result: &mut sync::SyncResult| {
                         if !sync_likes {
@@ -1927,6 +1942,11 @@ fn note(progress: &Arc<Mutex<Progress>>, msg: &str, done: u64, total: u64) {
     p.message = msg.to_string();
     if p.started.is_none() {
         p.started = Some(Instant::now());
+    }
+    if !p.copy_plan.is_empty() {
+        if let Some(rel) = rain::copy_rel(msg) {
+            p.album_run.tick(rel, done);
+        }
     }
     if total > 0 {
         if p.total != total {
@@ -4408,6 +4428,11 @@ fn prepare_art(app: &App, path: &Path, width: u16, height: u16) {
     }
     let raster = art::load_album_art(path).map(|img| art::rasterize(&img, width, height));
     let mut cache = app.art.lock().unwrap();
+    let new_album = cache.key.as_ref().map(|k| &k.0) != Some(&key.0);
+    let old = cache.raster.take();
+    cache.prev = if new_album { old } else { None };
+    cache.changed_at = new_album.then(Instant::now);
+    cache.seed = rain::seed(&key.0);
     cache.key = Some(key);
     cache.raster = raster;
 }
@@ -4649,9 +4674,18 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         if let Some(path) = path {
             prepare_art(app, &path, inner.width, inner.height);
             let cache = app.art.lock().unwrap();
+            let landing = p.album_run.landing(&p.copy_plan, p.done);
+            let since = cache
+                .changed_at
+                .map(|t| t.elapsed().as_millis() as u64)
+                .unwrap_or(u64::MAX);
+            let shown = cache
+                .raster
+                .as_ref()
+                .map(|art| rain::frame(art, cache.prev.as_ref(), landing, since, cache.seed));
             frame.render_widget(
                 ArtView {
-                    raster: cache.raster.as_ref(),
+                    raster: shown.as_ref(),
                 },
                 inner,
             );
@@ -5935,6 +5969,24 @@ mod dest_bar_tests {
         // Too narrow for the logs and the ferry: logs only.
         let narrow = indexing_screen(60);
         assert_eq!(narrow.matches('▀').count(), 0, "{narrow}");
+    }
+
+    #[test]
+    fn copy_progress_moves_the_track_rain() {
+        use super::{note, rain};
+        use std::sync::{Arc, Mutex};
+        let progress = Arc::new(Mutex::new(Progress::default()));
+        progress.lock().unwrap().copy_plan = Arc::new(rain::CopyPlan::from_files([
+            ("Talk Talk/Spirit of Eden/01.flac".to_string(), 100),
+            ("Talk Talk/Spirit of Eden/02.flac".to_string(), 100),
+        ]));
+        note(&progress, "+ Talk Talk/Spirit of Eden/01.flac", 0, 200);
+        note(&progress, "+ Talk Talk/Spirit of Eden/01.flac", 100, 200);
+        note(&progress, "+ Talk Talk/Spirit of Eden/02.flac", 100, 200);
+        note(&progress, "+ Talk Talk/Spirit of Eden/02.flac", 150, 200);
+        let p = progress.lock().unwrap();
+        let landing = p.album_run.landing(&p.copy_plan, p.done).unwrap();
+        assert_eq!((landing.tracks, landing.done), (2, 1.5));
     }
 
     #[test]
