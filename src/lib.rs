@@ -2,6 +2,7 @@
 
 pub mod adb;
 pub mod art;
+pub mod badge;
 pub mod audiomuse;
 pub mod catalog;
 pub mod copy;
@@ -16,9 +17,11 @@ pub mod likes;
 pub mod listenbrainz;
 pub mod manifest;
 pub mod navidrome;
+pub mod night;
 pub mod paths;
 pub mod picker;
 pub mod playlists;
+pub mod rain;
 pub mod selection;
 pub mod sprites;
 pub mod storage;

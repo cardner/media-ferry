@@ -28,10 +28,13 @@ use crate::audiomuse;
 use crate::catalog;
 use crate::credentials::Credentials;
 use crate::eject;
+use crate::badge;
 use crate::ferry;
+use crate::night;
 use crate::likes;
 use crate::listenbrainz::ListenBrainz;
 use crate::navidrome;
+use crate::rain;
 use crate::sprites;
 use crate::storage;
 use crate::sync::{self, AppConfig, ScanReport};
@@ -116,6 +119,10 @@ struct App {
 struct ArtCache {
     key: Option<(String, u16, u16)>,
     raster: Option<ArtRaster>,
+    /// The last album's cover, falling away just after the album changed.
+    prev: Option<ArtRaster>,
+    changed_at: Option<Instant>,
+    seed: u64,
 }
 
 enum TaskResult {
@@ -233,6 +240,15 @@ struct Progress {
     probe_at: Option<Instant>,
     /// Covers of the albums being liked, for the likes ferry.
     covers: Arc<Vec<ferry::Cover>>,
+    /// What the sync will copy, for the art panel's track rain.
+    copy_plan: Arc<rain::CopyPlan>,
+    /// Where the copy loop is within each album.
+    album_run: rain::AlbumRun,
+    /// Log lines so far, and when the last one came, for the night music.
+    steps: u64,
+    step_at: Option<Instant>,
+    /// Picks the night music's notes, fresh for each task.
+    run_seed: u64,
 }
 
 /// The dashboard menu, grouped by task: (key, label, action, group). Services
@@ -1060,6 +1076,7 @@ impl App {
                 // an iPod's likes (5-star ratings) ride along in the same iTunesDB write
                 self.likes = None;
                 self.likes_plan = None;
+                let progress = Arc::clone(&self.progress);
                 self.spawn("Syncing", move |p| {
                     // iPod playlists first (library, plus Navidrome / AudioMuse when
                     // switched on in Settings), so their tracks join the plan
@@ -1069,6 +1086,11 @@ impl App {
                         crate::playlists::sync_step(&config, &mut status)
                     };
                     let report = dest_scan_report(&mut config, p);
+                    if let Some(plan) = &report.plan {
+                        let jobs = sync::build_copy_jobs(&config, plan, &report.device_scans);
+                        progress.lock().unwrap().copy_plan =
+                            Arc::new(rain::CopyPlan::from_jobs(&jobs));
+                    }
                     let sync_likes = config.settings.sync_steps.likes;
                     let mut likes_step = |result: &mut sync::SyncResult| {
                         if !sync_likes {
@@ -1927,6 +1949,15 @@ fn note(progress: &Arc<Mutex<Progress>>, msg: &str, done: u64, total: u64) {
     p.message = msg.to_string();
     if p.started.is_none() {
         p.started = Some(Instant::now());
+        p.run_seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+    }
+    if !p.copy_plan.is_empty() {
+        if let Some(rel) = rain::copy_rel(msg) {
+            p.album_run.tick(rel, done);
+        }
     }
     if total > 0 {
         if p.total != total {
@@ -1944,6 +1975,8 @@ fn note(progress: &Arc<Mutex<Progress>>, msg: &str, done: u64, total: u64) {
     }
     if p.lines.last().map(|s| s.as_str()) != Some(msg) {
         p.lines.push(msg.to_string());
+        p.steps += 1;
+        p.step_at = Some(Instant::now());
         if p.lines.len() > 200 {
             let extra = p.lines.len() - 200;
             p.lines.drain(..extra);
@@ -2475,14 +2508,36 @@ fn header<'a>(app: &'a App) -> Line<'a> {
     ])
 }
 
-/// The header row on every screen: title left, status right.
+/// The header on every screen: title left, status right. Given room for
+/// it (`badge::ROWS` tall), the little ferry sits left of the title.
 fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
-    frame.render_widget(Paragraph::new(header_title()), area);
+    let mut row = Rect { height: 1, ..area };
     let status = header(app);
-    // on a narrow screen the status gives way to the title
-    if status.width() as u16 + 14 <= area.width {
-        frame.render_widget(Paragraph::new(status).alignment(Alignment::Right), area);
+    let with_badge = area.height >= badge::ROWS
+        && area.width >= badge::WIDTH + 1 + 14;
+    if with_badge {
+        frame.render_widget(badge::Badge { ms: clock_ms() }, area);
+        // The title sits level with the ferry's hull.
+        row = Rect {
+            x: area.x + badge::WIDTH,
+            y: area.y + badge::ROWS - 1,
+            width: area.width - badge::WIDTH,
+            height: 1,
+        };
     }
+    frame.render_widget(Paragraph::new(header_title()), row);
+    // on a narrow screen the status gives way to the title
+    if status.width() as u16 + 14 <= row.width {
+        frame.render_widget(Paragraph::new(status).alignment(Alignment::Right), row);
+    }
+}
+
+/// Wall-clock milliseconds, for animations that just loop.
+fn clock_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn bar(fraction: f64, width: usize) -> String {
@@ -2767,6 +2822,7 @@ fn player_lines(app: &App) -> Vec<Line<'static>> {
 
 fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     let narrow = area.width < 72;
+    // A tall screen has a 2-row header, with the ferry beside the title.
     let header_h = 1 + u16::from(area.height >= 30);
     let dest = app.config.dest_drive();
     let internal = app.config.internal_drive();
@@ -2898,7 +2954,7 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     draw_header(
         frame,
         Rect {
-            height: 1,
+            height: if header_h >= badge::ROWS { header_h } else { 1 },
             ..rows[0]
         },
         app,
@@ -4408,6 +4464,11 @@ fn prepare_art(app: &App, path: &Path, width: u16, height: u16) {
     }
     let raster = art::load_album_art(path).map(|img| art::rasterize(&img, width, height));
     let mut cache = app.art.lock().unwrap();
+    let new_album = cache.key.as_ref().map(|k| &k.0) != Some(&key.0);
+    let old = cache.raster.take();
+    cache.prev = if new_album { old } else { None };
+    cache.changed_at = new_album.then(Instant::now);
+    cache.seed = rain::seed(&key.0);
     cache.key = Some(key);
     cache.raster = raster;
 }
@@ -4639,25 +4700,50 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
             inner,
         );
     } else if let Some(art_area) = art_area {
+        let path = current_audio_path(&app.config, &p.message);
         let block = Block::default()
-            .title(" art ")
             .borders(Borders::ALL)
             .border_style(Style::default().fg(Color::DarkGray));
+        // Album art while files go by; night music for anything else.
+        let block = if path.is_some() { block.title(" art ") } else { block };
         let inner = block.inner(art_area);
         frame.render_widget(block, art_area);
-        let path = current_audio_path(&app.config, &p.message);
         if let Some(path) = path {
             prepare_art(app, &path, inner.width, inner.height);
             let cache = app.art.lock().unwrap();
+            let landing = p.album_run.landing(&p.copy_plan, p.done);
+            let since = cache
+                .changed_at
+                .map(|t| t.elapsed().as_millis() as u64)
+                .unwrap_or(u64::MAX);
+            let shown = cache
+                .raster
+                .as_ref()
+                .map(|art| rain::frame(art, cache.prev.as_ref(), landing, since, cache.seed));
             frame.render_widget(
                 ArtView {
-                    raster: cache.raster.as_ref(),
+                    raster: shown.as_ref(),
                 },
                 inner,
             );
         } else {
-            frame.render_widget(ArtView { raster: None }, inner);
+            frame.render_widget(night::NightMusic { scene: night_scene(&p) }, inner);
         }
+    }
+}
+
+/// What the night music shows for the task in `p`.
+fn night_scene(p: &Progress) -> night::Scene {
+    night::Scene {
+        ms: elapsed_ms(p) as u64,
+        done: p.done,
+        total: p.total,
+        steps: p.steps,
+        step_age: p
+            .step_at
+            .map(|t| t.elapsed().as_millis() as u64)
+            .unwrap_or(u64::MAX),
+        seed: rain::seed(&p.title) ^ p.run_seed,
     }
 }
 
@@ -5938,6 +6024,24 @@ mod dest_bar_tests {
     }
 
     #[test]
+    fn copy_progress_moves_the_track_rain() {
+        use super::{note, rain};
+        use std::sync::{Arc, Mutex};
+        let progress = Arc::new(Mutex::new(Progress::default()));
+        progress.lock().unwrap().copy_plan = Arc::new(rain::CopyPlan::from_files([
+            ("Talk Talk/Spirit of Eden/01.flac".to_string(), 100),
+            ("Talk Talk/Spirit of Eden/02.flac".to_string(), 100),
+        ]));
+        note(&progress, "+ Talk Talk/Spirit of Eden/01.flac", 0, 200);
+        note(&progress, "+ Talk Talk/Spirit of Eden/01.flac", 100, 200);
+        note(&progress, "+ Talk Talk/Spirit of Eden/02.flac", 100, 200);
+        note(&progress, "+ Talk Talk/Spirit of Eden/02.flac", 150, 200);
+        let p = progress.lock().unwrap();
+        let landing = p.album_run.landing(&p.copy_plan, p.done).unwrap();
+        assert_eq!((landing.tracks, landing.done), (2, 1.5));
+    }
+
+    #[test]
     fn applying_likes_shows_the_ferry_with_covers() {
         let mut app = super::App::new();
         app.screen = super::Screen::Loading;
@@ -5962,6 +6066,45 @@ mod dest_bar_tests {
             text.push_str(c.symbol());
         }
         assert!(!text.contains("no artwork"));
+    }
+
+    #[test]
+    fn other_tasks_show_night_music_not_no_artwork() {
+        let mut app = super::App::new();
+        app.screen = super::Screen::Loading;
+        app.busy = true;
+        super::note(&app.progress, "Removing stale files", 3, 10);
+        app.progress.lock().unwrap().title = "Cleanup".into();
+        let backend = ratatui::backend::TestBackend::new(120, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| super::draw(f, &app)).unwrap();
+        let buf = terminal.backend().buffer();
+        let blocks = buf.content().iter().filter(|c| c.symbol() == "▀").count();
+        assert!(blocks > 20 * 10, "{blocks}");
+        let text: String = buf.content().iter().map(|c| c.symbol()).collect();
+        assert!(!text.contains("no artwork"));
+        let p = app.progress.lock().unwrap();
+        assert_eq!(p.steps, 1);
+        assert!(p.step_at.is_some());
+    }
+
+    #[test]
+    fn a_tall_dashboard_has_the_ferry_beside_the_title() {
+        let shot = |h: u16| {
+            let app = super::App::new();
+            let backend = ratatui::backend::TestBackend::new(120, h);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal.draw(|f| super::draw(f, &app)).unwrap();
+            let buf = terminal.backend().buffer().clone();
+            let row = |y: u16| (0..120).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>();
+            (0..2).map(row).collect::<Vec<_>>()
+        };
+        let tall = shot(30);
+        assert!(tall[1][..40].contains('▀'), "{tall:?}");
+        assert!(tall[1].contains("MEDIA FERRY"), "{tall:?}");
+        let short = shot(28);
+        assert!(short[0].contains("MEDIA FERRY"), "{short:?}");
+        assert!(!short.concat().contains('▀'), "{short:?}");
     }
 
     #[test]
