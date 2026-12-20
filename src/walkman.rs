@@ -292,6 +292,12 @@ impl SyncSettings {
         if let Some(s) = data.get("active_device").and_then(|v| v.as_str()) {
             settings.active_device = s.to_string();
         }
+        // A missing switch keeps its default, so an older file still loads.
+        if let Some(steps) = data.get("sync_steps").filter(|v| v.is_object()) {
+            if let Ok(steps) = serde_json::from_value::<SyncSteps>(steps.clone()) {
+                settings.sync_steps = steps;
+            }
+        }
         if let Some(map) = data.get("devices").and_then(|v| v.as_object()) {
             if !map.is_empty() {
                 for (key, value) in map {
@@ -2154,6 +2160,23 @@ mod kind_tests {
         fs::write(root.join("default-capability.xml"), "<c/>").unwrap();
         let music = root.join("MUSIC").to_string_lossy().into_owned();
         assert_eq!(evident_device_kind(&music, ""), Some(KIND_ANDROID));
+    }
+
+    #[test]
+    fn sync_switches_survive_a_save_and_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sync.json");
+        let mut settings = SyncSettings::default();
+        settings.sync_steps = SyncSteps { likes: false, navidrome: false, audiomuse: true };
+        settings.save_to(&path).unwrap();
+        assert_eq!(SyncSettings::load_from(&path).sync_steps, settings.sync_steps);
+
+        // Defaults are not written, and a file with only some switches keeps the rest.
+        SyncSettings::default().save_to(&path).unwrap();
+        assert_eq!(SyncSettings::load_from(&path).sync_steps, SyncSteps::default());
+        fs::write(&path, r#"{"sync_steps": {"likes": false}}"#).unwrap();
+        let loaded = SyncSettings::load_from(&path).sync_steps;
+        assert_eq!(loaded, SyncSteps { likes: false, ..SyncSteps::default() });
     }
 
     #[test]
