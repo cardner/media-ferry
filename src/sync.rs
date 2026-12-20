@@ -81,6 +81,9 @@ impl AppConfig {
     pub fn is_ipod(&self) -> bool {
         self.settings.device_kind() == walkman::KIND_IPOD
     }
+    pub fn is_zune(&self) -> bool {
+        self.settings.device_kind() == walkman::KIND_ZUNE
+    }
     /// The active iPod's firmware sub-type (None when it is not an iPod).
     pub fn ipod_firmware(&self) -> Option<crate::ipod::Firmware> {
         self.settings.ipod_firmware()
@@ -140,6 +143,12 @@ impl AppConfig {
     /// Every player plugged in now. One marked volume (or none) is found the
     /// same way as before multi-device support; two or more are listed each.
     pub fn detect_devices(&self) -> Vec<DetectedDevice> {
+        let mut found = self.detect_volume_devices();
+        found.extend(detect_zunes());
+        found
+    }
+
+    fn detect_volume_devices(&self) -> Vec<DetectedDevice> {
         if walkman::marked_volumes().len() >= 2 {
             return walkman::detect_marked_devices(&self.settings);
         }
@@ -689,6 +698,15 @@ impl ScanOpts {
     };
 }
 
+/// Every Zune on USB, as players. Opening one to read its space is quick, and
+/// skipped when the bus has none.
+fn detect_zunes() -> Vec<DetectedDevice> {
+    crate::zune::device::list()
+        .iter()
+        .map(|z| DetectedDevice::new(&z.uri(), "", walkman::KIND_ZUNE))
+        .collect()
+}
+
 pub fn build_scan_report(
     config: &AppConfig,
     opts: ScanOpts,
@@ -727,10 +745,17 @@ pub fn build_scan_report(
 
     let mut dest_walked = false;
     let mut dest_refreshed = false;
-    for (label, root, kind) in [
-        ("internal", config.internal_drive(), catalog::KIND_INTERNAL),
-        ("sd", config.sd_drive(), catalog::KIND_SD),
-    ] {
+    // A Zune has no files to walk; phase 2 reads its library database.
+    let player_roots = if config.is_zune() {
+        report.result.log(format!("Zune: {}", crate::zune::NOT_YET));
+        Vec::new()
+    } else {
+        vec![
+            ("internal", config.internal_drive(), catalog::KIND_INTERNAL),
+            ("sd", config.sd_drive(), catalog::KIND_SD),
+        ]
+    };
+    for (label, root, kind) in player_roots {
         if root.is_empty() {
             continue;
         }

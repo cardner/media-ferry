@@ -30,6 +30,7 @@ pub mod termimg;
 pub mod theme;
 pub mod tui;
 pub mod walkman;
+pub mod zune;
 
 pub fn run(args: &[String]) -> i32 {
     paths::load_dotenv();

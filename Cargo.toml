@@ -2,7 +2,7 @@
 name = "media-ferry"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.74"
+rust-version = "1.85"
 description = "Media Ferry — carries your music library, playlists, likes and scrobbles to and from Walkmans, iPods and Android players"
 license = "GPL-3.0-or-later"
 
@@ -27,6 +27,8 @@ ratatui = "0.29"
 zip = { version = "0.6", default-features = false, features = ["deflate"] }
 lofty = "0.22.2"
 md5 = "0.7"
+# Zune MTP + MTPZ over USB (MIT). Keys are never built in: see src/zune/keys.rs.
+squirt-mtp = { git = "https://github.com/abbyfluoroethane/squirt", rev = "0e8d8e29cb28619d68652fcf35ecc2da083b3903" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

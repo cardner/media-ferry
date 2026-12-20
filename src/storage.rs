@@ -145,10 +145,15 @@ pub enum Scheme {
     Fs,
     Adb,
     Mtp,
+    /// A Zune over USB (`zune://<serial>`). It has no file system: tracks go
+    /// on it as MTP objects, through `crate::zune`.
+    Zune,
 }
 
+const ZUNE_NO_FILES: &str = "a Zune has no files to read or write this way";
+
 pub fn is_remote(path: &str) -> bool {
-    path.starts_with("adb://") || path.starts_with("mtp://")
+    path.starts_with("adb://") || path.starts_with("mtp://") || crate::zune::device::is_zune_path(path)
 }
 
 thread_local! {
@@ -224,6 +229,8 @@ pub fn scheme(path: &str) -> Scheme {
         Scheme::Adb
     } else if path.starts_with("mtp://") {
         Scheme::Mtp
+    } else if crate::zune::device::is_zune_path(path) {
+        Scheme::Zune
     } else {
         Scheme::Fs
     }
@@ -315,6 +322,7 @@ pub fn isdir(path: &str) -> bool {
     match scheme(path) {
         Scheme::Adb => adb_isdir(path),
         Scheme::Mtp => mtp_isdir(path),
+        Scheme::Zune => crate::zune::device::present(path),
         Scheme::Fs => Path::new(path).is_dir(),
     }
 }
@@ -326,6 +334,7 @@ pub fn exists(path: &str) -> bool {
     match scheme(path) {
         Scheme::Adb => adb_exists(path),
         Scheme::Mtp => mtp_isdir(path),
+        Scheme::Zune => crate::zune::device::present(path),
         Scheme::Fs => Path::new(path).exists(),
     }
 }
@@ -345,6 +354,9 @@ pub fn serial(path: &str) -> String {
             let id = rest.split('/').next().unwrap_or(rest);
             format!("mtp-{id}")
         }
+        Scheme::Zune => crate::zune::device::serial_of(path)
+            .map(|s| format!("{}{s}", crate::zune::device::SERIAL_PREFIX))
+            .unwrap_or_default(),
         Scheme::Fs => walkman::get_volume_serial(path),
     }
 }
@@ -353,6 +365,9 @@ pub fn label(path: &str) -> String {
     match scheme(path) {
         Scheme::Adb => "adb".into(),
         Scheme::Mtp => "WALKMAN".into(),
+        Scheme::Zune => crate::zune::device::model(path)
+            .map_or("Zune", |m| m.name())
+            .into(),
         Scheme::Fs => walkman::volume_label_for(path),
     }
 }
@@ -365,6 +380,7 @@ pub fn disk_usage(path: &str) -> Option<(u64, u64)> {
         Scheme::Fs => fs2_usage(path),
         Scheme::Mtp => mtp_disk_usage(path),
         Scheme::Adb => adb_disk_usage(path),
+        Scheme::Zune => crate::zune::device::disk_usage(path),
     }
 }
 
@@ -381,6 +397,7 @@ pub fn invalidate_disk_usage(path: &str) {
             }
         }
         Scheme::Mtp => invalidate_mtp_usage(path),
+        Scheme::Zune => crate::zune::device::invalidate_disk_usage(path),
         Scheme::Fs => {}
     }
 }
@@ -469,6 +486,8 @@ fn walk_entries(root: &str, dest: bool, keep: FileKeep) -> Vec<(String, u64, f64
     match scheme(root) {
         Scheme::Adb => adb_walk(root, dest, keep),
         Scheme::Mtp => mtp_walk(root, dest, keep),
+        // Phase 2 lists a Zune's tracks from its library database instead.
+        Scheme::Zune => Vec::new(),
         Scheme::Fs => walk_fs(root, dest, keep),
     }
 }
@@ -714,6 +733,7 @@ pub fn read_text(path: &str) -> io::Result<String> {
         Scheme::Fs => fs::read_to_string(path),
         Scheme::Adb => adb_read(path),
         Scheme::Mtp => Err(io::Error::other("mtp read not implemented in rust path")),
+        Scheme::Zune => Err(io::Error::other(ZUNE_NO_FILES)),
     }
 }
 
@@ -727,6 +747,7 @@ pub fn write_text(path: &str, body: &str) -> io::Result<()> {
         }
         Scheme::Adb => adb_write(path, body),
         Scheme::Mtp => Err(io::Error::other("mtp write not implemented in rust path")),
+        Scheme::Zune => Err(io::Error::other(ZUNE_NO_FILES)),
     }
 }
 
@@ -735,6 +756,7 @@ pub fn remove(path: &str) -> io::Result<()> {
         Scheme::Fs => fs::remove_file(path),
         Scheme::Adb => adb_remove(path),
         Scheme::Mtp => Err(io::Error::other("mtp remove not implemented")),
+        Scheme::Zune => Err(io::Error::other(ZUNE_NO_FILES)),
     }
 }
 
@@ -743,6 +765,7 @@ pub fn makedirs(path: &str) -> io::Result<()> {
         Scheme::Fs => fs::create_dir_all(path),
         Scheme::Adb => adb_mkdir(path),
         Scheme::Mtp => Ok(()),
+        Scheme::Zune => Err(io::Error::other(ZUNE_NO_FILES)),
     }
 }
 
@@ -1575,6 +1598,7 @@ pub fn read_bytes(path: &str) -> io::Result<Vec<u8>> {
         Scheme::Fs => fs::read(path),
         Scheme::Adb => Ok(adb_read(path)?.into_bytes()),
         Scheme::Mtp => Err(io::Error::other("mtp")),
+        Scheme::Zune => Err(io::Error::other(ZUNE_NO_FILES)),
     }
 }
 

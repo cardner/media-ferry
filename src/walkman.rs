@@ -21,6 +21,13 @@ pub const KIND_ANDROID: &str = "android-walkman";
 pub const KIND_STOCK: &str = "stock";
 /// An iPod (Rockbox dual-boot) whose Apple side reads an iTunesDB.
 pub const KIND_IPOD: &str = "ipod";
+/// A Microsoft Zune (HD or classic), reached over USB as `zune://<serial>`.
+pub const KIND_ZUNE: &str = "zune";
+
+/// Kinds with one volume and no card slot: music always goes to the player.
+pub fn single_volume(kind: &str) -> bool {
+    kind == KIND_IPOD || kind == KIND_ZUNE
+}
 pub const PENDING_DEVICE_ID: &str = "pending";
 pub const APP_TITLE: &str = "Media Ferry";
 /// The app's name before it carried more than Walkmans: its folders are still read.
@@ -208,6 +215,9 @@ pub struct SyncSettings {
     /// service. A service that is not set up is skipped either way.
     #[serde(default, skip_serializing_if = "SyncSteps::is_default")]
     pub sync_steps: SyncSteps,
+    /// MTPZ key file for Zunes; empty = `~/.mtpz-data`. See `zune::keys`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub zune_key_file: String,
 }
 
 /// Sync's per-service switches (Settings ▸ Sync: …).
@@ -261,6 +271,7 @@ impl Default for SyncSettings {
             active_device: String::new(),
             devices: BTreeMap::new(),
             sync_steps: SyncSteps::default(),
+            zune_key_file: String::new(),
         }
     }
 }
@@ -291,6 +302,9 @@ impl SyncSettings {
         }
         if let Some(s) = data.get("active_device").and_then(|v| v.as_str()) {
             settings.active_device = s.to_string();
+        }
+        if let Some(s) = data.get("zune_key_file").and_then(|v| v.as_str()) {
+            settings.zune_key_file = s.to_string();
         }
         // A missing switch keeps its default, so an older file still loads.
         if let Some(steps) = data.get("sync_steps").filter(|v| v.is_object()) {
@@ -420,23 +434,23 @@ impl SyncSettings {
             None => String::new(),
         }
     }
-    /// Empty on an iPod: it has no card slot, so a second volume is never its SD.
+    /// Empty on an iPod or Zune: no card slot, so a second volume is never its SD.
     pub fn sd_drive(&self) -> String {
         self.active_profile()
-            .filter(|p| p.device_kind != KIND_IPOD)
+            .filter(|p| !single_volume(&p.device_kind))
             .map(|p| p.sd_drive.clone())
             .unwrap_or_default()
     }
-    /// Always internal on an iPod (no SD card).
+    /// Always internal on an iPod or Zune (no SD card).
     pub fn dest(&self) -> String {
         match self.active_profile() {
-            Some(p) if p.device_kind == KIND_IPOD => DEST_INTERNAL.into(),
+            Some(p) if single_volume(&p.device_kind) => DEST_INTERNAL.into(),
             Some(p) => p.dest.clone(),
             None => DEST_AUTO.into(),
         }
     }
     pub fn has_sd_slot(&self) -> bool {
-        self.device_kind() != KIND_IPOD
+        !single_volume(&self.device_kind())
     }
     /// iPod only: the firmware the active iPod runs, from `ipod_firmware`
     /// or, when that is empty/"auto", from its files. None for other players.
@@ -531,6 +545,9 @@ pub fn boot_serial_from_sector(sector: &[u8]) -> Option<u32> {
 pub fn get_volume_serial(path: &str) -> String {
     if path.is_empty() {
         return String::new();
+    }
+    if crate::zune::device::is_zune_path(path) {
+        return storage::serial(path);
     }
     if let Some(marker) = serial_marker(path) {
         return marker;
@@ -992,6 +1009,7 @@ pub fn canonical_device_kind(raw: &str) -> Option<&'static str> {
         "android" | "android-walkman" | "zx500" | "a100" => Some(KIND_ANDROID),
         "stock" | "wm1a" => Some(KIND_STOCK),
         "ipod" | "ipod-classic" => Some(KIND_IPOD),
+        "zune" | "zune-hd" | "zune-classic" | "zune-30" | "zune-80" | "zune-120" => Some(KIND_ZUNE),
         _ if canonical_ipod_firmware(&folded).is_some() => Some(KIND_IPOD),
         _ => None,
     }
@@ -1026,6 +1044,7 @@ fn kind_for_new_profile(inferred: &str) -> String {
         KIND_ANDROID => KIND_ANDROID.into(),
         KIND_STOCK => KIND_STOCK.into(),
         KIND_IPOD => KIND_IPOD.into(),
+        KIND_ZUNE => KIND_ZUNE.into(),
         _ => KIND_CINDER.into(),
     }
 }
@@ -1057,6 +1076,10 @@ fn volume_present(path: &str) -> bool {
 /// Kind from files on a mounted volume. The volume label and the path
 /// (`D:\`, `adb://`, `mtp://`) are not evidence.
 pub fn evident_device_kind(internal_root: &str, sd_root: &str) -> Option<&'static str> {
+    // A Zune is known by its USB id, which `zune://` paths come from.
+    if crate::zune::device::is_zune_path(internal_root) {
+        return crate::zune::device::present(internal_root).then_some(KIND_ZUNE);
+    }
     let mounted: Vec<&str> = [internal_root, sd_root]
         .into_iter()
         .filter(|path| volume_present(path))
@@ -1267,6 +1290,12 @@ pub fn normalize_model(raw: &str) -> String {
 pub fn device_model(internal: &str, sd: &str) -> String {
     for path in [internal, sd] {
         if path.is_empty() {
+            continue;
+        }
+        if crate::zune::device::is_zune_path(path) {
+            if let Some(m) = crate::zune::device::model(path) {
+                return m.name().to_string();
+            }
             continue;
         }
         if let Some(rest) = path.strip_prefix("adb://") {
@@ -1711,6 +1740,10 @@ pub fn default_device_name(internal_drive: &str, sd_drive: &str, existing: &[Str
         if path.is_empty() {
             continue;
         }
+        if crate::zune::device::is_zune_path(path) {
+            label = storage::label(path);
+            break;
+        }
         if let Some(rest) = path.strip_prefix("mtp://") {
             if let Some(id) = rest.split('/').next() {
                 if !id.is_empty() {
@@ -1774,8 +1807,9 @@ pub fn merged_kind(saved: &str, evident: Option<&str>) -> String {
     match evident {
         Some(KIND_CINDER) => KIND_CINDER.into(),
         Some(KIND_IPOD) => KIND_IPOD.into(),
+        Some(KIND_ZUNE) => KIND_ZUNE.into(),
         Some(KIND_STOCK) if saved != KIND_CINDER => KIND_STOCK.into(),
-        Some(KIND_ANDROID) if ![KIND_STOCK, KIND_CINDER, KIND_IPOD].contains(&saved) => {
+        Some(KIND_ANDROID) if ![KIND_STOCK, KIND_CINDER, KIND_IPOD, KIND_ZUNE].contains(&saved) => {
             KIND_ANDROID.into()
         }
         _ => saved.to_string(),

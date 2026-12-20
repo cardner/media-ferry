@@ -190,6 +190,8 @@ enum TaskResult {
         key: String,
         result: Result<String, navidrome::KeyProblem>,
     },
+    /// A Zune was opened and its MTPZ handshake tried (Settings ▸ Zune connection).
+    ZuneChecked(Result<String, String>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -621,6 +623,13 @@ impl App {
                 self.finish_navidrome_key(key, result);
                 self.screen = Screen::Settings;
             }
+            Ok(TaskResult::ZuneChecked(result)) => {
+                self.toast = match result {
+                    Ok(summary) => summary,
+                    Err(why) => format!("Zune: {why}"),
+                };
+                self.screen = Screen::Settings;
+            }
             Err(_) => self.toast = "background task failed".into(),
         }
     }
@@ -666,8 +675,12 @@ impl App {
 
     fn dispatch(&mut self, action: &str) {
         if !action_enabled(&self.config, action) {
-            self.toast = if action == "eject" {
+            self.toast = if action == "eject" && self.config.is_zune() {
+                "nothing to eject — unplug the Zune when no task is running".into()
+            } else if action == "eject" {
                 "nothing to eject — players over ADB/MTP can just be unplugged".into()
+            } else if self.config.is_zune() {
+                crate::zune::NOT_YET.into()
             } else {
                 "not available on this Walkman".into()
             };
@@ -1296,7 +1309,7 @@ impl App {
             }
             "kind" => {
                 let Some(v) = walkman::canonical_device_kind(&answer) else {
-                    self.toast = "use cinder, android-walkman, stock, ipod, or an iPod firmware (rockwheel, rockbox, repriseos, ipod-stock)".into();
+                    self.toast = "use cinder, android-walkman, stock, ipod, zune, or an iPod firmware (rockwheel, rockbox, repriseos, ipod-stock)".into();
                     self.screen = Screen::Settings;
                     return;
                 };
@@ -1334,6 +1347,11 @@ impl App {
                 if let Ok(n) = answer.parse() {
                     self.config.set_sd_max_gb(n);
                 }
+            }
+            "zune_keys" => {
+                let v = if answer.trim() == "-" { String::new() } else { answer.trim().to_string() };
+                self.config.settings.zune_key_file = v;
+                self.toast = crate::zune::keys::status(&self.config.settings.zune_key_file);
             }
             "workers" => {
                 if let Ok(n) = answer.parse::<u32>() {
@@ -1484,9 +1502,13 @@ impl App {
                         self.toast = format!("{label}: {}", if on { "on" } else { "off" });
                     }
                     "creds_file" => {}
+                    "zune_check" => self.check_zune(),
                     "sd" | "sd_max" | "dest" if !self.config.settings.has_sd_slot() => {
-                        self.toast =
-                            "an iPod has no SD card — music always goes to the iPod".into();
+                        self.toast = if self.config.is_zune() {
+                            "a Zune has no SD card — music always goes to the Zune".into()
+                        } else {
+                            "an iPod has no SD card — music always goes to the iPod".into()
+                        };
                     }
                     "lb_user" => {
                         let token = self.config.credentials.listenbrainz_token.clone();
@@ -1691,6 +1713,28 @@ impl App {
             session.reload_credentials();
         }
         self.likes_plan = None;
+    }
+
+    /// Settings ▸ Zune connection: the active Zune, else the first one plugged in.
+    fn check_zune(&mut self) {
+        let active = self.config.internal_drive();
+        let path = if crate::zune::device::is_zune_path(&active) {
+            Some(active)
+        } else {
+            crate::zune::device::first_plugged()
+        };
+        let Some(path) = path else {
+            self.toast = "no Zune plugged in — plug it in and press Enter again".into();
+            return;
+        };
+        let key_setting = self.config.settings.zune_key_file.clone();
+        self.spawn("Checking the Zune", move |p| {
+            p("Opening the Zune...", 0, 0);
+            let result = crate::zune::device::check(&path, &key_setting)
+                .map(|r| r.summary())
+                .map_err(|e| e.to_string());
+            TaskResult::ZuneChecked(result)
+        });
     }
 
     fn check_token(&mut self, token: String) {
@@ -2176,7 +2220,7 @@ fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
         ("name", "Walkman name"),
         ("known", "Other players (⏎ choose)"),
         ("dest", "Destination (internal/sd/auto)"),
-        ("kind", "Device (cinder / android-walkman / stock / ipod)"),
+        ("kind", "Device (cinder / android-walkman / stock / ipod / zune)"),
         (
             "ipod_firmware",
             "iPod firmware (auto / stock / repriseos / rockbox / rockwheel)",
@@ -2205,6 +2249,8 @@ fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
         ("step_navidrome", "Sync: Navidrome playlists (iPod)"),
         ("step_audiomuse", "Sync: AudioMuse mixes (iPod)"),
         ("step_lb_plays", "Sync: ListenBrainz play counts (iPod)"),
+        ("zune_keys", "Zune key file (- = ~/.mtpz-data)"),
+        ("zune_check", "Zune connection"),
         ("creds_file", "Credentials saved in"),
     ]
 }
@@ -2281,6 +2327,15 @@ fn is_secret_prompt(kind: &str) -> bool {
     matches!(kind, "lb_token" | "am_token" | "nd_password" | "nd_key")
 }
 
+/// "iPod" or "Zune": the player kinds with no card slot.
+fn single_volume_name(config: &AppConfig) -> &'static str {
+    if config.is_zune() {
+        "Zune"
+    } else {
+        "iPod"
+    }
+}
+
 fn settings_value(app: &App, kind: &str) -> String {
     match kind {
         "index_library" | "index_library_full" | "index_walkman" => "⏎ run".into(),
@@ -2295,9 +2350,11 @@ fn settings_value(app: &App, kind: &str) -> String {
                 others.join(", ")
             }
         }
-        "dest" if !app.config.settings.has_sd_slot() => "internal (iPod has no SD card)".into(),
+        "dest" if !app.config.settings.has_sd_slot() => {
+            format!("internal ({} has no SD card)", single_volume_name(&app.config))
+        }
         "sd" | "sd_max" if !app.config.settings.has_sd_slot() => {
-            "none — iPod has no SD card".into()
+            format!("none — {} has no SD card", single_volume_name(&app.config))
         }
         "dest" => app.config.dest_choice(),
         "kind" => app.config.settings.device_kind(),
@@ -2373,6 +2430,8 @@ fn settings_value(app: &App, kind: &str) -> String {
             }
         }
         "creds_file" => Credentials::path().display().to_string(),
+        "zune_keys" => crate::zune::keys::status(&app.config.settings.zune_key_file),
+        "zune_check" => "⏎ open the Zune and try the MTPZ handshake (writes nothing)".into(),
         _ => String::new(),
     }
 }
@@ -4940,6 +4999,9 @@ fn large_removal(removing: usize, held: usize) -> Option<usize> {
 }
 
 fn action_enabled(config: &AppConfig, action: &str) -> bool {
+    if config.is_zune() {
+        return zune_action(action);
+    }
     if action == "ipod_db" || action == "navidrome" {
         return config.is_ipod();
     }
@@ -4950,6 +5012,21 @@ fn action_enabled(config: &AppConfig, action: &str) -> bool {
     }
     // Rockbox writes `.scrobbler.log`; AudioMuse mixes become iPod playlists.
     !(cinder_only(action) && config.is_android())
+}
+
+/// What a Zune can do in this build: library work, choosing music, setup.
+/// Anything that reads or writes the player waits for the later phases.
+fn zune_action(action: &str) -> bool {
+    matches!(
+        action,
+        "choose"
+            | "devices"
+            | "index_library"
+            | "index_library_full"
+            | "settings"
+            | "accounts"
+            | "quit"
+    )
 }
 
 fn menu_item_style(selected: bool, enabled: bool) -> Style {
@@ -6150,3 +6227,21 @@ mod dest_bar_tests {
 
 #[cfg(test)]
 mod readme_shots;
+
+#[cfg(test)]
+mod zune_tests {
+    use super::zune_action;
+
+    #[test]
+    fn a_zune_offers_only_what_this_build_can_do() {
+        for on in ["choose", "devices", "index_library", "settings", "accounts", "quit"] {
+            assert!(zune_action(on), "{on}");
+        }
+        for off in [
+            "sync", "plan", "refresh", "playlists", "likes", "scrobbles", "cleanup",
+            "index_walkman", "eject", "ipod_db",
+        ] {
+            assert!(!zune_action(off), "{off}");
+        }
+    }
+}

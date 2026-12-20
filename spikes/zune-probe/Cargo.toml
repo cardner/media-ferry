@@ -1,0 +1,14 @@
+[package]
+name = "zune-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Spike: does each plugged-in Zune ask for MTPZ, and does the handshake unlock it?"
+license = "GPL-3.0-or-later"
+
+# Standalone: not part of the media-ferry build.
+[workspace]
+
+[dependencies]
+# Pure-Rust MTP + MTPZ over nusb (MIT). Pinned to the commit the spike was written against.
+squirt-mtp = { git = "https://github.com/abbyfluoroethane/squirt", rev = "0e8d8e29cb28619d68652fcf35ecc2da083b3903" }

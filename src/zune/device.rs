@@ -1,0 +1,439 @@
+//! Finding Zunes on USB, opening a session, the MTPZ handshake, and space.
+//!
+//! A Zune is not a mounted volume. Media Ferry names it `zune://<USB serial>`,
+//! and its player id is `zune-<USB serial>`. Every call here opens the device,
+//! does its work and closes it again, so nothing holds the Zune between tasks
+//! and it can be unplugged whenever no task is running.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use squirt_mtp::container::op;
+use squirt_mtp::dataset::{DeviceInfo, Reader};
+use squirt_mtp::devices::{self, FoundZune, ZuneModel};
+use squirt_mtp::mtpz::{self, MtpzError, MtpzKeys};
+use squirt_mtp::transport::{Transport, TransportError};
+
+use super::keys;
+
+pub const URI_PREFIX: &str = "zune://";
+pub const SERIAL_PREFIX: &str = "zune-";
+const DISABLE_TRUSTED_FILES_OPERATIONS: u16 = 0x9215;
+const USAGE_TTL: Duration = Duration::from_secs(30);
+
+/// Which Zune it is, from its USB product id. A classic Zune (30, 4/8/16,
+/// 80/120) does not say which one it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Model {
+    Hd,
+    Classic,
+}
+
+impl Model {
+    /// The name shown for the player.
+    pub fn name(self) -> &'static str {
+        match self {
+            Model::Hd => "Zune HD",
+            Model::Classic => "Zune",
+        }
+    }
+
+    fn from_squirt(m: ZuneModel) -> Self {
+        match m {
+            ZuneModel::Hd => Model::Hd,
+            ZuneModel::Classic => Model::Classic,
+        }
+    }
+}
+
+/// A Zune on the bus right now.
+#[derive(Debug, Clone)]
+pub struct Found {
+    pub serial: String,
+    pub model: Model,
+}
+
+impl Found {
+    pub fn uri(&self) -> String {
+        uri(&self.serial)
+    }
+}
+
+pub fn uri(serial: &str) -> String {
+    format!("{URI_PREFIX}{serial}")
+}
+
+/// The USB serial in a `zune://` path (anything after it is ignored).
+pub fn serial_of(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix(URI_PREFIX)?;
+    let serial = rest.split('/').next().unwrap_or(rest);
+    (!serial.is_empty()).then_some(serial)
+}
+
+pub fn is_zune_path(path: &str) -> bool {
+    path.starts_with(URI_PREFIX)
+}
+
+/// A serial for a Zune that reports none: its USB location, which holds for as
+/// long as it stays in the same port.
+fn serial_for(z: &FoundZune) -> String {
+    z.serial
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("usb-{}-{}", z.info.bus_id(), z.info.device_address()))
+}
+
+fn bus() -> Vec<FoundZune> {
+    devices::find_zunes().unwrap_or_default()
+}
+
+/// Every Zune plugged in now. Reads only USB descriptors: it never opens one.
+pub fn list() -> Vec<Found> {
+    bus()
+        .iter()
+        .map(|z| Found {
+            serial: serial_for(z),
+            model: Model::from_squirt(z.model),
+        })
+        .collect()
+}
+
+/// Is the Zune behind this `zune://` path plugged in?
+pub fn present(path: &str) -> bool {
+    serial_of(path).is_some_and(|s| list().iter().any(|f| f.serial == s))
+}
+
+/// The model of the Zune behind this path, if it is plugged in.
+pub fn model(path: &str) -> Option<Model> {
+    let serial = serial_of(path)?;
+    list()
+        .into_iter()
+        .find(|f| f.serial == serial)
+        .map(|f| f.model)
+}
+
+/// What went wrong talking to a Zune, worded for the user.
+#[derive(Debug)]
+pub enum ZuneError {
+    NotPlugged,
+    /// The device could not be opened (another app has it, or no driver).
+    Open(String),
+    /// It answered, but not the way MTP says it should.
+    Protocol(String),
+    NoKeys(keys::Problem),
+    /// The device turned the key file down.
+    KeysRefused(String),
+}
+
+impl std::fmt::Display for ZuneError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ZuneError::NotPlugged => write!(f, "the Zune is not plugged in"),
+            ZuneError::Open(e) => write!(f, "could not open the Zune ({e}). {}", open_hint()),
+            ZuneError::Protocol(e) => write!(f, "the Zune did not answer as expected: {e}"),
+            ZuneError::NoKeys(p) => write!(f, "{p}"),
+            ZuneError::KeysRefused(e) => write!(f, "the Zune refused the MTPZ key file ({e})"),
+        }
+    }
+}
+
+impl std::error::Error for ZuneError {}
+
+fn open_hint() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Quit Image Capture or Photos if either has it, then try again"
+    } else if cfg!(windows) {
+        "On Windows the Zune needs the WinUSB driver: install it for the Zune with Zadig"
+    } else {
+        "Check that a udev rule gives you access to USB 045e:063e and 045e:0710"
+    }
+}
+
+fn describe(e: &TransportError) -> String {
+    match e {
+        TransportError::Response(c) => format!("response {c:#06x}"),
+        other => other.to_string(),
+    }
+}
+
+/// An open session on one Zune. The handshake has run if keys were given.
+/// Dropping it ends the trusted session and closes the MTP session.
+pub struct Session {
+    pub found: Found,
+    pub info: DeviceInfo,
+    pub storages: Vec<u32>,
+    pub trusted: bool,
+    t: Transport,
+}
+
+/// One storage on the device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Storage {
+    pub id: u32,
+    pub description: String,
+    pub total: u64,
+    pub free: u64,
+}
+
+impl Session {
+    /// Opens the Zune with this serial. With `keys`, runs the MTPZ handshake
+    /// when the device asks for it.
+    pub fn open(serial: &str, keys: Option<&MtpzKeys>) -> Result<Self, ZuneError> {
+        let z = bus()
+            .into_iter()
+            .find(|z| serial_for(z) == serial)
+            .ok_or(ZuneError::NotPlugged)?;
+        let found = Found {
+            serial: serial_for(&z),
+            model: Model::from_squirt(z.model),
+        };
+        let mut t = Transport::open(&z.info).map_err(|e| ZuneError::Open(describe(&e)))?;
+        let data = t
+            .transact(op::GET_DEVICE_INFO, &[], None)
+            .map_err(|e| ZuneError::Protocol(format!("GetDeviceInfo: {}", describe(&e))))?
+            .data
+            .ok_or_else(|| ZuneError::Protocol("GetDeviceInfo sent no data".into()))?;
+        let info = DeviceInfo::parse(&data)
+            .map_err(|e| ZuneError::Protocol(format!("DeviceInfo: {e:?}")))?;
+        t.open_session(1)
+            .map_err(|e| ZuneError::Protocol(format!("OpenSession: {}", describe(&e))))?;
+        let mut s = Session {
+            found,
+            info,
+            storages: Vec::new(),
+            trusted: false,
+            t,
+        };
+        // Storage is listed before the handshake, as the reference flow does.
+        s.storages = s.u32_array(op::GET_STORAGE_IDS, &[])?;
+        if let Some(keys) = keys {
+            if s.asks_for_mtpz() {
+                mtpz::authenticate(&mut s.t, keys).map_err(|e| match e {
+                    MtpzError::Transport(t) => ZuneError::KeysRefused(describe(&t)),
+                    other => ZuneError::KeysRefused(other.to_string()),
+                })?;
+                s.trusted = true;
+            }
+        }
+        Ok(s)
+    }
+
+    /// Does the device want the MTPZ handshake before it allows writes?
+    pub fn asks_for_mtpz(&self) -> bool {
+        mtpz::advertises_mtpz(&self.info.vendor_extension_desc)
+    }
+
+    /// Firmware version as the device reports it (`03.30.00039.00-01620`).
+    pub fn firmware(&self) -> &str {
+        &self.info.device_version
+    }
+
+    pub fn storage(&mut self) -> Result<Vec<Storage>, ZuneError> {
+        let ids = self.storages.clone();
+        ids.into_iter().map(|id| self.storage_info(id)).collect()
+    }
+
+    fn storage_info(&mut self, id: u32) -> Result<Storage, ZuneError> {
+        let d = self
+            .t
+            .transact(op::GET_STORAGE_INFO, &[id], None)
+            .map_err(|e| ZuneError::Protocol(format!("GetStorageInfo: {}", describe(&e))))?
+            .data
+            .unwrap_or_default();
+        parse_storage_info(id, &d)
+            .ok_or_else(|| ZuneError::Protocol("StorageInfo was cut short".into()))
+    }
+
+    fn u32_array(&mut self, code: u16, params: &[u32]) -> Result<Vec<u32>, ZuneError> {
+        let d = self
+            .t
+            .transact(code, params, None)
+            .map_err(|e| ZuneError::Protocol(format!("{code:#06x}: {}", describe(&e))))?
+            .data
+            .unwrap_or_default();
+        let mut r = Reader::new(&d);
+        let n = r
+            .u32()
+            .map_err(|_| ZuneError::Protocol("array was cut short".into()))?;
+        (0..n)
+            .map(|_| {
+                r.u32()
+                    .map_err(|_| ZuneError::Protocol("array was cut short".into()))
+            })
+            .collect()
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if self.trusted {
+            let _ = self.t.transact(DISABLE_TRUSTED_FILES_OPERATIONS, &[], None);
+            let _ = self.t.transact(op::END_TRUSTED_APP_SESSION, &[], None);
+        }
+        let _ = self.t.transact(op::CLOSE_SESSION, &[], None);
+    }
+}
+
+/// A StorageInfo dataset (PIMA 15740 5.2.2).
+fn parse_storage_info(id: u32, d: &[u8]) -> Option<Storage> {
+    let mut r = Reader::new(d);
+    r.u16().ok()?; // storage type
+    r.u16().ok()?; // filesystem type
+    r.u16().ok()?; // access
+    let total = r.u64().ok()?;
+    let free = r.u64().ok()?;
+    r.u32().ok()?; // free space in objects
+    let description = r.string().ok()?;
+    Some(Storage {
+        id,
+        description,
+        total,
+        free,
+    })
+}
+
+/// Serial -> when it was read, and (total, free) bytes.
+type UsageCache = HashMap<String, (Instant, (u64, u64))>;
+static USAGE: Mutex<Option<UsageCache>> = Mutex::new(None);
+
+/// Total and free bytes on the Zune behind this path, summed over its
+/// storage. Kept for a short while, since reading it opens the device.
+pub fn disk_usage(path: &str) -> Option<(u64, u64)> {
+    let serial = serial_of(path)?.to_string();
+    if let Ok(cache) = USAGE.lock() {
+        if let Some((at, usage)) = cache.as_ref().and_then(|c| c.get(&serial)) {
+            if at.elapsed() < USAGE_TTL {
+                return Some(*usage);
+            }
+        }
+    }
+    let mut s = Session::open(&serial, None).ok()?;
+    let storage = s.storage().ok()?;
+    drop(s);
+    let usage = storage
+        .iter()
+        .fold((0u64, 0u64), |(t, f), st| (t + st.total, f + st.free));
+    if let Ok(mut cache) = USAGE.lock() {
+        cache
+            .get_or_insert_with(HashMap::new)
+            .insert(serial, (Instant::now(), usage));
+    }
+    Some(usage)
+}
+
+/// Forget the cached space so the next [`disk_usage`] asks the device.
+pub fn invalidate_disk_usage(path: &str) {
+    let Some(serial) = serial_of(path) else {
+        return;
+    };
+    if let Ok(mut cache) = USAGE.lock() {
+        if let Some(c) = cache.as_mut() {
+            c.remove(serial);
+        }
+    }
+}
+
+/// What [`check`] found, for the Settings row and the log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckReport {
+    pub name: &'static str,
+    pub firmware: String,
+    pub asks_for_mtpz: bool,
+    /// The handshake ran and the device accepted it.
+    pub unlocked: bool,
+}
+
+impl CheckReport {
+    pub fn summary(&self) -> String {
+        let fw = if self.firmware.is_empty() {
+            String::new()
+        } else {
+            format!(" (firmware {})", self.firmware)
+        };
+        let state = match (self.asks_for_mtpz, self.unlocked) {
+            (true, true) => "MTPZ handshake OK, ready to write",
+            (true, false) => "asks for MTPZ, but no handshake ran",
+            (false, _) => "does not ask for MTPZ",
+        };
+        format!("{}{fw}: {state}", self.name)
+    }
+}
+
+/// Opens the Zune behind `path`, runs the handshake with the key file named
+/// by `key_setting`, and closes it again. Writes nothing.
+pub fn check(path: &str, key_setting: &str) -> Result<CheckReport, ZuneError> {
+    let serial = serial_of(path).ok_or(ZuneError::NotPlugged)?;
+    let keys = keys::load(key_setting).map_err(ZuneError::NoKeys)?;
+    let s = Session::open(serial, Some(&keys))?;
+    Ok(CheckReport {
+        name: s.found.model.name(),
+        firmware: s.firmware().to_string(),
+        asks_for_mtpz: s.asks_for_mtpz(),
+        unlocked: s.trusted,
+    })
+}
+
+/// The first Zune plugged in, as a `zune://` path, for a check with no player chosen.
+pub fn first_plugged() -> Option<String> {
+    list().into_iter().next().map(|f| f.uri())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uri_round_trip() {
+        let u = uri("d80293c8-e08d");
+        assert_eq!(u, "zune://d80293c8-e08d");
+        assert_eq!(serial_of(&u), Some("d80293c8-e08d"));
+        assert_eq!(serial_of("zune://abc/Music"), Some("abc"));
+        assert_eq!(serial_of("zune://"), None);
+        assert_eq!(serial_of("mtp://abc"), None);
+        assert!(is_zune_path(&u));
+    }
+
+    #[test]
+    fn storage_info_parses() {
+        // type, fs type, access, max, free, free objects, description, volume id
+        let mut d = Vec::new();
+        d.extend(3u16.to_le_bytes());
+        d.extend(2u16.to_le_bytes());
+        d.extend(0u16.to_le_bytes());
+        d.extend(127_800_000_000u64.to_le_bytes());
+        d.extend(87_200_000_000u64.to_le_bytes());
+        d.extend(0xFFFF_FFFFu32.to_le_bytes());
+        d.extend(squirt_mtp::dataset::encode_string("Storage"));
+        d.extend(squirt_mtp::dataset::encode_string(""));
+        let s = parse_storage_info(0x0001_0001, &d).unwrap();
+        assert_eq!(s.description, "Storage");
+        assert_eq!((s.total, s.free), (127_800_000_000, 87_200_000_000));
+        assert!(parse_storage_info(1, &d[..10]).is_none());
+    }
+
+    #[test]
+    fn check_summary_wording() {
+        let r = CheckReport {
+            name: "Zune",
+            firmware: "03.30".into(),
+            asks_for_mtpz: true,
+            unlocked: true,
+        };
+        assert_eq!(
+            r.summary(),
+            "Zune (firmware 03.30): MTPZ handshake OK, ready to write"
+        );
+    }
+
+    #[test]
+    fn errors_name_the_fix() {
+        let e = ZuneError::NoKeys(keys::Problem::Missing("/x/.mtpz-data".into()));
+        assert!(e.to_string().contains("no MTPZ key file"));
+        assert!(ZuneError::Open("busy".into())
+            .to_string()
+            .contains("could not open the Zune"));
+    }
+}

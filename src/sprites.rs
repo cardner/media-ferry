@@ -11,7 +11,10 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::walkman::{KIND_ANDROID, KIND_IPOD, KIND_STOCK};
+use crate::walkman::{KIND_ANDROID, KIND_IPOD, KIND_STOCK, KIND_ZUNE};
+
+/// The picture of a Zune HD (`picture`); a classic Zune's is `KIND_ZUNE`.
+pub const PICTURE_ZUNE_HD: &str = "zune-hd";
 
 pub type Rgb = (u8, u8, u8);
 
@@ -40,6 +43,18 @@ struct Artwork {
 }
 
 impl Artwork {
+    /// Pixel art scaled up into a picture, for a player with no photo.
+    fn from_art(rows: &[&str], palette: &[(char, Rgb)]) -> Artwork {
+        const SCALE: usize = 8;
+        let s = Sprite::from_art(rows, palette);
+        let (width, height) = (s.width() * SCALE, s.height() * SCALE);
+        let pixels = (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .map(|(x, y)| s.pixel(x / SCALE, y / SCALE))
+            .collect();
+        Artwork { width, height, pixels }
+    }
+
     /// Decode a PNG of a player on a white background.
     fn from_png(bytes: &[u8]) -> Artwork {
         let img = image::load_from_memory(bytes)
@@ -170,6 +185,10 @@ fn art(kind: &str, height: usize) -> (&'static [&'static str], &'static [(char, 
         KIND_STOCK => (&NW_WM1A_32, NW_WM1A_PALETTE),
         KIND_ANDROID if large => (&NW_ZX500_40, NW_ZX500_PALETTE),
         KIND_ANDROID => (&NW_ZX500_32, NW_ZX500_PALETTE),
+        KIND_ZUNE if large => (&ZUNE_40, ZUNE_PALETTE),
+        KIND_ZUNE => (&ZUNE_32, ZUNE_PALETTE),
+        PICTURE_ZUNE_HD if large => (&ZUNE_HD_40, ZUNE_PALETTE),
+        PICTURE_ZUNE_HD => (&ZUNE_HD_32, ZUNE_PALETTE),
         _ if large => (&NW_A55_40, NW_A55_PALETTE),
         _ => (&NW_A55_32, NW_A55_PALETTE),
     }
@@ -177,8 +196,15 @@ fn art(kind: &str, height: usize) -> (&'static [&'static str], &'static [(char, 
 
 fn artwork(kind: &str) -> &'static Artwork {
     static ART: OnceLock<[Artwork; 4]> = OnceLock::new();
+    static ZUNE: OnceLock<[Artwork; 2]> = OnceLock::new();
     let all = ART.get_or_init(|| [IPOD_PNG, A55_PNG, WM1A_PNG, ZX500_PNG].map(Artwork::from_png));
+    // No photo of a Zune yet: the large pixel art stands in for one.
+    let zune = ZUNE.get_or_init(|| {
+        [&ZUNE_40[..], &ZUNE_HD_40[..]].map(|rows| Artwork::from_art(rows, ZUNE_PALETTE))
+    });
     match kind {
+        KIND_ZUNE => &zune[0],
+        PICTURE_ZUNE_HD => &zune[1],
         KIND_IPOD => &all[0],
         KIND_STOCK => &all[2],
         KIND_ANDROID => &all[3],
@@ -366,6 +392,103 @@ const IPOD_32: [&str; HEIGHT / 2] = [
     "brrrrrrrrrrrrrrrrrb",
 ];
 
+/// Zune (classic and HD): `o` outline, `h`/`r` rims, `b`/`B` glossy black
+/// body, `k` bezel, `s`/`S` screen, `P`/`p` the Zune pad, `n` buttons.
+const ZUNE_PALETTE: &[(char, Rgb)] = &[
+    ('o', (28, 28, 30)),
+    ('h', (96, 98, 104)),
+    ('r', (52, 53, 57)),
+    ('b', (40, 41, 45)),
+    ('B', (48, 49, 53)),
+    ('k', (16, 16, 18)),
+    ('s', (58, 92, 128)),
+    ('S', (44, 72, 104)),
+    ('P', (104, 106, 112)),
+    ('p', (70, 72, 78)),
+    ('n', (22, 22, 24)),
+];
+
+const ZUNE_40: [&str; ART_HEIGHT / 2] = [
+    "bhhhhhhhhhhhhhhhhhhhhb",
+    "ohkkkkkkkkkkkkkkkkkkro",
+    "ohksssssssssssssssskro",
+    "ohksssssssssssssssskro",
+    "ohksssssssssssssssskro",
+    "ohksssssssssssssssskro",
+    "ohksssssssssssssssskro",
+    "ohksssssssssssssssskro",
+    "ohksssssssssssssssskro",
+    "ohkSSSSSSSSSSSSSSSSkro",
+    "ohkkkkkkkkkkkkkkkkkkro",
+    "ohbbbbbbbbbbbbbbbbbbro",
+    "ohbbbbPPPPPPPPPPbbbbro",
+    "ohbbbbPppppppppPbbbbro",
+    "ohbnnbPppppppppPbnnbro",
+    "ohbnnbPppppppppPbnnbro",
+    "ohbbbbPppppppppPbbbbro",
+    "ohbbbbPPPPPPPPPPbbbbro",
+    "ohBBBBBBBBBBBBBBBBBBro",
+    "brrrrrrrrrrrrrrrrrrrrb",
+];
+const ZUNE_32: [&str; HEIGHT / 2] = [
+    "bhhhhhhhhhhhhhhhb",
+    "ohkkkkkkkkkkkkkro",
+    "ohkssssssssssskro",
+    "ohkssssssssssskro",
+    "ohkssssssssssskro",
+    "ohkssssssssssskro",
+    "ohkssssssssssskro",
+    "ohkSSSSSSSSSSSkro",
+    "ohkkkkkkkkkkkkkro",
+    "ohbbbbbbbbbbbbbro",
+    "ohbbbPPPPPPPbbbro",
+    "ohbnbPpppppPbnbro",
+    "ohbnbPpppppPbnbro",
+    "ohbbbPPPPPPPbbbro",
+    "ohBBBBBBBBBBBBBro",
+    "brrrrrrrrrrrrrrrb",
+];
+const ZUNE_HD_40: [&str; ART_HEIGHT / 2] = [
+    "bhhhhhhhhhhhhhhhhhhb",
+    "ohkkkkkkkkkkkkkkkkro",
+    "ohksssssssssssssskro",
+    "ohksssssssssssssskro",
+    "ohksssssssssssssskro",
+    "ohksssssssssssssskro",
+    "ohksssssssssssssskro",
+    "ohksssssssssssssskro",
+    "ohksssssssssssssskro",
+    "ohksssssssssssssskro",
+    "ohksssssssssssssskro",
+    "ohksssssssssssssskro",
+    "ohksssssssssssssskro",
+    "ohksssssssssssssskro",
+    "ohksssssssssssssskro",
+    "ohksssssssssssssskro",
+    "ohkSSSSSSSSSSSSSSkro",
+    "ohkkkkkkkkkkkkkkkkro",
+    "ohbbbbbbbnnbbbbbbbro",
+    "brrrrrrrrrrrrrrrrrrb",
+];
+const ZUNE_HD_32: [&str; HEIGHT / 2] = [
+    "bhhhhhhhhhhhhhhb",
+    "ohkkkkkkkkkkkkro",
+    "ohksssssssssskro",
+    "ohksssssssssskro",
+    "ohksssssssssskro",
+    "ohksssssssssskro",
+    "ohksssssssssskro",
+    "ohksssssssssskro",
+    "ohksssssssssskro",
+    "ohksssssssssskro",
+    "ohksssssssssskro",
+    "ohksssssssssskro",
+    "ohkSSSSSSSSSSkro",
+    "ohkkkkkkkkkkkkro",
+    "ohbbbbbnnbbbbbro",
+    "brrrrrrrrrrrrrrb",
+];
+
 /// NW-A55: `o` outline, `R`/`D`/`L` rims, `B` slate body, `n` SONY,
 /// `g` glass, `s` screen, `w` orange Walkman mark, `k`/`K` side buttons.
 const NW_A55_PALETTE: &[(char, Rgb)] = &[
@@ -541,6 +664,8 @@ pub fn picture(kind: &str, model: &str) -> &'static str {
     let family = family.strip_prefix("NW-").unwrap_or(&family);
     match kind {
         KIND_IPOD => KIND_IPOD,
+        KIND_ZUNE if family.contains("HD") => PICTURE_ZUNE_HD,
+        KIND_ZUNE => KIND_ZUNE,
         _ if family.starts_with("ZX") => KIND_ANDROID,
         _ if family.starts_with("WM1") => KIND_STOCK,
         _ if family.starts_with('A') => crate::walkman::KIND_CINDER,
@@ -559,6 +684,12 @@ pub fn kind_label(kind: &str, model: &str) -> String {
 /// `kind_label` with an iPod's firmware sub-type (`RockWheel`, `RepriseOS`,
 /// `stock`, …) in place of the generic "Rockbox"; empty when unknown.
 pub fn device_label(kind: &str, model: &str, ipod_firmware: &str) -> String {
+    if kind == KIND_ZUNE {
+        return match model.trim() {
+            "" | "Zune" => "Zune · classic".into(),
+            model => model.to_string(),
+        };
+    }
     let firmware = match kind {
         KIND_IPOD if !ipod_firmware.is_empty() => ipod_firmware,
         KIND_IPOD => "Rockbox",
@@ -634,6 +765,29 @@ mod tests {
             device_label(KIND_CINDER, "", "RockWheel"),
             "Walkman · Cinder"
         );
+    }
+
+    #[test]
+    fn zune_art_comes_in_two_sizes_and_two_models() {
+        for kind in [KIND_ZUNE, PICTURE_ZUNE_HD] {
+            for height in [HEIGHT, ART_HEIGHT] {
+                let (rows, palette) = art(kind, height);
+                assert_eq!(rows.len() * 2, height, "{kind}");
+                let w = rows[0].chars().count();
+                assert!(w <= max_width(height), "{kind} {height}: {w} wide");
+                for row in rows {
+                    assert_eq!(row.chars().count(), w, "{kind} {height}: {row:?}");
+                    assert!(row.chars().all(|c| palette.iter().any(|(k, _)| *k == c)), "{kind}: {row:?}");
+                }
+            }
+            assert!(aspect(kind) > 0.4 && aspect(kind) < 0.8, "{kind}: {}", aspect(kind));
+        }
+        assert_eq!(picture(KIND_ZUNE, "Zune HD"), PICTURE_ZUNE_HD);
+        assert_eq!(picture(KIND_ZUNE, "Zune"), KIND_ZUNE);
+        assert_eq!(picture(KIND_ZUNE, ""), KIND_ZUNE);
+        assert_eq!(device_label(KIND_ZUNE, "Zune HD", ""), "Zune HD");
+        assert_eq!(device_label(KIND_ZUNE, "Zune", ""), "Zune · classic");
+        assert!(!png(KIND_ZUNE, true).is_empty());
     }
 
     #[test]
