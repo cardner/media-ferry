@@ -28,6 +28,7 @@ use crate::audiomuse;
 use crate::catalog;
 use crate::credentials::Credentials;
 use crate::eject;
+use crate::badge;
 use crate::ferry;
 use crate::night;
 use crate::likes;
@@ -2507,14 +2508,36 @@ fn header<'a>(app: &'a App) -> Line<'a> {
     ])
 }
 
-/// The header row on every screen: title left, status right.
+/// The header on every screen: title left, status right. Given room for
+/// it (`badge::ROWS` tall), the little ferry sits left of the title.
 fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
-    frame.render_widget(Paragraph::new(header_title()), area);
+    let mut row = Rect { height: 1, ..area };
     let status = header(app);
-    // on a narrow screen the status gives way to the title
-    if status.width() as u16 + 14 <= area.width {
-        frame.render_widget(Paragraph::new(status).alignment(Alignment::Right), area);
+    let with_badge = area.height >= badge::ROWS
+        && area.width >= badge::WIDTH + 1 + 14;
+    if with_badge {
+        frame.render_widget(badge::Badge { ms: clock_ms() }, area);
+        // The title sits level with the ferry's hull.
+        row = Rect {
+            x: area.x + badge::WIDTH,
+            y: area.y + badge::ROWS - 1,
+            width: area.width - badge::WIDTH,
+            height: 1,
+        };
     }
+    frame.render_widget(Paragraph::new(header_title()), row);
+    // on a narrow screen the status gives way to the title
+    if status.width() as u16 + 14 <= row.width {
+        frame.render_widget(Paragraph::new(status).alignment(Alignment::Right), row);
+    }
+}
+
+/// Wall-clock milliseconds, for animations that just loop.
+fn clock_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn bar(fraction: f64, width: usize) -> String {
@@ -2799,6 +2822,7 @@ fn player_lines(app: &App) -> Vec<Line<'static>> {
 
 fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     let narrow = area.width < 72;
+    // A tall screen has a 2-row header, with the ferry beside the title.
     let header_h = 1 + u16::from(area.height >= 30);
     let dest = app.config.dest_drive();
     let internal = app.config.internal_drive();
@@ -2930,7 +2954,7 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     draw_header(
         frame,
         Rect {
-            height: 1,
+            height: if header_h >= badge::ROWS { header_h } else { 1 },
             ..rows[0]
         },
         app,
@@ -6062,6 +6086,25 @@ mod dest_bar_tests {
         let p = app.progress.lock().unwrap();
         assert_eq!(p.steps, 1);
         assert!(p.step_at.is_some());
+    }
+
+    #[test]
+    fn a_tall_dashboard_has_the_ferry_beside_the_title() {
+        let shot = |h: u16| {
+            let app = super::App::new();
+            let backend = ratatui::backend::TestBackend::new(120, h);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal.draw(|f| super::draw(f, &app)).unwrap();
+            let buf = terminal.backend().buffer().clone();
+            let row = |y: u16| (0..120).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>();
+            (0..2).map(row).collect::<Vec<_>>()
+        };
+        let tall = shot(30);
+        assert!(tall[1][..40].contains('▀'), "{tall:?}");
+        assert!(tall[1].contains("MEDIA FERRY"), "{tall:?}");
+        let short = shot(28);
+        assert!(short[0].contains("MEDIA FERRY"), "{short:?}");
+        assert!(!short.concat().contains('▀'), "{short:?}");
     }
 
     #[test]

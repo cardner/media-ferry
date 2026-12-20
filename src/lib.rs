@@ -2,6 +2,7 @@
 
 pub mod adb;
 pub mod art;
+pub mod badge;
 pub mod audiomuse;
 pub mod catalog;
 pub mod copy;
