@@ -186,7 +186,7 @@ fn move_to(buf: &mut Vec<u8>, x: u16, y: u16) {
     let _ = write!(buf, "\x1b[{};{}H", y + 1, x + 1);
 }
 
-fn base64(out: &mut Vec<u8>, data: &[u8]) {
+pub(crate) fn base64(out: &mut Vec<u8>, data: &[u8]) {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     for chunk in data.chunks(3) {
         let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
