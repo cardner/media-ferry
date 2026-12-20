@@ -637,9 +637,17 @@ pub fn index_library(
 pub fn index_walkman(config: &AppConfig, progress: &mut dyn FnMut(&str, u64, u64)) -> SyncResult {
     let mut result = SyncResult::default();
     let mut cat = Catalog::open(None).expect("catalog");
+    if config.is_zune() {
+        let root = config.internal_drive();
+        if !storage::isdir(&root) {
+            result.log("Zune not connected — plug it in and try again.");
+        } else {
+            index_zune(&mut cat, &root, &mut result, progress);
+        }
+        return result;
+    }
     let mut mounted = false;
     for (label, root, kind) in [
-        ("internal", config.internal_drive(), catalog::KIND_INTERNAL),
         ("sd", config.sd_drive(), catalog::KIND_SD),
     ] {
         if root.is_empty() {
@@ -698,6 +706,46 @@ impl ScanOpts {
     };
 }
 
+/// Lists the active Zune into the catalog when `walk` asks for it or the
+/// catalog has never seen it. True when it was listed now.
+fn scan_zune(
+    cat: &mut Catalog,
+    config: &AppConfig,
+    walk: bool,
+    result: &mut SyncResult,
+    progress: &mut dyn FnMut(&str, u64, u64),
+) -> bool {
+    let root = config.internal_drive();
+    if !storage::isdir(&root) {
+        result.log("Zune: not plugged in — showing what the catalog knows");
+        return false;
+    }
+    if !walk && cat.volume_for_root(catalog::KIND_INTERNAL, &root).is_some() {
+        progress("Zune: using catalog", 0, 0);
+        return false;
+    }
+    index_zune(cat, &root, result, progress)
+}
+
+fn index_zune(
+    cat: &mut Catalog,
+    root: &str,
+    result: &mut SyncResult,
+    progress: &mut dyn FnMut(&str, u64, u64),
+) -> bool {
+    progress("Indexing the Zune...", 0, 0);
+    match crate::zune::library::index(cat, root, &mut |step| progress(&format!("Zune: {step}"), 0, 0)) {
+        Ok(stats) => {
+            result.log(stats.summary());
+            true
+        }
+        Err(e) => {
+            result.log(format!("Zune: {e}"));
+            false
+        }
+    }
+}
+
 /// Every Zune on USB, as players. Opening one to read its space is quick, and
 /// skipped when the bus has none.
 fn detect_zunes() -> Vec<DetectedDevice> {
@@ -745,9 +793,11 @@ pub fn build_scan_report(
 
     let mut dest_walked = false;
     let mut dest_refreshed = false;
-    // A Zune has no files to walk; phase 2 reads its library database.
+    // A Zune has no files to walk: its tracks are listed over MTP instead.
     let player_roots = if config.is_zune() {
-        report.result.log(format!("Zune: {}", crate::zune::NOT_YET));
+        if scan_zune(&mut cat, config, dest_walk, &mut report.result, progress) {
+            dest_walked = true;
+        }
         Vec::new()
     } else {
         vec![
@@ -1177,6 +1227,52 @@ pub fn catalog_index_line(config: &AppConfig, report: &ScanReport) -> String {
 /// A progress callback: message, done, total.
 pub type ProgressFn<'a> = &'a mut dyn FnMut(&str, u64, u64);
 
+/// Zune: tracks that were on the Zune before Media Ferry and match a library
+/// file stay on it, unless music is chosen for the player. They go in the plan
+/// first, so the space left is shared out as usual. Returns the bytes kept
+/// per library folder.
+fn keep_zune_matched(
+    config: &AppConfig,
+    cat: &Catalog,
+    source_files: &HashMap<String, Vec<FileEntry>>,
+    used: &mut u64,
+    plan: &mut LibraryPlan,
+    result: &mut SyncResult,
+) -> HashMap<String, u64> {
+    let mut kept_by_folder: HashMap<String, u64> = HashMap::new();
+    let root = config.internal_drive();
+    let Some(serial) = crate::zune::device::serial_of(&root) else {
+        return kept_by_folder;
+    };
+    let matched: HashSet<String> = cat
+        .zune_objects(serial)
+        .into_values()
+        .filter(|o| o.adopted)
+        .map(|o| storage::fold_rel(&o.rel))
+        .collect();
+    if matched.is_empty() {
+        return kept_by_folder;
+    }
+    let (mut count, mut bytes) = (0usize, 0u64);
+    for (folder, files) in source_files {
+        for e in files.iter().filter(|e| matched.contains(&storage::fold_rel(&e.rel_path))) {
+            if plan.desired_files.insert(e.rel_path.clone()) {
+                *kept_by_folder.entry(folder.clone()).or_default() += e.size;
+                count += 1;
+                bytes += e.size;
+            }
+        }
+    }
+    *used += bytes;
+    if count > 0 {
+        result.log(format!(
+            "Zune: keeping {count} tracks that were on it already ({})",
+            walkman::human_size(bytes)
+        ));
+    }
+    kept_by_folder
+}
+
 pub fn build_library_plan(
     config: &AppConfig,
     result: &mut SyncResult,
@@ -1290,6 +1386,13 @@ pub fn build_library_plan(
             &mut plan,
             result,
         );
+    }
+    if config.is_zune() && !selecting {
+        let kept = keep_zune_matched(config, cat, &source_files, &mut used, &mut plan, result);
+        // A folder's kept tracks are counted already: only the rest needs room.
+        for (folder, size) in folder_sizes.iter_mut() {
+            *size = size.saturating_sub(kept.get(folder.as_str()).copied().unwrap_or(0));
+        }
     }
     for (folder, size) in folder_sizes
         .into_iter()
@@ -2981,6 +3084,17 @@ pub fn sync_library_with(
             modify,
             add
         ));
+        if config.is_zune() {
+            let convert = jobs
+                .iter()
+                .filter(|j| crate::zune::upload::zune_format(&crate::ipod::tags::ext_of(&j.src), "aac").is_none())
+                .count();
+            if convert > 0 {
+                r.log(format!(
+                    "Zune: {convert} of these need converting first (FLAC and the like), which this build doesn't do yet: they will be skipped"
+                ));
+            }
+        }
         for rel in report.stale_files.iter().take(80) {
             r.log(format!("- {rel}"));
         }
@@ -2997,6 +3111,9 @@ pub fn sync_library_with(
             r.log(format!("... {} more copies", jobs.len() - 80));
         }
         return r;
+    }
+    if config.is_zune() {
+        return sync_zune(config, report, &jobs, progress);
     }
     let dest = config.dest_drive();
     let mut jobs = jobs;
@@ -3048,6 +3165,60 @@ pub fn sync_library_with(
         write_rockwheel_covers(config, &jobs, &mut result, progress);
         clean_ipod_apple_double(config, &mut result);
     }
+    refresh_dest_usage(config);
+    result
+}
+
+/// Zune: the copy plan carried out over MTP (`zune::upload`). A library file
+/// renamed since it went on the Zune is a move, which changes only the catalog.
+fn sync_zune(
+    config: &AppConfig,
+    report: &ScanReport,
+    jobs: &[CopyJob],
+    progress: &mut dyn FnMut(&str, u64, u64),
+) -> SyncResult {
+    use crate::zune::upload::{Upload, Work};
+    let dest = config.dest_drive();
+    let upload = |j: &CopyJob| Upload {
+        src: j.src.clone(),
+        rel: j.library_rel().to_string(),
+        content_key: j.content_key.clone(),
+        size: j.transfer_bytes,
+        label: j.progress_label(),
+    };
+    let mut work = Work::default();
+    let mut held = HashSet::new();
+    for j in jobs {
+        if j.op == CopyOp::Adopt {
+            if let Some(old) = dest_relative(&j.adopt_from, &dest) {
+                held.insert(storage::fold_rel(&old));
+                work.moves.push((old, upload(j)));
+                continue;
+            }
+        }
+        work.uploads.push(upload(j));
+    }
+    work.removals = report
+        .stale_files
+        .iter()
+        .filter(|r| !held.contains(&storage::fold_rel(r)))
+        .cloned()
+        .collect();
+    let mut cat = match Catalog::open(None) {
+        Ok(c) => c,
+        Err(e) => {
+            let mut r = SyncResult::default();
+            r.log(format!("Zune: nothing changed — the catalog would not open: {e}"));
+            return r;
+        }
+    };
+    let result = crate::zune::upload::run(
+        &dest,
+        &config.settings.zune_key_file,
+        &mut cat,
+        &work,
+        progress,
+    );
     refresh_dest_usage(config);
     result
 }
@@ -4119,6 +4290,51 @@ mod tests {
             CopyOp::Add,
             "copied, not moved from Old/held.flac"
         );
+    }
+
+    #[test]
+    fn a_zune_keeps_matched_tracks_before_filling_by_artist() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        for rel in ["A/x/1.flac", "B/y/1.flac", "Z/z/1.flac"] {
+            fs::create_dir_all(lib.join(rel).parent().unwrap()).unwrap();
+            fs::write(lib.join(rel), [0u8; 100]).unwrap();
+        }
+        let mut config = test_config("zune://test-serial", crate::walkman::KIND_ZUNE);
+        config.settings.source_dir = lib.to_string_lossy().into_owned();
+        config.settings.playlist_dir = tmp.path().join("none").to_string_lossy().into_owned();
+        // Room for two of the three 100-byte files.
+        config.settings.active_profile_mut().internal_max_gb = 250.0 / (1024.0 * 1024.0 * 1024.0);
+        let mut cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
+        let matched = crate::catalog::ZuneObject {
+            handle: 7,
+            rel: "Z/z/1.flac".into(),
+            adopted: true,
+            ..Default::default()
+        };
+        cat.set_zune_objects("test-serial", &[matched]).unwrap();
+
+        let plan_now = |config: &AppConfig, cat: &Catalog| {
+            let mut result = SyncResult::default();
+            let plan = build_library_plan(config, &mut result, &HashMap::new(), cat, None).unwrap();
+            let mut wanted: Vec<String> = plan.desired_files.iter().map(|d| d.replace('\\', "/")).collect();
+            wanted.sort();
+            (wanted, result.logs)
+        };
+        let (wanted, logs) = plan_now(&config, &cat);
+        // Z was on the Zune already and stays; A fills the rest; B does not fit.
+        assert_eq!(wanted, ["A/x/1.flac", "Z/z/1.flac"], "{logs:?}");
+        assert!(logs.iter().any(|l| l.starts_with("Zune: keeping 1 tracks")), "{logs:?}");
+
+        // Music chosen for the player: only the choice counts.
+        use crate::selection::{Mode, Rule, Selection};
+        config.settings.active_profile_mut().selection = Selection {
+            mode: Mode::Chosen,
+            include: vec![Rule::Artist { artist: "B".into() }],
+            ..Selection::default()
+        };
+        let (wanted, logs) = plan_now(&config, &cat);
+        assert_eq!(wanted, ["B/y/1.flac"], "{logs:?}");
     }
 
     #[test]

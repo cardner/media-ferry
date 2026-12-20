@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use squirt_mtp::container::op;
 use squirt_mtp::dataset::{DeviceInfo, Reader};
+use squirt_mtp::device::read_value;
+pub use squirt_mtp::device::AnyValue;
 use squirt_mtp::devices::{self, FoundZune, ZuneModel};
 use squirt_mtp::mtpz::{self, MtpzError, MtpzKeys};
 use squirt_mtp::transport::{Transport, TransportError};
@@ -247,7 +249,53 @@ impl Session {
             .ok_or_else(|| ZuneError::Protocol("StorageInfo was cut short".into()))
     }
 
-    fn u32_array(&mut self, code: u16, params: &[u32]) -> Result<Vec<u32>, ZuneError> {
+    /// GetObjectPropList: every property of `handle` (or, with 0xFFFFFFFF, of
+    /// every object of `format`), down to `depth`, grouped by object.
+    pub fn prop_list(
+        &mut self,
+        handle: u32,
+        format: u16,
+        depth: u32,
+    ) -> Result<HashMap<u32, HashMap<u16, AnyValue>>, ZuneError> {
+        let d = self
+            .t
+            .transact(
+                op::GET_OBJECT_PROP_LIST,
+                &[handle, format as u32, 0xFFFF_FFFF, 0, depth],
+                None,
+            )
+            .map_err(|e| ZuneError::Protocol(format!("GetObjectPropList: {}", describe(&e))))?
+            .data
+            .unwrap_or_default();
+        parse_prop_list(&d)
+            .ok_or_else(|| ZuneError::Protocol("ObjectPropList was cut short".into()))
+    }
+
+    /// The properties the device takes for objects of `format`.
+    pub fn props_supported(&mut self, format: u16) -> Result<Vec<u16>, ZuneError> {
+        let (_, d) = self.transact(0x9801, &[format as u32], None, &mut |_| {})?;
+        let mut r = Reader::new(&d);
+        r.u16_array()
+            .map_err(|_| ZuneError::Protocol("ObjectPropsSupported was cut short".into()))
+    }
+
+    /// One MTP transaction, with `data` sent as the data phase when given.
+    /// Returns the response parameters and any data the device sent back.
+    pub(super) fn transact(
+        &mut self,
+        code: u16,
+        params: &[u32],
+        data: Option<&[u8]>,
+        progress: &mut dyn FnMut(usize),
+    ) -> Result<(Vec<u32>, Vec<u8>), ZuneError> {
+        let r = self
+            .t
+            .transact_progress(code, params, data, progress)
+            .map_err(|e| ZuneError::Protocol(format!("{}: {}", op_name(code), describe(&e))))?;
+        Ok((r.params, r.data.unwrap_or_default()))
+    }
+
+    pub(super) fn u32_array(&mut self, code: u16, params: &[u32]) -> Result<Vec<u32>, ZuneError> {
         let d = self
             .t
             .transact(code, params, None)
@@ -275,6 +323,39 @@ impl Drop for Session {
         }
         let _ = self.t.transact(op::CLOSE_SESSION, &[], None);
     }
+}
+
+/// An ObjectPropList dataset (MTP 1.1 5.4.3), grouped by object.
+/// A readable name for the MTP operations media-ferry sends.
+fn op_name(code: u16) -> String {
+    match code {
+        op::SEND_OBJECT_PROP_LIST => "SendObjectPropList".into(),
+        op::SEND_OBJECT => "SendObject".into(),
+        op::DELETE_OBJECT => "DeleteObject".into(),
+        op::GET_OBJECT_PROP_VALUE => "GetObjectPropValue".into(),
+        op::SET_OBJECT_PROP_VALUE => "SetObjectPropValue".into(),
+        op::GET_OBJECT_PROP_LIST => "GetObjectPropList".into(),
+        op::GET_OBJECT_HANDLES => "GetObjectHandles".into(),
+        op::GET_OBJECT_REFERENCES => "GetObjectReferences".into(),
+        op::SET_OBJECT_REFERENCES => "SetObjectReferences".into(),
+        other => format!("{other:#06x}"),
+    }
+}
+
+pub fn parse_prop_list(d: &[u8]) -> Option<HashMap<u32, HashMap<u16, AnyValue>>> {
+    let mut r = Reader::new(d);
+    let mut out: HashMap<u32, HashMap<u16, AnyValue>> = HashMap::new();
+    if d.is_empty() {
+        return Some(out);
+    }
+    for _ in 0..r.u32().ok()? {
+        let handle = r.u32().ok()?;
+        let code = r.u16().ok()?;
+        let dt = r.u16().ok()?;
+        let value = read_value(&mut r, dt).ok()?;
+        out.entry(handle).or_default().insert(code, value);
+    }
+    Some(out)
 }
 
 /// A StorageInfo dataset (PIMA 15740 5.2.2).

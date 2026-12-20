@@ -5020,6 +5020,10 @@ fn zune_action(action: &str) -> bool {
     matches!(
         action,
         "choose"
+            | "sync"
+            | "plan"
+            | "refresh"
+            | "index_walkman"
             | "devices"
             | "index_library"
             | "index_library_full"
@@ -6234,13 +6238,13 @@ mod zune_tests {
 
     #[test]
     fn a_zune_offers_only_what_this_build_can_do() {
-        for on in ["choose", "devices", "index_library", "settings", "accounts", "quit"] {
+        for on in [
+            "choose", "sync", "plan", "refresh", "index_walkman", "devices", "index_library",
+            "settings", "accounts", "quit",
+        ] {
             assert!(zune_action(on), "{on}");
         }
-        for off in [
-            "sync", "plan", "refresh", "playlists", "likes", "scrobbles", "cleanup",
-            "index_walkman", "eject", "ipod_db",
-        ] {
+        for off in ["playlists", "likes", "scrobbles", "cleanup", "eject", "ipod_db"] {
             assert!(!zune_action(off), "{off}");
         }
     }

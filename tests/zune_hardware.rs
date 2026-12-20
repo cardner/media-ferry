@@ -1,10 +1,11 @@
 //! Checks against a real Zune. Ignored by default; run with a Zune plugged in:
 //!
 //! ```text
-//! cargo test --test zune_hardware -- --ignored --nocapture
+//! cargo test --test zune_hardware -- --ignored --nocapture --test-threads=1
 //! ```
 //!
-//! Reads the device and runs the MTPZ handshake with `~/.mtpz-data`. Writes nothing.
+//! One test at a time: only one can hold the Zune. They read the device and run
+//! the MTPZ handshake with `~/.mtpz-data`; none writes to it.
 
 use media_ferry::sync::AppConfig;
 use media_ferry::walkman::KIND_ZUNE;
@@ -21,7 +22,11 @@ fn plugged_in_zunes_are_found_sized_and_unlocked() {
         .into_iter()
         .filter(|d| d.kind == KIND_ZUNE)
         .collect();
-    assert_eq!(detected.len(), zunes.len(), "every Zune is listed as a player");
+    assert_eq!(
+        detected.len(),
+        zunes.len(),
+        "every Zune is listed as a player"
+    );
 
     for d in &detected {
         println!(
@@ -33,11 +38,261 @@ fn plugged_in_zunes_are_found_sized_and_unlocked() {
             d.free as f64 / 1e9
         );
         assert!(d.internal_serial.starts_with(device::SERIAL_PREFIX));
-        assert!(d.label.starts_with("Zune"), "named from the device: {}", d.label);
-        assert!(d.total > 0 && d.free <= d.total, "space read from the device");
+        assert!(
+            d.label.starts_with("Zune"),
+            "named from the device: {}",
+            d.label
+        );
+        assert!(
+            d.total > 0 && d.free <= d.total,
+            "space read from the device"
+        );
 
         let report = device::check(&d.internal, "").expect("handshake with ~/.mtpz-data");
         println!("  {}", report.summary());
         assert!(report.unlocked || !report.asks_for_mtpz);
+    }
+}
+
+#[test]
+#[ignore = "needs a Zune on USB"]
+fn music_tracks_are_listed_with_tags() {
+    let zune = device::list().into_iter().next().expect("no Zune on USB");
+    let mut session = device::Session::open(&zune.serial, None).expect("open the Zune");
+    let started = std::time::Instant::now();
+    let tracks = session
+        .music_tracks(&mut |step| println!("  {step} ({:.1}s)", started.elapsed().as_secs_f64()))
+        .expect("list tracks");
+    let secs = started.elapsed().as_secs_f64();
+    let tagged = tracks
+        .iter()
+        .filter(|t| !t.title.is_empty() && !t.album.is_empty())
+        .count();
+    let numbered = tracks.iter().filter(|t| t.track_no > 0).count();
+    let bytes: u64 = tracks.iter().map(|t| t.size).sum();
+    println!(
+        "{} tracks ({:.1} GB) in {secs:.1}s — {tagged} with title and album, {numbered} with a track number",
+        tracks.len(),
+        bytes as f64 / 1e9
+    );
+    for format in media_ferry::zune::library::MUSIC_FORMATS {
+        let n = tracks.iter().filter(|t| t.format == format.0).count();
+        println!("  {}: {n}", format.1);
+    }
+    assert!(!tracks.is_empty());
+    // Podcasts carry no album; music does.
+    assert!(tagged * 2 >= tracks.len(), "most tracks carry their tags");
+}
+
+/// Indexes the Zune into the catalog and plans a sync to it. Run with
+/// SONY_SYNC_ROOT pointing at a copy of your data folder (sync.json and
+/// .sony-sync/catalog.sqlite): it writes the Zune's rows into that catalog.
+#[test]
+#[ignore = "needs a Zune on USB and a copied data folder"]
+fn zune_preview_plans_from_its_tracks() {
+    use media_ferry::sync::{self, ScanOpts};
+    assert!(
+        std::env::var_os("SONY_SYNC_ROOT").is_some(),
+        "set SONY_SYNC_ROOT to a copy"
+    );
+    let zune = device::list().into_iter().next().expect("no Zune on USB");
+    let mut config = AppConfig::load_without_detect();
+    let key = format!("{}{}", device::SERIAL_PREFIX, zune.serial);
+    config.settings.devices.insert(
+        key.clone(),
+        media_ferry::walkman::DeviceProfile {
+            name: "Zune".into(),
+            internal_serial: key.clone(),
+            internal_drive: zune.uri(),
+            device_kind: KIND_ZUNE.into(),
+            ..Default::default()
+        },
+    );
+    config.settings.active_device = key;
+    assert!(config.is_zune());
+
+    let started = std::time::Instant::now();
+    let opts = ScanOpts {
+        library: false,
+        dest: true,
+    };
+    let report = sync::build_scan_report(&config, opts, &mut |_, _, _| {});
+    println!("scan took {:.1}s", started.elapsed().as_secs_f64());
+    for line in &report.result.logs {
+        println!("  {line}");
+    }
+    assert!(report.dest_walked, "the Zune was listed");
+    let plan = report.plan.as_ref().expect("a plan");
+    let scan = &report.device_scans[&config.dest_drive()];
+    let jobs = sync::build_copy_jobs(&config, plan, &report.device_scans);
+    let fold = media_ferry::storage::fold_rel;
+    let wanted: std::collections::HashSet<String> =
+        plan.desired_files.iter().map(|f| fold(f)).collect();
+    let kept = wanted
+        .iter()
+        .filter(|f| scan.files.contains_key(*f))
+        .count();
+    let unwanted = scan.files.keys().filter(|f| !wanted.contains(*f)).count();
+    println!(
+        "library wants {} files; {kept} already on the Zune; {} to copy; {unwanted} on the Zune not wanted; {} stale",
+        plan.desired_files.len(),
+        jobs.len(),
+        report.stale_files.len()
+    );
+    if config.selection().is_default() {
+        assert_eq!(unwanted, 0, "matched tracks stay on a Zune with no music chosen");
+    }
+    assert_eq!(
+        jobs.len() + kept,
+        wanted.len(),
+        "adopted tracks are not copied again"
+    );
+}
+
+/// The album the write test uses, so its track is easy to find and remove.
+const TEST_ALBUM: &str = "media-ferry test";
+
+fn open_trusted() -> (device::Session, u32) {
+    let zune = device::list().into_iter().next().expect("no Zune on USB");
+    let keys = media_ferry::zune::keys::load("").expect("key file");
+    let session = device::Session::open(&zune.serial, Some(&keys)).expect("open the Zune");
+    assert!(session.trusted || !session.asks_for_mtpz(), "handshake");
+    let storage = session.storages[0];
+    (session, storage)
+}
+
+/// WRITES TO THE ZUNE, step 1 of 2: puts one track on it under the album
+/// "media-ferry test" and leaves it there, so you can unplug the Zune and
+/// check Music ▸ Albums shows it with its cover and that it plays.
+/// Needs the key file, and ZUNE_TEST_TRACK set to an MP3 or AAC file.
+#[test]
+#[ignore = "writes to a Zune on USB"]
+fn write_test_1_add() {
+    use media_ferry::zune::objects::{Link, Writer};
+    use media_ferry::zune::upload;
+    let path = std::path::PathBuf::from(std::env::var("ZUNE_TEST_TRACK").expect("set ZUNE_TEST_TRACK"));
+    let upload::Ready::Track(mut track) = upload::prepare(&path, "", None) else {
+        panic!("the Zune does not play {}", path.display());
+    };
+    track.album = TEST_ALBUM.into();
+    track.album_artist = TEST_ALBUM.into();
+    let bytes = std::fs::read(&path).unwrap();
+    let cover = upload::cover_jpeg(&path);
+    println!(
+        "{:?} — {:.1} MB, cover {}",
+        track.title,
+        bytes.len() as f64 / 1e6,
+        cover.as_ref().map(|c| format!("{} bytes", c.len())).unwrap_or("none".into())
+    );
+
+    let (mut session, storage) = open_trusted();
+    let before = session.music_tracks(&mut |_| {}).unwrap();
+    assert!(
+        !before.iter().any(|t| t.album == TEST_ALBUM),
+        "a test track is on the Zune already: run write_test_2_remove first"
+    );
+    let started = std::time::Instant::now();
+    let pushed = Writer::new(&mut session, storage)
+        .push(&track, &bytes, cover.as_deref(), &mut |_| {})
+        .expect("upload");
+    let secs = started.elapsed().as_secs_f64();
+    println!(
+        "sent in {secs:.1}s ({:.1} MB/s), cover set: {}",
+        bytes.len() as f64 / 1e6 / secs,
+        pushed.cover_set
+    );
+    let listed = session.music_tracks(&mut |_| {}).unwrap();
+    let ours = listed.iter().find(|t| t.handle == pushed.handle).expect("the Zune lists the new track");
+    assert_eq!((ours.album.as_str(), ours.title.as_str()), (TEST_ALBUM, track.title.as_str()));
+    assert_eq!(Link::references(&mut session, pushed.album).unwrap(), [pushed.handle]);
+    assert_eq!(listed.len(), before.len() + 1);
+    println!("on the Zune: {} tracks (was {})", listed.len(), before.len());
+}
+
+/// WRITES TO THE ZUNE, step 2 of 2: deletes the track step 1 put on, and
+/// checks its album object and folders went too. Then unplug the Zune and
+/// check "media-ferry test" is gone from Music ▸ Albums.
+#[test]
+#[ignore = "writes to a Zune on USB"]
+fn write_test_2_remove() {
+    use media_ferry::zune::objects::{Link, Writer, ROOT};
+    let (mut session, storage) = open_trusted();
+    let before = session.music_tracks(&mut |_| {}).unwrap();
+    let ours: Vec<u32> = before.iter().filter(|t| t.album == TEST_ALBUM).map(|t| t.handle).collect();
+    assert!(!ours.is_empty(), "no test track on the Zune: run write_test_1_add first");
+    let gone = Writer::new(&mut session, storage).delete_tracks(&ours);
+    println!("deleted: {gone:?} of {ours:?}");
+    assert_eq!(gone, ours);
+
+    let named = |s: &mut device::Session, parent: u32, name: &str| {
+        Link::children(s, storage, parent).unwrap().into_iter().find(|(_, n)| n == name).map(|(h, _)| h)
+    };
+    let after = session.music_tracks(&mut |_| {}).unwrap();
+    println!("{} tracks (was {})", after.len(), before.len());
+    assert_eq!(after.len(), before.len() - ours.len());
+    assert!(!after.iter().any(|t| t.album == TEST_ALBUM), "the test track is still listed");
+    let music = named(&mut session, ROOT, "Music").expect("Music folder");
+    assert!(named(&mut session, music, TEST_ALBUM).is_none(), "the test folder is left");
+
+    // The Zune removes an album object left with no tracks itself, once the
+    // session ends (checked on the classic): look again after reconnecting.
+    drop(session);
+    let (mut session, storage) = open_trusted();
+    let named = |s: &mut device::Session, parent: u32, name: &str| {
+        Link::children(s, storage, parent).unwrap().into_iter().find(|(_, n)| n == name).map(|(h, _)| h)
+    };
+    let albums = named(&mut session, ROOT, "Albums").expect("Albums folder");
+    let alb = format!("{TEST_ALBUM}--{TEST_ALBUM}.alb");
+    assert!(named(&mut session, albums, &alb).is_none(), "the test album object is left after reconnecting");
+    println!("removed {} track(s); the Zune is as it was", ours.len());
+}
+
+#[test]
+#[ignore = "needs a Zune on USB"]
+fn print_supported_formats() {
+    let zune = device::list().into_iter().next().expect("no Zune on USB");
+    let mut s = device::Session::open(&zune.serial, None).expect("open the Zune");
+    let hex = |v: &[u16]| v.iter().map(|f| format!("{f:#06x}")).collect::<Vec<_>>().join(" ");
+    println!("playback: {}", hex(&s.info.playback_formats));
+    println!("capture: {}", hex(&s.info.capture_formats));
+    for f in [0xBA03u16, 0x3009, 0xB218] {
+        match s.props_supported(f) {
+            Ok(p) => println!("{f:#06x} props: {}", hex(&p)),
+            Err(e) => println!("{f:#06x} props: {e}"),
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a Zune on USB"]
+fn print_top_folders() {
+    use media_ferry::zune::objects::{Link, ROOT};
+    let zune = device::list().into_iter().next().expect("no Zune on USB");
+    let mut s = device::Session::open(&zune.serial, None).expect("open the Zune");
+    let storage = s.storages[0];
+    for (h, name) in Link::children(&mut s, storage, ROOT).unwrap() {
+        let n = Link::children(&mut s, storage, h).map(|k| k.len()).unwrap_or(0);
+        println!("{name}: {n} item(s)");
+    }
+}
+
+#[test]
+#[ignore = "needs a Zune on USB"]
+fn print_test_leftovers() {
+    use media_ferry::zune::objects::{Link, ROOT};
+    let zune = device::list().into_iter().next().expect("no Zune on USB");
+    let mut s = device::Session::open(&zune.serial, None).expect("open the Zune");
+    let storage = s.storages[0];
+    let tracks = s.music_tracks(&mut |_| {}).unwrap();
+    println!("tracks: {}, test tracks: {}", tracks.len(), tracks.iter().filter(|t| t.album == TEST_ALBUM).count());
+    for top in ["Music", "Albums"] {
+        let h = Link::children(&mut s, storage, ROOT).unwrap().into_iter().find(|(_, n)| n == top).unwrap().0;
+        let hits: Vec<String> = Link::children(&mut s, storage, h)
+            .unwrap()
+            .into_iter()
+            .map(|(_, n)| n)
+            .filter(|n| n.contains(TEST_ALBUM))
+            .collect();
+        println!("{top}: {hits:?}");
     }
 }

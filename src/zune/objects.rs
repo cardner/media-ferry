@@ -1,0 +1,797 @@
+//! Tracks, artist objects and album objects on a Zune, laid out as the Zune
+//! software writes them (and as squirt does):
+//!
+//! - track files at `Music/<Album Artist>/<Album>/NN Title.ext`;
+//! - artist objects (format 0xB218) at `Artists/<Artist>.art`;
+//! - album objects (format 0xBA03) at `Albums/<Album Artist>--<Album>.alb`,
+//!   linked to their artist (0xDAB9), holding the cover (0xDC86, a JPEG within
+//!   240×240) and referencing their tracks;
+//! - tracks link to their album artist (0xDAB9) and album (0xDABB). A track
+//!   with no links is filed under "Unknown Artist" / "Unknown Album".
+//!
+//! Everything goes through [`Link`], so the layout is tested against a fake
+//! device in memory.
+
+use std::collections::HashMap;
+
+use squirt_mtp::container::op;
+use squirt_mtp::dataset::Reader;
+pub use squirt_mtp::device::PropValue;
+use squirt_mtp::device::{encode_prop_list, prop};
+
+use super::device::{Session, ZuneError};
+
+/// The storage root, as a parent handle.
+pub const ROOT: u32 = 0xFFFF_FFFF;
+
+pub mod format {
+    pub const FOLDER: u16 = 0x3001;
+    pub const MP3: u16 = 0x3009;
+    pub const WMA: u16 = 0xB901;
+    pub const M4A: u16 = 0xB215;
+    pub const ARTIST: u16 = 0xB218;
+    pub const ALBUM: u16 = 0xBA03;
+    pub const JPEG: u16 = 0x3801;
+}
+
+pub mod zprop {
+    pub use squirt_mtp::device::prop::*;
+    /// Handle of the linked artist object (Microsoft vendor property).
+    pub const ARTIST_REF: u16 = 0xDAB9;
+    /// Handle of the linked album object (Microsoft vendor property).
+    pub const ALBUM_REF: u16 = 0xDABB;
+    pub const SAMPLE_FORMAT: u16 = 0xDC81;
+    pub const SAMPLE_DATA: u16 = 0xDC86;
+    pub const DATE_AUTHORED: u16 = 0xDC47;
+}
+
+/// The device operations the writer needs. [`Session`] sends them over USB.
+pub trait Link {
+    /// The file names of `parent`'s children.
+    fn children(&mut self, storage: u32, parent: u32) -> Result<Vec<(u32, String)>, ZuneError>;
+    /// Creates an object. With `data`, its bytes are sent too; if sending
+    /// them fails, the half-made object is deleted.
+    fn create(
+        &mut self,
+        storage: u32,
+        parent: u32,
+        format: u16,
+        props: &[(u16, PropValue)],
+        data: Option<&[u8]>,
+        progress: &mut dyn FnMut(usize),
+    ) -> Result<u32, ZuneError>;
+    fn references(&mut self, handle: u32) -> Result<Vec<u32>, ZuneError>;
+    fn set_references(&mut self, handle: u32, refs: &[u32]) -> Result<(), ZuneError>;
+    /// A property's value as the device encodes it.
+    fn prop_raw(&mut self, handle: u32, code: u16) -> Result<Vec<u8>, ZuneError>;
+    fn set_prop(&mut self, handle: u32, code: u16, data: &[u8]) -> Result<(), ZuneError>;
+    fn delete(&mut self, handle: u32) -> Result<(), ZuneError>;
+    /// Whether the device takes objects of this format. The classic Zune
+    /// has no artist objects (0xB218); the Zune HD does.
+    fn supports(&self, format: u16) -> bool;
+    /// The properties the device takes for `format`, or None when it won't
+    /// say (then everything is sent). The classic Zune has no artist or album
+    /// links on tracks: they join their album through its references.
+    fn props_supported(&mut self, format: u16) -> Option<Vec<u16>>;
+}
+
+impl Link for Session {
+    fn supports(&self, format: u16) -> bool {
+        self.info.playback_formats.contains(&format)
+    }
+
+    fn props_supported(&mut self, format: u16) -> Option<Vec<u16>> {
+        Session::props_supported(self, format).ok()
+    }
+
+    fn children(&mut self, storage: u32, parent: u32) -> Result<Vec<(u32, String)>, ZuneError> {
+        if parent == ROOT {
+            let handles = self.u32_array(op::GET_OBJECT_HANDLES, &[storage, 0, ROOT])?;
+            let mut out = Vec::with_capacity(handles.len());
+            for h in handles {
+                let raw = self.prop_raw(h, prop::OBJECT_FILE_NAME)?;
+                out.push((h, decode_string(&raw)));
+            }
+            return Ok(out);
+        }
+        let (_, d) = self.transact(
+            op::GET_OBJECT_PROP_LIST,
+            &[parent, 0, prop::OBJECT_FILE_NAME as u32, 0, 1],
+            None,
+            &mut |_| {},
+        )?;
+        let props = super::device::parse_prop_list(&d)
+            .ok_or_else(|| ZuneError::Protocol("ObjectPropList was cut short".into()))?;
+        Ok(props
+            .into_iter()
+            .filter(|(h, _)| *h != parent)
+            .filter_map(|(h, p)| match p.get(&prop::OBJECT_FILE_NAME) {
+                Some(super::device::AnyValue::Str(name)) => Some((h, name.clone())),
+                _ => None,
+            })
+            .collect())
+    }
+
+    fn create(
+        &mut self,
+        storage: u32,
+        parent: u32,
+        format: u16,
+        props: &[(u16, PropValue)],
+        data: Option<&[u8]>,
+        progress: &mut dyn FnMut(usize),
+    ) -> Result<u32, ZuneError> {
+        let size = data.map(|d| d.len() as u64).unwrap_or(0);
+        let (params, _) = self.transact(
+            op::SEND_OBJECT_PROP_LIST,
+            &[storage, parent, format as u32, (size >> 32) as u32, size as u32],
+            Some(&encode_prop_list(0, props)),
+            &mut |_| {},
+        )?;
+        let handle = *params
+            .get(2)
+            .ok_or_else(|| ZuneError::Protocol("SendObjectPropList gave no handle".into()))?;
+        if let Some(bytes) = data {
+            if let Err(e) = self.transact(op::SEND_OBJECT, &[], Some(bytes), progress) {
+                let _ = Link::delete(self, handle);
+                return Err(e);
+            }
+        }
+        Ok(handle)
+    }
+
+    fn references(&mut self, handle: u32) -> Result<Vec<u32>, ZuneError> {
+        self.u32_array(op::GET_OBJECT_REFERENCES, &[handle])
+    }
+
+    fn set_references(&mut self, handle: u32, refs: &[u32]) -> Result<(), ZuneError> {
+        self.transact(op::SET_OBJECT_REFERENCES, &[handle], Some(&encode_u32_array(refs)), &mut |_| {})?;
+        Ok(())
+    }
+
+    fn prop_raw(&mut self, handle: u32, code: u16) -> Result<Vec<u8>, ZuneError> {
+        Ok(self.transact(op::GET_OBJECT_PROP_VALUE, &[handle, code as u32], None, &mut |_| {})?.1)
+    }
+
+    fn set_prop(&mut self, handle: u32, code: u16, data: &[u8]) -> Result<(), ZuneError> {
+        self.transact(op::SET_OBJECT_PROP_VALUE, &[handle, code as u32], Some(data), &mut |_| {})?;
+        Ok(())
+    }
+
+    fn delete(&mut self, handle: u32) -> Result<(), ZuneError> {
+        self.transact(op::DELETE_OBJECT, &[handle, 0], None, &mut |_| {})?;
+        Ok(())
+    }
+}
+
+pub fn encode_u32_array(v: &[u32]) -> Vec<u8> {
+    let mut out = (v.len() as u32).to_le_bytes().to_vec();
+    v.iter().for_each(|r| out.extend(r.to_le_bytes()));
+    out
+}
+
+fn decode_string(raw: &[u8]) -> String {
+    Reader::new(raw).string().unwrap_or_default()
+}
+
+fn decode_u32(raw: &[u8]) -> Option<u32> {
+    raw.get(..4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+/// One track to put on the Zune.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Track {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub album_artist: String,
+    pub genre: String,
+    pub track_no: u16,
+    pub disc: u16,
+    pub discs: u16,
+    pub year: u32,
+    pub duration_ms: u32,
+    /// MTP object format, one of [`format`]'s audio formats.
+    pub format: u16,
+    /// File extension without the dot.
+    pub extension: String,
+}
+
+impl Track {
+    /// The album artist the device files the track under.
+    pub fn filed_artist(&self) -> &str {
+        [&self.album_artist, &self.artist]
+            .into_iter()
+            .find(|s| !s.trim().is_empty())
+            .map(|s| s.as_str())
+            .unwrap_or("Unknown Artist")
+    }
+
+    pub fn filed_album(&self) -> &str {
+        if self.album.trim().is_empty() {
+            "Unknown Album"
+        } else {
+            &self.album
+        }
+    }
+
+    /// The track number sent to the device. The Zune HD's disc number only
+    /// takes 0 or 1, so on a multi-disc album disc 2 track 3 becomes 203.
+    pub fn device_track_no(&self) -> u16 {
+        let multi = self.discs > 1 || self.disc > 1;
+        if multi && self.disc > 0 && self.track_no > 0 && self.track_no < 100 {
+            self.disc * 100 + self.track_no
+        } else {
+            self.track_no
+        }
+    }
+
+    /// `NN Title.ext` (the device may rename it).
+    pub fn file_name(&self) -> String {
+        match self.device_track_no() {
+            0 => format!("{}.{}", safe_name(&self.title), self.extension),
+            n => format!("{n:02} {}.{}", safe_name(&self.title), self.extension),
+        }
+    }
+}
+
+/// A string made safe as a device file name.
+pub fn safe_name(s: &str) -> String {
+    let cleaned: String = s
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_end_matches('.').to_string();
+    if trimmed.is_empty() {
+        "_".into()
+    } else {
+        trimmed
+    }
+}
+
+fn s(code: u16, v: &str) -> (u16, PropValue) {
+    (code, PropValue::Str(v.to_string()))
+}
+
+/// A pushed track: its handle and its album object's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pushed {
+    pub handle: u32,
+    pub album: u32,
+    pub cover_set: bool,
+}
+
+/// Writes tracks and their artist and album objects, remembering the folders
+/// and objects it has looked up.
+pub struct Writer<'a, L: Link> {
+    link: &'a mut L,
+    storage: u32,
+    names: HashMap<u32, HashMap<String, u32>>,
+    covered: HashMap<u32, bool>,
+    props: HashMap<u16, Option<Vec<u16>>>,
+}
+
+impl<'a, L: Link> Writer<'a, L> {
+    pub fn new(link: &'a mut L, storage: u32) -> Self {
+        Writer { link, storage, names: HashMap::new(), covered: HashMap::new(), props: HashMap::new() }
+    }
+
+    fn find(&mut self, parent: u32, name: &str) -> Result<Option<u32>, ZuneError> {
+        if !self.names.contains_key(&parent) {
+            let kids = self.link.children(self.storage, parent)?;
+            self.names.insert(parent, kids.into_iter().map(|(h, n)| (n, h)).collect());
+        }
+        Ok(self.names[&parent].get(name).copied())
+    }
+
+    /// `props` without the ones the device doesn't take for `format`.
+    fn taken(&mut self, format: u16, props: Vec<(u16, PropValue)>) -> Vec<(u16, PropValue)> {
+        let link = &mut self.link;
+        let ok = self.props.entry(format).or_insert_with(|| link.props_supported(format));
+        match ok {
+            Some(ok) => props
+                .into_iter()
+                .filter(|(c, _)| *c == prop::OBJECT_FILE_NAME || ok.contains(c))
+                .collect(),
+            None => props,
+        }
+    }
+
+    fn make(&mut self, parent: u32, format: u16, props: &[(u16, PropValue)]) -> Result<u32, ZuneError> {
+        let sent = self.taken(format, props.to_vec());
+        let h = self.link.create(self.storage, parent, format, &sent, None, &mut |_| {})?;
+        if let Some((_, PropValue::Str(name))) = props.iter().find(|(c, _)| *c == prop::OBJECT_FILE_NAME) {
+            self.names.entry(parent).or_default().insert(name.clone(), h);
+        }
+        if format == format::FOLDER {
+            self.names.insert(h, HashMap::new());
+        }
+        Ok(h)
+    }
+
+    fn folder(&mut self, parent: u32, name: &str) -> Result<u32, ZuneError> {
+        match self.find(parent, name)? {
+            Some(h) => Ok(h),
+            None => self.make(parent, format::FOLDER, &[s(prop::OBJECT_FILE_NAME, name)]),
+        }
+    }
+
+    /// The artist object, on a Zune that has them.
+    fn artist(&mut self, name: &str) -> Result<Option<u32>, ZuneError> {
+        if !self.link.supports(format::ARTIST) {
+            return Ok(None);
+        }
+        let dir = self.folder(ROOT, "Artists")?;
+        let file = format!("{}.art", safe_name(name));
+        match self.find(dir, &file)? {
+            Some(h) => Ok(Some(h)),
+            None => self
+                .make(dir, format::ARTIST, &[s(prop::OBJECT_FILE_NAME, &file), s(prop::NAME, name)])
+                .map(Some),
+        }
+    }
+
+    fn album(&mut self, t: &Track, artist: Option<u32>) -> Result<u32, ZuneError> {
+        let dir = self.folder(ROOT, "Albums")?;
+        let file = format!("{}--{}.alb", safe_name(t.filed_artist()), safe_name(t.filed_album()));
+        if let Some(h) = self.find(dir, &file)? {
+            return Ok(h);
+        }
+        let mut props = vec![
+            s(prop::OBJECT_FILE_NAME, &file),
+            s(prop::NAME, t.filed_album()),
+            s(prop::ARTIST, t.filed_artist()),
+        ];
+        if let Some(a) = artist {
+            props.push((zprop::ARTIST_REF, PropValue::U32(a)));
+        }
+        if t.year > 0 {
+            props.push(s(zprop::DATE_AUTHORED, &format!("{:04}0101T000000.0", t.year)));
+        }
+        let h = self.make(dir, format::ALBUM, &props)?;
+        self.covered.insert(h, false);
+        Ok(h)
+    }
+
+    fn has_cover(&mut self, album: u32) -> bool {
+        if let Some(&c) = self.covered.get(&album) {
+            return c;
+        }
+        let c = self
+            .link
+            .prop_raw(album, zprop::SAMPLE_DATA)
+            .ok()
+            .and_then(|raw| decode_u32(&raw))
+            .is_some_and(|n| n > 0);
+        self.covered.insert(album, c);
+        c
+    }
+
+    /// Puts one track on the Zune with its artist and album objects. `cover`
+    /// (a JPEG within 240×240) is set when the album has none yet.
+    pub fn push(
+        &mut self,
+        t: &Track,
+        bytes: &[u8],
+        cover: Option<&[u8]>,
+        progress: &mut dyn FnMut(usize),
+    ) -> Result<Pushed, ZuneError> {
+        let music = self.folder(ROOT, "Music")?;
+        let artist_dir = self.folder(music, &safe_name(t.filed_artist()))?;
+        let album_dir = self.folder(artist_dir, &safe_name(t.filed_album()))?;
+        // Tracks link to the album artist, so "A feat. B" adds no artist of its own.
+        let artist = self.artist(t.filed_artist())?;
+        let album = self.album(t, artist)?;
+
+        let mut props = vec![
+            s(prop::OBJECT_FILE_NAME, &t.file_name()),
+            s(prop::NAME, &t.title),
+            s(prop::ARTIST, if t.artist.is_empty() { t.filed_artist() } else { &t.artist }),
+            s(prop::ALBUM_NAME, t.filed_album()),
+            s(prop::ALBUM_ARTIST, t.filed_artist()),
+            (prop::DURATION, PropValue::U32(t.duration_ms)),
+            (zprop::ALBUM_REF, PropValue::U32(album)),
+        ];
+        if let Some(a) = artist {
+            props.push((zprop::ARTIST_REF, PropValue::U32(a)));
+        }
+        if t.device_track_no() > 0 {
+            props.push((prop::TRACK, PropValue::U16(t.device_track_no())));
+        }
+        if !t.genre.is_empty() {
+            props.push(s(prop::GENRE, &t.genre));
+        }
+        if t.year > 0 {
+            props.push(s(zprop::DATE_AUTHORED, &format!("{:04}0101T000000.0", t.year)));
+        }
+        let props = self.taken(t.format, props);
+        let handle = self.link.create(self.storage, album_dir, t.format, &props, Some(bytes), progress)?;
+
+        let mut refs = self.link.references(album)?;
+        if !refs.contains(&handle) {
+            refs.push(handle);
+            self.link.set_references(album, &refs)?;
+        }
+        let mut cover_set = false;
+        if let Some(jpeg) = cover {
+            if !self.has_cover(album) {
+                let mut data = (jpeg.len() as u32).to_le_bytes().to_vec();
+                data.extend_from_slice(jpeg);
+                // A cover the device refuses does not undo the track.
+                if self.link.set_prop(album, zprop::SAMPLE_DATA, &data).is_ok() {
+                    let _ = self.link.set_prop(album, zprop::SAMPLE_FORMAT, &format::JPEG.to_le_bytes());
+                    cover_set = true;
+                }
+                self.covered.insert(album, true);
+            }
+        }
+        Ok(Pushed { handle, album, cover_set })
+    }
+
+    /// Deletes tracks, takes them out of their albums, deletes albums left
+    /// empty, then album and artist folders left empty (never `Music`). The
+    /// classic Zune keeps an emptied album object until the session ends,
+    /// then removes it itself.
+    /// A track already gone counts as deleted. Returns the handles deleted.
+    pub fn delete_tracks(&mut self, tracks: &[u32]) -> Vec<u32> {
+        let mut deleted = Vec::new();
+        let mut albums: Vec<u32> = Vec::new();
+        let mut folders: Vec<u32> = Vec::new();
+        for &t in tracks {
+            let album = self.link.prop_raw(t, zprop::ALBUM_REF).ok().and_then(|r| decode_u32(&r));
+            let parent = self.link.prop_raw(t, prop::PARENT_OBJECT).ok().and_then(|r| decode_u32(&r));
+            if parent.is_none() && album.is_none() {
+                deleted.push(t); // not on the device any more
+                continue;
+            }
+            if self.link.delete(t).is_err() {
+                continue;
+            }
+            deleted.push(t);
+            if let Some(a) = album.filter(|&a| a != 0 && !albums.contains(&a)) {
+                albums.push(a);
+            }
+            if let Some(p) = parent.filter(|&p| p != 0 && p != ROOT && !folders.contains(&p)) {
+                folders.push(p);
+            }
+        }
+        for a in albums {
+            let Ok(refs) = self.link.references(a) else {
+                continue; // the device removed it already
+            };
+            let left: Vec<u32> = refs.iter().copied().filter(|r| !deleted.contains(r)).collect();
+            if left.is_empty() {
+                let _ = self.link.delete(a);
+            } else if left.len() != refs.len() {
+                let _ = self.link.set_references(a, &left);
+            }
+        }
+        // album folders, then the artist folders above them
+        for _ in 0..2 {
+            let mut next = Vec::new();
+            for f in folders {
+                let Ok(kids) = self.link.children(self.storage, f) else {
+                    continue;
+                };
+                if !kids.is_empty() {
+                    continue;
+                }
+                let parent = self.link.prop_raw(f, prop::PARENT_OBJECT).ok().and_then(|r| decode_u32(&r));
+                let name = parent
+                    .and_then(|p| self.link.prop_raw(p, prop::OBJECT_FILE_NAME).ok())
+                    .map(|r| decode_string(&r))
+                    .unwrap_or_default();
+                if self.link.delete(f).is_err() {
+                    continue;
+                }
+                if let Some(p) = parent.filter(|&p| p != ROOT && name != "Music" && !next.contains(&p)) {
+                    next.push(p);
+                }
+            }
+            folders = next;
+        }
+        self.names.clear();
+        self.covered.clear();
+        deleted
+    }
+}
+
+#[cfg(test)]
+pub mod fake {
+    //! A Zune in memory, for tests.
+    use super::*;
+    use squirt_mtp::dataset::encode_string;
+
+    #[derive(Debug, Clone, Default)]
+    pub struct Object {
+        pub parent: u32,
+        pub format: u16,
+        pub props: HashMap<u16, PropValue>,
+        pub data: Vec<u8>,
+        pub refs: Vec<u32>,
+        pub raw: HashMap<u16, Vec<u8>>,
+    }
+
+    impl Object {
+        pub fn name(&self) -> String {
+            match self.props.get(&prop::OBJECT_FILE_NAME) {
+                Some(PropValue::Str(s)) => s.clone(),
+                _ => String::new(),
+            }
+        }
+        pub fn str(&self, code: u16) -> String {
+            match self.props.get(&code) {
+                Some(PropValue::Str(s)) => s.clone(),
+                _ => String::new(),
+            }
+        }
+        pub fn u32(&self, code: u16) -> u32 {
+            match self.props.get(&code) {
+                Some(PropValue::U32(v)) => *v,
+                Some(PropValue::U16(v)) => *v as u32,
+                _ => 0,
+            }
+        }
+    }
+
+    #[derive(Default)]
+    pub struct Fake {
+        pub objects: HashMap<u32, Object>,
+        pub next: u32,
+        /// SendObject fails for data this long.
+        pub fail_send_len: Option<usize>,
+        /// Formats it refuses, as the classic Zune refuses artist objects.
+        pub unsupported: Vec<u16>,
+        /// Properties it takes, per format (all when not listed).
+        pub props: HashMap<u16, Vec<u16>>,
+    }
+
+    impl Fake {
+        pub fn path_of(&self, mut h: u32) -> String {
+            let mut parts = Vec::new();
+            while let Some(o) = self.objects.get(&h) {
+                parts.push(o.name());
+                h = o.parent;
+            }
+            parts.reverse();
+            parts.join("/")
+        }
+        pub fn by_path(&self, path: &str) -> Option<u32> {
+            self.objects.keys().copied().find(|&h| self.path_of(h) == path)
+        }
+        pub fn paths(&self) -> Vec<String> {
+            let mut v: Vec<String> = self.objects.keys().map(|&h| self.path_of(h)).collect();
+            v.sort();
+            v
+        }
+    }
+
+    fn missing() -> ZuneError {
+        ZuneError::Protocol("response 0x2009".into())
+    }
+
+    impl Link for Fake {
+        fn supports(&self, format: u16) -> bool {
+            !self.unsupported.contains(&format)
+        }
+        fn props_supported(&mut self, format: u16) -> Option<Vec<u16>> {
+            self.props.get(&format).cloned()
+        }
+        fn children(&mut self, _: u32, parent: u32) -> Result<Vec<(u32, String)>, ZuneError> {
+            if parent != ROOT && !self.objects.contains_key(&parent) {
+                return Err(missing());
+            }
+            Ok(self.objects.iter().filter(|(_, o)| o.parent == parent).map(|(&h, o)| (h, o.name())).collect())
+        }
+        fn create(
+            &mut self,
+            _: u32,
+            parent: u32,
+            format: u16,
+            props: &[(u16, PropValue)],
+            data: Option<&[u8]>,
+            progress: &mut dyn FnMut(usize),
+        ) -> Result<u32, ZuneError> {
+            if !self.supports(format) {
+                return Err(ZuneError::Protocol("SendObjectPropList: response 0x2016".into()));
+            }
+            if let Some(ok) = self.props.get(&format) {
+                if props.iter().any(|(c, _)| !ok.contains(c)) {
+                    return Err(ZuneError::Protocol("SendObjectPropList: response 0xa801".into()));
+                }
+            }
+            if data.map(<[u8]>::len) == self.fail_send_len && data.is_some() {
+                return Err(ZuneError::Protocol("SendObject: response 0x2002".into()));
+            }
+            self.next += 1;
+            let h = self.next;
+            let o = Object {
+                parent,
+                format,
+                props: props.iter().cloned().collect(),
+                data: data.unwrap_or_default().to_vec(),
+                ..Object::default()
+            };
+            if let Some(d) = data {
+                progress(d.len());
+            }
+            self.objects.insert(h, o);
+            Ok(h)
+        }
+        fn references(&mut self, h: u32) -> Result<Vec<u32>, ZuneError> {
+            self.objects.get(&h).map(|o| o.refs.clone()).ok_or_else(missing)
+        }
+        fn set_references(&mut self, h: u32, refs: &[u32]) -> Result<(), ZuneError> {
+            self.objects.get_mut(&h).ok_or_else(missing)?.refs = refs.to_vec();
+            Ok(())
+        }
+        fn prop_raw(&mut self, h: u32, code: u16) -> Result<Vec<u8>, ZuneError> {
+            let o = self.objects.get(&h).ok_or_else(missing)?;
+            if let Some(r) = o.raw.get(&code) {
+                return Ok(r.clone());
+            }
+            Ok(match (code, o.props.get(&code)) {
+                (prop::PARENT_OBJECT, _) => o.parent.to_le_bytes().to_vec(),
+                (_, Some(PropValue::Str(s))) => encode_string(s),
+                (_, Some(PropValue::U32(v))) => v.to_le_bytes().to_vec(),
+                (_, Some(PropValue::U16(v))) => v.to_le_bytes().to_vec(),
+                (_, Some(PropValue::U64(v))) => v.to_le_bytes().to_vec(),
+                (_, None) => 0u32.to_le_bytes().to_vec(),
+            })
+        }
+        fn set_prop(&mut self, h: u32, code: u16, data: &[u8]) -> Result<(), ZuneError> {
+            self.objects.get_mut(&h).ok_or_else(missing)?.raw.insert(code, data.to_vec());
+            Ok(())
+        }
+        fn delete(&mut self, h: u32) -> Result<(), ZuneError> {
+            self.objects.remove(&h).map(|_| ()).ok_or_else(missing)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fake::Fake;
+    use super::*;
+
+    pub fn track(title: &str, no: u16) -> Track {
+        Track {
+            title: title.into(),
+            artist: "Björk".into(),
+            album: "Post".into(),
+            album_artist: "Björk".into(),
+            track_no: no,
+            year: 1995,
+            duration_ms: 1000,
+            format: format::MP3,
+            extension: "mp3".into(),
+            ..Track::default()
+        }
+    }
+
+    #[test]
+    fn a_track_lands_in_music_with_its_artist_and_album_objects() {
+        let mut dev = Fake::default();
+        let mut w = Writer::new(&mut dev, 0x10001);
+        let a = w.push(&track("Army of Me", 1), b"one", Some(b"jpeg"), &mut |_| {}).unwrap();
+        let b = w.push(&track("Hyperballad", 2), b"two", Some(b"jpeg2"), &mut |_| {}).unwrap();
+        assert_eq!(a.album, b.album, "one album object");
+        assert!(a.cover_set && !b.cover_set, "the cover is set once");
+        assert_eq!(
+            dev.paths(),
+            [
+                "Albums",
+                "Albums/Björk--Post.alb",
+                "Artists",
+                "Artists/Björk.art",
+                "Music",
+                "Music/Björk",
+                "Music/Björk/Post",
+                "Music/Björk/Post/01 Army of Me.mp3",
+                "Music/Björk/Post/02 Hyperballad.mp3",
+            ]
+        );
+        let album = &dev.objects[&a.album];
+        assert_eq!(album.refs, [a.handle, b.handle]);
+        assert_eq!(album.str(zprop::DATE_AUTHORED), "19950101T000000.0");
+        let artist = dev.by_path("Artists/Björk.art").unwrap();
+        assert_eq!(album.u32(zprop::ARTIST_REF), artist);
+        let t = &dev.objects[&a.handle];
+        assert_eq!((t.u32(zprop::ALBUM_REF), t.u32(zprop::ARTIST_REF)), (a.album, artist));
+        assert_eq!(t.data, b"one");
+        let mut cover = 4u32.to_le_bytes().to_vec();
+        cover.extend(b"jpeg");
+        assert_eq!(album.raw[&zprop::SAMPLE_DATA], cover);
+    }
+
+    #[test]
+    fn a_zune_without_artist_objects_gets_albums_only() {
+        // what the classic Zune under test reports
+        let classic = HashMap::from([
+            (format::ALBUM, vec![prop::OBJECT_FILE_NAME, prop::NAME, prop::ARTIST, zprop::SAMPLE_DATA, zprop::SAMPLE_FORMAT]),
+            (
+                format::MP3,
+                vec![
+                    prop::OBJECT_FILE_NAME, prop::NAME, prop::ARTIST, prop::ALBUM_NAME, prop::ALBUM_ARTIST,
+                    prop::TRACK, prop::GENRE, prop::DURATION, zprop::DATE_AUTHORED,
+                ],
+            ),
+        ]);
+        let mut dev = Fake { unsupported: vec![format::ARTIST], props: classic, ..Fake::default() };
+        let a = Writer::new(&mut dev, 1).push(&track("A", 1), b"a", None, &mut |_| {}).unwrap();
+        assert!(!dev.paths().iter().any(|p| p.starts_with("Artists")), "{:?}", dev.paths());
+        // no links on the track: it joins its album through the album's references
+        let t = &dev.objects[&a.handle];
+        assert_eq!((t.u32(zprop::ALBUM_REF), t.u32(zprop::ARTIST_REF)), (0, 0));
+        assert_eq!(t.str(prop::ALBUM_NAME), "Post");
+        assert_eq!(t.str(zprop::DATE_AUTHORED), "19950101T000000.0");
+        let album = &dev.objects[&a.album];
+        assert_eq!((album.u32(zprop::ARTIST_REF), album.str(zprop::DATE_AUTHORED).as_str()), (0, ""));
+        assert_eq!(album.refs, [a.handle]);
+    }
+
+    #[test]
+    fn existing_folders_and_objects_are_reused() {
+        let mut dev = Fake::default();
+        Writer::new(&mut dev, 1).push(&track("A", 1), b"a", None, &mut |_| {}).unwrap();
+        let before = dev.objects.len();
+        // a new writer looks the folders up on the device
+        Writer::new(&mut dev, 1).push(&track("B", 2), b"b", None, &mut |_| {}).unwrap();
+        assert_eq!(dev.objects.len(), before + 1, "only the track is new");
+    }
+
+    #[test]
+    fn untagged_tracks_go_under_unknown_and_discs_number_from_100() {
+        let mut t = track("x/y", 3);
+        t.album_artist.clear();
+        t.artist.clear();
+        t.album.clear();
+        t.disc = 2;
+        t.discs = 2;
+        assert_eq!(t.file_name(), "203 x_y.mp3");
+        let mut dev = Fake::default();
+        Writer::new(&mut dev, 1).push(&t, b"a", None, &mut |_| {}).unwrap();
+        assert!(dev.by_path("Music/Unknown Artist/Unknown Album/203 x_y.mp3").is_some(), "{:?}", dev.paths());
+    }
+
+    #[test]
+    fn a_failed_send_leaves_no_track() {
+        let mut dev = Fake { fail_send_len: Some(3), ..Fake::default() };
+        let err = Writer::new(&mut dev, 1).push(&track("A", 1), b"bad", None, &mut |_| {});
+        assert!(err.is_err());
+        assert!(!dev.paths().iter().any(|p| p.ends_with(".mp3")));
+    }
+
+    #[test]
+    fn deleting_tidies_albums_and_folders_but_keeps_music() {
+        let mut dev = Fake::default();
+        let (a, b, other) = {
+            let mut w = Writer::new(&mut dev, 1);
+            let a = w.push(&track("A", 1), b"a", None, &mut |_| {}).unwrap();
+            let b = w.push(&track("B", 2), b"b", None, &mut |_| {}).unwrap();
+            let mut o = track("C", 1);
+            o.album = "Debut".into();
+            let other = w.push(&o, b"c", None, &mut |_| {}).unwrap();
+            (a, b, other)
+        };
+        let gone = Writer::new(&mut dev, 1).delete_tracks(&[a.handle]);
+        assert_eq!(gone, [a.handle]);
+        assert_eq!(dev.objects[&a.album].refs, [b.handle], "taken out of the album");
+
+        let gone = Writer::new(&mut dev, 1).delete_tracks(&[b.handle, 999]);
+        assert_eq!(gone, [b.handle, 999], "a track already gone counts as deleted");
+        assert!(!dev.objects.contains_key(&a.album), "the empty album is deleted");
+        assert!(dev.by_path("Music/Björk/Post").is_none());
+        assert!(dev.by_path("Music/Björk").is_some(), "Debut is still there");
+
+        Writer::new(&mut dev, 1).delete_tracks(&[other.handle]);
+        assert!(dev.by_path("Music/Björk").is_none());
+        assert!(dev.by_path("Music").is_some(), "Music is never deleted");
+    }
+}

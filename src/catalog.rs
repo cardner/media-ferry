@@ -57,6 +57,21 @@ CREATE TABLE IF NOT EXISTS dirs (
     mtime REAL NOT NULL,
     PRIMARY KEY (volume_id, rel_fold)
 );
+-- Which library file each track on a Zune is (a Zune has no paths): its
+-- device handle, the library rel, and the content key and size it was synced
+-- from. `adopted` marks tracks that were on the Zune already and matched a
+-- library file by their tags.
+CREATE TABLE IF NOT EXISTS zune_objects (
+    serial TEXT NOT NULL,
+    handle INTEGER NOT NULL,
+    rel TEXT NOT NULL,
+    content_key TEXT NOT NULL DEFAULT '',
+    size INTEGER NOT NULL DEFAULT 0,
+    adopted INTEGER NOT NULL DEFAULT 0,
+    title TEXT NOT NULL DEFAULT '',
+    track_no INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (serial, handle)
+);
 CREATE INDEX IF NOT EXISTS files_key ON files(content_key) WHERE content_key != '';
 CREATE INDEX IF NOT EXISTS files_tags ON files(artist, title) WHERE artist != '' AND title != '';
 "#;
@@ -80,6 +95,18 @@ pub struct VolumeInfo {
     pub scanned_at: f64,
     pub file_count: i64,
     pub key_count: i64,
+}
+
+/// One track on a Zune and the library file it is (see `zune_objects`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ZuneObject {
+    pub handle: u32,
+    pub rel: String,
+    pub content_key: String,
+    pub size: u64,
+    pub adopted: bool,
+    pub title: String,
+    pub track_no: u16,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -882,6 +909,95 @@ impl Catalog {
                 now()
             ],
         );
+    }
+
+    /// A player's rows replaced in one go, for a player with no files to walk
+    /// (a Zune). Marks the volume as scanned now.
+    pub fn replace_dest_rows(&mut self, kind: &str, root: &str, rows: &[FileRow]) -> rusqlite::Result<()> {
+        let volume_id = self.ensure_volume(kind, root)?;
+        let stamp = now();
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM files WHERE volume_id = ?", params![volume_id])?;
+        {
+            let mut insert = tx.prepare(
+                "INSERT OR REPLACE INTO files(volume_id, rel, rel_fold, size, mtime, content_key, artist, \
+                 title, album, track_no, suffix, album_artist, genre, year, seen_at) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )?;
+            for r in rows {
+                let rel = storage::display_rel(&r.rel);
+                let suffix = Path::new(&rel)
+                    .extension()
+                    .map(|s| format!(".{}", s.to_string_lossy().to_ascii_lowercase()))
+                    .unwrap_or_default();
+                insert.execute(params![
+                    volume_id,
+                    &rel,
+                    storage::fold_rel(&rel),
+                    r.size as i64,
+                    r.mtime,
+                    &r.content_key,
+                    &r.artist,
+                    &r.title,
+                    &r.album,
+                    r.track_no,
+                    suffix,
+                    &r.album_artist,
+                    &r.genre,
+                    r.year,
+                    stamp
+                ])?;
+            }
+        }
+        tx.execute("UPDATE volumes SET scanned_at = ? WHERE id = ?", params![stamp, volume_id])?;
+        tx.commit()
+    }
+
+    /// Every track this computer knows on the Zune with USB serial `serial`.
+    pub fn zune_objects(&self, serial: &str) -> HashMap<u32, ZuneObject> {
+        let Ok(mut stmt) = self.db.prepare(
+            "SELECT handle, rel, content_key, size, adopted, title, track_no FROM zune_objects WHERE serial = ?",
+        ) else {
+            return HashMap::new();
+        };
+        stmt.query_map(params![serial], |row| {
+            Ok(ZuneObject {
+                handle: row.get::<_, i64>(0)? as u32,
+                rel: row.get(1)?,
+                content_key: row.get(2)?,
+                size: row.get::<_, i64>(3)? as u64,
+                adopted: row.get::<_, i64>(4)? != 0,
+                title: row.get(5)?,
+                track_no: row.get::<_, i64>(6)? as u16,
+            })
+        })
+        .map(|rows| rows.filter_map(|r| r.ok()).map(|o| (o.handle, o)).collect())
+        .unwrap_or_default()
+    }
+
+    /// Replace what is known about one Zune's tracks.
+    pub fn set_zune_objects(&mut self, serial: &str, objects: &[ZuneObject]) -> rusqlite::Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM zune_objects WHERE serial = ?", params![serial])?;
+        {
+            let mut insert = tx.prepare(
+                "INSERT OR REPLACE INTO zune_objects(serial, handle, rel, content_key, size, adopted, title, track_no) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            )?;
+            for o in objects {
+                insert.execute(params![
+                    serial,
+                    o.handle as i64,
+                    &o.rel,
+                    &o.content_key,
+                    o.size as i64,
+                    o.adopted as i64,
+                    &o.title,
+                    o.track_no as i64
+                ])?;
+            }
+        }
+        tx.commit()
     }
 
     pub fn forget_dest_file(&self, kind: &str, root: &str, rel: &str) {
