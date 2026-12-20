@@ -19,7 +19,7 @@ One `media-ferry` binary (Windows `.exe`, macOS) that ferries your music library
   </tr>
   <tr>
     <td width="50%"><img src="assets/screens/choose-music.png" alt="Choose music: artists with what is chosen and what is on the player"><br><sub>Choose music</sub></td>
-    <td width="50%"><img src="assets/screens/devices.png" alt="Devices: two players plugged in, one saved"><br><sub>Devices</sub></td>
+    <td width="50%"><img src="assets/screens/devices.png" alt="Devices: two players plugged in, one saved, each shown with a picture of the player"><br><sub>Devices</sub></td>
   </tr>
 </table>
 
@@ -28,6 +28,7 @@ One `media-ferry` binary (Windows `.exe`, macOS) that ferries your music library
 - [What goes where](#what-goes-where)
 - [Install](#install)
 - [Quick start](#quick-start)
+- [While it works](#while-it-works)
 - [Keys](#keys)
 - [Supported players](#supported-players)
 - [Choosing music](#choosing-music)
@@ -76,11 +77,26 @@ The preview groups changes by why: newly chosen, changed, no longer chosen, kept
 
 <img src="assets/screens/preview.png" width="840" alt="Preview: changes grouped by why">
 
-A sync shows player space before and after, transfer progress and recent files:
+A sync shows player space before and after, transfer progress, recent files, and the cover of the album being copied:
 
-<img src="assets/screens/syncing.png" width="840" alt="A sync under way: player space before and after, transfer progress, recent files">
+<img src="assets/screens/syncing.png" width="840" alt="A sync under way: player space before and after, transfer progress, recent files, and the album cover filling in">
 
 A sync that would remove more than 10 % of the files on the player asks you to type `yes`.
+
+## While it works
+
+The panel beside the log is never empty while a task runs. Everything is drawn in pixels made of terminal characters, so it works in any terminal with true colour.
+
+<table>
+  <tr>
+    <td width="50%"><img src="assets/screens/track-rain.gif" width="320" alt="An album cover raining down in bands, one band per track"><br><sub><b>Track rain</b>, while a sync copies music. The album's cover rains in from the bottom, one band per track, and the band for the track being copied fills with its bytes. Not-yet-copied parts stay a grey ghost. When the next album starts, the old cover falls away.</sub></td>
+    <td width="50%"><img src="assets/screens/night-music.gif" width="320" alt="A lighthouse at night with stars joining into musical notes, a ferry crossing and waves"><br><sub><b>Night music</b>, for every other task: cleanup, ejecting, scrobbles, playlists, the iPod database, scans. Each step lights a star, and the stars join into musical notes that fill with progress. The lamp flashes on each log line, and the ferry crosses and swells roll in now and then.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="assets/screens/likes-ferry.gif" width="320" alt="The ferry towing a barge of album covers between two cranes, with hearts for smoke"><br><sub><b>The ferry</b>, while likes are applied: it carries the covers of the albums being liked, with hearts for smoke. While indexing it carries crates, with notes for smoke.</sub></td>
+    <td width="50%"><img src="assets/screens/header-ferry.gif" width="120" alt="A tiny ferry with smoke streaming from its stack"><br><sub><b>The header ferry</b> sits beside the title on the dashboard of a terminal 30 or more rows tall, smoking away.</sub></td>
+  </tr>
+</table>
 
 ## Keys
 
@@ -221,7 +237,9 @@ The library and excluded albums are shared. Each player has its own profile, key
 
 Press `d` to see every player, plugged in or saved:
 
-<img src="assets/screens/devices.png" width="840" alt="Devices: two players plugged in, one saved">
+<img src="assets/screens/devices.png" width="840" alt="Devices: two players plugged in, one saved, each shown with a picture of the player">
+
+Terminals that show pictures draw each player's own artwork: iTerm2 and WezTerm (inline images), kitty and Ghostty (the kitty graphics protocol). Other terminals, and tmux or screen, get the same players as pixel sprites made of text. Set `MEDIA_FERRY_IMAGES` to `iterm`, `kitty` or `off` to choose by hand.
 
 `←→` move, `⏎` makes a player active, `r` looks again, `c` copies another player's chosen music to the active one, `esc` goes back. The active player has a green ●. A rescan keeps the active player while it is plugged in, otherwise it picks the first one found. An SD card is paired with its player only through the card serial saved in that player's profile.
 
@@ -275,7 +293,7 @@ cargo test
 
 No test needs hardware or calls a live server. Set `SONY_SYNC_CREDENTIALS` to a scratch path so your real credentials are never read. Scanning, file identity, player ids and test coverage are in [`docs/architecture.md`](docs/architecture.md).
 
-Screenshots are drawn from the real screens with a made-up demo library; `scripts/readme-shots.sh` (macOS) rebuilds them.
+Screenshots and animations are drawn from the real screens and widgets with a made-up demo library; `scripts/readme-shots.sh` (macOS) rebuilds them.
 
 ## Licence
 

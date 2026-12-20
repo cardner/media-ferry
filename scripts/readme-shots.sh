@@ -1,5 +1,6 @@
 #!/bin/bash
-# Regenerate the README screenshots (assets/screens/*.png) on macOS.
+# Regenerate the README screenshots (assets/screens/*.png) and animations
+# (assets/screens/*.gif) on macOS.
 #
 # Builds a demo library of silent, tagged MP3s by made-up artists on a disk
 # image mounted at /Volumes/MEDIA, a 64 GB sparse "player" at
@@ -104,4 +105,5 @@ for html in "$work"/out/*.html; do
   "$work/html2png" "$html" "$work/$name.png" 1260 840
   sips -s format png --resampleWidth 1260 "$work/$name.png" --out "assets/screens/$name.png" >/dev/null
 done
+cp "$work"/out/*.gif assets/screens/
 ls -1 assets/screens
