@@ -29,6 +29,7 @@ use crate::catalog;
 use crate::credentials::Credentials;
 use crate::eject;
 use crate::ferry;
+use crate::night;
 use crate::likes;
 use crate::listenbrainz::ListenBrainz;
 use crate::navidrome;
@@ -242,6 +243,11 @@ struct Progress {
     copy_plan: Arc<rain::CopyPlan>,
     /// Where the copy loop is within each album.
     album_run: rain::AlbumRun,
+    /// Log lines so far, and when the last one came, for the night music.
+    steps: u64,
+    step_at: Option<Instant>,
+    /// Picks the night music's notes, fresh for each task.
+    run_seed: u64,
 }
 
 /// The dashboard menu, grouped by task: (key, label, action, group). Services
@@ -1942,6 +1948,10 @@ fn note(progress: &Arc<Mutex<Progress>>, msg: &str, done: u64, total: u64) {
     p.message = msg.to_string();
     if p.started.is_none() {
         p.started = Some(Instant::now());
+        p.run_seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
     }
     if !p.copy_plan.is_empty() {
         if let Some(rel) = rain::copy_rel(msg) {
@@ -1964,6 +1974,8 @@ fn note(progress: &Arc<Mutex<Progress>>, msg: &str, done: u64, total: u64) {
     }
     if p.lines.last().map(|s| s.as_str()) != Some(msg) {
         p.lines.push(msg.to_string());
+        p.steps += 1;
+        p.step_at = Some(Instant::now());
         if p.lines.len() > 200 {
             let extra = p.lines.len() - 200;
             p.lines.drain(..extra);
@@ -4664,13 +4676,14 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
             inner,
         );
     } else if let Some(art_area) = art_area {
+        let path = current_audio_path(&app.config, &p.message);
         let block = Block::default()
-            .title(" art ")
             .borders(Borders::ALL)
             .border_style(Style::default().fg(Color::DarkGray));
+        // Album art while files go by; night music for anything else.
+        let block = if path.is_some() { block.title(" art ") } else { block };
         let inner = block.inner(art_area);
         frame.render_widget(block, art_area);
-        let path = current_audio_path(&app.config, &p.message);
         if let Some(path) = path {
             prepare_art(app, &path, inner.width, inner.height);
             let cache = app.art.lock().unwrap();
@@ -4690,8 +4703,23 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
                 inner,
             );
         } else {
-            frame.render_widget(ArtView { raster: None }, inner);
+            frame.render_widget(night::NightMusic { scene: night_scene(&p) }, inner);
         }
+    }
+}
+
+/// What the night music shows for the task in `p`.
+fn night_scene(p: &Progress) -> night::Scene {
+    night::Scene {
+        ms: elapsed_ms(p) as u64,
+        done: p.done,
+        total: p.total,
+        steps: p.steps,
+        step_age: p
+            .step_at
+            .map(|t| t.elapsed().as_millis() as u64)
+            .unwrap_or(u64::MAX),
+        seed: rain::seed(&p.title) ^ p.run_seed,
     }
 }
 
@@ -6014,6 +6042,26 @@ mod dest_bar_tests {
             text.push_str(c.symbol());
         }
         assert!(!text.contains("no artwork"));
+    }
+
+    #[test]
+    fn other_tasks_show_night_music_not_no_artwork() {
+        let mut app = super::App::new();
+        app.screen = super::Screen::Loading;
+        app.busy = true;
+        super::note(&app.progress, "Removing stale files", 3, 10);
+        app.progress.lock().unwrap().title = "Cleanup".into();
+        let backend = ratatui::backend::TestBackend::new(120, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| super::draw(f, &app)).unwrap();
+        let buf = terminal.backend().buffer();
+        let blocks = buf.content().iter().filter(|c| c.symbol() == "▀").count();
+        assert!(blocks > 20 * 10, "{blocks}");
+        let text: String = buf.content().iter().map(|c| c.symbol()).collect();
+        assert!(!text.contains("no artwork"));
+        let p = app.progress.lock().unwrap();
+        assert_eq!(p.steps, 1);
+        assert!(p.step_at.is_some());
     }
 
     #[test]
