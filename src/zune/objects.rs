@@ -235,9 +235,29 @@ impl Track {
     }
 }
 
+/// Text as the Zune can show it. Its fonts cover Windows-1252, so
+/// punctuation outside that set (U+2010 HYPHEN, thin spaces, primes, …)
+/// shows as a box: it becomes the nearest character inside it, and invisible
+/// characters are dropped. Letters are left alone.
+pub fn zune_text(s: &str) -> String {
+    s.chars()
+        .filter_map(|c| match c {
+            '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2043}' | '\u{2212}' | '\u{FE63}' | '\u{FF0D}' => Some('-'),
+            '\u{2015}' => Some('\u{2014}'),
+            '\u{2032}' | '\u{201B}' | '\u{02BC}' | '\u{FF07}' => Some('\''),
+            '\u{2033}' | '\u{201F}' | '\u{FF02}' => Some('"'),
+            '\u{2024}' => Some('.'),
+            '\u{2044}' | '\u{2215}' => Some('/'),
+            '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}' => Some(' '),
+            '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}' => None,
+            c => Some(c),
+        })
+        .collect()
+}
+
 /// A string made safe as a device file name.
 pub fn safe_name(s: &str) -> String {
-    let cleaned: String = s
+    let cleaned: String = zune_text(s)
         .chars()
         .map(|c| {
             if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
@@ -256,7 +276,7 @@ pub fn safe_name(s: &str) -> String {
 }
 
 fn s(code: u16, v: &str) -> (u16, PropValue) {
-    (code, PropValue::Str(v.to_string()))
+    (code, PropValue::Str(zune_text(v)))
 }
 
 /// A pushed track: its handle and its album object's.
@@ -734,6 +754,21 @@ mod tests {
         let album = &dev.objects[&a.album];
         assert_eq!((album.u32(zprop::ARTIST_REF), album.str(zprop::DATE_AUTHORED).as_str()), (0, ""));
         assert_eq!(album.refs, [a.handle]);
+    }
+
+    #[test]
+    fn punctuation_the_zune_cannot_show_is_replaced() {
+        assert_eq!(zune_text("Anti\u{2010}Flag"), "Anti-Flag");
+        assert_eq!(zune_text("a\u{2009}b\u{200B}c"), "a bc");
+        // in Windows-1252, so kept: curly quotes, en/em dashes, letters
+        assert_eq!(zune_text("Gato’s – “Björk” — Ærø"), "Gato’s – “Björk” — Ærø");
+        let mut t = track("Hyper\u{2010}ballad", 1);
+        t.artist = "Anti\u{2010}Flag".into();
+        let mut dev = Fake::default();
+        let p = Writer::new(&mut dev, 1).push(&t, b"a", None, &mut |_| {}).unwrap();
+        let o = &dev.objects[&p.handle];
+        assert_eq!((o.str(prop::NAME).as_str(), o.str(prop::ARTIST).as_str()), ("Hyper-ballad", "Anti-Flag"));
+        assert_eq!(o.name(), "01 Hyper-ballad.mp3");
     }
 
     #[test]
