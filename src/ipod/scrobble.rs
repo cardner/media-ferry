@@ -23,7 +23,8 @@ pub const LOG: &str = ".scrobbler.log";
 /// removes them from `LOG`; this copy lets the next merge see they were logged.
 pub const SENT_LOG: &str = ".walkman-sync/scrobbled.log";
 /// Header for a `LOG` this module creates.
-pub const LOG_HEADER: &str = "#AUDIOSCROBBLER/1.1\n#TZ/UTC\n#CLIENT/media-ferry (iPod Play Counts)\n";
+pub const LOG_HEADER: &str =
+    "#AUDIOSCROBBLER/1.1\n#TZ/UTC\n#CLIENT/media-ferry (iPod Play Counts)\n";
 
 /// One track's plays since the last iTunesDB write, from `Play Counts`.
 pub struct DevicePlay<'a> {
@@ -70,8 +71,16 @@ pub fn queue(plays: &[DevicePlay], logs: &[String], since: i64) -> Queued {
     let mut q = Queued::default();
     for p in plays {
         let Some(t) = &p.row.tags else { continue };
-        let artist = if t.artist.trim().is_empty() { &t.album_artist } else { &t.artist };
-        if p.plays == 0 || p.last_played <= 0 || artist.trim().is_empty() || t.title.trim().is_empty() {
+        let artist = if t.artist.trim().is_empty() {
+            &t.album_artist
+        } else {
+            &t.artist
+        };
+        if p.plays == 0
+            || p.last_played <= 0
+            || artist.trim().is_empty()
+            || t.title.trim().is_empty()
+        {
             continue;
         }
         let left = logged.entry(track_key(artist, &t.title)).or_insert(0);
@@ -93,7 +102,11 @@ pub fn queue(plays: &[DevicePlay], logs: &[String], since: i64) -> Queued {
                 artist: clean(artist),
                 album: clean(&t.album),
                 track: clean(&t.title),
-                track_number: if t.track > 0 { t.track.to_string() } else { String::new() },
+                track_number: if t.track > 0 {
+                    t.track.to_string()
+                } else {
+                    String::new()
+                },
                 duration_secs: secs,
                 timestamp: ts,
                 source_flag: "L".into(),
@@ -114,7 +127,10 @@ pub fn append(path: &Path, header: &str, entries: &[ScrobbleEntry]) -> std::io::
         fs::create_dir_all(dir)?;
     }
     let existing = fs::read(path).ok();
-    let mut f = fs::OpenOptions::new().create(true).append(true).open(path)?;
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
     match existing {
         None => f.write_all(header.as_bytes())?,
         Some(b) if !b.is_empty() && !b.ends_with(b"\n") => f.write_all(b"\n")?,
@@ -158,7 +174,15 @@ mod tests {
     #[test]
     fn newest_play_is_exact_and_earlier_ones_back_to_back() {
         let r = row(1, "Night", 200);
-        let q = queue(&[DevicePlay { row: &r, plays: 3, last_played: T }], &[], T - 10_000);
+        let q = queue(
+            &[DevicePlay {
+                row: &r,
+                plays: 3,
+                last_played: T,
+            }],
+            &[],
+            T - 10_000,
+        );
         let times: Vec<i64> = q.entries.iter().map(|e| e.timestamp).collect();
         assert_eq!(times, vec![T - 400, T - 200, T]);
         assert_eq!(q.approximate, 2);
@@ -179,8 +203,16 @@ mod tests {
         );
         // one L row is newer than the last write; the S row and the old row don't count
         let plays = [
-            DevicePlay { row: &a, plays: 2, last_played: T },
-            DevicePlay { row: &b, plays: 1, last_played: T - 5 },
+            DevicePlay {
+                row: &a,
+                plays: 2,
+                last_played: T,
+            },
+            DevicePlay {
+                row: &b,
+                plays: 1,
+                last_played: T - 5,
+            },
         ];
         let q = queue(&plays, &[log], T - 1_000);
         assert_eq!(q.already_logged, 1);
@@ -190,10 +222,26 @@ mod tests {
     #[test]
     fn times_never_reach_back_past_the_last_write() {
         let r = row(1, "Night", 300);
-        let q = queue(&[DevicePlay { row: &r, plays: 4, last_played: T }], &[], T - 700);
+        let q = queue(
+            &[DevicePlay {
+                row: &r,
+                plays: 4,
+                last_played: T,
+            }],
+            &[],
+            T - 700,
+        );
         assert_eq!(q.entries.len(), 3);
         assert_eq!(q.dropped, 1);
-        let q = queue(&[DevicePlay { row: &r, plays: 1, last_played: 86_400 }], &[], 0);
+        let q = queue(
+            &[DevicePlay {
+                row: &r,
+                plays: 1,
+                last_played: 86_400,
+            }],
+            &[],
+            0,
+        );
         assert!(q.entries.is_empty(), "before 2002");
     }
 
@@ -202,12 +250,27 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(LOG);
         let r = row(1, "Night", 200);
-        let q = queue(&[DevicePlay { row: &r, plays: 1, last_played: T }], &[], 0);
+        let q = queue(
+            &[DevicePlay {
+                row: &r,
+                plays: 1,
+                last_played: T,
+            }],
+            &[],
+            0,
+        );
         append(&path, LOG_HEADER, &q.entries).unwrap();
         let text = fs::read_to_string(&path).unwrap();
-        assert_eq!(text, format!("{LOG_HEADER}Queen\tOpera\tNight\t3\t200\tL\t{T}\n"));
+        assert_eq!(
+            text,
+            format!("{LOG_HEADER}Queen\tOpera\tNight\t3\t200\tL\t{T}\n")
+        );
 
-        fs::write(&path, "#AUDIOSCROBBLER/1.1\n#CLIENT/RepriseOS\nA\tB\tC\t1\t10\tS\t5").unwrap();
+        fs::write(
+            &path,
+            "#AUDIOSCROBBLER/1.1\n#CLIENT/RepriseOS\nA\tB\tC\t1\t10\tS\t5",
+        )
+        .unwrap();
         append(&path, LOG_HEADER, &q.entries).unwrap();
         let (header, entries) = parse_scrobbler_log(&fs::read_to_string(&path).unwrap());
         assert_eq!(header, vec!["#AUDIOSCROBBLER/1.1", "#CLIENT/RepriseOS"]);

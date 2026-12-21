@@ -10,8 +10,10 @@ use std::time::Duration;
 
 use crate::paths;
 
-const WINDOWS_URL: &str = "https://dl.google.com/android/repository/platform-tools-latest-windows.zip";
-const DARWIN_URL: &str = "https://dl.google.com/android/repository/platform-tools-latest-darwin.zip";
+const WINDOWS_URL: &str =
+    "https://dl.google.com/android/repository/platform-tools-latest-windows.zip";
+const DARWIN_URL: &str =
+    "https://dl.google.com/android/repository/platform-tools-latest-darwin.zip";
 const LINUX_URL: &str = "https://dl.google.com/android/repository/platform-tools-latest-linux.zip";
 
 static RESOLVED: OnceLock<String> = OnceLock::new();
@@ -37,9 +39,15 @@ fn platform_tools_url() -> &'static str {
 pub fn managed_dir() -> Option<PathBuf> {
     let base = dirs::data_local_dir()?;
     // platform-tools fetched before the rename stay where they are
-    let old = base.join(crate::walkman::OLD_APP_TITLE).join("platform-tools");
+    let old = base
+        .join(crate::walkman::OLD_APP_TITLE)
+        .join("platform-tools");
     let new = base.join(crate::walkman::APP_TITLE).join("platform-tools");
-    Some(if !new.exists() && old.is_dir() { old } else { new })
+    Some(if !new.exists() && old.is_dir() {
+        old
+    } else {
+        new
+    })
 }
 
 fn adb_path_in(dir: &Path) -> Option<PathBuf> {
@@ -171,8 +179,8 @@ fn chmod_adb(dest: &Path) -> io::Result<()> {
 }
 
 pub fn extract_platform_tools(bytes: &[u8], dest: &Path) -> io::Result<()> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
-        .map_err(|e| io::Error::other(e.to_string()))?;
+    let mut archive =
+        zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| io::Error::other(e.to_string()))?;
     fs::create_dir_all(dest)?;
     for i in 0..archive.len() {
         let mut file = archive
@@ -199,9 +207,7 @@ pub fn extract_platform_tools(bytes: &[u8], dest: &Path) -> io::Result<()> {
 fn enclosed_platform_tools_path(name: &str) -> Option<PathBuf> {
     let normalized = name.replace('\\', "/");
     let trimmed = normalized.trim_start_matches("./");
-    let rest = trimmed
-        .strip_prefix("platform-tools/")
-        .unwrap_or(trimmed);
+    let rest = trimmed.strip_prefix("platform-tools/").unwrap_or(trimmed);
     if rest.is_empty() || rest.ends_with('/') {
         return None;
     }
@@ -245,10 +251,7 @@ mod tests {
         ]);
         let dir = tempfile::tempdir().unwrap();
         extract_platform_tools(&bytes, dir.path()).unwrap();
-        assert_eq!(
-            fs::read(dir.path().join("adb.exe")).unwrap(),
-            b"adb"
-        );
+        assert_eq!(fs::read(dir.path().join("adb.exe")).unwrap(), b"adb");
         assert!(dir.path().join("AdbWinApi.dll").is_file());
         assert!(dir.path().join("AdbWinUsbApi.dll").is_file());
     }

@@ -15,7 +15,7 @@ use crate::keys as audio_keys;
 use crate::listenbrainz::{self, LbError, Listen, ListenBrainz};
 use crate::paths;
 use crate::storage;
-use crate::walkman::{self, KIND_ANDROID, KIND_IPOD, KIND_STOCK};
+use crate::walkman::{self, KIND_ANDROID, KIND_IPOD, KIND_STOCK, KIND_ZUNE};
 
 pub const STATE_VERSION: u32 = 2;
 pub const DEVICE_LOVED_TSV: &str = "cinder_loved.tsv";
@@ -345,6 +345,12 @@ pub struct LikesConfig {
     /// `ipod_on_the_go_likes`, copied in at load).
     #[serde(skip)]
     pub ipod_otg_likes: bool,
+    /// Zune: the player (`zune://<serial>`) and the MTPZ key file setting,
+    /// copied in at load. Its hearts are the device's likes.
+    #[serde(skip)]
+    pub zune_root: String,
+    #[serde(skip)]
+    pub zune_key_file: String,
 }
 
 fn default_source() -> String {
@@ -378,6 +384,8 @@ impl Default for LikesConfig {
             device_import: true,
             device_kind: String::new(),
             ipod_otg_likes: false,
+            zune_root: String::new(),
+            zune_key_file: String::new(),
         }
     }
 }
@@ -399,6 +407,13 @@ impl LikesConfig {
             || config.device_kind == KIND_IPOD
         {
             config.device_import = false;
+        }
+        if config.device_kind == KIND_ZUNE {
+            // no files on a Zune: its hearts are read and written over MTP
+            config.device_import = false;
+            config.device_playlist = false;
+            config.zune_root = settings.internal_drive();
+            config.zune_key_file = settings.zune_key_file.clone();
         }
         if config.dest.is_empty() || config.dest == "auto" {
             config.dest = settings.dest();
@@ -741,6 +756,9 @@ fn config_volumes(config: &LikesConfig) -> Vec<DeviceVolume> {
     } else {
         config.device_kind.clone()
     };
+    if kind == KIND_ZUNE {
+        return Vec::new();
+    }
     volumes_of(&config.internal_root, &config.sd_root, &kind)
         .into_iter()
         .filter(|v| v.present())
@@ -944,6 +962,118 @@ fn ipod_keys(
         out.insert(t.row.id, (key, meta));
     }
     out
+}
+
+/// Zune tracks by handle: their like key (matched loosely to a known like, as
+/// for the iPod), artist and title, and rating. Podcasts are left out.
+fn zune_keys(
+    tracks: &[crate::zune::library::DeviceTrack],
+    known: &BTreeMap<String, TrackMeta>,
+) -> HashMap<u32, (String, TrackMeta, u8)> {
+    let loose: HashMap<String, &String> = known
+        .iter()
+        .map(|(k, m)| (loose_key(&m.artist, &m.title), k))
+        .collect();
+    let mut out = HashMap::new();
+    for t in tracks.iter().filter(|t| !t.podcast) {
+        let artist = if t.artist.trim().is_empty() {
+            &t.album_artist
+        } else {
+            &t.artist
+        };
+        if artist.trim().is_empty() || t.title.trim().is_empty() {
+            continue;
+        }
+        let mut key = track_key(artist, &t.title);
+        if !known.contains_key(&key) {
+            if let Some(k) = loose.get(&loose_key(artist, &t.title)) {
+                key = (*k).clone();
+            }
+        }
+        let meta = TrackMeta {
+            artist: artist.trim().to_string(),
+            title: t.title.trim().to_string(),
+            when: 0,
+        };
+        out.insert(t.handle, (key, meta, t.rating));
+    }
+    out
+}
+
+/// What the Zune's ratings should become: a heart on each liked track (never
+/// over a broken heart), and none on a hearted track no longer liked. Also
+/// how many liked tracks keep a broken heart.
+fn zune_heart_changes(
+    keys: &HashMap<u32, (String, TrackMeta, u8)>,
+    desired: &BTreeMap<String, TrackMeta>,
+) -> (Vec<(u32, u8)>, usize) {
+    use crate::zune::stats::{BROKEN_HEART, HEART};
+    let mut changes = Vec::new();
+    let mut kept_broken = 0;
+    for (&handle, (key, _, rating)) in keys {
+        let liked = desired.contains_key(key);
+        match (*rating, liked) {
+            (BROKEN_HEART, true) => kept_broken += 1,
+            (HEART, false) => changes.push((handle, 0)),
+            (r, true) if r != HEART => changes.push((handle, HEART)),
+            _ => {}
+        }
+    }
+    changes.sort();
+    (changes, kept_broken)
+}
+
+/// Zune: hearts on the liked tracks, set over MTP. Returns the keys hearted
+/// afterwards, for the device snapshot.
+fn write_zune_hearts(
+    config: &LikesConfig,
+    plan: &Plan,
+    dry_run: bool,
+    result: &mut ApplyResult,
+) -> Option<BTreeMap<String, TrackMeta>> {
+    use crate::zune::stats::{self, HEART};
+    let tracks = match stats::read_tracks(&config.zune_root) {
+        Ok(t) => t,
+        Err(e) => {
+            result.log(format!("Zune hearts: {e}"));
+            return None;
+        }
+    };
+    let keys = zune_keys(&tracks, &plan.desired);
+    let (changes, kept_broken) = zune_heart_changes(&keys, &plan.desired);
+    let (add, clear) = (
+        changes.iter().filter(|c| c.1 == HEART).count(),
+        changes.iter().filter(|c| c.1 == 0).count(),
+    );
+    if kept_broken > 0 {
+        result.log(format!(
+            "Zune: {kept_broken} liked track(s) keep the broken heart you gave them"
+        ));
+    }
+    if dry_run {
+        result.log(format!(
+            "Zune: {add} track(s) would get a heart, {clear} would lose one"
+        ));
+        return None;
+    }
+    let done = match stats::set_ratings(&config.zune_root, &config.zune_key_file, &changes) {
+        Ok(n) => {
+            result.log(format!("Zune: {add} heart(s) set, {clear} taken off"));
+            n
+        }
+        Err(e) => {
+            result.log(format!("Zune hearts not written: {e}"));
+            0
+        }
+    };
+    // what is hearted now: the changes made, on top of what was there
+    let set: HashMap<u32, u8> = changes.into_iter().take(done).collect();
+    Some(
+        keys.iter()
+            .filter(|(h, (_, _, r))| set.get(h).copied().unwrap_or(*r) == HEART)
+            .map(|(_, (k, m, _))| (k.clone(), m.clone()))
+            .collect(),
+    )
 }
 
 /// iPod: queue 5-star ratings for the liked tracks (applied by the next iTunesDB
@@ -1254,7 +1384,21 @@ pub fn gather(
         .collect();
 
     let vols = config_volumes(config);
-    if !vols.is_empty() && config.device_import {
+    if config.device_kind == KIND_ZUNE {
+        let view = views.get_mut("device").unwrap();
+        match crate::zune::stats::read_tracks(&config.zune_root) {
+            Ok(tracks) => {
+                view.available = true;
+                view.tracks = zune_keys(&tracks, &state.liked)
+                    .into_values()
+                    .filter(|(_, _, rating)| *rating == crate::zune::stats::HEART)
+                    .map(|(k, m, _)| (k, m))
+                    .collect();
+                view.note = "hearts".into();
+            }
+            Err(e) => view.note = e.to_string(),
+        }
+    } else if !vols.is_empty() && config.device_import {
         let view = views.get_mut("device").unwrap();
         view.available = true;
         view.tracks = read_all_loved(&vols);
@@ -1634,8 +1778,9 @@ pub fn apply_plan(
         .get("device")
         .map(|v| v.available)
         .unwrap_or(false);
-    let ipod_five_star = if config.device_kind == KIND_IPOD && device_available && !vols.is_empty()
-    {
+    let ipod_five_star = if config.device_kind == KIND_ZUNE && device_available {
+        write_zune_hearts(config, plan, dry_run, &mut result)
+    } else if config.device_kind == KIND_IPOD && device_available && !vols.is_empty() {
         write_ipod_ratings(
             &vols[0].root,
             config.ipod_otg_likes,
@@ -1904,6 +2049,9 @@ pub fn log_time_zone_unknown(header: &[String]) -> bool {
 /// append to the same `/.scrobbler.log` and only the first writer's header is
 /// kept, so the label names whichever firmware created the file.
 pub fn log_media_player(header: &[String], ipod: bool) -> String {
+    if log_client(header).is_some_and(|c| c.contains("Zune")) {
+        return "Zune".into();
+    }
     if !ipod {
         return listenbrainz::DEFAULT_MEDIA_PLAYER.into();
     }
@@ -2568,5 +2716,80 @@ mod plan_tests {
             plan.liked_albums(10),
             vec!["Mira Okonkwo/Field Notes/01.mp3"]
         );
+    }
+}
+
+#[cfg(test)]
+mod zune_tests {
+    use super::*;
+    use crate::zune::library::DeviceTrack;
+    use crate::zune::stats::{BROKEN_HEART, HEART};
+
+    fn t(handle: u32, artist: &str, title: &str, rating: u8) -> DeviceTrack {
+        DeviceTrack {
+            handle,
+            artist: artist.into(),
+            title: title.into(),
+            rating,
+            ..DeviceTrack::default()
+        }
+    }
+
+    fn meta(artist: &str, title: &str) -> TrackMeta {
+        TrackMeta {
+            artist: artist.into(),
+            title: title.into(),
+            when: 0,
+        }
+    }
+
+    #[test]
+    fn likes_become_hearts_and_broken_hearts_stay() {
+        let tracks = [
+            t(1, "Oasis", "Wonderwall", 0), // liked: gets a heart
+            t(2, "Oasis", "Don’t Look Back in Anger", HEART), // liked, hearted already
+            t(3, "Madvillain", "The Illest Villains", BROKEN_HEART), // liked elsewhere: kept
+            t(4, "Oasis", "Hello", HEART),  // no longer liked: heart off
+            t(5, "Oasis", "Roll With It", 0), // nothing to do
+        ];
+        let mut podcast = t(6, "Show", "Episode", 0);
+        podcast.podcast = true;
+        let desired: BTreeMap<String, TrackMeta> = [
+            meta("Oasis", "Wonderwall"),
+            meta("Oasis", "Don't Look Back in Anger"),
+            meta("Madvillain", "The Illest Villains"),
+            meta("Show", "Episode"),
+        ]
+        .into_iter()
+        .map(|m| (track_key(&m.artist, &m.title), m))
+        .collect();
+        let mut all = tracks.to_vec();
+        all.push(podcast);
+        let keys = zune_keys(&all, &desired);
+        assert!(!keys.contains_key(&6), "podcasts are left out");
+        let (changes, kept_broken) = zune_heart_changes(&keys, &desired);
+        assert_eq!(changes, [(1, HEART), (4, 0)]);
+        assert_eq!(kept_broken, 1);
+    }
+
+    #[test]
+    fn a_zune_hearts_view_reads_as_likes() {
+        let tracks = [
+            t(1, "Oasis", "Wonderwall", HEART),
+            t(2, "Oasis", "Hello", BROKEN_HEART),
+        ];
+        let keys = zune_keys(&tracks, &BTreeMap::new());
+        let liked: Vec<String> = keys
+            .into_values()
+            .filter(|(_, _, r)| *r == HEART)
+            .map(|(_, m, _)| m.title)
+            .collect();
+        assert_eq!(liked, ["Wonderwall"]);
+    }
+
+    #[test]
+    fn zune_plays_upload_as_the_zune() {
+        let (header, _) = parse_scrobbler_log(crate::zune::stats::LOG_HEADER);
+        assert_eq!(log_media_player(&header, false), "Zune");
     }
 }

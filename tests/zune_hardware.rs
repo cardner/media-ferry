@@ -140,7 +140,10 @@ fn zune_preview_plans_from_its_tracks() {
         report.stale_files.len()
     );
     if config.selection().is_default() {
-        assert_eq!(unwanted, 0, "matched tracks stay on a Zune with no music chosen");
+        assert_eq!(
+            unwanted, 0,
+            "matched tracks stay on a Zune with no music chosen"
+        );
     }
     assert_eq!(
         jobs.len() + kept,
@@ -170,14 +173,16 @@ fn open_trusted() -> (device::Session, u32) {
 fn write_test_1_add() {
     use media_ferry::zune::objects::{Link, Writer};
     use media_ferry::zune::upload;
-    let path = std::path::PathBuf::from(std::env::var("ZUNE_TEST_TRACK").expect("set ZUNE_TEST_TRACK"));
+    let path =
+        std::path::PathBuf::from(std::env::var("ZUNE_TEST_TRACK").expect("set ZUNE_TEST_TRACK"));
     let (mut track, file) = match upload::prepare(&path, "", None) {
         upload::Ready::Track(t) => (t, path.clone()),
         upload::Ready::Convert { track, what, rate } => {
             let ff = media_ferry::zune::convert::find("").expect("ffmpeg");
             let cache = std::env::temp_dir().join("media-ferry-zune-test");
             let started = std::time::Instant::now();
-            let out = media_ferry::zune::convert::converted(&ff, &cache, &path, "", rate).expect("convert");
+            let out = media_ferry::zune::convert::converted(&ff, &cache, &path, "", rate)
+                .expect("convert");
             println!(
                 "{what} at {rate} Hz converted with {} in {:.1}s: {:.1} MB → {:.1} MB",
                 ff.encoder,
@@ -196,7 +201,10 @@ fn write_test_1_add() {
         "{:?} — {:.1} MB, cover {}",
         track.title,
         bytes.len() as f64 / 1e6,
-        cover.as_ref().map(|c| format!("{} bytes", c.len())).unwrap_or("none".into())
+        cover
+            .as_ref()
+            .map(|c| format!("{} bytes", c.len()))
+            .unwrap_or("none".into())
     );
 
     let (mut session, storage) = open_trusted();
@@ -216,11 +224,24 @@ fn write_test_1_add() {
         pushed.cover_set
     );
     let listed = session.music_tracks(&mut |_| {}).unwrap();
-    let ours = listed.iter().find(|t| t.handle == pushed.handle).expect("the Zune lists the new track");
-    assert_eq!((ours.album.as_str(), ours.title.as_str()), (TEST_ALBUM, track.title.as_str()));
-    assert_eq!(Link::references(&mut session, pushed.album).unwrap(), [pushed.handle]);
+    let ours = listed
+        .iter()
+        .find(|t| t.handle == pushed.handle)
+        .expect("the Zune lists the new track");
+    assert_eq!(
+        (ours.album.as_str(), ours.title.as_str()),
+        (TEST_ALBUM, track.title.as_str())
+    );
+    assert_eq!(
+        Link::references(&mut session, pushed.album).unwrap(),
+        [pushed.handle]
+    );
     assert_eq!(listed.len(), before.len() + 1);
-    println!("on the Zune: {} tracks (was {})", listed.len(), before.len());
+    println!(
+        "on the Zune: {} tracks (was {})",
+        listed.len(),
+        before.len()
+    );
 }
 
 /// WRITES TO THE ZUNE, step 2 of 2: deletes the track step 1 put on, and
@@ -232,32 +253,56 @@ fn write_test_2_remove() {
     use media_ferry::zune::objects::{Link, Writer, ROOT};
     let (mut session, storage) = open_trusted();
     let before = session.music_tracks(&mut |_| {}).unwrap();
-    let ours: Vec<u32> = before.iter().filter(|t| t.album == TEST_ALBUM).map(|t| t.handle).collect();
-    assert!(!ours.is_empty(), "no test track on the Zune: run write_test_1_add first");
+    let ours: Vec<u32> = before
+        .iter()
+        .filter(|t| t.album == TEST_ALBUM)
+        .map(|t| t.handle)
+        .collect();
+    assert!(
+        !ours.is_empty(),
+        "no test track on the Zune: run write_test_1_add first"
+    );
     let gone = Writer::new(&mut session, storage).delete_tracks(&ours);
     println!("deleted: {gone:?} of {ours:?}");
     assert_eq!(gone, ours);
 
     let named = |s: &mut device::Session, parent: u32, name: &str| {
-        Link::children(s, storage, parent).unwrap().into_iter().find(|(_, n)| n == name).map(|(h, _)| h)
+        Link::children(s, storage, parent)
+            .unwrap()
+            .into_iter()
+            .find(|(_, n)| n == name)
+            .map(|(h, _)| h)
     };
     let after = session.music_tracks(&mut |_| {}).unwrap();
     println!("{} tracks (was {})", after.len(), before.len());
     assert_eq!(after.len(), before.len() - ours.len());
-    assert!(!after.iter().any(|t| t.album == TEST_ALBUM), "the test track is still listed");
+    assert!(
+        !after.iter().any(|t| t.album == TEST_ALBUM),
+        "the test track is still listed"
+    );
     let music = named(&mut session, ROOT, "Music").expect("Music folder");
-    assert!(named(&mut session, music, TEST_ALBUM).is_none(), "the test folder is left");
+    assert!(
+        named(&mut session, music, TEST_ALBUM).is_none(),
+        "the test folder is left"
+    );
 
     // The Zune removes an album object left with no tracks itself, once the
     // session ends (checked on the classic): look again after reconnecting.
     drop(session);
     let (mut session, storage) = open_trusted();
     let named = |s: &mut device::Session, parent: u32, name: &str| {
-        Link::children(s, storage, parent).unwrap().into_iter().find(|(_, n)| n == name).map(|(h, _)| h)
+        Link::children(s, storage, parent)
+            .unwrap()
+            .into_iter()
+            .find(|(_, n)| n == name)
+            .map(|(h, _)| h)
     };
     let albums = named(&mut session, ROOT, "Albums").expect("Albums folder");
     let alb = format!("{TEST_ALBUM}--{TEST_ALBUM}.alb");
-    assert!(named(&mut session, albums, &alb).is_none(), "the test album object is left after reconnecting");
+    assert!(
+        named(&mut session, albums, &alb).is_none(),
+        "the test album object is left after reconnecting"
+    );
     println!("removed {} track(s); the Zune is as it was", ours.len());
 }
 
@@ -266,7 +311,12 @@ fn write_test_2_remove() {
 fn print_supported_formats() {
     let zune = device::list().into_iter().next().expect("no Zune on USB");
     let mut s = device::Session::open(&zune.serial, None).expect("open the Zune");
-    let hex = |v: &[u16]| v.iter().map(|f| format!("{f:#06x}")).collect::<Vec<_>>().join(" ");
+    let hex = |v: &[u16]| {
+        v.iter()
+            .map(|f| format!("{f:#06x}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
     println!("playback: {}", hex(&s.info.playback_formats));
     println!("capture: {}", hex(&s.info.capture_formats));
     for f in [0xBA03u16, 0x3009, 0xB218] {
@@ -285,7 +335,9 @@ fn print_top_folders() {
     let mut s = device::Session::open(&zune.serial, None).expect("open the Zune");
     let storage = s.storages[0];
     for (h, name) in Link::children(&mut s, storage, ROOT).unwrap() {
-        let n = Link::children(&mut s, storage, h).map(|k| k.len()).unwrap_or(0);
+        let n = Link::children(&mut s, storage, h)
+            .map(|k| k.len())
+            .unwrap_or(0);
         println!("{name}: {n} item(s)");
     }
 }
@@ -298,9 +350,18 @@ fn print_test_leftovers() {
     let mut s = device::Session::open(&zune.serial, None).expect("open the Zune");
     let storage = s.storages[0];
     let tracks = s.music_tracks(&mut |_| {}).unwrap();
-    println!("tracks: {}, test tracks: {}", tracks.len(), tracks.iter().filter(|t| t.album == TEST_ALBUM).count());
+    println!(
+        "tracks: {}, test tracks: {}",
+        tracks.len(),
+        tracks.iter().filter(|t| t.album == TEST_ALBUM).count()
+    );
     for top in ["Music", "Albums"] {
-        let h = Link::children(&mut s, storage, ROOT).unwrap().into_iter().find(|(_, n)| n == top).unwrap().0;
+        let h = Link::children(&mut s, storage, ROOT)
+            .unwrap()
+            .into_iter()
+            .find(|(_, n)| n == top)
+            .unwrap()
+            .0;
         let hits: Vec<String> = Link::children(&mut s, storage, h)
             .unwrap()
             .into_iter()
@@ -318,7 +379,10 @@ fn print_test_leftovers() {
 fn zune_sync_dry_run() {
     use media_ferry::sync::{self, ScanOpts};
     use media_ferry::zune::upload::zune_format;
-    assert!(std::env::var_os("SONY_SYNC_ROOT").is_some(), "set SONY_SYNC_ROOT to a copy");
+    assert!(
+        std::env::var_os("SONY_SYNC_ROOT").is_some(),
+        "set SONY_SYNC_ROOT to a copy"
+    );
     let zune = device::list().into_iter().next().expect("no Zune on USB");
     let mut config = AppConfig::load_without_detect();
     let key = format!("{}{}", device::SERIAL_PREFIX, zune.serial);
@@ -335,11 +399,21 @@ fn zune_sync_dry_run() {
         );
     }
     config.settings.active_device = key;
-    let report = sync::build_scan_report(&config, ScanOpts { library: false, dest: true }, &mut |_, _, _| {});
+    let report = sync::build_scan_report(
+        &config,
+        ScanOpts {
+            library: false,
+            dest: true,
+        },
+        &mut |_, _, _| {},
+    );
     let plan = report.plan.as_ref().expect("a plan");
     let jobs = sync::build_copy_jobs(&config, plan, &report.device_scans);
     let ext = |j: &sync::CopyJob| media_ferry::ipod::tags::ext_of(&j.src);
-    let sendable: Vec<_> = jobs.iter().filter(|j| zune_format(&ext(j), "aac").is_some()).collect();
+    let sendable: Vec<_> = jobs
+        .iter()
+        .filter(|j| zune_format(&ext(j), "aac").is_some())
+        .collect();
     let mut by_ext: std::collections::BTreeMap<String, (usize, u64)> = Default::default();
     for j in &jobs {
         let e = by_ext.entry(ext(j)).or_default();
@@ -349,16 +423,43 @@ fn zune_sync_dry_run() {
     for pass in ["first (empty codec cache)", "second (cached)"] {
         let started = std::time::Instant::now();
         let preview = sync::sync_library(&config, &report, true, &mut |_, _, _| {});
-        let line = preview.logs.iter().find(|l| l.starts_with("Zune:")).cloned().unwrap_or_default();
-        println!("preview, {pass}: {:.1}s — {line}", started.elapsed().as_secs_f64());
+        let line = preview
+            .logs
+            .iter()
+            .find(|l| l.starts_with("Zune:"))
+            .cloned()
+            .unwrap_or_default();
+        println!(
+            "preview, {pass}: {:.1}s — {line}",
+            started.elapsed().as_secs_f64()
+        );
     }
     println!("selection: {}", config.selection().summary());
+    let cat = media_ferry::catalog::Catalog::open(None).unwrap();
+    let on_zune: std::collections::HashMap<String, u32> = cat
+        .zune_objects(&zune.serial)
+        .into_values()
+        .map(|o| (media_ferry::storage::fold_rel(&o.rel), o.handle))
+        .collect();
+    let wanted = media_ferry::zune::playlists::wanted(&plan.playlist, &on_zune);
+    println!(
+        "playlists in the plan: {}; on the Zune with tracks: {}",
+        plan.playlist.len(),
+        wanted.len()
+    );
+    for (t, h) in &wanted {
+        println!("  playlist {t}: {} track(s)", h.len());
+    }
     println!("copy jobs: {}", jobs.len());
     for (e, (n, b)) in &by_ext {
         println!("  {e}: {n} files, {:.2} GB", *b as f64 / 1e9);
     }
     let bytes: u64 = sendable.iter().map(|j| j.transfer_bytes).sum();
-    println!("would send {} files, {:.2} GB (m4a counted as AAC; ALAC ones are skipped at send time)", sendable.len(), bytes as f64 / 1e9);
+    println!(
+        "would send {} files, {:.2} GB (m4a counted as AAC; ALAC ones are skipped at send time)",
+        sendable.len(),
+        bytes as f64 / 1e9
+    );
     println!("would remove {}", report.stale_files.len());
     for r in report.stale_files.iter().take(10) {
         println!("  - {r}");
@@ -366,9 +467,16 @@ fn zune_sync_dry_run() {
     for j in sendable.iter().filter(|j| ext(j) == ".mp3") {
         println!("  still to send: {}", j.library_rel());
     }
-    let mut artists: Vec<&str> = sendable.iter().filter_map(|j| j.library_rel().split(['/', '\\']).next()).collect();
+    let mut artists: Vec<&str> = sendable
+        .iter()
+        .filter_map(|j| j.library_rel().split(['/', '\\']).next())
+        .collect();
     artists.dedup();
-    println!("artists sent: {} — {:?}…", artists.len(), &artists[..artists.len().min(12)]);
+    println!(
+        "artists sent: {} — {:?}…",
+        artists.len(),
+        &artists[..artists.len().min(12)]
+    );
 }
 
 #[test]
@@ -396,9 +504,18 @@ fn print_non_ascii_sent_tags() {
         if !artists.contains(&t.album_artist.as_str()) {
             continue;
         }
-        for (what, v) in [("title", &t.title), ("artist", &t.artist), ("album", &t.album), ("album artist", &t.album_artist)] {
+        for (what, v) in [
+            ("title", &t.title),
+            ("artist", &t.artist),
+            ("album", &t.album),
+            ("album artist", &t.album_artist),
+        ] {
             if !v.is_ascii() {
-                let odd: Vec<String> = v.chars().filter(|c| !c.is_ascii()).map(|c| format!("{c} U+{:04X}", c as u32)).collect();
+                let odd: Vec<String> = v
+                    .chars()
+                    .filter(|c| !c.is_ascii())
+                    .map(|c| format!("{c} U+{:04X}", c as u32))
+                    .collect();
                 println!("{what}: {v:?}  [{}]", odd.join(", "));
             }
         }
@@ -417,26 +534,42 @@ fn fix_text_the_zune_cannot_show() {
     let cat = media_ferry::catalog::Catalog::open(None).expect("catalog");
     let (mut session, _) = open_trusted();
     let ours = cat.zune_objects(&session.found.serial);
-    let props = [(0xDC44u16, "title"), (0xDC46, "artist"), (0xDC9A, "album"), (0xDC9B, "album artist")];
+    let props = [
+        (0xDC44u16, "title"),
+        (0xDC46, "artist"),
+        (0xDC9A, "album"),
+        (0xDC9B, "album artist"),
+    ];
     let mut fixed = 0;
     for t in session.music_tracks(&mut |_| {}).unwrap() {
         if ours.get(&t.handle).is_none_or(|o| o.adopted) {
             continue;
         }
-        for ((code, what), v) in props.iter().zip([&t.title, &t.artist, &t.album, &t.album_artist]) {
+        for ((code, what), v) in props
+            .iter()
+            .zip([&t.title, &t.artist, &t.album, &t.album_artist])
+        {
             let clean = zune_text(v);
             if clean == *v {
                 continue;
             }
             println!("{:#x} {what}: {v:?} -> {clean:?}", t.handle);
             if !dry {
-                Link::set_prop(&mut session, t.handle, *code, &squirt_mtp::dataset::encode_string(&clean))
-                    .expect("set the property");
+                Link::set_prop(
+                    &mut session,
+                    t.handle,
+                    *code,
+                    &squirt_mtp::dataset::encode_string(&clean),
+                )
+                .expect("set the property");
                 fixed += 1;
             }
         }
     }
-    println!("{fixed} propert(ies) rewritten{}", if dry { " (dry run)" } else { "" });
+    println!(
+        "{fixed} propert(ies) rewritten{}",
+        if dry { " (dry run)" } else { "" }
+    );
 }
 
 /// WRITES TO THE ZUNE: deletes the tracks this app sent whose library path
@@ -467,7 +600,8 @@ fn remove_for_resend() {
     println!("{after} tracks on the Zune (was {before})");
     assert_eq!(after, before - doomed.len());
     drop(session);
-    let stats = media_ferry::zune::library::index(&mut cat, &root, &mut |_| {}).expect("list the Zune");
+    let stats =
+        media_ferry::zune::library::index(&mut cat, &root, &mut |_| {}).expect("list the Zune");
     println!("{}", stats.summary());
 }
 
@@ -480,9 +614,19 @@ fn print_names_with() {
     let mut s = device::Session::open(&zune.serial, None).expect("open the Zune");
     let storage = s.storages[0];
     for top in ["Music", "Albums", "Artists"] {
-        let Some(h) = Link::children(&mut s, storage, ROOT).unwrap().into_iter().find(|(_, n)| n == top) else { continue };
-        let hits: Vec<String> =
-            Link::children(&mut s, storage, h.0).unwrap().into_iter().map(|(_, n)| n).filter(|n| n.contains(&needle)).collect();
+        let Some(h) = Link::children(&mut s, storage, ROOT)
+            .unwrap()
+            .into_iter()
+            .find(|(_, n)| n == top)
+        else {
+            continue;
+        };
+        let hits: Vec<String> = Link::children(&mut s, storage, h.0)
+            .unwrap()
+            .into_iter()
+            .map(|(_, n)| n)
+            .filter(|n| n.contains(&needle))
+            .collect();
         println!("{top}: {hits:?}");
     }
 }
@@ -511,12 +655,22 @@ fn sync_one_folder() {
     use media_ferry::zune::upload::{self, Upload, Work};
     let folders: Vec<String> = match std::env::var("ZUNE_SYNC_ONLY") {
         Ok(v) => v.split(';').map(str::to_string).collect(),
-        Err(_) => SYNC_TEST_FOLDERS.iter().map(|(_, f)| f.to_string()).collect(),
+        Err(_) => SYNC_TEST_FOLDERS
+            .iter()
+            .map(|(_, f)| f.to_string())
+            .collect(),
     };
-    let folders: Vec<String> = folders.iter().map(|f| f.trim().trim_end_matches('/').replace('\\', "/") + "/").collect();
+    let folders: Vec<String> = folders
+        .iter()
+        .map(|f| f.trim().trim_end_matches('/').replace('\\', "/") + "/")
+        .collect();
     let zune = device::list().into_iter().next().expect("no Zune on USB");
     let config = AppConfig::load_without_detect();
-    assert!(config.dest_drive().contains(&zune.serial), "make the Zune the active device first: {}", config.dest_drive());
+    assert!(
+        config.dest_drive().contains(&zune.serial),
+        "make the Zune the active device first: {}",
+        config.dest_drive()
+    );
     let mut cat = Catalog::open(None).expect("catalog");
     let src_root = std::path::PathBuf::from(config.source_dir());
     let mut uploads = Vec::new();
@@ -528,9 +682,16 @@ fn sync_one_folder() {
             .collect();
         rows.sort_by(|a, b| a.rel.cmp(&b.rel));
         let mb: u64 = rows.iter().map(|r| r.size).sum::<u64>() / 1_000_000;
-        let mut kinds: Vec<String> = rows.iter().map(|r| media_ferry::ipod::tags::ext_of(&r.rel)).collect();
+        let mut kinds: Vec<String> = rows
+            .iter()
+            .map(|r| media_ferry::ipod::tags::ext_of(&r.rel))
+            .collect();
         kinds.dedup();
-        println!("{folder}: {} file(s), {mb} MB, {}", rows.len(), kinds.join(" "));
+        println!(
+            "{folder}: {} file(s), {mb} MB, {}",
+            rows.len(),
+            kinds.join(" ")
+        );
         assert!(!rows.is_empty(), "no library files under {folder}");
         for r in rows {
             let src = src_root.join(&r.rel);
@@ -546,12 +707,19 @@ fn sync_one_folder() {
     let on_zune = cat.zune_objects(&zune.serial);
     let fold = |s: &str| s.replace('\\', "/").to_lowercase();
     let there: std::collections::HashSet<String> = on_zune.values().map(|o| fold(&o.rel)).collect();
-    let already: Vec<&str> = uploads.iter().filter(|u| there.contains(&fold(&u.rel))).map(|u| u.rel.as_str()).collect();
+    let already: Vec<&str> = uploads
+        .iter()
+        .filter(|u| there.contains(&fold(&u.rel)))
+        .map(|u| u.rel.as_str())
+        .collect();
     assert!(already.is_empty(), "on the Zune already: {already:?}");
     if std::env::var_os("ZUNE_SYNC_DRY").is_some() {
         return;
     }
-    let work = Work { uploads, ..Work::default() };
+    let work = Work {
+        uploads,
+        ..Work::default()
+    };
     let started = std::time::Instant::now();
     let result = upload::run(
         &config.dest_drive(),
@@ -565,17 +733,31 @@ fn sync_one_folder() {
     for l in &result.logs {
         println!("{l}");
     }
-    println!("sent {}, skipped {}, failed {}", result.copied, result.skipped, result.failed);
+    println!(
+        "sent {}, skipped {}, failed {}",
+        result.copied, result.skipped, result.failed
+    );
     // what a sync compares against: each file on the Zune, unchanged
     let table = cat.zune_objects(&zune.serial);
     let missing: Vec<&str> = work
         .uploads
         .iter()
-        .filter(|u| !table.values().any(|o| fold(&o.rel) == fold(&u.rel) && o.content_key == u.content_key))
+        .filter(|u| {
+            !table
+                .values()
+                .any(|o| fold(&o.rel) == fold(&u.rel) && o.content_key == u.content_key)
+        })
         .map(|u| u.rel.as_str())
         .collect();
-    println!("recorded as on the Zune: {} of {}", work.uploads.len() - missing.len(), work.uploads.len());
-    assert!(missing.is_empty() && result.failed == 0, "not recorded: {missing:?}");
+    println!(
+        "recorded as on the Zune: {} of {}",
+        work.uploads.len() - missing.len(),
+        work.uploads.len()
+    );
+    assert!(
+        missing.is_empty() && result.failed == 0,
+        "not recorded: {missing:?}"
+    );
 }
 
 /// Read-only: the smallest album folders still to send, per file type (an
@@ -601,27 +783,62 @@ fn print_folders_by_type() {
         );
     }
     config.settings.active_device = key;
-    let report = sync::build_scan_report(&config, ScanOpts { library: false, dest: true }, &mut |_, _, _| {});
-    let jobs = sync::build_copy_jobs(&config, report.plan.as_ref().expect("a plan"), &report.device_scans);
+    let report = sync::build_scan_report(
+        &config,
+        ScanOpts {
+            library: false,
+            dest: true,
+        },
+        &mut |_, _, _| {},
+    );
+    let jobs = sync::build_copy_jobs(
+        &config,
+        report.plan.as_ref().expect("a plan"),
+        &report.device_scans,
+    );
     // folder -> (exts seen, files, bytes, first src)
-    let mut folders: std::collections::BTreeMap<String, (std::collections::BTreeSet<String>, usize, u64, String)> = Default::default();
+    let mut folders: std::collections::BTreeMap<
+        String,
+        (std::collections::BTreeSet<String>, usize, u64, String),
+    > = Default::default();
     for j in &jobs {
         let rel = j.library_rel().replace('\\', "/");
-        let folder = rel.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
-        let e = folders.entry(folder).or_insert_with(|| (Default::default(), 0, 0, j.src.clone()));
+        let folder = rel
+            .rsplit_once('/')
+            .map(|(d, _)| d.to_string())
+            .unwrap_or_default();
+        let e = folders
+            .entry(folder)
+            .or_insert_with(|| (Default::default(), 0, 0, j.src.clone()));
         e.0.insert(media_ferry::ipod::tags::ext_of(&j.src));
         e.1 += 1;
         e.2 += j.transfer_bytes;
     }
-    let mut by_type: std::collections::BTreeMap<String, Vec<(u64, usize, String, String)>> = Default::default();
+    let mut by_type: std::collections::BTreeMap<String, Vec<(u64, usize, String, String)>> =
+        Default::default();
     for (folder, (exts, n, bytes, first)) in &folders {
-        let mut kinds: Vec<String> = exts.iter().map(|e| e.trim_start_matches('.').to_string()).collect();
+        let mut kinds: Vec<String> = exts
+            .iter()
+            .map(|e| e.trim_start_matches('.').to_string())
+            .collect();
         if exts.contains(".m4a") {
             let codec = media_ferry::zune::upload::mp4_codec(std::path::Path::new(first));
-            kinds = kinds.into_iter().map(|k| if k == "m4a" { format!("m4a/{codec}") } else { k }).collect();
+            kinds = kinds
+                .into_iter()
+                .map(|k| {
+                    if k == "m4a" {
+                        format!("m4a/{codec}")
+                    } else {
+                        k
+                    }
+                })
+                .collect();
         }
         let all = kinds.join("+");
-        by_type.entry(all.clone()).or_default().push((*bytes, *n, folder.clone(), all));
+        by_type
+            .entry(all.clone())
+            .or_default()
+            .push((*bytes, *n, folder.clone(), all));
     }
     for (kind, mut v) in by_type {
         v.sort();
@@ -630,4 +847,266 @@ fn print_folders_by_type() {
             println!("  {n} files, {:.0} MB — {folder}", *bytes as f64 / 1e6);
         }
     }
+}
+
+/// Read-only: device operations, and, per music format, every property the
+/// Zune keeps on tracks with how its values spread (how many tracks have a
+/// non-zero/non-empty value, and a few examples). For finding play counts
+/// and hearts.
+#[test]
+#[ignore = "needs a Zune on USB"]
+fn print_track_props() {
+    use squirt_mtp::device::AnyValue;
+    let zune = device::list().into_iter().next().expect("no Zune on USB");
+    let mut s = device::Session::open(&zune.serial, None).expect("open the Zune");
+    let hex = |v: &[u16]| {
+        v.iter()
+            .map(|f| format!("{f:#06x}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    println!("operations: {}", hex(&s.info.operations));
+    println!("device props: {}", hex(&s.info.device_properties));
+    println!("events: {}", hex(&s.info.events));
+    for f in [0xBA05u16, 0xB215, 0xB901] {
+        println!(
+            "{f:#06x} props supported: {}",
+            s.props_supported(f)
+                .map(|p| hex(&p))
+                .unwrap_or_else(|e| e.to_string())
+        );
+    }
+    for (name, f) in [
+        ("MP3", 0x3009u16),
+        ("WMA", 0xB901),
+        ("M4A", 0xB215),
+        ("playlist", 0xBA05),
+    ] {
+        let objs = match s.prop_list(0xFFFF_FFFF, f, 0) {
+            Ok(o) => o,
+            Err(e) => {
+                println!("{name}: {e}");
+                continue;
+            }
+        };
+        println!("== {name}: {} objects", objs.len());
+        let mut by: std::collections::BTreeMap<u16, (usize, usize, Vec<String>)> =
+            Default::default();
+        for props in objs.values() {
+            for (code, v) in props {
+                let e = by.entry(*code).or_default();
+                e.0 += 1;
+                let shown = format!("{v:?}");
+                let blank = matches!(v, AnyValue::Str(s) if s.is_empty())
+                    || shown.ends_with("(0)")
+                    || shown == "None";
+                if !blank {
+                    e.1 += 1;
+                    if e.2.len() < 4 && !e.2.contains(&shown) {
+                        e.2.push(shown.chars().take(60).collect());
+                    }
+                }
+            }
+        }
+        for (code, (n, set, ex)) in by {
+            println!("  {code:#06x}: {set}/{n} set  e.g. {}", ex.join(" | "));
+        }
+    }
+}
+
+/// Read-only: every music track's properties, one line per (handle, property),
+/// written to PROPS_OUT, to diff before and after changing something on the
+/// device (a heart, a play).
+#[test]
+#[ignore = "needs a Zune on USB"]
+fn dump_track_props() {
+    use std::io::Write;
+    let out = std::env::var("PROPS_OUT").expect("PROPS_OUT");
+    let zune = device::list().into_iter().next().expect("no Zune on USB");
+    let mut s = device::Session::open(&zune.serial, None).expect("open the Zune");
+    let mut f = std::io::BufWriter::new(std::fs::File::create(&out).unwrap());
+    let mut n = 0;
+    for fmt in [0x3009u16, 0xB901, 0xB215, 0xBA03, 0xBA05] {
+        let objs = s.prop_list(0xFFFF_FFFF, fmt, 0).unwrap();
+        let mut handles: Vec<_> = objs.keys().copied().collect();
+        handles.sort();
+        for h in handles {
+            let props = &objs[&h];
+            let name = format!("{:?}", props.get(&0xDC44));
+            let mut codes: Vec<_> = props.keys().copied().collect();
+            codes.sort();
+            for c in codes {
+                writeln!(f, "{fmt:#06x} {h:#010x} {c:#06x} {:?}  [{name}]", props[&c]).unwrap();
+                n += 1;
+            }
+        }
+    }
+    println!("{n} lines to {out}");
+}
+
+/// Read-only: what a sync's plays and likes steps would do. Reads the Zune,
+/// the catalog and your ListenBrainz loves; writes nothing.
+#[test]
+#[ignore = "needs a Zune on USB and ListenBrainz"]
+fn zune_plays_and_likes_dry_run() {
+    let config = AppConfig::load_without_detect();
+    let root = config.internal_drive();
+    let serial = device::serial_of(&root)
+        .expect("the Zune is the active device")
+        .to_string();
+    let tracks = media_ferry::zune::stats::read_tracks(&root).expect("read the Zune");
+    let cat = media_ferry::catalog::Catalog::open(None).unwrap();
+    let seen = cat.zune_plays(&serial);
+    let played: Vec<_> = tracks.iter().filter(|t| t.plays > 0).collect();
+    println!(
+        "{} tracks, {} with plays ({} plays), podcasts {}",
+        tracks.len(),
+        played.len(),
+        played.iter().map(|t| t.plays).sum::<u32>(),
+        tracks.iter().filter(|t| t.podcast).count()
+    );
+    match &seen {
+        None => println!("plays: first read — would record the counts and send nothing"),
+        Some(s) => {
+            let e = media_ferry::zune::stats::new_plays(&tracks, Some(s), 0);
+            println!("plays: {} would be queued", e.len());
+        }
+    }
+    for t in tracks.iter().filter(|t| t.rating != 0) {
+        println!("rated {}: {} — {}", t.rating, t.artist, t.title);
+    }
+    let mut session = media_ferry::likes::Session::new();
+    let plan = session.refresh(&mut |_| {});
+    for (name, v) in &plan.views {
+        println!(
+            "view {name}: {} track(s), available {}, {}",
+            v.count(),
+            v.available,
+            v.note
+        );
+    }
+    for (name, s) in &plan.sinks {
+        println!(
+            "sink {name}: +{} -{} enabled {} {}",
+            s.add.len(),
+            s.remove.len(),
+            s.enabled,
+            s.note
+        );
+        for k in s.add.iter().take(5) {
+            println!("    + {}", plan.label(k));
+        }
+        for k in s.remove.iter().take(5) {
+            println!("    - {}", plan.label(k));
+        }
+    }
+    println!(
+        "first run: {}, desired: {}",
+        plan.first_run,
+        plan.desired.len()
+    );
+    let applied = session.apply(true, &mut |_| {});
+    for l in applied.logs {
+        println!("dry run: {l}");
+    }
+}
+
+/// WRITES TO THE ZUNE: sets the rating of the track titled HEART_TITLE (the
+/// first one found) to HEART_RATING (default 8, a heart; 0 clears it), then
+/// reads it back.
+#[test]
+#[ignore = "writes to a Zune on USB"]
+fn heart_one_track() {
+    use media_ferry::zune::stats;
+    let title = std::env::var("HEART_TITLE").expect("HEART_TITLE");
+    let rating: u8 = std::env::var("HEART_RATING")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(stats::HEART);
+    let config = AppConfig::load_without_detect();
+    let root = config.internal_drive();
+    let tracks = stats::read_tracks(&root).expect("read the Zune");
+    let artist = std::env::var("HEART_ARTIST").unwrap_or_default();
+    let t = tracks
+        .iter()
+        .find(|t| t.title == title && (artist.is_empty() || t.artist == artist))
+        .unwrap_or_else(|| panic!("no track titled {title:?} by {artist:?}"));
+    println!(
+        "{} — {} ({:#x}): rating {} → {rating}",
+        t.artist, t.title, t.handle, t.rating
+    );
+    let n = stats::set_ratings(&root, &config.settings.zune_key_file, &[(t.handle, rating)])
+        .expect("set the rating");
+    assert_eq!(n, 1);
+    let after = stats::read_tracks(&root).expect("read the Zune again");
+    let now = after
+        .iter()
+        .find(|x| x.handle == t.handle)
+        .expect("still there")
+        .rating;
+    println!("read back: {now}");
+    assert_eq!(now, rating);
+}
+
+/// WRITES TO THE ZUNE: a playlist "media-ferry test" of the first five AFI
+/// tracks Media Ferry knows are on the Zune (album order), through the same
+/// code a sync uses. With PLAYLIST_REMOVE set, removes it instead. Uses the
+/// real catalog's `zune_playlists`, so a sync manages it after.
+#[test]
+#[ignore = "writes to a Zune on USB"]
+fn playlist_test() {
+    use media_ferry::zune::{objects::Writer, playlists};
+    use std::collections::BTreeMap;
+    let mut cat = media_ferry::catalog::Catalog::open(None).expect("catalog");
+    let (mut session, storage) = open_trusted();
+    let serial = session.found.serial.clone();
+    let mut afi: Vec<_> = cat
+        .zune_objects(&serial)
+        .into_values()
+        .filter(|o| o.rel.starts_with("AFI/"))
+        .collect();
+    afi.sort_by(|a, b| a.rel.cmp(&b.rel));
+    let wanted: BTreeMap<String, Vec<u32>> = if std::env::var_os("PLAYLIST_REMOVE").is_some() {
+        BTreeMap::new()
+    } else {
+        for o in afi.iter().take(5) {
+            println!("  {}", o.rel);
+        }
+        BTreeMap::from([(
+            "media-ferry test".to_string(),
+            afi.iter().take(5).map(|o| o.handle).collect(),
+        )])
+    };
+    let made: std::collections::HashMap<String, u32> = cat
+        .zune_playlists(&serial)
+        .into_iter()
+        .filter(|(t, _)| t == "media-ferry test")
+        .collect();
+    let mut result = media_ferry::sync::SyncResult::default();
+    let now = playlists::apply(
+        &mut Writer::new(&mut session, storage),
+        &wanted,
+        &made,
+        &mut result,
+    );
+    for l in &result.logs {
+        println!("{l}");
+    }
+    let mut all = cat.zune_playlists(&serial);
+    all.remove("media-ferry test");
+    all.extend(now.clone());
+    cat.set_zune_playlists(&serial, &all).unwrap();
+    use media_ferry::zune::objects::Link;
+    if let Some(&h) = now.get("media-ferry test") {
+        let refs = session.references(h).unwrap();
+        println!("on the Zune: playlist {h:#x} with {} track(s)", refs.len());
+        assert_eq!(refs.len(), wanted["media-ferry test"].len());
+    } else {
+        println!("removed");
+    }
+    assert!(
+        !result.logs.iter().any(|l| l.starts_with('!')),
+        "{:?}",
+        result.logs
+    );
 }

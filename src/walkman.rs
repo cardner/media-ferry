@@ -2209,16 +2209,32 @@ mod kind_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sync.json");
         let mut settings = SyncSettings::default();
-        settings.sync_steps = SyncSteps { likes: false, navidrome: false, audiomuse: true };
+        settings.sync_steps = SyncSteps {
+            likes: false,
+            navidrome: false,
+            audiomuse: true,
+        };
         settings.save_to(&path).unwrap();
-        assert_eq!(SyncSettings::load_from(&path).sync_steps, settings.sync_steps);
+        assert_eq!(
+            SyncSettings::load_from(&path).sync_steps,
+            settings.sync_steps
+        );
 
         // Defaults are not written, and a file with only some switches keeps the rest.
         SyncSettings::default().save_to(&path).unwrap();
-        assert_eq!(SyncSettings::load_from(&path).sync_steps, SyncSteps::default());
+        assert_eq!(
+            SyncSettings::load_from(&path).sync_steps,
+            SyncSteps::default()
+        );
         fs::write(&path, r#"{"sync_steps": {"likes": false}}"#).unwrap();
         let loaded = SyncSettings::load_from(&path).sync_steps;
-        assert_eq!(loaded, SyncSteps { likes: false, ..SyncSteps::default() });
+        assert_eq!(
+            loaded,
+            SyncSteps {
+                likes: false,
+                ..SyncSteps::default()
+            }
+        );
     }
 
     #[test]

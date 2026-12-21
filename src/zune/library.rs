@@ -51,6 +51,13 @@ pub struct DeviceTrack {
     pub album_artist: String,
     pub track_no: u16,
     pub size: u64,
+    /// Times played on the Zune, all told (Use Count).
+    pub plays: u32,
+    /// 0 none, 8 heart, 3 broken heart (see `zune::stats`).
+    pub rating: u8,
+    pub duration_ms: u32,
+    /// A podcast episode (it refers to a podcast series).
+    pub podcast: bool,
 }
 
 impl Session {
@@ -94,6 +101,10 @@ fn track_from_props(handle: u32, format: u16, p: &HashMap<u16, AnyValue>) -> Dev
         album_artist: s(prop::ALBUM_ARTIST),
         track_no: n(prop::TRACK).min(u16::MAX as u64) as u16,
         size: n(prop::OBJECT_SIZE),
+        plays: n(super::stats::USE_COUNT).min(u32::MAX as u64) as u32,
+        rating: n(super::stats::RATING).min(255) as u8,
+        duration_ms: n(crate::zune::objects::zprop::DURATION).min(u32::MAX as u64) as u32,
+        podcast: n(super::stats::PODCAST_REF) != 0,
     }
 }
 

@@ -26,7 +26,12 @@ pub fn detect() -> Option<Protocol> {
 }
 
 fn detect_from(var: impl Fn(&str) -> Option<String>) -> Option<Protocol> {
-    match var("MEDIA_FERRY_IMAGES").or_else(|| var("WALKMAN_SYNC_IMAGES")).as_deref().map(str::to_ascii_lowercase).as_deref() {
+    match var("MEDIA_FERRY_IMAGES")
+        .or_else(|| var("WALKMAN_SYNC_IMAGES"))
+        .as_deref()
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
         Some("kitty") => return Some(Protocol::Kitty),
         Some("iterm" | "iterm2") => return Some(Protocol::Iterm),
         Some("off" | "none" | "blocks" | "0") => return None,
@@ -76,7 +81,11 @@ pub struct Images {
 
 impl Images {
     pub fn new(protocol: Protocol) -> Images {
-        Images { protocol, sent: Default::default(), shown: Vec::new() }
+        Images {
+            protocol,
+            sent: Default::default(),
+            shown: Vec::new(),
+        }
     }
 
     pub fn protocol(&self) -> Protocol {
@@ -189,12 +198,24 @@ fn move_to(buf: &mut Vec<u8>, x: u16, y: u16) {
 pub(crate) fn base64(out: &mut Vec<u8>, data: &[u8]) {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     for chunk in data.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
         let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
         out.push(TABLE[(n >> 18) as usize & 63]);
         out.push(TABLE[(n >> 12) as usize & 63]);
-        out.push(if chunk.len() > 1 { TABLE[(n >> 6) as usize & 63] } else { b'=' });
-        out.push(if chunk.len() > 2 { TABLE[n as usize & 63] } else { b'=' });
+        out.push(if chunk.len() > 1 {
+            TABLE[(n >> 6) as usize & 63]
+        } else {
+            b'='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[n as usize & 63]
+        } else {
+            b'='
+        });
     }
 }
 
@@ -204,24 +225,53 @@ mod tests {
     use std::sync::Arc;
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
-        move |name| pairs.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string())
+        move |name| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| v.to_string())
+        }
     }
 
     #[test]
     fn detects_picture_terminals() {
-        assert_eq!(detect_from(env(&[("TERM", "xterm-kitty")])), Some(Protocol::Kitty));
-        assert_eq!(detect_from(env(&[("TERM_PROGRAM", "ghostty")])), Some(Protocol::Kitty));
-        assert_eq!(detect_from(env(&[("TERM_PROGRAM", "iTerm.app")])), Some(Protocol::Iterm));
-        assert_eq!(detect_from(env(&[("TERM_PROGRAM", "WezTerm")])), Some(Protocol::Iterm));
-        assert_eq!(detect_from(env(&[("TERM_PROGRAM", "Apple_Terminal")])), None);
-        assert_eq!(detect_from(env(&[("TERM", "xterm-256color")])), None);
-        // tmux swallows the escapes; the override wins over everything.
-        assert_eq!(detect_from(env(&[("TERM_PROGRAM", "iTerm.app"), ("TMUX", "1")])), None);
         assert_eq!(
-            detect_from(env(&[("TERM_PROGRAM", "iTerm.app"), ("MEDIA_FERRY_IMAGES", "off")])),
+            detect_from(env(&[("TERM", "xterm-kitty")])),
+            Some(Protocol::Kitty)
+        );
+        assert_eq!(
+            detect_from(env(&[("TERM_PROGRAM", "ghostty")])),
+            Some(Protocol::Kitty)
+        );
+        assert_eq!(
+            detect_from(env(&[("TERM_PROGRAM", "iTerm.app")])),
+            Some(Protocol::Iterm)
+        );
+        assert_eq!(
+            detect_from(env(&[("TERM_PROGRAM", "WezTerm")])),
+            Some(Protocol::Iterm)
+        );
+        assert_eq!(
+            detect_from(env(&[("TERM_PROGRAM", "Apple_Terminal")])),
             None
         );
-        assert_eq!(detect_from(env(&[("MEDIA_FERRY_IMAGES", "Kitty")])), Some(Protocol::Kitty));
+        assert_eq!(detect_from(env(&[("TERM", "xterm-256color")])), None);
+        // tmux swallows the escapes; the override wins over everything.
+        assert_eq!(
+            detect_from(env(&[("TERM_PROGRAM", "iTerm.app"), ("TMUX", "1")])),
+            None
+        );
+        assert_eq!(
+            detect_from(env(&[
+                ("TERM_PROGRAM", "iTerm.app"),
+                ("MEDIA_FERRY_IMAGES", "off")
+            ])),
+            None
+        );
+        assert_eq!(
+            detect_from(env(&[("MEDIA_FERRY_IMAGES", "Kitty")])),
+            Some(Protocol::Kitty)
+        );
     }
 
     #[test]
@@ -239,7 +289,13 @@ mod tests {
     }
 
     fn place(image: u32, x: u16) -> Placement {
-        Placement { image, x, y: 2, cols: 20, rows: 16 }
+        Placement {
+            image,
+            x,
+            y: 2,
+            cols: 20,
+            rows: 16,
+        }
     }
 
     #[test]
@@ -247,7 +303,9 @@ mod tests {
         let png = |_: u32| Arc::new(vec![7u8; 5000]);
         let mut images = Images::new(Protocol::Kitty);
         let mut out = Vec::new();
-        images.show(&mut out, &[place(1, 0), place(2, 30)], png).unwrap();
+        images
+            .show(&mut out, &[place(1, 0), place(2, 30)], png)
+            .unwrap();
         let text = String::from_utf8(out).unwrap();
         assert_eq!(text.matches("a=t,").count(), 2, "both pictures sent");
         assert!(text.contains("m=1;"), "big pictures are chunked");
@@ -255,7 +313,9 @@ mod tests {
         assert!(!text.contains("a=d"), "nothing to delete yet");
 
         let mut out = Vec::new();
-        images.show(&mut out, &[place(1, 0), place(2, 30)], png).unwrap();
+        images
+            .show(&mut out, &[place(1, 0), place(2, 30)], png)
+            .unwrap();
         assert!(out.is_empty(), "same screen: nothing written");
 
         let mut out = Vec::new();

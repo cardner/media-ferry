@@ -50,12 +50,20 @@ pub fn asset_for(os: &str, arch: &str) -> Option<&'static str> {
 }
 
 fn exe_name() -> &'static str {
-    if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" }
+    if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    }
 }
 
 /// Where a fetched ffmpeg lives.
 pub fn managed_dir() -> Option<PathBuf> {
-    Some(dirs::data_local_dir()?.join(crate::walkman::APP_TITLE).join("ffmpeg"))
+    Some(
+        dirs::data_local_dir()?
+            .join(crate::walkman::APP_TITLE)
+            .join("ffmpeg"),
+    )
 }
 
 /// A working ffmpeg and the AAC encoder to use with it.
@@ -73,7 +81,10 @@ impl Ffmpeg {
             .output()
             .map_err(|e| format!("{} won't run: {e}", path.display()))?;
         let text = String::from_utf8_lossy(&out.stdout);
-        let has = |name: &str| text.lines().any(|l| l.split_whitespace().nth(1) == Some(name));
+        let has = |name: &str| {
+            text.lines()
+                .any(|l| l.split_whitespace().nth(1) == Some(name))
+        };
         let encoder = if has("aac_at") {
             "aac_at"
         } else if has("aac") {
@@ -81,13 +92,18 @@ impl Ffmpeg {
         } else {
             return Err(format!("{} has no AAC encoder", path.display()));
         };
-        Ok(Ffmpeg { path: path.to_path_buf(), encoder: encoder.into() })
+        Ok(Ffmpeg {
+            path: path.to_path_buf(),
+            encoder: encoder.into(),
+        })
     }
 }
 
 fn expand(setting: &str) -> PathBuf {
     match setting.strip_prefix("~/") {
-        Some(rest) => dirs::home_dir().map(|h| h.join(rest)).unwrap_or_else(|| PathBuf::from(setting)),
+        Some(rest) => dirs::home_dir()
+            .map(|h| h.join(rest))
+            .unwrap_or_else(|| PathBuf::from(setting)),
         None => PathBuf::from(setting),
     }
 }
@@ -126,11 +142,14 @@ pub fn find(setting: &str) -> Result<Ffmpeg, String> {
         }
     }
     if !setting.trim().is_empty() {
-        return Err(last.unwrap_or_else(|| format!("no ffmpeg at {}", expand(setting.trim()).display())));
+        return Err(
+            last.unwrap_or_else(|| format!("no ffmpeg at {}", expand(setting.trim()).display()))
+        );
     }
     Err(last.unwrap_or_else(|| {
         if cfg!(target_os = "macos") {
-            "no ffmpeg found — install one with `brew install ffmpeg`, or set its path in Settings".into()
+            "no ffmpeg found — install one with `brew install ffmpeg`, or set its path in Settings"
+                .into()
         } else {
             "no ffmpeg found — set its path in Settings, or let a sync download one".into()
         }
@@ -151,7 +170,9 @@ pub fn status(setting: &str) -> String {
     }
     let line = match find(setting) {
         Ok(f) => format!("· {} ({})", crate::zune::keys::shown(&f.path), f.encoder),
-        Err(_) if setting.trim().is_empty() && can_fetch() => "· none yet — a sync downloads one".into(),
+        Err(_) if setting.trim().is_empty() && can_fetch() => {
+            "· none yet — a sync downloads one".into()
+        }
         Err(e) => format!("· {e}"),
     };
     *last = Some((setting.to_string(), Instant::now(), line.clone()));
@@ -175,7 +196,10 @@ pub fn checksum_for(list: &str, name: &str) -> Option<String> {
 }
 
 fn get(url: &str, timeout: Duration) -> Result<ureq::Response, String> {
-    let resp = ureq::get(url).timeout(timeout).call().map_err(|e| format!("{url}: {e}"))?;
+    let resp = ureq::get(url)
+        .timeout(timeout)
+        .call()
+        .map_err(|e| format!("{url}: {e}"))?;
     if resp.status() != 200 {
         return Err(format!("{url}: HTTP {}", resp.status()));
     }
@@ -189,14 +213,21 @@ pub fn fetch(progress: &mut dyn FnMut(u64, u64)) -> Result<Ffmpeg, String> {
         .ok_or("there is no ffmpeg download for this computer")?;
     let dir = managed_dir().ok_or("no folder for app data")?;
     let mut list = String::new();
-    get(&format!("{RELEASE}/checksums.sha256"), Duration::from_secs(60))?
-        .into_reader()
-        .read_to_string(&mut list)
-        .map_err(|e| e.to_string())?;
-    let want = checksum_for(&list, name).ok_or_else(|| format!("{name} is not in the release's checksums"))?;
+    get(
+        &format!("{RELEASE}/checksums.sha256"),
+        Duration::from_secs(60),
+    )?
+    .into_reader()
+    .read_to_string(&mut list)
+    .map_err(|e| e.to_string())?;
+    let want = checksum_for(&list, name)
+        .ok_or_else(|| format!("{name} is not in the release's checksums"))?;
 
     let resp = get(&format!("{RELEASE}/{name}"), Duration::from_secs(1800))?;
-    let total: u64 = resp.header("Content-Length").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let total: u64 = resp
+        .header("Content-Length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     let mut reader = resp.into_reader();
     let mut bytes = Vec::with_capacity(total as usize);
     let mut buf = vec![0u8; 1 << 20];
@@ -210,7 +241,9 @@ pub fn fetch(progress: &mut dyn FnMut(u64, u64)) -> Result<Ffmpeg, String> {
     }
     let got = hex::encode(Sha256::digest(&bytes));
     if got != want {
-        return Err(format!("{name} failed its checksum (got {got}, want {want}); nothing installed"));
+        return Err(format!(
+            "{name} failed its checksum (got {got}, want {want}); nothing installed"
+        ));
     }
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     if name.ends_with(".zip") {
@@ -283,7 +316,9 @@ fn extract_tar_xz(bytes: &[u8], dest: &Path) -> Result<(), String> {
 }
 
 pub fn cache_dir() -> PathBuf {
-    crate::paths::data_root().join(".sony-sync").join("zune-convert")
+    crate::paths::data_root()
+        .join(".sony-sync")
+        .join("zune-convert")
 }
 
 /// The cache file for a source: by content key, or (with none) by path,
@@ -296,7 +331,16 @@ pub fn cache_path(dir: &Path, content_key: &str, src: &Path) -> PathBuf {
         };
         hex::encode(&Sha256::digest(id.as_bytes())[..16])
     } else {
-        content_key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect()
+        content_key
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect()
     };
     dir.join(format!("{key}-{PRESET}.m4a"))
 }
@@ -311,7 +355,13 @@ pub fn prune(dir: &Path, cap: u64) -> u64 {
         .flatten()
         .filter_map(|e| {
             let m = e.metadata().ok()?;
-            m.is_file().then(|| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len(), e.path()))
+            m.is_file().then(|| {
+                (
+                    m.modified().unwrap_or(std::time::UNIX_EPOCH),
+                    m.len(),
+                    e.path(),
+                )
+            })
         })
         .collect();
     files.sort();
@@ -350,7 +400,18 @@ pub fn args(ff: &Ffmpeg, src: &Path, out: &Path, rate: u32) -> Vec<String> {
     a.push(src.to_string_lossy().into_owned());
     // the first audio stream only: cover pictures stay out (the Zune gets the
     // cover on the album), and so do tags (it gets them as properties)
-    for s in ["-map", "0:a:0", "-map_metadata", "-1", "-c:a", &ff.encoder, "-b:a", BITRATE, "-ac", "2"] {
+    for s in [
+        "-map",
+        "0:a:0",
+        "-map_metadata",
+        "-1",
+        "-c:a",
+        &ff.encoder,
+        "-b:a",
+        BITRATE,
+        "-ac",
+        "2",
+    ] {
         a.push(s.into());
     }
     if rate > 48_000 {
@@ -366,14 +427,22 @@ pub fn args(ff: &Ffmpeg, src: &Path, out: &Path, rate: u32) -> Vec<String> {
 
 /// The converted file for `src`, from the cache or made now. A failed
 /// conversion leaves nothing in the cache.
-pub fn converted(ff: &Ffmpeg, dir: &Path, src: &Path, content_key: &str, rate: u32) -> Result<PathBuf, String> {
+pub fn converted(
+    ff: &Ffmpeg,
+    dir: &Path,
+    src: &Path,
+    content_key: &str,
+    rate: u32,
+) -> Result<PathBuf, String> {
     let out = cache_path(dir, content_key, src);
     if out.metadata().is_ok_and(|m| m.len() > 0) {
         return Ok(out);
     }
     fs::create_dir_all(dir).map_err(|e| format!("cache folder: {e}"))?;
     let part = out.with_extension("part");
-    let result = Command::new(&ff.path).args(args(ff, src, &part, rate)).output();
+    let result = Command::new(&ff.path)
+        .args(args(ff, src, &part, rate))
+        .output();
     let fail = |why: String| {
         let _ = fs::remove_file(&part);
         Err(why)
@@ -382,10 +451,16 @@ pub fn converted(ff: &Ffmpeg, dir: &Path, src: &Path, content_key: &str, rate: u
         Err(e) => fail(format!("ffmpeg won't run: {e}")),
         Ok(o) if !o.status.success() => {
             let err = String::from_utf8_lossy(&o.stderr);
-            let line = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("failed");
+            let line = err
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("failed");
             fail(format!("ffmpeg: {}", line.trim()))
         }
-        Ok(_) if part.metadata().map(|m| m.len()).unwrap_or(0) == 0 => fail("ffmpeg wrote nothing".into()),
+        Ok(_) if part.metadata().map(|m| m.len()).unwrap_or(0) == 0 => {
+            fail("ffmpeg wrote nothing".into())
+        }
         Ok(_) => {
             fs::rename(&part, &out).map_err(|e| format!("cache: {e}"))?;
             Ok(out)
@@ -399,8 +474,14 @@ mod tests {
 
     #[test]
     fn a_download_exists_for_windows_and_linux_only() {
-        assert_eq!(asset_for("windows", "x86_64"), Some("ffmpeg-n8.1-latest-win64-lgpl-8.1.zip"));
-        assert_eq!(asset_for("linux", "aarch64"), Some("ffmpeg-n8.1-latest-linuxarm64-lgpl-8.1.tar.xz"));
+        assert_eq!(
+            asset_for("windows", "x86_64"),
+            Some("ffmpeg-n8.1-latest-win64-lgpl-8.1.zip")
+        );
+        assert_eq!(
+            asset_for("linux", "aarch64"),
+            Some("ffmpeg-n8.1-latest-linuxarm64-lgpl-8.1.tar.xz")
+        );
         assert_eq!(asset_for("macos", "aarch64"), None);
         assert!(!can_fetch(), "never in tests");
     }
@@ -412,8 +493,14 @@ mod tests {
         let list = format!(
             "{a}  ffmpeg-n8.1-latest-win64-lgpl-8.1.zip\n{b} *ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip\nshort  x.zip\n"
         );
-        assert_eq!(checksum_for(&list, "ffmpeg-n8.1-latest-win64-lgpl-8.1.zip"), Some(a));
-        assert_eq!(checksum_for(&list, "ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip"), Some("b".repeat(64)));
+        assert_eq!(
+            checksum_for(&list, "ffmpeg-n8.1-latest-win64-lgpl-8.1.zip"),
+            Some(a)
+        );
+        assert_eq!(
+            checksum_for(&list, "ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip"),
+            Some("b".repeat(64))
+        );
         assert_eq!(checksum_for(&list, "x.zip"), None, "not a SHA-256");
         assert_eq!(checksum_for(&list, "other.zip"), None);
     }
@@ -434,16 +521,28 @@ mod tests {
         let bytes = z.finish().unwrap().into_inner();
         let tmp = tempfile::tempdir().unwrap();
         extract_zip(&bytes, tmp.path()).unwrap();
-        assert_eq!(fs::read_to_string(tmp.path().join(exe_name())).unwrap(), "exe");
-        assert_eq!(fs::read_to_string(tmp.path().join("LICENSE.txt")).unwrap(), "LGPL");
+        assert_eq!(
+            fs::read_to_string(tmp.path().join(exe_name())).unwrap(),
+            "exe"
+        );
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("LICENSE.txt")).unwrap(),
+            "LGPL"
+        );
         assert!(!tmp.path().join("ffprobe.exe").exists());
     }
 
     #[test]
     fn arguments_make_stereo_aac_and_bring_high_rates_down() {
-        let ff = Ffmpeg { path: "ffmpeg".into(), encoder: "aac".into() };
+        let ff = Ffmpeg {
+            path: "ffmpeg".into(),
+            encoder: "aac".into(),
+        };
         let a = args(&ff, Path::new("in.flac"), Path::new("out.part"), 96_000).join(" ");
-        assert!(a.contains("-map 0:a:0 -map_metadata -1 -c:a aac -b:a 256k -ac 2 -ar 48000"), "{a}");
+        assert!(
+            a.contains("-map 0:a:0 -map_metadata -1 -c:a aac -b:a 256k -ac 2 -ar 48000"),
+            "{a}"
+        );
         assert!(a.ends_with("-f ipod out.part"), "{a}");
         let a = args(&ff, Path::new("in.flac"), Path::new("o"), 88_200).join(" ");
         assert!(a.contains("-ar 44100"));
@@ -458,19 +557,30 @@ mod tests {
             let p = tmp.path().join(name);
             fs::write(&p, vec![0u8; 100]).unwrap();
             let t = std::time::UNIX_EPOCH + Duration::from_secs(1_000 + i as u64);
-            fs::File::options().write(true).open(&p).unwrap().set_modified(t).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
         }
         assert_eq!(prune(tmp.path(), 250), 200);
         assert!(!tmp.path().join("old").exists());
         assert!(tmp.path().join("mid").exists() && tmp.path().join("new").exists());
         assert_eq!(prune(tmp.path(), 1_000), 200, "under the cap: nothing goes");
-        assert!(room(tmp.path()).is_ok() || crate::storage::disk_usage(&tmp.path().to_string_lossy()).is_some());
+        assert!(
+            room(tmp.path()).is_ok()
+                || crate::storage::disk_usage(&tmp.path().to_string_lossy()).is_some()
+        );
     }
 
     #[test]
     fn cache_names_follow_the_content_key() {
         let d = Path::new("/c");
-        assert_eq!(cache_path(d, "ab12/x", Path::new("s.flac")), Path::new("/c/ab12_x-aac256.m4a"));
+        assert_eq!(
+            cache_path(d, "ab12/x", Path::new("s.flac")),
+            Path::new("/c/ab12_x-aac256.m4a")
+        );
         let a = cache_path(d, "", Path::new("/lib/a.flac"));
         assert_ne!(a, cache_path(d, "", Path::new("/lib/b.flac")));
         assert!(a.to_string_lossy().ends_with("-aac256.m4a"));
@@ -510,6 +620,11 @@ mod tests {
         let bad = tmp.path().join("bad.flac");
         fs::write(&bad, b"not audio").unwrap();
         assert!(converted(&ff, &cache, &bad, "k2", 0).is_err());
-        assert!(!cache_path(&cache, "k2", &bad).exists() && !cache_path(&cache, "k2", &bad).with_extension("part").exists());
+        assert!(
+            !cache_path(&cache, "k2", &bad).exists()
+                && !cache_path(&cache, "k2", &bad)
+                    .with_extension("part")
+                    .exists()
+        );
     }
 }

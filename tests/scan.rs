@@ -5,15 +5,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use tempfile::TempDir;
 use media_ferry::catalog::{self, Catalog, RefreshOpts};
 use media_ferry::keys;
 use media_ferry::launch;
 use media_ferry::storage;
-use media_ferry::sync::{
-    self, AppConfig, CopyJob, CopyOp, DeviceScan, FileEntry, LibraryPlan,
-};
+use media_ferry::sync::{self, AppConfig, CopyJob, CopyOp, DeviceScan, FileEntry, LibraryPlan};
 use media_ferry::walkman::{self, SyncSettings};
+use tempfile::TempDir;
 
 static CATALOG_ENV: Mutex<()> = Mutex::new(());
 
@@ -122,7 +120,10 @@ fn mp3h_stable_across_id3_only_change() {
     let ka = keys::enrich(&a).unwrap();
     let kb = keys::enrich(&b).unwrap();
     assert!(ka.key.starts_with("mp3h-"), "{}", ka.key);
-    assert_eq!(ka.key, kb.key, "ID3-only change must not change mp3h identity");
+    assert_eq!(
+        ka.key, kb.key,
+        "ID3-only change must not change mp3h identity"
+    );
     assert!(!ka.key.starts_with("mp3-"), "must not full-file hash");
 }
 
@@ -187,9 +188,10 @@ fn flat_sync_json_migrates_into_nested_devices() {
         }"#,
     )
     .unwrap();
-    let text = fs::read_to_string(&path)
-        .unwrap()
-        .replace("PLACEHOLDER", &music.to_string_lossy().replace('\\', "\\\\"));
+    let text = fs::read_to_string(&path).unwrap().replace(
+        "PLACEHOLDER",
+        &music.to_string_lossy().replace('\\', "\\\\"),
+    );
     fs::write(&path, text).unwrap();
 
     let settings = SyncSettings::load_from(&path);
@@ -208,7 +210,8 @@ fn install_shortcut_script_sets_icon_location() {
     let lnk = tmp.path().join("Media Ferry.lnk");
     let exe = PathBuf::from(r"C:\sync\media-ferry.exe");
     let ico = PathBuf::from(r"C:\sync\media-ferry.ico");
-    let script = launch::shortcut_powershell(&lnk, exe.to_str().unwrap(), "", tmp.path(), Some(&ico));
+    let script =
+        launch::shortcut_powershell(&lnk, exe.to_str().unwrap(), "", tmp.path(), Some(&ico));
     assert!(script.contains("IconLocation"), "{script}");
     assert!(script.contains("media-ferry.ico"), "{script}");
     assert!(script.contains("media-ferry.exe"), "{script}");
@@ -279,7 +282,9 @@ fn source_walk_indexes_audio_only() {
 
     let names = rel_set(&storage::walk_files(tmp.path().to_str().unwrap(), false));
     assert!(
-        names.iter().any(|n| n.ends_with("01.flac") && n.contains("Keep - Album")),
+        names
+            .iter()
+            .any(|n| n.ends_with("01.flac") && n.contains("Keep - Album")),
         "{names:?}"
     );
     assert!(names.iter().all(|n| n.ends_with("01.flac")), "{names:?}");
@@ -287,7 +292,9 @@ fn source_walk_indexes_audio_only() {
     assert!(!names.iter().any(|n| n.contains(".m3u")));
     assert!(!names.iter().any(|n| n.contains("._")));
     assert!(!names.iter().any(|n| n.contains("@eaDir")));
-    assert!(!names.iter().any(|n| n.to_ascii_lowercase().contains("recycle")));
+    assert!(!names
+        .iter()
+        .any(|n| n.to_ascii_lowercase().contains("recycle")));
 }
 
 #[test]
@@ -315,10 +322,21 @@ fn dest_walk_skips_preserved_and_lists_sidecars() {
         .into_iter()
         .map(|r| slash(&r))
         .collect();
-    assert!(unwanted.iter().any(|n| n.ends_with("cover.jpg")), "{unwanted:?}");
-    assert!(unwanted.iter().any(|n| n.ends_with("album.m3u8")), "{unwanted:?}");
+    assert!(
+        unwanted.iter().any(|n| n.ends_with("cover.jpg")),
+        "{unwanted:?}"
+    );
+    assert!(
+        unwanted.iter().any(|n| n.ends_with("album.m3u8")),
+        "{unwanted:?}"
+    );
     assert!(!unwanted.iter().any(|n| n == "Mix.m3u8"), "{unwanted:?}");
-    assert!(!unwanted.iter().any(|n| n.to_ascii_lowercase().contains("liked")), "{unwanted:?}");
+    assert!(
+        !unwanted
+            .iter()
+            .any(|n| n.to_ascii_lowercase().contains("liked")),
+        "{unwanted:?}"
+    );
     assert!(
         !unwanted.iter().any(|n| n.contains("cinder_playlists")),
         "{unwanted:?}"
@@ -347,7 +365,12 @@ fn source_files_from_catalog_omits_playlists() {
         None,
     );
     let rows = cat.files_for(catalog::KIND_SOURCE, Some(src.to_str().unwrap()));
-    assert_eq!(rows.len(), 1, "{:?}", rows.iter().map(|r| r.rel.clone()).collect::<Vec<_>>());
+    assert_eq!(
+        rows.len(),
+        1,
+        "{:?}",
+        rows.iter().map(|r| r.rel.clone()).collect::<Vec<_>>()
+    );
     assert!(slash(&rows[0].rel).ends_with("01.flac"));
 
     let mut folders = HashSet::new();
@@ -378,11 +401,7 @@ fn dest_walk_marks_sidecars_and_extra_audio_stale() {
     fs::write(album.join("01.flac"), minimal_flac([4; 16])).unwrap();
     let playlists = tmp.path().join("playlists");
     fs::create_dir_all(&playlists).unwrap();
-    fs::write(
-        playlists.join("Mix.m3u8"),
-        "Keep - Album/01.flac\n",
-    )
-    .unwrap();
+    fs::write(playlists.join("Mix.m3u8"), "Keep - Album/01.flac\n").unwrap();
 
     let walkman = tmp.path().join("walkman");
     let music = walkman.join("MUSIC");
@@ -393,7 +412,11 @@ fn dest_walk_marks_sidecars_and_extra_audio_stale() {
     fs::write(dest_album.join("01.flac"), minimal_flac([4; 16])).unwrap();
     fs::write(dest_album.join("cover.jpg"), b"jpeg").unwrap();
     fs::write(dest_album.join("album.m3u8"), "#EXTM3U\n01.flac\n").unwrap();
-    fs::write(music.join("Extra - Album").join("gone.flac"), minimal_flac([5; 16])).unwrap();
+    fs::write(
+        music.join("Extra - Album").join("gone.flac"),
+        minimal_flac([5; 16]),
+    )
+    .unwrap();
     fs::write(music.join("Mix.m3u8"), "#EXTM3U\nKeep - Album/01.flac\n").unwrap();
     fs::write(music.join("Liked Songs.m3u8"), "#EXTM3U\n").unwrap();
 
@@ -418,7 +441,9 @@ fn dest_walk_marks_sidecars_and_extra_audio_stale() {
         "root playlist must stay: {stale:?}"
     );
     assert!(
-        !stale.iter().any(|s| s.to_ascii_lowercase().contains("liked")),
+        !stale
+            .iter()
+            .any(|s| s.to_ascii_lowercase().contains("liked")),
         "Liked Songs must stay: {stale:?}"
     );
 }
@@ -574,11 +599,17 @@ fn fast_walk_reads_only_changed_folders() {
         enrich: false,
         fast: true,
     };
-    let full = RefreshOpts { fast: false, ..fast };
+    let full = RefreshOpts {
+        fast: false,
+        ..fast
+    };
 
     let mut cat = Catalog::open(Some(&db)).unwrap();
     let first = cat.refresh_source(root, fast, None);
-    assert_eq!(first.added, 2, "no folder times saved yet: every file is read");
+    assert_eq!(
+        first.added, 2,
+        "no folder times saved yet: every file is read"
+    );
 
     // a new file changes its folder's time; an in-place edit does not
     fs::write(a.join("02.flac"), minimal_flac([3; 16])).unwrap();
@@ -597,7 +628,10 @@ fn fast_walk_reads_only_changed_folders() {
 
     fs::remove_file(b.join("01.flac")).unwrap();
     let fourth = cat.refresh_source(root, fast, None);
-    assert_eq!(fourth.removed, 1, "a deleted file changes its folder's time");
+    assert_eq!(
+        fourth.removed, 1,
+        "a deleted file changes its folder's time"
+    );
     assert_eq!(cat.files_for(catalog::KIND_SOURCE, Some(root)).len(), 2);
 }
 

@@ -31,6 +31,8 @@ pub mod format {
     pub const M4A: u16 = 0xB215;
     pub const ARTIST: u16 = 0xB218;
     pub const ALBUM: u16 = 0xBA03;
+    /// Abstract audio/video playlist: its tracks are its references.
+    pub const PLAYLIST: u16 = 0xBA05;
     pub const JPEG: u16 = 0x3801;
 }
 
@@ -124,7 +126,13 @@ impl Link for Session {
         let size = data.map(|d| d.len() as u64).unwrap_or(0);
         let (params, _) = self.transact(
             op::SEND_OBJECT_PROP_LIST,
-            &[storage, parent, format as u32, (size >> 32) as u32, size as u32],
+            &[
+                storage,
+                parent,
+                format as u32,
+                (size >> 32) as u32,
+                size as u32,
+            ],
             Some(&encode_prop_list(0, props)),
             &mut |_| {},
         )?;
@@ -145,16 +153,33 @@ impl Link for Session {
     }
 
     fn set_references(&mut self, handle: u32, refs: &[u32]) -> Result<(), ZuneError> {
-        self.transact(op::SET_OBJECT_REFERENCES, &[handle], Some(&encode_u32_array(refs)), &mut |_| {})?;
+        self.transact(
+            op::SET_OBJECT_REFERENCES,
+            &[handle],
+            Some(&encode_u32_array(refs)),
+            &mut |_| {},
+        )?;
         Ok(())
     }
 
     fn prop_raw(&mut self, handle: u32, code: u16) -> Result<Vec<u8>, ZuneError> {
-        Ok(self.transact(op::GET_OBJECT_PROP_VALUE, &[handle, code as u32], None, &mut |_| {})?.1)
+        Ok(self
+            .transact(
+                op::GET_OBJECT_PROP_VALUE,
+                &[handle, code as u32],
+                None,
+                &mut |_| {},
+            )?
+            .1)
     }
 
     fn set_prop(&mut self, handle: u32, code: u16, data: &[u8]) -> Result<(), ZuneError> {
-        self.transact(op::SET_OBJECT_PROP_VALUE, &[handle, code as u32], Some(data), &mut |_| {})?;
+        self.transact(
+            op::SET_OBJECT_PROP_VALUE,
+            &[handle, code as u32],
+            Some(data),
+            &mut |_| {},
+        )?;
         Ok(())
     }
 
@@ -175,7 +200,8 @@ fn decode_string(raw: &[u8]) -> String {
 }
 
 fn decode_u32(raw: &[u8]) -> Option<u32> {
-    raw.get(..4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    raw.get(..4)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
 /// One track to put on the Zune.
@@ -242,7 +268,8 @@ impl Track {
 pub fn zune_text(s: &str) -> String {
     s.chars()
         .filter_map(|c| match c {
-            '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2043}' | '\u{2212}' | '\u{FE63}' | '\u{FF0D}' => Some('-'),
+            '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2043}' | '\u{2212}' | '\u{FE63}'
+            | '\u{FF0D}' => Some('-'),
             '\u{2015}' => Some('\u{2014}'),
             '\u{2032}' | '\u{201B}' | '\u{02BC}' | '\u{FF07}' => Some('\''),
             '\u{2033}' | '\u{201F}' | '\u{FF02}' => Some('"'),
@@ -299,13 +326,20 @@ pub struct Writer<'a, L: Link> {
 
 impl<'a, L: Link> Writer<'a, L> {
     pub fn new(link: &'a mut L, storage: u32) -> Self {
-        Writer { link, storage, names: HashMap::new(), covered: HashMap::new(), props: HashMap::new() }
+        Writer {
+            link,
+            storage,
+            names: HashMap::new(),
+            covered: HashMap::new(),
+            props: HashMap::new(),
+        }
     }
 
     fn find(&mut self, parent: u32, name: &str) -> Result<Option<u32>, ZuneError> {
         if !self.names.contains_key(&parent) {
             let kids = self.link.children(self.storage, parent)?;
-            self.names.insert(parent, kids.into_iter().map(|(h, n)| (n, h)).collect());
+            self.names
+                .insert(parent, kids.into_iter().map(|(h, n)| (n, h)).collect());
         }
         Ok(self.names[&parent].get(name).copied())
     }
@@ -313,7 +347,10 @@ impl<'a, L: Link> Writer<'a, L> {
     /// `props` without the ones the device doesn't take for `format`.
     fn taken(&mut self, format: u16, props: Vec<(u16, PropValue)>) -> Vec<(u16, PropValue)> {
         let link = &mut self.link;
-        let ok = self.props.entry(format).or_insert_with(|| link.props_supported(format));
+        let ok = self
+            .props
+            .entry(format)
+            .or_insert_with(|| link.props_supported(format));
         match ok {
             Some(ok) => props
                 .into_iter()
@@ -323,16 +360,67 @@ impl<'a, L: Link> Writer<'a, L> {
         }
     }
 
-    fn make(&mut self, parent: u32, format: u16, props: &[(u16, PropValue)]) -> Result<u32, ZuneError> {
+    fn make(
+        &mut self,
+        parent: u32,
+        format: u16,
+        props: &[(u16, PropValue)],
+    ) -> Result<u32, ZuneError> {
         let sent = self.taken(format, props.to_vec());
-        let h = self.link.create(self.storage, parent, format, &sent, None, &mut |_| {})?;
-        if let Some((_, PropValue::Str(name))) = props.iter().find(|(c, _)| *c == prop::OBJECT_FILE_NAME) {
-            self.names.entry(parent).or_default().insert(name.clone(), h);
+        let h = self
+            .link
+            .create(self.storage, parent, format, &sent, None, &mut |_| {})?;
+        if let Some((_, PropValue::Str(name))) =
+            props.iter().find(|(c, _)| *c == prop::OBJECT_FILE_NAME)
+        {
+            self.names
+                .entry(parent)
+                .or_default()
+                .insert(name.clone(), h);
         }
         if format == format::FOLDER {
             self.names.insert(h, HashMap::new());
         }
         Ok(h)
+    }
+
+    /// Makes or updates the playlist `name` in Playlists, holding `tracks` in
+    /// order. `existing` is its handle from an earlier sync; if that is gone (the
+    /// playlist was deleted on the Zune) it is made again. Returns its handle.
+    pub fn playlist(
+        &mut self,
+        existing: Option<u32>,
+        name: &str,
+        tracks: &[u32],
+    ) -> Result<u32, ZuneError> {
+        let still_there = existing.filter(|&h| self.link.prop_raw(h, prop::OBJECT_FORMAT).is_ok());
+        let h = match still_there {
+            Some(h) => h,
+            None => {
+                let dir = self.folder(ROOT, "Playlists")?;
+                let shown = zune_text(name);
+                let file = format!("{}.pla", safe_name(&shown));
+                self.make(
+                    dir,
+                    format::PLAYLIST,
+                    &[s(prop::OBJECT_FILE_NAME, &file), s(prop::NAME, &shown)],
+                )?
+            }
+        };
+        self.link.set_references(h, tracks)?;
+        Ok(h)
+    }
+
+    /// Deletes one object (a playlist Media Ferry made). Gone already is fine.
+    pub fn remove_object(&mut self, handle: u32) -> Result<(), ZuneError> {
+        if self.link.prop_raw(handle, prop::OBJECT_FORMAT).is_err() {
+            return Ok(());
+        }
+        self.link.delete(handle)?;
+        for names in self.names.values_mut() {
+            names.retain(|_, h| *h != handle);
+        }
+        Ok(())
     }
 
     fn folder(&mut self, parent: u32, name: &str) -> Result<u32, ZuneError> {
@@ -352,14 +440,22 @@ impl<'a, L: Link> Writer<'a, L> {
         match self.find(dir, &file)? {
             Some(h) => Ok(Some(h)),
             None => self
-                .make(dir, format::ARTIST, &[s(prop::OBJECT_FILE_NAME, &file), s(prop::NAME, name)])
+                .make(
+                    dir,
+                    format::ARTIST,
+                    &[s(prop::OBJECT_FILE_NAME, &file), s(prop::NAME, name)],
+                )
                 .map(Some),
         }
     }
 
     fn album(&mut self, t: &Track, artist: Option<u32>) -> Result<u32, ZuneError> {
         let dir = self.folder(ROOT, "Albums")?;
-        let file = format!("{}--{}.alb", safe_name(t.filed_artist()), safe_name(t.filed_album()));
+        let file = format!(
+            "{}--{}.alb",
+            safe_name(t.filed_artist()),
+            safe_name(t.filed_album())
+        );
         if let Some(h) = self.find(dir, &file)? {
             return Ok(h);
         }
@@ -372,7 +468,10 @@ impl<'a, L: Link> Writer<'a, L> {
             props.push((zprop::ARTIST_REF, PropValue::U32(a)));
         }
         if t.year > 0 {
-            props.push(s(zprop::DATE_AUTHORED, &format!("{:04}0101T000000.0", t.year)));
+            props.push(s(
+                zprop::DATE_AUTHORED,
+                &format!("{:04}0101T000000.0", t.year),
+            ));
         }
         let h = self.make(dir, format::ALBUM, &props)?;
         self.covered.insert(h, false);
@@ -412,7 +511,14 @@ impl<'a, L: Link> Writer<'a, L> {
         let mut props = vec![
             s(prop::OBJECT_FILE_NAME, &t.file_name()),
             s(prop::NAME, &t.title),
-            s(prop::ARTIST, if t.artist.is_empty() { t.filed_artist() } else { &t.artist }),
+            s(
+                prop::ARTIST,
+                if t.artist.is_empty() {
+                    t.filed_artist()
+                } else {
+                    &t.artist
+                },
+            ),
             s(prop::ALBUM_NAME, t.filed_album()),
             s(prop::ALBUM_ARTIST, t.filed_artist()),
             (prop::DURATION, PropValue::U32(t.duration_ms)),
@@ -428,10 +534,20 @@ impl<'a, L: Link> Writer<'a, L> {
             props.push(s(prop::GENRE, &t.genre));
         }
         if t.year > 0 {
-            props.push(s(zprop::DATE_AUTHORED, &format!("{:04}0101T000000.0", t.year)));
+            props.push(s(
+                zprop::DATE_AUTHORED,
+                &format!("{:04}0101T000000.0", t.year),
+            ));
         }
         let props = self.taken(t.format, props);
-        let handle = self.link.create(self.storage, album_dir, t.format, &props, Some(bytes), progress)?;
+        let handle = self.link.create(
+            self.storage,
+            album_dir,
+            t.format,
+            &props,
+            Some(bytes),
+            progress,
+        )?;
 
         let mut refs = self.link.references(album)?;
         if !refs.contains(&handle) {
@@ -445,13 +561,21 @@ impl<'a, L: Link> Writer<'a, L> {
                 data.extend_from_slice(jpeg);
                 // A cover the device refuses does not undo the track.
                 if self.link.set_prop(album, zprop::SAMPLE_DATA, &data).is_ok() {
-                    let _ = self.link.set_prop(album, zprop::SAMPLE_FORMAT, &format::JPEG.to_le_bytes());
+                    let _ = self.link.set_prop(
+                        album,
+                        zprop::SAMPLE_FORMAT,
+                        &format::JPEG.to_le_bytes(),
+                    );
                     cover_set = true;
                 }
                 self.covered.insert(album, true);
             }
         }
-        Ok(Pushed { handle, album, cover_set })
+        Ok(Pushed {
+            handle,
+            album,
+            cover_set,
+        })
     }
 
     /// Deletes tracks, takes them out of their albums, deletes albums left
@@ -464,8 +588,16 @@ impl<'a, L: Link> Writer<'a, L> {
         let mut albums: Vec<u32> = Vec::new();
         let mut folders: Vec<u32> = Vec::new();
         for &t in tracks {
-            let album = self.link.prop_raw(t, zprop::ALBUM_REF).ok().and_then(|r| decode_u32(&r));
-            let parent = self.link.prop_raw(t, prop::PARENT_OBJECT).ok().and_then(|r| decode_u32(&r));
+            let album = self
+                .link
+                .prop_raw(t, zprop::ALBUM_REF)
+                .ok()
+                .and_then(|r| decode_u32(&r));
+            let parent = self
+                .link
+                .prop_raw(t, prop::PARENT_OBJECT)
+                .ok()
+                .and_then(|r| decode_u32(&r));
             if parent.is_none() && album.is_none() {
                 deleted.push(t); // not on the device any more
                 continue;
@@ -485,7 +617,11 @@ impl<'a, L: Link> Writer<'a, L> {
             let Ok(refs) = self.link.references(a) else {
                 continue; // the device removed it already
             };
-            let left: Vec<u32> = refs.iter().copied().filter(|r| !deleted.contains(r)).collect();
+            let left: Vec<u32> = refs
+                .iter()
+                .copied()
+                .filter(|r| !deleted.contains(r))
+                .collect();
             if left.is_empty() {
                 let _ = self.link.delete(a);
             } else if left.len() != refs.len() {
@@ -502,7 +638,11 @@ impl<'a, L: Link> Writer<'a, L> {
                 if !kids.is_empty() {
                     continue;
                 }
-                let parent = self.link.prop_raw(f, prop::PARENT_OBJECT).ok().and_then(|r| decode_u32(&r));
+                let parent = self
+                    .link
+                    .prop_raw(f, prop::PARENT_OBJECT)
+                    .ok()
+                    .and_then(|r| decode_u32(&r));
                 let name = parent
                     .and_then(|p| self.link.prop_raw(p, prop::OBJECT_FILE_NAME).ok())
                     .map(|r| decode_string(&r))
@@ -510,7 +650,9 @@ impl<'a, L: Link> Writer<'a, L> {
                 if self.link.delete(f).is_err() {
                     continue;
                 }
-                if let Some(p) = parent.filter(|&p| p != ROOT && name != "Music" && !next.contains(&p)) {
+                if let Some(p) =
+                    parent.filter(|&p| p != ROOT && name != "Music" && !next.contains(&p))
+                {
                     next.push(p);
                 }
             }
@@ -583,7 +725,10 @@ pub mod fake {
             parts.join("/")
         }
         pub fn by_path(&self, path: &str) -> Option<u32> {
-            self.objects.keys().copied().find(|&h| self.path_of(h) == path)
+            self.objects
+                .keys()
+                .copied()
+                .find(|&h| self.path_of(h) == path)
         }
         pub fn paths(&self) -> Vec<String> {
             let mut v: Vec<String> = self.objects.keys().map(|&h| self.path_of(h)).collect();
@@ -607,7 +752,12 @@ pub mod fake {
             if parent != ROOT && !self.objects.contains_key(&parent) {
                 return Err(missing());
             }
-            Ok(self.objects.iter().filter(|(_, o)| o.parent == parent).map(|(&h, o)| (h, o.name())).collect())
+            Ok(self
+                .objects
+                .iter()
+                .filter(|(_, o)| o.parent == parent)
+                .map(|(&h, o)| (h, o.name()))
+                .collect())
         }
         fn create(
             &mut self,
@@ -619,11 +769,15 @@ pub mod fake {
             progress: &mut dyn FnMut(usize),
         ) -> Result<u32, ZuneError> {
             if !self.supports(format) {
-                return Err(ZuneError::Protocol("SendObjectPropList: response 0x2016".into()));
+                return Err(ZuneError::Protocol(
+                    "SendObjectPropList: response 0x2016".into(),
+                ));
             }
             if let Some(ok) = self.props.get(&format) {
                 if props.iter().any(|(c, _)| !ok.contains(c)) {
-                    return Err(ZuneError::Protocol("SendObjectPropList: response 0xa801".into()));
+                    return Err(ZuneError::Protocol(
+                        "SendObjectPropList: response 0xa801".into(),
+                    ));
                 }
             }
             if data.map(<[u8]>::len) == self.fail_send_len && data.is_some() {
@@ -645,7 +799,10 @@ pub mod fake {
             Ok(h)
         }
         fn references(&mut self, h: u32) -> Result<Vec<u32>, ZuneError> {
-            self.objects.get(&h).map(|o| o.refs.clone()).ok_or_else(missing)
+            self.objects
+                .get(&h)
+                .map(|o| o.refs.clone())
+                .ok_or_else(missing)
         }
         fn set_references(&mut self, h: u32, refs: &[u32]) -> Result<(), ZuneError> {
             self.objects.get_mut(&h).ok_or_else(missing)?.refs = refs.to_vec();
@@ -666,7 +823,11 @@ pub mod fake {
             })
         }
         fn set_prop(&mut self, h: u32, code: u16, data: &[u8]) -> Result<(), ZuneError> {
-            self.objects.get_mut(&h).ok_or_else(missing)?.raw.insert(code, data.to_vec());
+            self.objects
+                .get_mut(&h)
+                .ok_or_else(missing)?
+                .raw
+                .insert(code, data.to_vec());
             Ok(())
         }
         fn delete(&mut self, h: u32) -> Result<(), ZuneError> {
@@ -699,8 +860,17 @@ mod tests {
     fn a_track_lands_in_music_with_its_artist_and_album_objects() {
         let mut dev = Fake::default();
         let mut w = Writer::new(&mut dev, 0x10001);
-        let a = w.push(&track("Army of Me", 1), b"one", Some(b"jpeg"), &mut |_| {}).unwrap();
-        let b = w.push(&track("Hyperballad", 2), b"two", Some(b"jpeg2"), &mut |_| {}).unwrap();
+        let a = w
+            .push(&track("Army of Me", 1), b"one", Some(b"jpeg"), &mut |_| {})
+            .unwrap();
+        let b = w
+            .push(
+                &track("Hyperballad", 2),
+                b"two",
+                Some(b"jpeg2"),
+                &mut |_| {},
+            )
+            .unwrap();
         assert_eq!(a.album, b.album, "one album object");
         assert!(a.cover_set && !b.cover_set, "the cover is set once");
         assert_eq!(
@@ -723,7 +893,10 @@ mod tests {
         let artist = dev.by_path("Artists/Björk.art").unwrap();
         assert_eq!(album.u32(zprop::ARTIST_REF), artist);
         let t = &dev.objects[&a.handle];
-        assert_eq!((t.u32(zprop::ALBUM_REF), t.u32(zprop::ARTIST_REF)), (a.album, artist));
+        assert_eq!(
+            (t.u32(zprop::ALBUM_REF), t.u32(zprop::ARTIST_REF)),
+            (a.album, artist)
+        );
         assert_eq!(t.data, b"one");
         let mut cover = 4u32.to_le_bytes().to_vec();
         cover.extend(b"jpeg");
@@ -734,25 +907,57 @@ mod tests {
     fn a_zune_without_artist_objects_gets_albums_only() {
         // what the classic Zune under test reports
         let classic = HashMap::from([
-            (format::ALBUM, vec![prop::OBJECT_FILE_NAME, prop::NAME, prop::ARTIST, zprop::SAMPLE_DATA, zprop::SAMPLE_FORMAT]),
+            (
+                format::ALBUM,
+                vec![
+                    prop::OBJECT_FILE_NAME,
+                    prop::NAME,
+                    prop::ARTIST,
+                    zprop::SAMPLE_DATA,
+                    zprop::SAMPLE_FORMAT,
+                ],
+            ),
             (
                 format::MP3,
                 vec![
-                    prop::OBJECT_FILE_NAME, prop::NAME, prop::ARTIST, prop::ALBUM_NAME, prop::ALBUM_ARTIST,
-                    prop::TRACK, prop::GENRE, prop::DURATION, zprop::DATE_AUTHORED,
+                    prop::OBJECT_FILE_NAME,
+                    prop::NAME,
+                    prop::ARTIST,
+                    prop::ALBUM_NAME,
+                    prop::ALBUM_ARTIST,
+                    prop::TRACK,
+                    prop::GENRE,
+                    prop::DURATION,
+                    zprop::DATE_AUTHORED,
                 ],
             ),
         ]);
-        let mut dev = Fake { unsupported: vec![format::ARTIST], props: classic, ..Fake::default() };
-        let a = Writer::new(&mut dev, 1).push(&track("A", 1), b"a", None, &mut |_| {}).unwrap();
-        assert!(!dev.paths().iter().any(|p| p.starts_with("Artists")), "{:?}", dev.paths());
+        let mut dev = Fake {
+            unsupported: vec![format::ARTIST],
+            props: classic,
+            ..Fake::default()
+        };
+        let a = Writer::new(&mut dev, 1)
+            .push(&track("A", 1), b"a", None, &mut |_| {})
+            .unwrap();
+        assert!(
+            !dev.paths().iter().any(|p| p.starts_with("Artists")),
+            "{:?}",
+            dev.paths()
+        );
         // no links on the track: it joins its album through the album's references
         let t = &dev.objects[&a.handle];
         assert_eq!((t.u32(zprop::ALBUM_REF), t.u32(zprop::ARTIST_REF)), (0, 0));
         assert_eq!(t.str(prop::ALBUM_NAME), "Post");
         assert_eq!(t.str(zprop::DATE_AUTHORED), "19950101T000000.0");
         let album = &dev.objects[&a.album];
-        assert_eq!((album.u32(zprop::ARTIST_REF), album.str(zprop::DATE_AUTHORED).as_str()), (0, ""));
+        assert_eq!(
+            (
+                album.u32(zprop::ARTIST_REF),
+                album.str(zprop::DATE_AUTHORED).as_str()
+            ),
+            (0, "")
+        );
         assert_eq!(album.refs, [a.handle]);
     }
 
@@ -761,23 +966,35 @@ mod tests {
         assert_eq!(zune_text("Anti\u{2010}Flag"), "Anti-Flag");
         assert_eq!(zune_text("a\u{2009}b\u{200B}c"), "a bc");
         // in Windows-1252, so kept: curly quotes, en/em dashes, letters
-        assert_eq!(zune_text("Gato’s – “Björk” — Ærø"), "Gato’s – “Björk” — Ærø");
+        assert_eq!(
+            zune_text("Gato’s – “Björk” — Ærø"),
+            "Gato’s – “Björk” — Ærø"
+        );
         let mut t = track("Hyper\u{2010}ballad", 1);
         t.artist = "Anti\u{2010}Flag".into();
         let mut dev = Fake::default();
-        let p = Writer::new(&mut dev, 1).push(&t, b"a", None, &mut |_| {}).unwrap();
+        let p = Writer::new(&mut dev, 1)
+            .push(&t, b"a", None, &mut |_| {})
+            .unwrap();
         let o = &dev.objects[&p.handle];
-        assert_eq!((o.str(prop::NAME).as_str(), o.str(prop::ARTIST).as_str()), ("Hyper-ballad", "Anti-Flag"));
+        assert_eq!(
+            (o.str(prop::NAME).as_str(), o.str(prop::ARTIST).as_str()),
+            ("Hyper-ballad", "Anti-Flag")
+        );
         assert_eq!(o.name(), "01 Hyper-ballad.mp3");
     }
 
     #[test]
     fn existing_folders_and_objects_are_reused() {
         let mut dev = Fake::default();
-        Writer::new(&mut dev, 1).push(&track("A", 1), b"a", None, &mut |_| {}).unwrap();
+        Writer::new(&mut dev, 1)
+            .push(&track("A", 1), b"a", None, &mut |_| {})
+            .unwrap();
         let before = dev.objects.len();
         // a new writer looks the folders up on the device
-        Writer::new(&mut dev, 1).push(&track("B", 2), b"b", None, &mut |_| {}).unwrap();
+        Writer::new(&mut dev, 1)
+            .push(&track("B", 2), b"b", None, &mut |_| {})
+            .unwrap();
         assert_eq!(dev.objects.len(), before + 1, "only the track is new");
     }
 
@@ -791,13 +1008,23 @@ mod tests {
         t.discs = 2;
         assert_eq!(t.file_name(), "203 x_y.mp3");
         let mut dev = Fake::default();
-        Writer::new(&mut dev, 1).push(&t, b"a", None, &mut |_| {}).unwrap();
-        assert!(dev.by_path("Music/Unknown Artist/Unknown Album/203 x_y.mp3").is_some(), "{:?}", dev.paths());
+        Writer::new(&mut dev, 1)
+            .push(&t, b"a", None, &mut |_| {})
+            .unwrap();
+        assert!(
+            dev.by_path("Music/Unknown Artist/Unknown Album/203 x_y.mp3")
+                .is_some(),
+            "{:?}",
+            dev.paths()
+        );
     }
 
     #[test]
     fn a_failed_send_leaves_no_track() {
-        let mut dev = Fake { fail_send_len: Some(3), ..Fake::default() };
+        let mut dev = Fake {
+            fail_send_len: Some(3),
+            ..Fake::default()
+        };
         let err = Writer::new(&mut dev, 1).push(&track("A", 1), b"bad", None, &mut |_| {});
         assert!(err.is_err());
         assert!(!dev.paths().iter().any(|p| p.ends_with(".mp3")));
@@ -817,11 +1044,22 @@ mod tests {
         };
         let gone = Writer::new(&mut dev, 1).delete_tracks(&[a.handle]);
         assert_eq!(gone, [a.handle]);
-        assert_eq!(dev.objects[&a.album].refs, [b.handle], "taken out of the album");
+        assert_eq!(
+            dev.objects[&a.album].refs,
+            [b.handle],
+            "taken out of the album"
+        );
 
         let gone = Writer::new(&mut dev, 1).delete_tracks(&[b.handle, 999]);
-        assert_eq!(gone, [b.handle, 999], "a track already gone counts as deleted");
-        assert!(!dev.objects.contains_key(&a.album), "the empty album is deleted");
+        assert_eq!(
+            gone,
+            [b.handle, 999],
+            "a track already gone counts as deleted"
+        );
+        assert!(
+            !dev.objects.contains_key(&a.album),
+            "the empty album is deleted"
+        );
         assert!(dev.by_path("Music/Björk/Post").is_none());
         assert!(dev.by_path("Music/Björk").is_some(), "Debut is still there");
 

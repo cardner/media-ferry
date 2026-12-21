@@ -1547,6 +1547,10 @@ pub struct Pulled {
 /// Can the Playlists screen pull anything for the active player?
 pub fn pull_sources(config: &AppConfig) -> Vec<&'static str> {
     let mut out = Vec::new();
+    // AudioMuse writes its mixes as files on the player, and a Zune has none
+    if config.is_zune() {
+        return out;
+    }
     if crate::audiomuse::configured(config) && !crate::audiomuse::android_blocks_audiomuse(config) {
         out.push("AudioMuse");
     }
@@ -2464,9 +2468,11 @@ mod tests {
             ..Default::default()
         };
         let mut logs = Vec::new();
-        assert!(navidrome_source(std::slice::from_ref(&nav), &index, true, &mut logs)
-            .playlists
-            .is_empty());
+        assert!(
+            navidrome_source(std::slice::from_ref(&nav), &index, true, &mut logs)
+                .playlists
+                .is_empty()
+        );
         assert_eq!(
             navidrome_source(&[nav], &index, false, &mut logs).playlists[0]
                 .tracks

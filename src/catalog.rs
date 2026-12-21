@@ -72,6 +72,18 @@ CREATE TABLE IF NOT EXISTS zune_objects (
     track_no INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (serial, handle)
 );
+CREATE TABLE IF NOT EXISTS zune_playlists (
+    serial TEXT NOT NULL,
+    name TEXT NOT NULL,
+    handle INTEGER NOT NULL,
+    PRIMARY KEY (serial, name)
+);
+CREATE TABLE IF NOT EXISTS zune_plays (
+    serial TEXT NOT NULL,
+    handle INTEGER NOT NULL,
+    plays INTEGER NOT NULL,
+    PRIMARY KEY (serial, handle)
+);
 CREATE TABLE IF NOT EXISTS codecs (
     content_key TEXT PRIMARY KEY,
     codec TEXT NOT NULL
@@ -166,7 +178,9 @@ impl Catalog {
             let _ = std::fs::create_dir_all(dir);
         }
         let db = Connection::open(&path)?;
-        db.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
+        db.execute_batch(
+            "PRAGMA foreign_keys = ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;",
+        )?;
         db.execute_batch(SCHEMA)?;
         let cat = Self { path, db };
         cat.migrate_rels()?;
@@ -177,13 +191,28 @@ impl Catalog {
     /// Album artist, genre and year, added after the first catalogs were made.
     fn migrate_tag_columns(&self) -> rusqlite::Result<()> {
         let mut stmt = self.db.prepare("PRAGMA table_info(files)")?;
-        let have: Vec<String> = stmt.query_map([], |row| row.get::<_, String>(1))?.filter_map(|r| r.ok()).collect();
+        let have: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .collect();
         drop(stmt);
         for (col, ddl) in [
-            ("album_artist", "ALTER TABLE files ADD COLUMN album_artist TEXT NOT NULL DEFAULT ''"),
-            ("genre", "ALTER TABLE files ADD COLUMN genre TEXT NOT NULL DEFAULT ''"),
-            ("year", "ALTER TABLE files ADD COLUMN year INTEGER NOT NULL DEFAULT 0"),
-            ("tags_v", "ALTER TABLE files ADD COLUMN tags_v INTEGER NOT NULL DEFAULT 0"),
+            (
+                "album_artist",
+                "ALTER TABLE files ADD COLUMN album_artist TEXT NOT NULL DEFAULT ''",
+            ),
+            (
+                "genre",
+                "ALTER TABLE files ADD COLUMN genre TEXT NOT NULL DEFAULT ''",
+            ),
+            (
+                "year",
+                "ALTER TABLE files ADD COLUMN year INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "tags_v",
+                "ALTER TABLE files ADD COLUMN tags_v INTEGER NOT NULL DEFAULT 0",
+            ),
         ] {
             if !have.iter().any(|c| c == col) {
                 self.db.execute_batch(ddl)?;
@@ -206,9 +235,9 @@ impl Catalog {
         if done.as_deref() == Some("1") {
             return Ok(());
         }
-        let mut stmt = self.db.prepare(
-            "SELECT id, volume_id, rel, rel_fold, content_key FROM files",
-        )?;
+        let mut stmt = self
+            .db
+            .prepare("SELECT id, volume_id, rel, rel_fold, content_key FROM files")?;
         let existing: Vec<(i64, i64, String, String, String)> = stmt
             .query_map([], |row| {
                 Ok((
@@ -227,7 +256,10 @@ impl Catalog {
         for (id, volume_id, rel, rel_fold, key) in &existing {
             let display = storage::display_rel(rel);
             let fold = storage::fold_rel(rel);
-            desired.entry((*volume_id, fold.clone())).or_default().push(*id);
+            desired
+                .entry((*volume_id, fold.clone()))
+                .or_default()
+                .push(*id);
             if display != *rel || fold != *rel_fold {
                 plan.push((*id, display, fold, key.clone()));
             }
@@ -308,7 +340,11 @@ impl Catalog {
             .flatten()
     }
 
-    pub fn coverage(&self, internal_root: &str, sd_root: &str) -> HashMap<String, Option<VolumeInfo>> {
+    pub fn coverage(
+        &self,
+        internal_root: &str,
+        sd_root: &str,
+    ) -> HashMap<String, Option<VolumeInfo>> {
         let mut map = HashMap::new();
         map.insert(KIND_SOURCE.to_string(), self.volume_for_kind(KIND_SOURCE));
         map.insert(
@@ -490,7 +526,8 @@ impl Catalog {
             };
             let walk = storage::walk_source_dirs(root, &prev_dirs);
             let mut list = walk.files;
-            if !walk.unchanged.is_empty() || !walk.failed.is_empty() || !walk.unreadable.is_empty() {
+            if !walk.unchanged.is_empty() || !walk.failed.is_empty() || !walk.unreadable.is_empty()
+            {
                 let unchanged: HashSet<String> = walk.unchanged.into_iter().collect();
                 let unreadable: HashSet<String> = walk.unreadable.into_iter().collect();
                 list.extend(self.files_in_dirs(volume_id, &unchanged, &walk.failed, &unreadable));
@@ -760,7 +797,10 @@ impl Catalog {
                                 .strip_prefix(tree.as_str())
                                 .is_some_and(|rest| rest.starts_with('/'))
                     };
-                    if dirs.contains(parent) || files.contains(&folded) || subtrees.iter().any(under) {
+                    if dirs.contains(parent)
+                        || files.contains(&folded)
+                        || subtrees.iter().any(under)
+                    {
                         out.push((rel, size, mtime));
                     }
                 }
@@ -849,7 +889,10 @@ impl Catalog {
                     if key.is_empty() {
                         // still mark it read, so a retag does not try it every time
                         if retag {
-                            let _ = tx.execute("UPDATE files SET tags_v = ? WHERE id = ?", params![TAGS_VERSION, id]);
+                            let _ = tx.execute(
+                                "UPDATE files SET tags_v = ? WHERE id = ?",
+                                params![TAGS_VERSION, id],
+                            );
                         }
                         continue;
                     }
@@ -917,7 +960,12 @@ impl Catalog {
 
     /// A player's rows replaced in one go, for a player with no files to walk
     /// (a Zune). Marks the volume as scanned now.
-    pub fn replace_dest_rows(&mut self, kind: &str, root: &str, rows: &[FileRow]) -> rusqlite::Result<()> {
+    pub fn replace_dest_rows(
+        &mut self,
+        kind: &str,
+        root: &str,
+        rows: &[FileRow],
+    ) -> rusqlite::Result<()> {
         let volume_id = self.ensure_volume(kind, root)?;
         let stamp = now();
         let tx = self.db.transaction()?;
@@ -953,7 +1001,10 @@ impl Catalog {
                 ])?;
             }
         }
-        tx.execute("UPDATE volumes SET scanned_at = ? WHERE id = ?", params![stamp, volume_id])?;
+        tx.execute(
+            "UPDATE volumes SET scanned_at = ? WHERE id = ?",
+            params![stamp, volume_id],
+        )?;
         tx.commit()
     }
 
@@ -980,7 +1031,11 @@ impl Catalog {
     }
 
     /// Replace what is known about one Zune's tracks.
-    pub fn set_zune_objects(&mut self, serial: &str, objects: &[ZuneObject]) -> rusqlite::Result<()> {
+    pub fn set_zune_objects(
+        &mut self,
+        serial: &str,
+        objects: &[ZuneObject],
+    ) -> rusqlite::Result<()> {
         let tx = self.db.transaction()?;
         tx.execute("DELETE FROM zune_objects WHERE serial = ?", params![serial])?;
         {
@@ -1008,8 +1063,82 @@ impl Catalog {
     /// "alac", …), as remembered by [`Self::set_codec`].
     pub fn codec(&self, content_key: &str) -> Option<String> {
         self.db
-            .query_row("SELECT codec FROM codecs WHERE content_key = ?", params![content_key], |r| r.get(0))
+            .query_row(
+                "SELECT codec FROM codecs WHERE content_key = ?",
+                params![content_key],
+                |r| r.get(0),
+            )
             .ok()
+    }
+
+    /// The playlists Media Ferry made on a Zune: library playlist name → handle.
+    pub fn zune_playlists(&self, serial: &str) -> HashMap<String, u32> {
+        let Ok(mut stmt) = self
+            .db
+            .prepare("SELECT name, handle FROM zune_playlists WHERE serial = ?")
+        else {
+            return HashMap::new();
+        };
+        stmt.query_map(params![serial], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?))
+        })
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
+    }
+
+    pub fn set_zune_playlists(
+        &mut self,
+        serial: &str,
+        lists: &HashMap<String, u32>,
+    ) -> rusqlite::Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "DELETE FROM zune_playlists WHERE serial = ?",
+            params![serial],
+        )?;
+        {
+            let mut ins =
+                tx.prepare("INSERT INTO zune_playlists(serial, name, handle) VALUES (?, ?, ?)")?;
+            for (n, h) in lists {
+                ins.execute(params![serial, n, h])?;
+            }
+        }
+        tx.commit()
+    }
+
+    /// Each Zune track's play count when last read, by handle. None before the
+    /// first read.
+    pub fn zune_plays(&self, serial: &str) -> Option<HashMap<u32, u32>> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT handle, plays FROM zune_plays WHERE serial = ?")
+            .ok()?;
+        let rows: HashMap<u32, u32> = stmt
+            .query_map(params![serial], |r| {
+                Ok((r.get::<_, u32>(0)?, r.get::<_, u32>(1)?))
+            })
+            .ok()?
+            .flatten()
+            .collect();
+        (!rows.is_empty()).then_some(rows)
+    }
+
+    /// Replaces the Zune's play counts.
+    pub fn set_zune_plays(
+        &mut self,
+        serial: &str,
+        plays: &HashMap<u32, u32>,
+    ) -> rusqlite::Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM zune_plays WHERE serial = ?", params![serial])?;
+        {
+            let mut ins =
+                tx.prepare("INSERT INTO zune_plays(serial, handle, plays) VALUES (?, ?, ?)")?;
+            for (h, n) in plays {
+                ins.execute(params![serial, h, n])?;
+            }
+        }
+        tx.commit()
     }
 
     pub fn set_codec(&self, content_key: &str, codec: &str) {
@@ -1072,7 +1201,11 @@ fn prev_tags(job: &EnrichJob) -> keys::Tags {
 
 /// The tag reader version a written row carries: current when its file was read.
 fn tags_v(enriched: bool) -> i32 {
-    if enriched { TAGS_VERSION } else { 0 }
+    if enriched {
+        TAGS_VERSION
+    } else {
+        0
+    }
 }
 
 struct EnrichJob {
@@ -1116,12 +1249,7 @@ fn enrich_one(
                 }
             }
         }
-    } else if legacy_mp3_key(&key)
-        && job
-            .prev
-            .as_ref()
-            .is_some_and(|prev| prev.size == job.size)
-    {
+    } else if legacy_mp3_key(&key) && job.prev.as_ref().is_some_and(|prev| prev.size == job.size) {
         // `mp3-` rows stay until the file size changes.
     } else {
         let audio = storage::AUDIO_EXT.iter().any(|e| job.suffix == *e);
@@ -1220,27 +1348,58 @@ mod tests {
         let lib = tmp.path().join("lib");
         std::fs::create_dir_all(lib.join("Jamal/Live")).unwrap();
         let file = lib.join("Jamal/Live/01.flac");
-        std::fs::write(&file, crate::keys::test_flac([3; 16], &["ARTIST=Ahmad Jamal", "TITLE=Poinciana", "GENRE=Jazz", "DATE=1958"])).unwrap();
+        std::fs::write(
+            &file,
+            crate::keys::test_flac(
+                [3; 16],
+                &[
+                    "ARTIST=Ahmad Jamal",
+                    "TITLE=Poinciana",
+                    "GENRE=Jazz",
+                    "DATE=1958",
+                ],
+            ),
+        )
+        .unwrap();
         let db = tmp.path().join("cat.sqlite");
         let src = lib.to_string_lossy().into_owned();
         {
             let mut cat = Catalog::open(Some(&db)).unwrap();
             cat.refresh_source(&src, RefreshOpts::default(), None);
             // as an older version left it: tags read, but no genre or year
-            cat.db.execute_batch("UPDATE files SET genre = '', year = 0, tags_v = 0").unwrap();
+            cat.db
+                .execute_batch("UPDATE files SET genre = '', year = 0, tags_v = 0")
+                .unwrap();
             // and an old schema is upgraded in place
-            cat.db.execute_batch("ALTER TABLE files DROP COLUMN album_artist").unwrap();
+            cat.db
+                .execute_batch("ALTER TABLE files DROP COLUMN album_artist")
+                .unwrap();
         }
         let mut cat = Catalog::open(Some(&db)).unwrap();
-        let row = |cat: &Catalog| cat.files_for(KIND_SOURCE, Some(&src)).into_iter().next().unwrap();
+        let row = |cat: &Catalog| {
+            cat.files_for(KIND_SOURCE, Some(&src))
+                .into_iter()
+                .next()
+                .unwrap()
+        };
         assert_eq!((row(&cat).genre.as_str(), row(&cat).year), ("", 0));
         // the everyday (fast) index leaves unchanged files alone
-        cat.refresh_source(&src, RefreshOpts { fast: true, ..RefreshOpts::default() }, None);
+        cat.refresh_source(
+            &src,
+            RefreshOpts {
+                fast: true,
+                ..RefreshOpts::default()
+            },
+            None,
+        );
         assert_eq!(row(&cat).genre, "");
         // a full re-index reads them once
         cat.refresh_source(&src, RefreshOpts::default(), None);
         let r = row(&cat);
-        assert_eq!((r.genre.as_str(), r.year, r.artist.as_str()), ("Jazz", 1958, "Ahmad Jamal"));
+        assert_eq!(
+            (r.genre.as_str(), r.year, r.artist.as_str()),
+            ("Jazz", 1958, "Ahmad Jamal")
+        );
     }
 
     fn tiny_wav() -> Vec<u8> {
@@ -1336,7 +1495,10 @@ mod tests {
         let mut cat = Catalog::open(Some(&db_path)).unwrap();
         cat.refresh_dest(&music_s, KIND_INTERNAL, RefreshOpts::default(), None);
         let rows = cat.files_for(KIND_INTERNAL, Some(&music_s));
-        let flac = rows.iter().find(|r| r.rel.ends_with("a.flac")).expect("flac");
+        let flac = rows
+            .iter()
+            .find(|r| r.rel.ends_with("a.flac"))
+            .expect("flac");
         let wav = rows.iter().find(|r| r.rel.ends_with("b.wav")).expect("wav");
         assert_eq!(flac.content_key, "mp3-legacy");
         assert!(wav.content_key.starts_with("wav-"), "{}", wav.content_key);

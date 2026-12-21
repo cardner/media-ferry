@@ -2,8 +2,8 @@
 
 pub mod adb;
 pub mod art;
-pub mod badge;
 pub mod audiomuse;
+pub mod badge;
 pub mod catalog;
 pub mod copy;
 pub mod credentials;

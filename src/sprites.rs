@@ -34,6 +34,8 @@ const IPOD_PNG: &[u8] = include_bytes!("../assets/players/ipod.png");
 const A55_PNG: &[u8] = include_bytes!("../assets/players/nw-a55.png");
 const WM1A_PNG: &[u8] = include_bytes!("../assets/players/nw-wm1a.png");
 const ZX500_PNG: &[u8] = include_bytes!("../assets/players/nw-zx500.png");
+const ZUNE_PNG: &[u8] = include_bytes!("../assets/players/zune-80.png");
+const ZUNE_HD_PNG: &[u8] = include_bytes!("../assets/players/zune-hd.png");
 
 /// A decoded picture cropped to the player; `None` = background.
 struct Artwork {
@@ -43,18 +45,6 @@ struct Artwork {
 }
 
 impl Artwork {
-    /// Pixel art scaled up into a picture, for a player with no photo.
-    fn from_art(rows: &[&str], palette: &[(char, Rgb)]) -> Artwork {
-        const SCALE: usize = 8;
-        let s = Sprite::from_art(rows, palette);
-        let (width, height) = (s.width() * SCALE, s.height() * SCALE);
-        let pixels = (0..height)
-            .flat_map(|y| (0..width).map(move |x| (x, y)))
-            .map(|(x, y)| s.pixel(x / SCALE, y / SCALE))
-            .collect();
-        Artwork { width, height, pixels }
-    }
-
     /// Decode a PNG of a player on a white background.
     fn from_png(bytes: &[u8]) -> Artwork {
         let img = image::load_from_memory(bytes)
@@ -187,24 +177,29 @@ fn art(kind: &str, height: usize) -> (&'static [&'static str], &'static [(char, 
         KIND_ANDROID => (&NW_ZX500_32, NW_ZX500_PALETTE),
         KIND_ZUNE if large => (&ZUNE_40, ZUNE_PALETTE),
         KIND_ZUNE => (&ZUNE_32, ZUNE_PALETTE),
-        PICTURE_ZUNE_HD if large => (&ZUNE_HD_40, ZUNE_PALETTE),
-        PICTURE_ZUNE_HD => (&ZUNE_HD_32, ZUNE_PALETTE),
+        PICTURE_ZUNE_HD if large => (&ZUNE_HD_40, ZUNE_HD_PALETTE),
+        PICTURE_ZUNE_HD => (&ZUNE_HD_32, ZUNE_HD_PALETTE),
         _ if large => (&NW_A55_40, NW_A55_PALETTE),
         _ => (&NW_A55_32, NW_A55_PALETTE),
     }
 }
 
 fn artwork(kind: &str) -> &'static Artwork {
-    static ART: OnceLock<[Artwork; 4]> = OnceLock::new();
-    static ZUNE: OnceLock<[Artwork; 2]> = OnceLock::new();
-    let all = ART.get_or_init(|| [IPOD_PNG, A55_PNG, WM1A_PNG, ZX500_PNG].map(Artwork::from_png));
-    // No photo of a Zune yet: the large pixel art stands in for one.
-    let zune = ZUNE.get_or_init(|| {
-        [&ZUNE_40[..], &ZUNE_HD_40[..]].map(|rows| Artwork::from_art(rows, ZUNE_PALETTE))
+    static ART: OnceLock<[Artwork; 6]> = OnceLock::new();
+    let all = ART.get_or_init(|| {
+        [
+            IPOD_PNG,
+            A55_PNG,
+            WM1A_PNG,
+            ZX500_PNG,
+            ZUNE_PNG,
+            ZUNE_HD_PNG,
+        ]
+        .map(Artwork::from_png)
     });
     match kind {
-        KIND_ZUNE => &zune[0],
-        PICTURE_ZUNE_HD => &zune[1],
+        KIND_ZUNE => &all[4],
+        PICTURE_ZUNE_HD => &all[5],
         KIND_IPOD => &all[0],
         KIND_STOCK => &all[2],
         KIND_ANDROID => &all[3],
@@ -392,101 +387,120 @@ const IPOD_32: [&str; HEIGHT / 2] = [
     "brrrrrrrrrrrrrrrrrb",
 ];
 
-/// Zune (classic and HD): `o` outline, `h`/`r` rims, `b`/`B` glossy black
-/// body, `k` bezel, `s`/`S` screen, `P`/`p` the Zune pad, `n` buttons.
+/// Zune 80 (second generation): `o` outline, `h`/`r` lit and shaded rims,
+/// `b` glossy black body, `k` bezel, `g` glass, `m`/`d` the picked and
+/// other menu words, `P`/`p`/`q` the Zune pad, `n` back and play buttons.
 const ZUNE_PALETTE: &[(char, Rgb)] = &[
-    ('o', (28, 28, 30)),
-    ('h', (96, 98, 104)),
-    ('r', (52, 53, 57)),
-    ('b', (40, 41, 45)),
-    ('B', (48, 49, 53)),
-    ('k', (16, 16, 18)),
-    ('s', (58, 92, 128)),
-    ('S', (44, 72, 104)),
-    ('P', (104, 106, 112)),
-    ('p', (70, 72, 78)),
-    ('n', (22, 22, 24)),
+    ('o', (12, 12, 13)),
+    ('h', (92, 94, 100)),
+    ('r', (46, 47, 51)),
+    ('b', (26, 26, 28)),
+    ('k', (8, 8, 9)),
+    ('g', (16, 17, 20)),
+    ('m', (236, 236, 240)),
+    ('d', (110, 112, 118)),
+    ('P', (120, 122, 128)),
+    ('p', (52, 54, 58)),
+    ('q', (66, 68, 74)),
+    ('n', (150, 152, 158)),
+    ('e', (10, 10, 11)),
 ];
-
 const ZUNE_40: [&str; ART_HEIGHT / 2] = [
-    "bhhhhhhhhhhhhhhhhhhhhb",
-    "ohkkkkkkkkkkkkkkkkkkro",
-    "ohksssssssssssssssskro",
-    "ohksssssssssssssssskro",
-    "ohksssssssssssssssskro",
-    "ohksssssssssssssssskro",
-    "ohksssssssssssssssskro",
-    "ohksssssssssssssssskro",
-    "ohksssssssssssssssskro",
-    "ohkSSSSSSSSSSSSSSSSkro",
-    "ohkkkkkkkkkkkkkkkkkkro",
-    "ohbbbbbbbbbbbbbbbbbbro",
-    "ohbbbbPPPPPPPPPPbbbbro",
-    "ohbbbbPppppppppPbbbbro",
-    "ohbnnbPppppppppPbnnbro",
-    "ohbnnbPppppppppPbnnbro",
-    "ohbbbbPppppppppPbbbbro",
-    "ohbbbbPPPPPPPPPPbbbbro",
-    "ohBBBBBBBBBBBBBBBBBBro",
-    "brrrrrrrrrrrrrrrrrrrrb",
+    ".hhhhhhhhhhhhhhhhhhhhh.",
+    "ohkkkkkkkkkkkkkkkkkkkro",
+    "ohkgggggggggggggggggkro",
+    "ohkgmmmmmmmmggggggggkro",
+    "ohkgggggggggggggggggkro",
+    "ohkgddddddggggggggggkro",
+    "ohkgggggggggggggggggkro",
+    "ohkgddddddddggggggggkro",
+    "ohkgggggggggggggggggkro",
+    "ohkgdddddgggggggggggkro",
+    "ohkgggggggggggggggggkro",
+    "ohkgdddddddgggggggggkro",
+    "ohkgggggggggggggggggkro",
+    "ohkkkkkkkkkkkkkkkkkkkro",
+    "ohbbbbbbbbbbbbbbbbbbbro",
+    "ohbbbbbbPPPPPPbbbbbbbro",
+    "ohbbbbbPppppppqbbbbbbro",
+    "ohbbbbbPppppppqbbbbbbro",
+    "ohbnbbbbqqqqqqbbbbbnbro",
+    ".rrrrrrrrrrrrrrrrrrrrr.",
 ];
 const ZUNE_32: [&str; HEIGHT / 2] = [
-    "bhhhhhhhhhhhhhhhb",
-    "ohkkkkkkkkkkkkkro",
-    "ohkssssssssssskro",
-    "ohkssssssssssskro",
-    "ohkssssssssssskro",
-    "ohkssssssssssskro",
-    "ohkssssssssssskro",
-    "ohkSSSSSSSSSSSkro",
-    "ohkkkkkkkkkkkkkro",
-    "ohbbbbbbbbbbbbbro",
-    "ohbbbPPPPPPPbbbro",
-    "ohbnbPpppppPbnbro",
-    "ohbnbPpppppPbnbro",
-    "ohbbbPPPPPPPbbbro",
-    "ohBBBBBBBBBBBBBro",
-    "brrrrrrrrrrrrrrrb",
+    ".hhhhhhhhhhhhhhhh.",
+    "ohkkkkkkkkkkkkkkro",
+    "ohkggggggggggggkro",
+    "ohkgmmmmmmgggggkro",
+    "ohkggggggggggggkro",
+    "ohkgddddgggggggkro",
+    "ohkggggggggggggkro",
+    "ohkgddddddgggggkro",
+    "ohkggggggggggggkro",
+    "ohkggggggggggggkro",
+    "ohkkkkkkkkkkkkkkro",
+    "ohbbbbbbbbbbbbbbro",
+    "ohbbbbbPPPPbbbbbro",
+    "ohbbbbPppppqbbbbro",
+    "ohnbbbbqqqqbbbbnro",
+    ".rrrrrrrrrrrrrrrr.",
+];
+
+/// Zune HD: `o` outline, `h`/`r` lit and shaded rims, `t` metal band,
+/// `b` black glass front, `k` bezel, `g` screen, `m`/`d` the picked and
+/// other menu words, `u` home button.
+const ZUNE_HD_PALETTE: &[(char, Rgb)] = &[
+    ('o', (10, 10, 11)),
+    ('h', (150, 150, 156)),
+    ('r', (74, 74, 80)),
+    ('t', (46, 46, 50)),
+    ('b', (18, 18, 20)),
+    ('k', (6, 6, 7)),
+    ('g', (12, 12, 14)),
+    ('m', (240, 240, 244)),
+    ('d', (104, 106, 112)),
+    ('u', (120, 122, 128)),
+    ('P', (110, 110, 116)),
 ];
 const ZUNE_HD_40: [&str; ART_HEIGHT / 2] = [
-    "bhhhhhhhhhhhhhhhhhhb",
-    "ohkkkkkkkkkkkkkkkkro",
-    "ohksssssssssssssskro",
-    "ohksssssssssssssskro",
-    "ohksssssssssssssskro",
-    "ohksssssssssssssskro",
-    "ohksssssssssssssskro",
-    "ohksssssssssssssskro",
-    "ohksssssssssssssskro",
-    "ohksssssssssssssskro",
-    "ohksssssssssssssskro",
-    "ohksssssssssssssskro",
-    "ohksssssssssssssskro",
-    "ohksssssssssssssskro",
-    "ohksssssssssssssskro",
-    "ohksssssssssssssskro",
-    "ohkSSSSSSSSSSSSSSkro",
-    "ohkkkkkkkkkkkkkkkkro",
-    "ohbbbbbbbnnbbbbbbbro",
-    "brrrrrrrrrrrrrrrrrrb",
+    ".hhhhhhhhhhhhhhhhhhh.",
+    "ohtbbbbbtttttbbbbbtro",
+    "ohtkkkkkkkkkkkkkkktro",
+    "ohtgmmmmmmmmggggggtro",
+    "ohtgggggggggggggggtro",
+    "ohtgddddddggggggggtro",
+    "ohtgggggggggggggggtro",
+    "ohtgddddddddggggggtro",
+    "ohtgggggggggggggggtro",
+    "ohtgdddddgggggggggtro",
+    "ohtgggggggggggggggtro",
+    "ohtgdddddddgggggggtro",
+    "ohtgggggggggggggggtro",
+    "ohtgddddddggggggggtro",
+    "ohtgggggggggggggggtro",
+    "ohtgggggggggggggggtro",
+    "ohtkkkkkkkkkkkkkkktro",
+    "ohtbbbbbbbbbbbbbbbtro",
+    "ohtbbbbbbuuubbbbbbtro",
+    ".rrrrrrrrrrrrrrrrrrr.",
 ];
 const ZUNE_HD_32: [&str; HEIGHT / 2] = [
-    "bhhhhhhhhhhhhhhb",
-    "ohkkkkkkkkkkkkro",
-    "ohksssssssssskro",
-    "ohksssssssssskro",
-    "ohksssssssssskro",
-    "ohksssssssssskro",
-    "ohksssssssssskro",
-    "ohksssssssssskro",
-    "ohksssssssssskro",
-    "ohksssssssssskro",
-    "ohksssssssssskro",
-    "ohksssssssssskro",
-    "ohkSSSSSSSSSSkro",
-    "ohkkkkkkkkkkkkro",
-    "ohbbbbbnnbbbbbro",
-    "brrrrrrrrrrrrrrb",
+    ".hhhhhhhhhhhhhhh.",
+    "ohtbbbtttttbbbtro",
+    "ohtkkkkkkkkkkktro",
+    "ohtgmmmmmmggggtro",
+    "ohtgggggggggggtro",
+    "ohtgddddggggggtro",
+    "ohtgggggggggggtro",
+    "ohtgddddddggggtro",
+    "ohtgggggggggggtro",
+    "ohtgdddgggggggtro",
+    "ohtgggggggggggtro",
+    "ohtgdddddgggggtro",
+    "ohtgggggggggggtro",
+    "ohtkkkkkkkkkkktro",
+    "ohtbbbbuuubbbbtro",
+    ".rrrrrrrrrrrrrrr.",
 ];
 
 /// NW-A55: `o` outline, `R`/`D`/`L` rims, `B` slate body, `n` SONY,
@@ -777,10 +791,18 @@ mod tests {
                 assert!(w <= max_width(height), "{kind} {height}: {w} wide");
                 for row in rows {
                     assert_eq!(row.chars().count(), w, "{kind} {height}: {row:?}");
-                    assert!(row.chars().all(|c| palette.iter().any(|(k, _)| *k == c)), "{kind}: {row:?}");
+                    assert!(
+                        row.chars()
+                            .all(|c| c == '.' || palette.iter().any(|(k, _)| *k == c)),
+                        "{kind}: {row:?}"
+                    );
                 }
             }
-            assert!(aspect(kind) > 0.4 && aspect(kind) < 0.8, "{kind}: {}", aspect(kind));
+            assert!(
+                aspect(kind) > 0.4 && aspect(kind) < 0.8,
+                "{kind}: {}",
+                aspect(kind)
+            );
         }
         assert_eq!(picture(KIND_ZUNE, "Zune HD"), PICTURE_ZUNE_HD);
         assert_eq!(picture(KIND_ZUNE, "Zune"), KIND_ZUNE);
@@ -788,6 +810,22 @@ mod tests {
         assert_eq!(device_label(KIND_ZUNE, "Zune HD", ""), "Zune HD");
         assert_eq!(device_label(KIND_ZUNE, "Zune", ""), "Zune · classic");
         assert!(!png(KIND_ZUNE, true).is_empty());
+        // The pictures are the Zunes' own shapes: the Zune 80 is the wider.
+        assert!((aspect(KIND_ZUNE) - 62.0 / 108.0).abs() < 0.01);
+        assert!((aspect(PICTURE_ZUNE_HD) - 53.0 / 102.0).abs() < 0.01);
+        for height in [HEIGHT, ART_HEIGHT] {
+            assert!(
+                sprite_for(KIND_ZUNE, height).width() > sprite_for(PICTURE_ZUNE_HD, height).width()
+            );
+            for kind in [KIND_ZUNE, PICTURE_ZUNE_HD] {
+                for connected in [true, false] {
+                    assert!(cells(kind, connected, height)
+                        .1
+                        .iter()
+                        .all(|c| c.top == c.bottom));
+                }
+            }
+        }
     }
 
     #[test]

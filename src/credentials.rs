@@ -25,15 +25,31 @@ pub const DEFAULT_LISTENBRAINZ_API: &str = "https://api.listenbrainz.org";
 
 /// `(field, env var, listen_sources.conf key)`.
 const FIELDS: [(&str, &str, &str); 9] = [
-    ("listenbrainz_token", "LISTENBRAINZ_TOKEN", "listenbrainz_token"),
-    ("listenbrainz_user", "LISTENBRAINZ_USER", "listenbrainz_user"),
+    (
+        "listenbrainz_token",
+        "LISTENBRAINZ_TOKEN",
+        "listenbrainz_token",
+    ),
+    (
+        "listenbrainz_user",
+        "LISTENBRAINZ_USER",
+        "listenbrainz_user",
+    ),
     ("listenbrainz_url", "LISTENBRAINZ_URL", "listenbrainz_url"),
     ("audiomuse_url", "AUDIOMUSE_URL", "audiomuse_url"),
     ("audiomuse_token", "AUDIOMUSE_TOKEN", "audiomuse_token"),
     ("navidrome_url", "NAVIDROME_URL", "navidrome_url"),
-    ("navidrome_api_key", "NAVIDROME_API_KEY", "navidrome_api_key"),
+    (
+        "navidrome_api_key",
+        "NAVIDROME_API_KEY",
+        "navidrome_api_key",
+    ),
     ("navidrome_user", "NAVIDROME_USER", "navidrome_user"),
-    ("navidrome_password", "NAVIDROME_PASSWORD", "navidrome_password"),
+    (
+        "navidrome_password",
+        "NAVIDROME_PASSWORD",
+        "navidrome_password",
+    ),
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,7 +91,9 @@ impl Credentials {
         match dirs::config_dir() {
             Some(dir) => {
                 let path = dir.join(crate::walkman::APP_TITLE).join("credentials.json");
-                let old = dir.join(crate::walkman::OLD_APP_TITLE).join("credentials.json");
+                let old = dir
+                    .join(crate::walkman::OLD_APP_TITLE)
+                    .join("credentials.json");
                 if !path.exists() && old.is_file() {
                     if let Some(parent) = path.parent() {
                         let _ = std::fs::create_dir_all(parent);

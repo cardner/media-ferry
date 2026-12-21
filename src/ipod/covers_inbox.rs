@@ -57,7 +57,11 @@ fn crc_table() -> &'static [u32; 256] {
         for (n, slot) in t.iter_mut().enumerate() {
             let mut c = n as u32;
             for _ in 0..8 {
-                c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
+                c = if c & 1 != 0 {
+                    0xedb8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
             }
             *slot = c;
         }
@@ -208,8 +212,7 @@ fn vorbis_has_picture(f: &mut File, body: u64, size: u64) -> bool {
         return true;
     }
     let key = b"metadata_block_picture=";
-    buf.windows(key.len())
-        .any(|w| w.eq_ignore_ascii_case(key))
+    buf.windows(key.len()).any(|w| w.eq_ignore_ascii_case(key))
 }
 
 /// Atom header at `pos`: (type, body offset, end).
@@ -256,7 +259,11 @@ fn mp4_span(f: &mut File) -> Option<(u64, u32)> {
     // ISO meta has 4 bytes of version and flags; QuickTime's has none
     let mut probe = [0u8; 8];
     read_at(f, meta, &mut probe)?;
-    let children = if &probe[4..8] == b"hdlr" { meta } else { meta + 4 };
+    let children = if &probe[4..8] == b"hdlr" {
+        meta
+    } else {
+        meta + 4
+    };
     let (ilst, ilst_end) = find_atom(f, children, meta_end, b"ilst")?;
     let (covr, covr_end) = find_atom(f, ilst, ilst_end, b"covr")?;
     let mut at = covr;
@@ -294,15 +301,17 @@ fn id3_span(f: &mut File) -> Option<(u64, u32)> {
     if flags & 0x80 != 0 {
         return None; // unsynchronised tag
     }
-    let syncsafe = |b: &[u8]| -> u64 {
-        b.iter().fold(0u64, |v, &x| (v << 7) | (x & 0x7f) as u64)
-    };
+    let syncsafe = |b: &[u8]| -> u64 { b.iter().fold(0u64, |v, &x| (v << 7) | (x & 0x7f) as u64) };
     let tag_end = 10 + syncsafe(&h[6..10]);
     let mut pos = 10u64;
     if flags & 0x40 != 0 {
         let mut e = [0u8; 4];
         read_at(f, pos, &mut e)?;
-        pos += if version == 4 { syncsafe(&e) } else { 4 + be32(&e) as u64 };
+        pos += if version == 4 {
+            syncsafe(&e)
+        } else {
+            4 + be32(&e) as u64
+        };
     }
     let mut found: Option<(u64, u32, bool)> = None;
     while pos + 10 <= tag_end {
@@ -311,7 +320,11 @@ fn id3_span(f: &mut File) -> Option<(u64, u32)> {
         if fh[0] == 0 {
             break; // padding
         }
-        let size = if version == 4 { syncsafe(&fh[4..8]) } else { be32(&fh[4..8]) as u64 };
+        let size = if version == 4 {
+            syncsafe(&fh[4..8])
+        } else {
+            be32(&fh[4..8]) as u64
+        };
         let body = pos + 10;
         if body + size > tag_end {
             break;
@@ -416,7 +429,12 @@ pub fn large_block(pic: &[u8], crc: u32, side: u32) -> Option<Vec<u8>> {
         if img.width().max(img.height()) > side * 4 {
             img = img.thumbnail(side * 2, side * 2);
         }
-        image::imageops::resize(&img.to_rgb8(), w, h, image::imageops::FilterType::CatmullRom)
+        image::imageops::resize(
+            &img.to_rgb8(),
+            w,
+            h,
+            image::imageops::FilterType::CatmullRom,
+        )
     };
     let mut pixels = Vec::with_capacity((w * h * 2) as usize);
     for p in img.pixels() {
@@ -467,7 +485,10 @@ pub fn settle(entries: Vec<Entry>) -> Vec<Entry> {
                 by_key.insert((e.size, e.quick), Some(e));
             }
             Some(slot) => {
-                if slot.as_ref().is_some_and(|o| (o.crc, o.adler) != (e.crc, e.adler)) {
+                if slot
+                    .as_ref()
+                    .is_some_and(|o| (o.crc, o.adler) != (e.crc, e.adler))
+                {
                     *slot = None;
                 }
             }
@@ -487,7 +508,16 @@ pub fn encode(entries: &[Entry], side: u32, made: u32) -> Vec<u8> {
     let mut offsets = Vec::with_capacity(entries.len());
     for e in entries {
         offsets.push(at);
-        for v in [e.size, e.quick, e.crc, e.adler, at as u32, e.blocks.len() as u32, 0, 0] {
+        for v in [
+            e.size,
+            e.quick,
+            e.crc,
+            e.adler,
+            at as u32,
+            e.blocks.len() as u32,
+            0,
+            0,
+        ] {
             index.extend_from_slice(&v.to_le_bytes());
         }
         at = (at + e.blocks.len()).next_multiple_of(ALIGN);
@@ -528,7 +558,8 @@ pub fn encode(entries: &[Entry], side: u32, made: u32) -> Vec<u8> {
 }
 
 fn le32(b: &[u8], at: usize) -> Option<u32> {
-    b.get(at..at + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+    b.get(at..at + 4)
+        .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
 /// The entries of a file `encode` (or RockWheel's app) wrote for `side`, with
@@ -731,7 +762,11 @@ mod tests {
         let back = b"\xff\xd8\xffback";
         let front = b"\xff\xd8\xfffront";
         let f = flac_with(
-            &[("image/png", 3, png), ("image/jpeg", 4, back), ("image/jpeg", 3, front)],
+            &[
+                ("image/png", 3, png),
+                ("image/jpeg", 4, back),
+                ("image/jpeg", 3, front),
+            ],
             b"",
         );
         assert_eq!(span_of("a.flac", &f).unwrap(), front);
@@ -784,7 +819,12 @@ mod tests {
         let mut v = id.to_vec();
         let n = body.len() as u32;
         if v4 {
-            v.extend_from_slice(&[(n >> 21) as u8 & 0x7f, (n >> 14) as u8 & 0x7f, (n >> 7) as u8 & 0x7f, n as u8 & 0x7f]);
+            v.extend_from_slice(&[
+                (n >> 21) as u8 & 0x7f,
+                (n >> 14) as u8 & 0x7f,
+                (n >> 7) as u8 & 0x7f,
+                n as u8 & 0x7f,
+            ]);
         } else {
             v.extend_from_slice(&n.to_be_bytes());
         }
@@ -796,7 +836,12 @@ mod tests {
     fn id3_tag(frames: &[u8], v4: bool) -> Vec<u8> {
         let n = frames.len() as u32 + 16;
         let mut v = vec![b'I', b'D', b'3', if v4 { 4 } else { 3 }, 0, 0];
-        v.extend_from_slice(&[(n >> 21) as u8 & 0x7f, (n >> 14) as u8 & 0x7f, (n >> 7) as u8 & 0x7f, n as u8 & 0x7f]);
+        v.extend_from_slice(&[
+            (n >> 21) as u8 & 0x7f,
+            (n >> 14) as u8 & 0x7f,
+            (n >> 7) as u8 & 0x7f,
+            n as u8 & 0x7f,
+        ]);
         v.extend_from_slice(frames);
         v.extend_from_slice(&[0u8; 16]);
         v.extend_from_slice(&[0xff, 0xfb, 0x90, 0]);
@@ -830,7 +875,10 @@ mod tests {
         jpg.extend_from_slice(b"image/jpeg\0\x04\0\xff\xd8\xffJ");
         let mut frames = id3_frame(b"APIC", &png, false);
         frames.extend(id3_frame(b"APIC", &jpg, false));
-        assert_eq!(span_of("a.mp3", &id3_tag(&frames, false)).unwrap(), b"\xff\xd8\xffJ");
+        assert_eq!(
+            span_of("a.mp3", &id3_tag(&frames, false)).unwrap(),
+            b"\xff\xd8\xffJ"
+        );
     }
 
     #[test]
@@ -876,7 +924,13 @@ mod tests {
 
     #[test]
     fn same_key_different_pictures_are_both_dropped() {
-        let e = |crc| Entry { size: 10, quick: 1, crc, adler: 1, blocks: vec![] };
+        let e = |crc| Entry {
+            size: 10,
+            quick: 1,
+            crc,
+            adler: 1,
+            blocks: vec![],
+        };
         assert!(settle(vec![e(1), e(2)]).is_empty());
         assert_eq!(settle(vec![e(1), e(1)]).len(), 1);
     }
@@ -901,7 +955,9 @@ mod tests {
         let a = song("a.flac", 300);
         let b = song("b.flac", 320);
         info("tagcache");
-        assert!(write_for_songs(root, std::slice::from_ref(&a), &|_, _| {}).unwrap().is_none());
+        assert!(write_for_songs(root, std::slice::from_ref(&a), &|_, _| {})
+            .unwrap()
+            .is_none());
         info("tagcache:covers_inbox");
         let w = write_for_songs(root, &[a], &|_, _| {}).unwrap().unwrap();
         assert_eq!((w.pictures, w.songs), (1, 1));

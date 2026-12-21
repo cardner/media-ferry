@@ -192,7 +192,19 @@ impl Session {
             serial: serial_for(&z),
             model: Model::from_squirt(z.model),
         };
-        let mut t = Transport::open(&z.info).map_err(|e| ZuneError::Open(describe(&e)))?;
+        // just after another session closes, macOS (or Image Capture) can hold
+        // the interface for a moment: try again a few times before giving up
+        let mut tries = 0;
+        let mut t = loop {
+            match Transport::open(&z.info) {
+                Ok(t) => break t,
+                Err(_) if tries < 4 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(750));
+                }
+                Err(e) => return Err(ZuneError::Open(describe(&e))),
+            }
+        };
         let data = t
             .transact(op::GET_DEVICE_INFO, &[], None)
             .map_err(|e| ZuneError::Protocol(format!("GetDeviceInfo: {}", describe(&e))))?

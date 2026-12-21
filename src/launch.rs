@@ -333,7 +333,12 @@ pub fn default_shortcut_paths() -> Result<Vec<PathBuf>> {
     {
         let desktop = dirs::desktop_dir().context("desktop")?;
         let programs = dirs::data_dir()
-            .map(|p| p.join("Microsoft").join("Windows").join("Start Menu").join("Programs"))
+            .map(|p| {
+                p.join("Microsoft")
+                    .join("Windows")
+                    .join("Start Menu")
+                    .join("Programs")
+            })
             .context("start menu")?;
         Ok(vec![
             desktop.join(format!("{APP_TITLE}.lnk")),
@@ -401,7 +406,11 @@ pub fn legacy_shortcut_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
 pub fn remove_legacy_shortcuts(paths: &[PathBuf]) -> Vec<PathBuf> {
     let mut removed = Vec::new();
     for old in legacy_shortcut_paths(paths) {
-        let gone = if old.is_dir() { fs::remove_dir_all(&old) } else { fs::remove_file(&old) };
+        let gone = if old.is_dir() {
+            fs::remove_dir_all(&old)
+        } else {
+            fs::remove_file(&old)
+        };
         if gone.is_ok() {
             removed.push(old);
         }
@@ -417,12 +426,16 @@ pub fn refresh_shortcuts() -> Vec<PathBuf> {
     if cfg!(debug_assertions) || std::env::var_os("MEDIA_FERRY_NO_SHORTCUT_REFRESH").is_some() {
         return Vec::new();
     }
-    let Ok(paths) = default_shortcut_paths() else { return Vec::new() };
+    let Ok(paths) = default_shortcut_paths() else {
+        return Vec::new();
+    };
     let legacy = !legacy_shortcut_paths(&paths).is_empty();
     if !legacy && !paths.iter().any(|p| p.exists()) {
         return Vec::new(); // never installed: leave the desktop alone
     }
-    let changed = ensure_icons_next_to_exe().map(|(_, _, c)| c).unwrap_or(false);
+    let changed = ensure_icons_next_to_exe()
+        .map(|(_, _, c)| c)
+        .unwrap_or(false);
     if !legacy && !changed {
         return Vec::new();
     }
@@ -438,7 +451,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let png = tmp.path().join("media-ferry.png");
         assert!(write_if_changed(&png, b"old").unwrap(), "missing: written");
-        assert!(!write_if_changed(&png, b"old").unwrap(), "same bytes: left alone");
+        assert!(
+            !write_if_changed(&png, b"old").unwrap(),
+            "same bytes: left alone"
+        );
         assert!(write_if_changed(&png, b"new").unwrap(), "changed: replaced");
         assert_eq!(fs::read(&png).unwrap(), b"new");
     }
@@ -450,7 +466,11 @@ mod tests {
         let apps = tmp.path().join("Applications");
         fs::create_dir_all(&desktop).unwrap();
         fs::create_dir_all(apps.join(format!("{OLD_APP_TITLE}.app")).join("Contents")).unwrap();
-        fs::write(desktop.join(format!("{OLD_APP_TITLE}.command")), "#!/bin/bash\n").unwrap();
+        fs::write(
+            desktop.join(format!("{OLD_APP_TITLE}.command")),
+            "#!/bin/bash\n",
+        )
+        .unwrap();
         fs::write(desktop.join("Other.command"), "#!/bin/bash\n").unwrap();
         let paths = vec![
             desktop.join(format!("{APP_TITLE}.command")),

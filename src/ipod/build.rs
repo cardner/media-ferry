@@ -93,7 +93,9 @@ impl Track {
     pub fn ipod_path(&self) -> String {
         let path = self.location.trim_matches('/');
         let path = match path.rsplit_once('.') {
-            Some((stem, ext)) if !ext.contains('/') => format!("{stem}.{}", ext.to_ascii_lowercase()),
+            Some((stem, ext)) if !ext.contains('/') => {
+                format!("{stem}.{}", ext.to_ascii_lowercase())
+            }
             _ => path.to_string(),
         };
         format!(":{}", path.replace('/', ":"))
@@ -113,7 +115,11 @@ pub fn track_from_tags(location: &str, t: &TagInfo, size: u64, mtime: i64) -> Tr
     let stem = stem.rsplit_once('.').map(|(s, _)| s).unwrap_or(stem);
     Track {
         location: location.to_string(),
-        title: if t.title.is_empty() { stem.to_string() } else { t.title.clone() },
+        title: if t.title.is_empty() {
+            stem.to_string()
+        } else {
+            t.title.clone()
+        },
         artist: t.artist.clone(),
         album: t.album.clone(),
         album_artist: t.album_artist.clone(),
@@ -187,7 +193,12 @@ pub fn string_mhod(typ: u32, s: &str) -> Chunk {
         body.extend(v.to_le_bytes());
     }
     body.extend(&data);
-    Chunk::new(b"mhod", mhod_header(24 + 16 + data.len(), typ), Vec::new(), body)
+    Chunk::new(
+        b"mhod",
+        mhod_header(24 + 16 + data.len(), typ),
+        Vec::new(),
+        body,
+    )
 }
 
 pub fn mhit(t: &Track, id_0x24: &[u8]) -> Chunk {
@@ -205,7 +216,8 @@ pub fn mhit(t: &Track, id_0x24: &[u8]) -> Chunk {
     h[0x1F] = t.rating.min(100) as u8;
     // Apple's player sizes its read-ahead from these, so a decoded file must
     // describe the PCM it actually receives.
-    let (mut size, mut bitrate, mut rate) = (t.size.min(u32::MAX as u64) as u32, t.bitrate, t.samplerate);
+    let (mut size, mut bitrate, mut rate) =
+        (t.size.min(u32::MAX as u64) as u32, t.bitrate, t.samplerate);
     if t.stream_rate != 0 {
         rate = t.stream_rate;
         bitrate = rate * t.stream_channels * 16 / 1000;
@@ -225,7 +237,11 @@ pub fn mhit(t: &Track, id_0x24: &[u8]) -> Chunk {
     put_u32(&mut h, 0x58, mac(t.last_played));
     put_u32(&mut h, 0x5C, t.disc_nr);
     put_u32(&mut h, 0x60, t.discs);
-    put_u32(&mut h, 0x68, mac(if t.added != 0 { t.added } else { t.mtime })); // date added
+    put_u32(
+        &mut h,
+        0x68,
+        mac(if t.added != 0 { t.added } else { t.mtime }),
+    ); // date added
     put_u32(&mut h, 0x6C, t.bookmark_ms);
     put_u64(&mut h, 0x70, t.dbid);
     // 0x78 'checked': libgpod stores 0 = checkmark on, so leave it zero
@@ -366,7 +382,13 @@ fn sort_key(sort_type: u32, t: &Track) -> Vec<Part> {
     // artist do not.
     let disc = Part::N(t.disc_nr.max(1));
     let album: Vec<Part> = if matches!(sort_type, 0x04 | 0x23) {
-        vec![txt(&t.album), txt(&t.album_artist), disc, Part::N(t.track_nr), txt(&t.title)]
+        vec![
+            txt(&t.album),
+            txt(&t.album_artist),
+            disc,
+            Part::N(t.track_nr),
+            txt(&t.title),
+        ]
     } else {
         vec![txt(&t.album), disc, Part::N(t.track_nr), txt(&t.title)]
     };
@@ -377,7 +399,11 @@ fn sort_key(sort_type: u32, t: &Track) -> Vec<Part> {
         0x07 => vec![txt(&t.genre), txt(&t.artist)],
         0x12 => vec![txt(&t.composer)],
         0x23 => vec![txt(&t.album_artist)],
-        0x24 => vec![txt(if t.album_artist.is_empty() { &t.artist } else { &t.album_artist })],
+        0x24 => vec![txt(if t.album_artist.is_empty() {
+            &t.artist
+        } else {
+            &t.album_artist
+        })],
         _ => Vec::new(), // 0x04: album first
     };
     if !matches!(sort_type, 0x03 | 0x1D | 0x1E | 0x1F) {
@@ -388,8 +414,11 @@ fn sort_key(sort_type: u32, t: &Track) -> Vec<Part> {
 
 /// Track positions (indexes into `tracks`) in this sort's order.
 fn sort_order(sort_type: u32, tracks: &[Track]) -> Vec<u32> {
-    let mut keyed: Vec<(Vec<Part>, u32)> =
-        tracks.iter().enumerate().map(|(i, t)| (sort_key(sort_type, t), i as u32)).collect();
+    let mut keyed: Vec<(Vec<Part>, u32)> = tracks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (sort_key(sort_type, t), i as u32))
+        .collect();
     keyed.sort();
     keyed.into_iter().map(|(_, i)| i).collect()
 }
@@ -403,7 +432,12 @@ fn index_mhod(sort_type: u32, tracks: &[Track]) -> Chunk {
     for i in &order {
         body.extend(i.to_le_bytes());
     }
-    Chunk::new(b"mhod", mhod_header(24 + body.len(), LIB_INDEX), Vec::new(), body)
+    Chunk::new(
+        b"mhod",
+        mhod_header(24 + body.len(), LIB_INDEX),
+        Vec::new(),
+        body,
+    )
 }
 
 // Jump tables (mhod 53): the scroll letter comes from them. Without one the
@@ -582,7 +616,11 @@ pub fn apply_tracks(
     for t in &mut tracks {
         let key = (
             t.album.clone(),
-            if t.album_artist.is_empty() { t.artist.clone() } else { t.album_artist.clone() },
+            if t.album_artist.is_empty() {
+                t.artist.clone()
+            } else {
+                t.album_artist.clone()
+            },
         );
         let n = albums.len() as u32 + 1;
         t.album_id = *albums.entry(key.clone()).or_insert_with(|| {
@@ -611,18 +649,28 @@ pub fn apply_tracks(
     let ids: HashSet<u32> = tracks.iter().map(|t| t.id).collect();
     for st in [2u32, 3] {
         let Some(&i) = secs.get(&st) else { continue };
-        let Some(list) = db.root.children[i].children.first_mut() else { continue };
+        let Some(list) = db.root.children[i].children.first_mut() else {
+            continue;
+        };
         let Some(mi) = list.children.iter().position(is_master) else {
             bail!("playlist section {st} has no master playlist");
         };
         rebuild_master(&mut list.children[mi], &tracks);
         let master = list.children[mi].clone();
-        let mut mixes: Vec<Chunk> = list.children.iter().filter(|p| is_genius_mix(p)).cloned().collect();
+        let mut mixes: Vec<Chunk> = list
+            .children
+            .iter()
+            .filter(|p| is_genius_mix(p))
+            .cloned()
+            .collect();
         let mut kept: Vec<Chunk> = match playlists {
             // the playlists given replace all others, in both lists: the iPod
             // Classic firmware's Playlists menu reads section 3 (iTunes writes
             // the same playlists there, with podcasts grouped)
-            Some(pls) => pls.iter().map(|(name, ids)| playlist(&master, name, ids)).collect(),
+            Some(pls) => pls
+                .iter()
+                .map(|(name, ids)| playlist(&master, name, ids))
+                .collect(),
             // keep user playlists; podcasts are not built yet, so drop that list
             None => list
                 .children
@@ -679,7 +727,10 @@ mod tests {
 
     #[test]
     fn location_lowercases_only_the_extension() {
-        let t = |loc: &str| Track { location: loc.into(), ..Default::default() };
+        let t = |loc: &str| Track {
+            location: loc.into(),
+            ..Default::default()
+        };
         assert_eq!(t("Music/ZZ/TEST1.M4A").ipod_path(), ":Music:ZZ:TEST1.m4a");
         assert_eq!(t("Music/A.B/Song.Mp3").ipod_path(), ":Music:A.B:Song.mp3");
         assert_eq!(t("Music/Dir.X/noext").ipod_path(), ":Music:Dir.X:noext");
@@ -690,9 +741,16 @@ mod tests {
         let mut db = ITunesDb::from_bytes(&template()).unwrap();
         let mut b = track("Music/B/X/02.mp3", "Two", "B", "X");
         b.id = 1005;
-        let tracks = vec![b, track("Music/A/Y/01.mp3", "One", "A", "Y"), track("Music/A/Y/02.mp3", "Uno", "A", "Y")];
+        let tracks = vec![
+            b,
+            track("Music/A/Y/01.mp3", "One", "A", "Y"),
+            track("Music/A/Y/02.mp3", "Uno", "A", "Y"),
+        ];
         let out = apply_tracks(&mut db, tracks, &mut Rng::seeded(1), None).unwrap();
-        assert_eq!(out.iter().map(|t| t.id).collect::<Vec<_>>(), vec![1005, 1006, 1007]);
+        assert_eq!(
+            out.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![1005, 1006, 1007]
+        );
         let bytes = db.to_bytes();
         let db = ITunesDb::from_bytes(&bytes).unwrap();
         let mhits = db.tracks();
@@ -709,7 +767,10 @@ mod tests {
         for st in [2, 3] {
             let master = &db.root.children[secs[&st]].children[0].children[0];
             assert_eq!(strings(master, TITLE), vec!["iPod"]);
-            let indexes: Vec<&Chunk> = master.find(b"mhod").filter(|m| m.get_u32(12) == LIB_INDEX).collect();
+            let indexes: Vec<&Chunk> = master
+                .find(b"mhod")
+                .filter(|m| m.get_u32(12) == LIB_INDEX)
+                .collect();
             assert_eq!(indexes.len(), 10);
             // Titles "Two", "One", "Uno" sort to positions 1, 0, 2.
             let title = indexes.iter().find(|m| u32_at(&m.body, 0) == 0x03).unwrap();
@@ -717,7 +778,13 @@ mod tests {
             assert_eq!(u32_at(&title.header, 8) as usize, 72 + 4 * 3);
             let order: Vec<u32> = (0..3).map(|i| u32_at(&title.body, 48 + 4 * i)).collect();
             assert_eq!(order, vec![1, 0, 2]);
-            assert_eq!(master.find(b"mhod").filter(|m| m.get_u32(12) == LIB_JUMPTABLE).count(), 6);
+            assert_eq!(
+                master
+                    .find(b"mhod")
+                    .filter(|m| m.get_u32(12) == LIB_JUMPTABLE)
+                    .count(),
+                6
+            );
             assert_eq!(master.find(b"mhip").count(), 3);
             assert_eq!(master.get_u32(16), 3);
         }
@@ -776,7 +843,11 @@ mod tests {
         assert_eq!(n, 5);
         let entry = |i: usize| {
             let o = 16 + 12 * i;
-            (u16::from_le_bytes([m.body[o], m.body[o + 1]]), u32_at(&m.body, o + 4), u32_at(&m.body, o + 8))
+            (
+                u16::from_le_bytes([m.body[o], m.body[o + 1]]),
+                u32_at(&m.body, o + 4),
+                u32_at(&m.body, o + 8),
+            )
         };
         assert_eq!(entry(0), (b'A' as u16, 0, 2));
         assert_eq!(entry(1), (b'B' as u16, 2, 1));
@@ -789,7 +860,12 @@ mod tests {
 
     #[test]
     fn decoded_stream_rates() {
-        let t = |rate, ch, bits| TagInfo { samplerate: rate, channels: ch, bits, ..Default::default() };
+        let t = |rate, ch, bits| TagInfo {
+            samplerate: rate,
+            channels: ch,
+            bits,
+            ..Default::default()
+        };
         assert_eq!(decoded_stream(".mp3", &t(44_100, 2, 0)), (0, 0));
         assert_eq!(decoded_stream(".wav", &t(44_100, 2, 16)), (0, 0));
         assert_eq!(decoded_stream(".wav", &t(96_000, 2, 24)), (48_000, 2));

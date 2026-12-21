@@ -41,7 +41,10 @@ impl PlaysSource {
         Self(Arc::new(Mutex::new(Box::new(fetch))))
     }
     pub fn fetch(&self, since: i64) -> Result<RemotePlays, String> {
-        let mut f = self.0.lock().map_err(|_| "play-count source poisoned".to_string())?;
+        let mut f = self
+            .0
+            .lock()
+            .map_err(|_| "play-count source poisoned".to_string())?;
         f(since)
     }
 }
@@ -68,16 +71,29 @@ struct Index {
 
 impl Index {
     fn new<'a>(rows: impl Iterator<Item = &'a Row>) -> Self {
-        let mut idx = Index { strict: HashMap::new(), loose: HashMap::new() };
+        let mut idx = Index {
+            strict: HashMap::new(),
+            loose: HashMap::new(),
+        };
         for r in rows {
             let Some(t) = &r.tags else { continue };
-            let artist = if t.artist.trim().is_empty() { &t.album_artist } else { &t.artist };
+            let artist = if t.artist.trim().is_empty() {
+                &t.album_artist
+            } else {
+                &t.artist
+            };
             if artist.trim().is_empty() || t.title.trim().is_empty() {
                 continue;
             }
             let album = norm_title(&t.album);
-            idx.strict.entry(track_key(artist, &t.title)).or_default().push((r.id, album.clone()));
-            idx.loose.entry(loose_key(artist, &t.title)).or_default().push((r.id, album));
+            idx.strict
+                .entry(track_key(artist, &t.title))
+                .or_default()
+                .push((r.id, album.clone()));
+            idx.loose
+                .entry(loose_key(artist, &t.title))
+                .or_default()
+                .push((r.id, album));
         }
         idx
     }
@@ -117,7 +133,11 @@ pub fn match_plays<'a>(
     let keep_counts = fetched.counts.is_empty();
     let mut out: HashMap<u32, (u32, i64)> = rows
         .iter()
-        .filter_map(|r| stored.get(&r.id).map(|&(n, last)| (r.id, (if keep_counts { n } else { 0 }, last))))
+        .filter_map(|r| {
+            stored
+                .get(&r.id)
+                .map(|&(n, last)| (r.id, (if keep_counts { n } else { 0 }, last)))
+        })
         .collect();
     let mut report = MatchReport::default();
     for c in &fetched.counts {
@@ -164,7 +184,13 @@ mod tests {
     }
 
     fn play(artist: &str, title: &str, album: &str, plays: u32, last: i64) -> RemotePlay {
-        RemotePlay { artist: artist.into(), title: title.into(), album: album.into(), plays, last_played: last }
+        RemotePlay {
+            artist: artist.into(),
+            title: title.into(),
+            album: album.into(),
+            plays,
+            last_played: last,
+        }
     }
 
     #[test]
@@ -172,7 +198,12 @@ mod tests {
         let rows = [
             row(1, "Queen", "Night", "Opera"),
             row(2, "Queen", "Night", "Greatest Hits"),
-            row(3, "Queen feat. Bowie", "Pressure (2011 Remaster)", "Hot Space"),
+            row(
+                3,
+                "Queen feat. Bowie",
+                "Pressure (2011 Remaster)",
+                "Hot Space",
+            ),
             row(4, "Other", "Song", "X"),
         ];
         let fetched = RemotePlays {
@@ -186,22 +217,41 @@ mod tests {
         let (out, report) = match_plays(rows.iter(), &fetched, &HashMap::new());
         assert_eq!(out.get(&1), Some(&(7, 0)));
         assert_eq!(out.get(&2), Some(&(0, 1_700_000_000)));
-        assert_eq!(out.get(&3), Some(&(4, 0)), "feat. and remaster noise are ignored");
+        assert_eq!(
+            out.get(&3),
+            Some(&(4, 0)),
+            "feat. and remaster noise are ignored"
+        );
         assert!(!out.contains_key(&4));
-        assert_eq!(report, MatchReport { matched: 2, unmatched: 1, tracks: 2 });
+        assert_eq!(
+            report,
+            MatchReport {
+                matched: 2,
+                unmatched: 1,
+                tracks: 2
+            }
+        );
     }
 
     #[test]
     fn counts_replace_stored_but_last_played_only_moves_forward() {
         let rows = [row(1, "A", "T", "Al"), row(2, "B", "U", "Al")];
-        let stored = HashMap::from([(1, (50, 1_800_000_000)), (2, (9, 1_600_000_000)), (99, (3, 5))]);
+        let stored = HashMap::from([
+            (1, (50, 1_800_000_000)),
+            (2, (9, 1_600_000_000)),
+            (99, (3, 5)),
+        ]);
         let fetched = RemotePlays {
             counts: vec![play("A", "T", "", 12, 0)],
             recent: vec![play("A", "T", "", 0, 1_700_000_000)],
         };
         let (out, _) = match_plays(rows.iter(), &fetched, &stored);
         assert_eq!(out.get(&1), Some(&(12, 1_800_000_000)));
-        assert_eq!(out.get(&2), Some(&(0, 1_600_000_000)), "dropped from the top list: count cleared");
+        assert_eq!(
+            out.get(&2),
+            Some(&(0, 1_600_000_000)),
+            "dropped from the top list: count cleared"
+        );
         assert!(!out.contains_key(&99), "track no longer on the iPod");
     }
 
@@ -209,7 +259,10 @@ mod tests {
     fn empty_stats_keep_stored_counts() {
         let rows = [row(1, "A", "T", "Al")];
         let stored = HashMap::from([(1, (50, 10))]);
-        let fetched = RemotePlays { counts: vec![], recent: vec![play("A", "T", "", 0, 20)] };
+        let fetched = RemotePlays {
+            counts: vec![],
+            recent: vec![play("A", "T", "", 0, 20)],
+        };
         let (out, _) = match_plays(rows.iter(), &fetched, &stored);
         assert_eq!(out.get(&1), Some(&(50, 20)));
     }
@@ -217,7 +270,10 @@ mod tests {
     #[test]
     fn one_recording_on_two_albums_counts_on_both_when_no_album_given() {
         let rows = [row(1, "A", "T", "One"), row(2, "A", "T", "Two")];
-        let fetched = RemotePlays { counts: vec![play("A", "T", "Three", 5, 0)], recent: vec![] };
+        let fetched = RemotePlays {
+            counts: vec![play("A", "T", "Three", 5, 0)],
+            recent: vec![],
+        };
         let (out, _) = match_plays(rows.iter(), &fetched, &HashMap::new());
         assert_eq!(out.get(&1), Some(&(5, 0)));
         assert_eq!(out.get(&2), Some(&(5, 0)));

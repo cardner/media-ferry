@@ -1,0 +1,77 @@
+# Zune (classic and Zune HD)
+
+Settings ▸ **Device** `zune` (aliases `zune-hd`, `zune-classic`, `zune-80`, `zune-120`, `zune-30`) is a Microsoft Zune. It isn't a drive: Media Ferry talks to it over USB (MTP), and signs in with the Zune's MTPZ handshake before writing anything. A plugged-in Zune shows on the Devices screen (`d`) with its model, picture and free space.
+
+Checked so far on a classic Zune (it reports 127.8 GB). The Zune HD is expected to work, but hasn't been tested. The build plan and what was found on the device are in [`zune-plan.md`](zune-plan.md).
+
+## Before the first sync
+
+- **MTPZ key file.** A Zune only takes writes from software that completes its handshake, and Media Ferry doesn't ship the keys. Put the key file at `~/.mtpz-data`, or set its path in Settings ▸ **Zune key file**. Settings ▸ **Zune connection** checks the file and the handshake. Without the key file, Preview still works; Sync doesn't.
+- **macOS:** close Image Capture and Photos, or anything else that grabs cameras and players. If one of them holds the Zune, Media Ferry says so ("could not open … exclusive access").
+- **Windows:** the Zune needs the WinUSB driver (from Zadig) in place of the Zune software's own driver. This isn't tested yet.
+- **ffmpeg**, for anything the Zune doesn't play (below). On a Mac: `brew install ffmpeg`. On Windows and Linux, the first sync that needs ffmpeg downloads an LGPL build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds), checks it against the release's checksums and keeps it in the app's data folder. Set `MEDIA_FERRY_NO_FFMPEG_FETCH=1` to stop the download, or set Settings ▸ **Zune ffmpeg** to the one to use.
+
+## What a sync does
+
+In order:
+
+1. **Plays.** It reads every track's play count, and the plays since the last sync are queued for ListenBrainz ([below](#plays-and-hearts)).
+2. **Music.** It converts what needs converting, uploads the new and changed tracks, and removes the ones no longer planned. Each track goes in `Music/<album artist>/<album>/` with its album and cover, so the Zune's Artists, Albums and Songs menus list it. Album art is set from the file's own picture or the folder's image, at 240 × 240.
+3. **Likes.** It swaps hearts with your likes ([below](#plays-and-hearts)).
+4. **Playlists.** It writes your library playlists ([below](#playlists)).
+
+Each sync's log is saved in `.sony-sync/logs/` (the newest 30 are kept).
+
+## Formats
+
+| In the library | On the Zune |
+|---|---|
+| MP3, AAC in `.m4a` | as they are |
+| FLAC, ALAC (`.m4a`), WAV, AIFF, bare `.aac` | converted to AAC 256k (`.m4a`) |
+| DSD (`.dsf`, `.dff`) | converted the same way (not checked on a Zune yet) |
+
+Converted files are stereo, at 44.1 or 48 kHz (higher rates come down). Apple's AAC encoder is used when ffmpeg has it. A few files are converted at once, one per CPU core, while the earlier ones are sent.
+
+Converted files are kept in `.sony-sync/zune-convert/` (up to 4 GB, oldest out first), so a retried upload or a second Zune doesn't convert again. A file already on the Zune and unchanged is never converted again: the plan skips it. Converting stops while the computer's disk has less than 3 GB free.
+
+For planning, a file still to convert counts at half its size, which is on the safe side (FLAC to AAC 256k is closer to a quarter). The budget is the Zune's free space, and what is on it already costs nothing.
+
+## What is on it already
+
+Listing the Zune (Preview, Refresh, Index the player) matches its tracks to your library by their tags: album and title, then artist, then track number. A matched track counts as that library file, so a sync doesn't send it again. Tracks that match nothing (podcasts, music not in your library) are left alone.
+
+With the whole library chosen for the Zune, matched tracks stay and the rest of the space is filled. With **music chosen for the player** (`4`), the Zune holds exactly that: a sync removes every other track it can tie to your library, including ones that were there before Media Ferry. Only the unmatched ones stay.
+
+## Plays and hearts
+
+- **Plays.** The Zune keeps a running total of plays per track, with no dates. Each sync queues the plays since the last one, dated at the sync, one track length apart. **Upload scrobbles** (`6`) sends them, with the player named "Zune". They wait in `.sony-sync/zune/<serial>/.scrobbler.log` on this computer. The first sync only records the totals: plays from before Media Ferry are not sent. Podcast episodes are left out.
+- **Hearts.** A heart on the Zune is a like. In the likes sync (`5`, and every Sync), the Zune's hearts go to ListenBrainz (and MusicBee, on Windows), and likes from them become hearts on the Zune. A heart comes off when you unlike the track elsewhere. A broken heart is never overwritten.
+
+## Playlists
+
+Each library playlist in the plan goes on the Zune as a playlist, holding the tracks of it that are on the Zune, in order. A sync keeps them up to date, makes one again if you delete it on the Zune, and removes the ones no longer planned. Playlists made on the Zune, or by other software, are left alone.
+
+With music chosen for the player, a playlist goes on only if you choose it too (the Playlists view in `4`).
+
+## Not on a Zune
+
+The iPod database (`b`), AudioMuse mixes and Navidrome playlists (both written as files on the player), and eject (unplug the Zune when no task is running).
+
+## Troubleshooting
+
+| Message | What to do |
+|---|---|
+| could not open … exclusive access | Quit Image Capture, Photos, or another app holding the Zune, and try again |
+| the handshake did not run / the key file was refused | Check Settings ▸ Zune connection and the key file |
+| N file(s) skipped — they need converting: there's no ffmpeg | Install ffmpeg, or set Settings ▸ Zune ffmpeg |
+| stopped after 3 failures in a row | The Zune stopped taking files: unplug it, plug it back in and sync again. What was sent is kept. |
+
+## For developers
+
+Hardware checks are ignored tests in `tests/zune_hardware.rs`, one at a time:
+
+```bash
+cargo test --test zune_hardware <name> -- --ignored --nocapture --test-threads=1
+```
+
+The read-only ones list the formats and properties the Zune offers, its tracks, and what a sync would do. The ones that write say so in their doc comment.

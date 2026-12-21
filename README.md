@@ -129,6 +129,7 @@ Set the kind in Settings ▸ **Device**. Media Ferry detects most of them on its
 | <img src="assets/players/nw-wm1a.png" width="48" alt="NW-WM1A"> | `stock` (`wm1a`) | `DevIcon.fil` / `DevLogo.fil` | `MUSIC/` | relative `.m3u` | `Liked Songs.m3u` | `.scrobbler.log`, if a recorder writes it |
 | <img src="assets/players/nw-zx500.png" width="48" alt="NW-ZX500"> | `android-walkman` | set by hand | `Music/` | relative `.m3u8` | `Liked Songs.m3u8` | not used (the player has WiFi) |
 | <img src="assets/players/ipod.png" width="48" alt="iPod Classic"> | `ipod` (`rockbox`) | `iPod_Control/` | `iPod_Control/Music/Fnn/` | `/Playlists/*.m3u8` + iTunesDB | 5-star rating | `/.scrobbler.log` |
+| <img src="assets/players/zune-80.png" width="48" alt="Zune 80"> <img src="assets/players/zune-hd.png" width="48" alt="Zune HD"> | `zune` | USB (MTP) | `Music/` objects over MTP; lossless converted to AAC 256k | playlist objects | hearts | play counts, queued on this computer |
 
 After a copy, unplug and let the player rebuild its library (on Android: W. Music ▸ Update Database).
 
@@ -165,6 +166,15 @@ iPod Classic 6G/6.5G/7G dual-booting Rockbox and Apple firmware (stock or Repris
 > Before the first sync, set the iPod up once in Finder or iTunes so it has an iTunesDB of its own.
 
 The rest (playlists, play counts, scrobbles, artwork) is in [`docs/ipod.md`](docs/ipod.md).
+
+### Zune (classic and Zune HD)
+
+Not a drive: Media Ferry works over USB (MTP) and signs in with the Zune's MTPZ handshake, so it needs a key file you supply (`~/.mtpz-data`, or Settings ▸ **Zune key file**). FLAC, ALAC, WAV and the like are converted to AAC 256k with ffmpeg. Plays are queued for ListenBrainz, hearts sync with your likes, and library playlists become Zune playlists. Checked on a classic Zune; the Zune HD is not tested yet.
+
+> [!IMPORTANT]
+> On a Mac, quit Image Capture and Photos before a sync: either can hold the Zune.
+
+Setup, formats, plays, hearts and troubleshooting are in [`docs/zune.md`](docs/zune.md).
 
 ## Choosing music
 

@@ -25,15 +25,15 @@ use ratatui::{Frame, Terminal};
 
 use crate::art::{self, ArtRaster};
 use crate::audiomuse;
+use crate::badge;
 use crate::catalog;
 use crate::credentials::Credentials;
 use crate::eject;
-use crate::badge;
 use crate::ferry;
-use crate::night;
 use crate::likes;
 use crate::listenbrainz::ListenBrainz;
 use crate::navidrome;
+use crate::night;
 use crate::rain;
 use crate::sprites;
 use crate::storage;
@@ -490,7 +490,9 @@ impl App {
             }) => {
                 // kept on disk, so the log can be read after this screen closes
                 match crate::tasklog::save(&title, &logs) {
-                    Ok(path) => logs.push(format!("Log saved: {}", crate::zune::keys::shown(&path))),
+                    Ok(path) => {
+                        logs.push(format!("Log saved: {}", crate::zune::keys::shown(&path)))
+                    }
                     Err(e) => logs.push(format!("Log not saved: {e}")),
                 }
                 self.show_text(&title, logs);
@@ -1354,12 +1356,20 @@ impl App {
                 }
             }
             "zune_ffmpeg" => {
-                let v = if answer.trim() == "-" { String::new() } else { answer.trim().to_string() };
+                let v = if answer.trim() == "-" {
+                    String::new()
+                } else {
+                    answer.trim().to_string()
+                };
                 self.config.settings.zune_ffmpeg = v;
                 self.toast = crate::zune::convert::status(&self.config.settings.zune_ffmpeg);
             }
             "zune_keys" => {
-                let v = if answer.trim() == "-" { String::new() } else { answer.trim().to_string() };
+                let v = if answer.trim() == "-" {
+                    String::new()
+                } else {
+                    answer.trim().to_string()
+                };
                 self.config.settings.zune_key_file = v;
                 self.toast = crate::zune::keys::status(&self.config.settings.zune_key_file);
             }
@@ -2230,7 +2240,10 @@ fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
         ("name", "Walkman name"),
         ("known", "Other players (⏎ choose)"),
         ("dest", "Destination (internal/sd/auto)"),
-        ("kind", "Device (cinder / android-walkman / stock / ipod / zune)"),
+        (
+            "kind",
+            "Device (cinder / android-walkman / stock / ipod / zune)",
+        ),
         (
             "ipod_firmware",
             "iPod firmware (auto / stock / repriseos / rockbox / rockwheel)",
@@ -2362,7 +2375,10 @@ fn settings_value(app: &App, kind: &str) -> String {
             }
         }
         "dest" if !app.config.settings.has_sd_slot() => {
-            format!("internal ({} has no SD card)", single_volume_name(&app.config))
+            format!(
+                "internal ({} has no SD card)",
+                single_volume_name(&app.config)
+            )
         }
         "sd" | "sd_max" if !app.config.settings.has_sd_slot() => {
             format!("none — {} has no SD card", single_volume_name(&app.config))
@@ -2584,8 +2600,7 @@ fn header<'a>(app: &'a App) -> Line<'a> {
 fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     let mut row = Rect { height: 1, ..area };
     let status = header(app);
-    let with_badge = area.height >= badge::ROWS
-        && area.width >= badge::WIDTH + 1 + 14;
+    let with_badge = area.height >= badge::ROWS && area.width >= badge::WIDTH + 1 + 14;
     if with_badge {
         frame.render_widget(badge::Badge { ms: clock_ms() }, area);
         // The title sits level with the ferry's hull.
@@ -4776,7 +4791,11 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
             .borders(Borders::ALL)
             .border_style(Style::default().fg(Color::DarkGray));
         // Album art while files go by; night music for anything else.
-        let block = if path.is_some() { block.title(" art ") } else { block };
+        let block = if path.is_some() {
+            block.title(" art ")
+        } else {
+            block
+        };
         let inner = block.inner(art_area);
         frame.render_widget(block, art_area);
         if let Some(path) = path {
@@ -4798,7 +4817,12 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
                 inner,
             );
         } else {
-            frame.render_widget(night::NightMusic { scene: night_scene(&p) }, inner);
+            frame.render_widget(
+                night::NightMusic {
+                    scene: night_scene(&p),
+                },
+                inner,
+            );
         }
     }
 }
@@ -5026,8 +5050,9 @@ fn action_enabled(config: &AppConfig, action: &str) -> bool {
     !(cinder_only(action) && config.is_android())
 }
 
-/// What a Zune can do in this build: library work, choosing music, setup.
-/// Anything that reads or writes the player waits for the later phases.
+/// What a Zune can do: everything but the iPod's database, AudioMuse mixes
+/// and Navidrome playlists (both written as files on the player), and eject
+/// (it isn't a mounted volume).
 fn zune_action(action: &str) -> bool {
     matches!(
         action,
@@ -5035,6 +5060,10 @@ fn zune_action(action: &str) -> bool {
             | "sync"
             | "plan"
             | "refresh"
+            | "playlists"
+            | "likes"
+            | "scrobbles"
+            | "cleanup"
             | "index_walkman"
             | "devices"
             | "index_library"
@@ -6189,7 +6218,11 @@ mod dest_bar_tests {
             let mut terminal = ratatui::Terminal::new(backend).unwrap();
             terminal.draw(|f| super::draw(f, &app)).unwrap();
             let buf = terminal.backend().buffer().clone();
-            let row = |y: u16| (0..120).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>();
+            let row = |y: u16| {
+                (0..120)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            };
             (0..2).map(row).collect::<Vec<_>>()
         };
         let tall = shot(30);
@@ -6251,12 +6284,24 @@ mod zune_tests {
     #[test]
     fn a_zune_offers_only_what_this_build_can_do() {
         for on in [
-            "choose", "sync", "plan", "refresh", "index_walkman", "devices", "index_library",
-            "settings", "accounts", "quit",
+            "choose",
+            "sync",
+            "plan",
+            "refresh",
+            "index_walkman",
+            "devices",
+            "index_library",
+            "settings",
+            "accounts",
+            "quit",
+            "playlists",
+            "likes",
+            "scrobbles",
+            "cleanup",
         ] {
             assert!(zune_action(on), "{on}");
         }
-        for off in ["playlists", "likes", "scrobbles", "cleanup", "eject", "ipod_db"] {
+        for off in ["eject", "ipod_db", "audiomuse", "navidrome"] {
             assert!(!zune_action(off), "{off}");
         }
     }

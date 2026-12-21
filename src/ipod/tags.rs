@@ -282,7 +282,11 @@ fn wav_without_info(path: &Path) -> Option<Vec<u8>> {
     let data = data_header?;
     let data_size = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
     let mut out = b"RIFF".to_vec();
-    out.extend((4 + kept.len() as u32 + 8).saturating_add(data_size).to_le_bytes());
+    out.extend(
+        (4 + kept.len() as u32 + 8)
+            .saturating_add(data_size)
+            .to_le_bytes(),
+    );
     out.extend(b"WAVE");
     out.extend(kept);
     out.extend(data);
@@ -481,7 +485,10 @@ mod tests {
         std::fs::write(&p, &bytes).unwrap();
         assert!(lofty::read_from_path(&p).is_err(), "lofty alone refuses it");
         let t = read(&p).unwrap();
-        assert_eq!((t.title.as_str(), t.album.as_str(), t.track), ("Wonderwall", "Morning Glory?", 3));
+        assert_eq!(
+            (t.title.as_str(), t.album.as_str(), t.track),
+            ("Wonderwall", "Morning Glory?", 3)
+        );
         assert_eq!((t.samplerate, t.length_ms), (8_000, 1_000));
     }
 

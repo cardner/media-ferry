@@ -39,7 +39,13 @@ pub fn weights(text: &str) -> Option<Vec<u32>> {
     Some(
         codes[start..]
             .iter()
-            .map(|&c| if c < 0x100 { table[c as usize] } else { c as u32 })
+            .map(|&c| {
+                if c < 0x100 {
+                    table[c as usize]
+                } else {
+                    c as u32
+                }
+            })
             .filter(|&w| w != 0)
             .collect(),
     )
@@ -78,8 +84,8 @@ const KANA_ROWS: [(u32, char); 10] = [
 ];
 /// Doubles join their base.
 const HANGUL_INITIALS: [char; 19] = [
-    'ㄱ', 'ㄱ', 'ㄴ', 'ㄷ', 'ㄷ', 'ㄹ', 'ㅁ', 'ㅂ', 'ㅂ', 'ㅅ', 'ㅅ', 'ㅇ', 'ㅈ', 'ㅈ', 'ㅊ', 'ㅋ', 'ㅌ',
-    'ㅍ', 'ㅎ',
+    'ㄱ', 'ㄱ', 'ㄴ', 'ㄷ', 'ㄷ', 'ㄹ', 'ㅁ', 'ㅂ', 'ㅂ', 'ㅅ', 'ㅅ', 'ㅇ', 'ㅈ', 'ㅈ', 'ㅊ', 'ㅋ',
+    'ㅌ', 'ㅍ', 'ㅎ',
 ];
 const HASH: u16 = b'#' as u16;
 
@@ -95,13 +101,23 @@ pub fn jump_letter(k: &Key) -> u16 {
         return HASH;
     }
     if w <= letters[25].0 {
-        let c = letters.iter().filter(|(lw, _)| *lw <= w).next_back().unwrap().1;
+        let c = letters
+            .iter()
+            .filter(|(lw, _)| *lw <= w)
+            .next_back()
+            .unwrap()
+            .1;
         return c as u16;
     }
     if (0x3041..=0x3096).contains(&w) || (0x30A1..=0x30F6).contains(&w) {
         let katakana = w >= 0x30A1;
         let off = w - if katakana { 0x60 } else { 0 } - 0x3000;
-        let row = KANA_ROWS.iter().filter(|(start, _)| *start <= off).next_back().unwrap().1;
+        let row = KANA_ROWS
+            .iter()
+            .filter(|(start, _)| *start <= off)
+            .next_back()
+            .unwrap()
+            .1;
         return (row as u32 + if katakana { 0x60 } else { 0 }) as u16;
     }
     if (0xAC00..=0xD7A3).contains(&w) {

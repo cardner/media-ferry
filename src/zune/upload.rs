@@ -54,7 +54,11 @@ pub enum Ready {
     Track(Track),
     /// Converted to AAC first (`track` describes the converted file). `what`
     /// is the source format ("FLAC", "ALAC", …), `rate` its sample rate.
-    Convert { track: Track, what: String, rate: u32 },
+    Convert {
+        track: Track,
+        what: String,
+        rate: u32,
+    },
 }
 
 /// How lossless files are converted: ffmpeg, and where the results are kept.
@@ -83,7 +87,9 @@ pub fn mp4_codec(path: &Path) -> String {
     let Ok(mut f) = std::fs::File::open(path) else {
         return String::new();
     };
-    match Mp4File::read_from(&mut f, ParseOptions::new().read_tags(false)).map(|m| *m.properties().codec()) {
+    match Mp4File::read_from(&mut f, ParseOptions::new().read_tags(false))
+        .map(|m| *m.properties().codec())
+    {
         Ok(Mp4Codec::AAC) => "aac".into(),
         Ok(Mp4Codec::ALAC) => "alac".into(),
         _ => String::new(),
@@ -130,7 +136,11 @@ pub fn prepare(path: &Path, rel: &str, row: Option<&FileRow>) -> Ready {
             (format::M4A, "m4a", Some(what))
         }
     };
-    let mut t = Track { format: fmt, extension: extension.into(), ..Track::default() };
+    let mut t = Track {
+        format: fmt,
+        extension: extension.into(),
+        ..Track::default()
+    };
     if let Some(i) = info {
         t.title = i.title;
         t.artist = i.artist;
@@ -166,11 +176,18 @@ pub fn prepare(path: &Path, rel: &str, row: Option<&FileRow>) -> Ready {
         fill(&mut t.album_artist, parts[parts.len() - 3]);
         fill(&mut t.album, parts[parts.len() - 2]);
     }
-    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     fill(&mut t.title, &stem);
     match convert {
         None => Ready::Track(t),
-        Some(what) => Ready::Convert { track: t, what, rate },
+        Some(what) => Ready::Convert {
+            track: t,
+            what,
+            rate,
+        },
     }
 }
 
@@ -184,7 +201,11 @@ pub fn cover_jpeg(path: &Path) -> Option<Vec<u8>> {
             std::fs::read(crate::ipod::artwork::folder_image(dir)?).ok()
         })?;
     let img = image::load_from_memory(&bytes).ok()?;
-    let img = if img.width() > 240 || img.height() > 240 { img.thumbnail(240, 240) } else { img };
+    let img = if img.width() > 240 || img.height() > 240 {
+        img.thumbnail(240, 240)
+    } else {
+        img
+    };
     let mut out = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)
         .encode_image(&img.to_rgb8())
@@ -236,10 +257,21 @@ pub fn run(
         result.log("Zune: nothing changed — it reports no storage");
         return result;
     };
+    progress("Zune: reading plays", 0, 0);
+    super::stats::record_plays(&mut session, cat, &serial, &mut result);
     let converter = converter_for(work, ffmpeg_setting, cat, &mut result, progress);
     let mut table = cat.zune_objects(&serial);
     let mut w = Writer::new(&mut session, storage_id);
-    apply(&serial, &mut w, &mut table, work, converter.as_ref(), cat, &mut result, progress);
+    apply(
+        &serial,
+        &mut w,
+        &mut table,
+        work,
+        converter.as_ref(),
+        cat,
+        &mut result,
+        progress,
+    );
     if let Err(e) = cat.set_zune_objects(&serial, &table.values().cloned().collect::<Vec<_>>()) {
         result.log(format!("Zune: catalog not saved: {e}"));
     }
@@ -247,7 +279,9 @@ pub fn run(
     device::invalidate_disk_usage(root);
 
     progress("Zune: listing what is on it now", 0, 0);
-    match library::index(cat, root, &mut |step| progress(&format!("Zune: {step}"), 0, 0)) {
+    match library::index(cat, root, &mut |step| {
+        progress(&format!("Zune: {step}"), 0, 0)
+    }) {
         Ok(stats) => result.log(stats.summary()),
         Err(e) => result.log(format!("Zune: not listed again: {e}")),
     }
@@ -290,10 +324,15 @@ fn converter_for(
                 crate::zune::keys::shown(&ffmpeg.path),
                 ffmpeg.encoder
             ));
-            Some(Converter { ffmpeg, cache: super::convert::cache_dir() })
+            Some(Converter {
+                ffmpeg,
+                cache: super::convert::cache_dir(),
+            })
         }
         Err(why) => {
-            result.log(format!("Zune: files that need converting are skipped — {why}"));
+            result.log(format!(
+                "Zune: files that need converting are skipped — {why}"
+            ));
             None
         }
     }
@@ -301,7 +340,10 @@ fn converter_for(
 
 /// How many files are converted at once, ahead of sending.
 fn batch_size() -> usize {
-    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 12)
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(2, 12)
 }
 
 /// The sync itself, on any [`Link`](super::objects::Link). `table` is the
@@ -320,7 +362,10 @@ pub fn apply<L: super::objects::Link>(
 ) {
     let handle_of = |table: &HashMap<u32, ZuneObject>, rel: &str| {
         let key = storage::fold_rel(rel);
-        table.values().find(|o| storage::fold_rel(&o.rel) == key).map(|o| o.handle)
+        table
+            .values()
+            .find(|o| storage::fold_rel(&o.rel) == key)
+            .map(|o| o.handle)
     };
 
     // 1. moves: the catalog follows the library's new name
@@ -338,7 +383,9 @@ pub fn apply<L: super::objects::Link>(
         }
     }
     if moved > 0 {
-        result.log(format!("Zune: {moved} renamed in the library, kept on the Zune"));
+        result.log(format!(
+            "Zune: {moved} renamed in the library, kept on the Zune"
+        ));
     }
 
     // 2. removals
@@ -382,7 +429,13 @@ pub fn apply<L: super::objects::Link>(
     'batches: for batch in uploads.chunks(batch_size()) {
         let ready: Vec<Ready> = batch
             .iter()
-            .map(|up| prepare(Path::new(&up.src), &up.rel, lib.get(&storage::fold_rel(&up.rel))))
+            .map(|up| {
+                prepare(
+                    Path::new(&up.src),
+                    &up.rel,
+                    lib.get(&storage::fold_rel(&up.rel)),
+                )
+            })
             .collect();
         let mut to_convert: Vec<usize> = (0..batch.len())
             .filter(|&i| converter.is_some() && matches!(ready[i], Ready::Convert { .. }))
@@ -398,14 +451,26 @@ pub fn apply<L: super::objects::Link>(
         }
         let mut files: HashMap<usize, Result<PathBuf, String>> = HashMap::new();
         if let (Some(conv), false) = (converter, to_convert.is_empty()) {
-            progress(&format!("Converting {} file(s)", to_convert.len()), done, total);
+            progress(
+                &format!("Converting {} file(s)", to_convert.len()),
+                done,
+                total,
+            );
             use rayon::prelude::*;
             files = to_convert
                 .par_iter()
                 .map(|&i| {
-                    let Ready::Convert { rate, .. } = &ready[i] else { unreachable!() };
+                    let Ready::Convert { rate, .. } = &ready[i] else {
+                        unreachable!()
+                    };
                     let up = batch[i];
-                    let out = super::convert::converted(&conv.ffmpeg, &conv.cache, Path::new(&up.src), &up.content_key, *rate);
+                    let out = super::convert::converted(
+                        &conv.ffmpeg,
+                        &conv.cache,
+                        Path::new(&up.src),
+                        &up.content_key,
+                        *rate,
+                    );
                     (i, out)
                 })
                 .collect();
@@ -445,18 +510,21 @@ pub fn apply<L: super::objects::Link>(
                     continue;
                 }
             };
-            let outcome = Ok::<_, ZuneError>(bytes)
-                .and_then(|bytes| {
-                    let dir = src.parent().map(Path::to_path_buf).unwrap_or_default();
-                    let cover = covers.entry(dir).or_insert_with(|| cover_jpeg(&src));
-                    let base = done;
-                    let size = up.size;
-                    let sending = bytes.len().max(1) as u64;
-                    // progress counts the library file's size, as the plan does
-                    w.push(&track, &bytes, cover.as_deref(), &mut |sent| {
-                        progress(&up.label, base + (sent as u64).min(sending) * size / sending, total)
-                    })
-                });
+            let outcome = Ok::<_, ZuneError>(bytes).and_then(|bytes| {
+                let dir = src.parent().map(Path::to_path_buf).unwrap_or_default();
+                let cover = covers.entry(dir).or_insert_with(|| cover_jpeg(&src));
+                let base = done;
+                let size = up.size;
+                let sending = bytes.len().max(1) as u64;
+                // progress counts the library file's size, as the plan does
+                w.push(&track, &bytes, cover.as_deref(), &mut |sent| {
+                    progress(
+                        &up.label,
+                        base + (sent as u64).min(sending) * size / sending,
+                        total,
+                    )
+                })
+            });
             done += up.size;
             match outcome {
                 Ok(p) => {
@@ -504,7 +572,10 @@ pub fn apply<L: super::objects::Link>(
     }
     progress("Zune: sent", total, total.max(1));
     if converted_n > 0 {
-        result.log(format!("Zune: {converted_n} file(s) converted to AAC {}", super::convert::BITRATE));
+        result.log(format!(
+            "Zune: {converted_n} file(s) converted to AAC {}",
+            super::convert::BITRATE
+        ));
     }
     let mut what: Vec<_> = skipped.into_iter().collect();
     what.sort();
@@ -516,7 +587,10 @@ pub fn apply<L: super::objects::Link>(
             (None, Some(_)) => "not converted".into(),
             (None, None) => "there's no ffmpeg".into(),
         };
-        result.log(format!("Zune: {n} file(s) skipped — they need converting: {why} ({})", kinds.join(", ")));
+        result.log(format!(
+            "Zune: {n} file(s) skipped — they need converting: {why} ({})",
+            kinds.join(", ")
+        ));
     }
 }
 
@@ -526,7 +600,12 @@ mod tests {
     use crate::zune::objects::fake::Fake;
 
     fn obj(handle: u32, rel: &str) -> ZuneObject {
-        ZuneObject { handle, rel: rel.into(), content_key: "old".into(), ..ZuneObject::default() }
+        ZuneObject {
+            handle,
+            rel: rel.into(),
+            content_key: "old".into(),
+            ..ZuneObject::default()
+        }
     }
 
     fn up(lib: &Path, rel: &str) -> Upload {
@@ -546,25 +625,54 @@ mod tests {
         let good = "Art/Alb/05 Here.mp3";
         std::fs::create_dir_all(lib.join("Art/Alb")).unwrap();
         std::fs::write(lib.join(good), b"abc").unwrap();
-        let mut uploads: Vec<Upload> = (1..=4).map(|i| up(&lib, &format!("Art/Alb/0{i} Gone.mp3"))).collect();
+        let mut uploads: Vec<Upload> = (1..=4)
+            .map(|i| up(&lib, &format!("Art/Alb/0{i} Gone.mp3")))
+            .collect();
         uploads.push(up(&lib, good));
         let mut cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
         let mut dev = Fake::default();
         let mut table = HashMap::new();
         let mut result = SyncResult::default();
-        let work = Work { uploads, ..Work::default() };
+        let work = Work {
+            uploads,
+            ..Work::default()
+        };
         let mut w = Writer::new(&mut dev, 1);
-        apply("s", &mut w, &mut table, &work, None, &mut cat, &mut result, &mut |_, _, _| {});
+        apply(
+            "s",
+            &mut w,
+            &mut table,
+            &work,
+            None,
+            &mut cat,
+            &mut result,
+            &mut |_, _, _| {},
+        );
         assert_eq!((result.copied, result.failed), (1, 4), "{:?}", result.logs);
-        assert!(!result.logs.iter().any(|l| l.contains("stopped")), "{:?}", result.logs);
-        assert!(result.logs.iter().any(|l| l.starts_with("! Art/Alb/01 Gone.mp3: could not read")), "{:?}", result.logs);
+        assert!(
+            !result.logs.iter().any(|l| l.contains("stopped")),
+            "{:?}",
+            result.logs
+        );
+        assert!(
+            result
+                .logs
+                .iter()
+                .any(|l| l.starts_with("! Art/Alb/01 Gone.mp3: could not read")),
+            "{:?}",
+            result.logs
+        );
     }
 
     #[test]
     fn a_sync_moves_removes_replaces_adds_and_skips_what_needs_converting() {
         let tmp = tempfile::tempdir().unwrap();
         let lib = tmp.path().join("lib");
-        for rel in ["Art/Alb/01 New.mp3", "Art/Alb/02 Changed.mp3", "Art/Alb/03 Big.flac"] {
+        for rel in [
+            "Art/Alb/01 New.mp3",
+            "Art/Alb/02 Changed.mp3",
+            "Art/Alb/03 Big.flac",
+        ] {
             std::fs::create_dir_all(lib.join(rel).parent().unwrap()).unwrap();
             std::fs::write(lib.join(rel), b"abc").unwrap();
         }
@@ -581,8 +689,14 @@ mod tests {
             ..Track::default()
         };
         let old = w.push(&t("Old"), b"o", None, &mut |_| {}).unwrap().handle;
-        let renamed = w.push(&t("Before"), b"b", None, &mut |_| {}).unwrap().handle;
-        let changed = w.push(&t("Changed"), b"c", None, &mut |_| {}).unwrap().handle;
+        let renamed = w
+            .push(&t("Before"), b"b", None, &mut |_| {})
+            .unwrap()
+            .handle;
+        let changed = w
+            .push(&t("Changed"), b"c", None, &mut |_| {})
+            .unwrap()
+            .handle;
         let mut table = HashMap::from([
             (old, obj(old, "Art/Alb/old.mp3")),
             (renamed, obj(renamed, "Art/Alb/before.mp3")),
@@ -599,20 +713,60 @@ mod tests {
         };
         let mut result = SyncResult::default();
         let mut w = Writer::new(&mut dev, 1);
-        apply("s", &mut w, &mut table, &work, None, &mut cat, &mut result, &mut |_, _, _| {});
+        apply(
+            "s",
+            &mut w,
+            &mut table,
+            &work,
+            None,
+            &mut cat,
+            &mut result,
+            &mut |_, _, _| {},
+        );
 
-        assert_eq!((result.copied, result.skipped, result.failed), (2, 1, 0), "{:?}", result.logs);
+        assert_eq!(
+            (result.copied, result.skipped, result.failed),
+            (2, 1, 0),
+            "{:?}",
+            result.logs
+        );
         let mut rels: Vec<&str> = table.values().map(|o| o.rel.as_str()).collect();
         rels.sort();
-        assert_eq!(rels, ["Art/Alb/01 New.mp3", "Art/Alb/02 Changed.mp3", "Art/Alb/after.mp3"]);
-        assert_eq!(table[&renamed].rel, "Art/Alb/after.mp3", "a move keeps the device track");
+        assert_eq!(
+            rels,
+            [
+                "Art/Alb/01 New.mp3",
+                "Art/Alb/02 Changed.mp3",
+                "Art/Alb/after.mp3"
+            ]
+        );
+        assert_eq!(
+            table[&renamed].rel, "Art/Alb/after.mp3",
+            "a move keeps the device track"
+        );
         assert!(!dev.objects.contains_key(&old), "removed");
-        assert!(!dev.objects.contains_key(&changed), "the old version of a changed file is gone");
-        let new_changed = table.values().find(|o| o.rel == "Art/Alb/02 Changed.mp3").unwrap();
+        assert!(
+            !dev.objects.contains_key(&changed),
+            "the old version of a changed file is gone"
+        );
+        let new_changed = table
+            .values()
+            .find(|o| o.rel == "Art/Alb/02 Changed.mp3")
+            .unwrap();
         assert_eq!(new_changed.content_key, "key-Art/Alb/02 Changed.mp3");
         assert!(!new_changed.adopted);
-        assert!(dev.by_path("Music/Art/Alb/01 New.mp3").is_some(), "{:?}", dev.paths());
-        assert!(result.logs.iter().any(|l| l.contains("1 file(s) skipped") && l.contains("1 FLAC") && l.contains("no ffmpeg")), "{:?}", result.logs);
+        assert!(
+            dev.by_path("Music/Art/Alb/01 New.mp3").is_some(),
+            "{:?}",
+            dev.paths()
+        );
+        assert!(
+            result.logs.iter().any(|l| l.contains("1 file(s) skipped")
+                && l.contains("1 FLAC")
+                && l.contains("no ffmpeg")),
+            "{:?}",
+            result.logs
+        );
     }
 
     #[test]
@@ -620,16 +774,41 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let f = tmp.path().join("07 Song.mp3");
         std::fs::write(&f, b"not really mp3").unwrap();
-        let row = FileRow { title: "Song!".into(), artist: "Feat".into(), track_no: 7, ..FileRow::default() };
-        let Ready::Track(t) = prepare(&f, "Band/Record/07 Song.mp3", Some(&row)) else { panic!() };
+        let row = FileRow {
+            title: "Song!".into(),
+            artist: "Feat".into(),
+            track_no: 7,
+            ..FileRow::default()
+        };
+        let Ready::Track(t) = prepare(&f, "Band/Record/07 Song.mp3", Some(&row)) else {
+            panic!()
+        };
         assert_eq!(
-            (t.title.as_str(), t.artist.as_str(), t.album_artist.as_str(), t.album.as_str(), t.track_no),
+            (
+                t.title.as_str(),
+                t.artist.as_str(),
+                t.album_artist.as_str(),
+                t.album.as_str(),
+                t.track_no
+            ),
             ("Song!", "Feat", "Band", "Record", 7)
         );
-        let Ready::Track(t) = prepare(&f, "loose.mp3", None) else { panic!() };
-        assert_eq!((t.title.as_str(), t.filed_artist()), ("07 Song", "Unknown Artist"));
-        let Ready::Convert { track, what, .. } = prepare(&tmp.path().join("x.flac"), "A/B/x.flac", None) else { panic!() };
-        assert_eq!((what.as_str(), track.format, track.extension.as_str()), ("FLAC", format::M4A, "m4a"));
+        let Ready::Track(t) = prepare(&f, "loose.mp3", None) else {
+            panic!()
+        };
+        assert_eq!(
+            (t.title.as_str(), t.filed_artist()),
+            ("07 Song", "Unknown Artist")
+        );
+        let Ready::Convert { track, what, .. } =
+            prepare(&tmp.path().join("x.flac"), "A/B/x.flac", None)
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (what.as_str(), track.format, track.extension.as_str()),
+            ("FLAC", format::M4A, "m4a")
+        );
         assert_eq!(track.filed_artist(), "A");
     }
 
@@ -643,7 +822,10 @@ mod tests {
         assert!(!needs_converting(&cat, &m4a, "k1"));
         assert_eq!(cat.codec("k1"), None);
         cat.set_codec("k1", "alac");
-        assert!(needs_converting(&cat, &m4a, "k1"), "the remembered answer is used");
+        assert!(
+            needs_converting(&cat, &m4a, "k1"),
+            "the remembered answer is used"
+        );
         assert!(needs_converting(&cat, &tmp.path().join("b.flac"), "k2"));
         assert!(!needs_converting(&cat, &tmp.path().join("c.mp3"), "k3"));
     }
@@ -665,29 +847,73 @@ mod tests {
         wav.extend((36 + data.len() as u32).to_le_bytes());
         wav.extend(b"WAVEfmt ");
         wav.extend(16u32.to_le_bytes());
-        for v in [1u16, 1] { wav.extend(v.to_le_bytes()); }
-        for v in [8_000u32, 16_000] { wav.extend(v.to_le_bytes()); }
-        for v in [2u16, 16] { wav.extend(v.to_le_bytes()); }
+        for v in [1u16, 1] {
+            wav.extend(v.to_le_bytes());
+        }
+        for v in [8_000u32, 16_000] {
+            wav.extend(v.to_le_bytes());
+        }
+        for v in [2u16, 16] {
+            wav.extend(v.to_le_bytes());
+        }
         wav.extend(b"data");
         wav.extend((data.len() as u32).to_le_bytes());
         wav.extend(&data);
         std::fs::write(lib.join(rel), &wav).unwrap();
-        let conv = Converter { ffmpeg, cache: tmp.path().join("cache") };
+        let conv = Converter {
+            ffmpeg,
+            cache: tmp.path().join("cache"),
+        };
         let mut cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
         let mut dev = Fake::default();
         let mut table = HashMap::new();
-        let work = Work { uploads: vec![up(&lib, rel)], ..Work::default() };
+        let work = Work {
+            uploads: vec![up(&lib, rel)],
+            ..Work::default()
+        };
         let mut result = SyncResult::default();
         let mut w = Writer::new(&mut dev, 1);
-        apply("s", &mut w, &mut table, &work, Some(&conv), &mut cat, &mut result, &mut |_, _, _| {});
-        assert_eq!((result.copied, result.skipped, result.failed), (1, 0, 0), "{:?}", result.logs);
-        let h = dev.by_path("Music/Art/Alb/01 Tone.m4a").expect("sent as .m4a");
+        apply(
+            "s",
+            &mut w,
+            &mut table,
+            &work,
+            Some(&conv),
+            &mut cat,
+            &mut result,
+            &mut |_, _, _| {},
+        );
+        assert_eq!(
+            (result.copied, result.skipped, result.failed),
+            (1, 0, 0),
+            "{:?}",
+            result.logs
+        );
+        let h = dev
+            .by_path("Music/Art/Alb/01 Tone.m4a")
+            .expect("sent as .m4a");
         assert_eq!(dev.objects[&h].format, format::M4A);
-        let cached = crate::zune::convert::cache_path(&conv.cache, &format!("key-{rel}"), Path::new(""));
-        assert_eq!(std::fs::read(&cached).unwrap(), dev.objects[&h].data, "the converted file was sent");
+        let cached =
+            crate::zune::convert::cache_path(&conv.cache, &format!("key-{rel}"), Path::new(""));
+        assert_eq!(
+            std::fs::read(&cached).unwrap(),
+            dev.objects[&h].data,
+            "the converted file was sent"
+        );
         let o = table.values().next().unwrap();
-        assert_eq!((o.rel.as_str(), o.size), (rel, 3), "the catalog keeps the library file's size");
-        assert!(result.logs.iter().any(|l| l == "Zune: 1 file(s) converted to AAC 256k"), "{:?}", result.logs);
+        assert_eq!(
+            (o.rel.as_str(), o.size),
+            (rel, 3),
+            "the catalog keeps the library file's size"
+        );
+        assert!(
+            result
+                .logs
+                .iter()
+                .any(|l| l == "Zune: 1 file(s) converted to AAC 256k"),
+            "{:?}",
+            result.logs
+        );
     }
 
     #[test]

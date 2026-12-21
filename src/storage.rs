@@ -153,7 +153,9 @@ pub enum Scheme {
 const ZUNE_NO_FILES: &str = "a Zune has no files to read or write this way";
 
 pub fn is_remote(path: &str) -> bool {
-    path.starts_with("adb://") || path.starts_with("mtp://") || crate::zune::device::is_zune_path(path)
+    path.starts_with("adb://")
+        || path.starts_with("mtp://")
+        || crate::zune::device::is_zune_path(path)
 }
 
 thread_local! {

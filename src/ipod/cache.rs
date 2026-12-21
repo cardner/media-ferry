@@ -95,7 +95,11 @@ impl Cache {
             Ok(db)
         })();
         match opened {
-            Ok(db) => Ok(Self { db, device: path.to_path_buf(), local }),
+            Ok(db) => Ok(Self {
+                db,
+                device: path.to_path_buf(),
+                local,
+            }),
             Err(e) => {
                 remove_local(&local);
                 Err(e)
@@ -133,7 +137,9 @@ impl Cache {
 
     pub fn get_meta(&self, key: &str) -> Option<serde_json::Value> {
         self.db
-            .query_row("SELECT value FROM meta WHERE key=?", [key], |r| r.get::<_, String>(0))
+            .query_row("SELECT value FROM meta WHERE key=?", [key], |r| {
+                r.get::<_, String>(0)
+            })
             .optional()
             .ok()
             .flatten()
@@ -209,9 +215,14 @@ impl Cache {
 
     /// ListenBrainz plays and last-played time by track id.
     pub fn remote_plays(&self) -> Result<HashMap<u32, (u32, i64)>> {
-        let mut stmt = self.db.prepare("SELECT id,plays,last_played FROM remote_plays")?;
+        let mut stmt = self
+            .db
+            .prepare("SELECT id,plays,last_played FROM remote_plays")?;
         let rows = stmt.query_map([], |r| {
-            Ok((r.get::<_, i64>(0)? as u32, (r.get::<_, i64>(1)? as u32, r.get::<_, i64>(2)?)))
+            Ok((
+                r.get::<_, i64>(0)? as u32,
+                (r.get::<_, i64>(1)? as u32, r.get::<_, i64>(2)?),
+            ))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -277,13 +288,18 @@ mod tests {
             id: 1000,
             dbid: u64::MAX >> 1,
             added: 1_700_000_001,
-            tags: Some(TagInfo { title: "Song".into(), ..Default::default() }),
+            tags: Some(TagInfo {
+                title: "Song".into(),
+                ..Default::default()
+            }),
             playcount: 4,
             rating: 80,
             ..Default::default()
         };
         cache.put(&row).unwrap();
-        cache.set_meta("guid", serde_json::json!("000A27001234ABCD")).unwrap();
+        cache
+            .set_meta("guid", serde_json::json!("000A27001234ABCD"))
+            .unwrap();
         cache.close().unwrap();
         let cache = Cache::open(&path).unwrap();
         assert_eq!(cache.rows().unwrap()["Music/A/B/01.mp3"], row);
@@ -293,7 +309,13 @@ mod tests {
     }
 
     fn row(path: &str, id: u32) -> Row {
-        Row { path: path.into(), size: 1, id, dbid: id as u64, ..Default::default() }
+        Row {
+            path: path.into(),
+            size: 1,
+            id,
+            dbid: id as u64,
+            ..Default::default()
+        }
     }
 
     fn probe(dir: &Path) {
@@ -317,7 +339,11 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .filter(|n| !n.starts_with("._"))
             .collect();
-        assert_eq!(names, ["ipod.sqlite"], "no journal or temp file on the iPod");
+        assert_eq!(
+            names,
+            ["ipod.sqlite"],
+            "no journal or temp file on the iPod"
+        );
     }
 
     #[test]

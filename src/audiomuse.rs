@@ -162,9 +162,7 @@ pub fn playlists_from_json(body: &str) -> Result<Vec<Playlist>, String> {
 
 /// Current AudioMuse groups mixes per server. Older servers return one object of
 /// mix name → track array. The `servers` array itself is not a playlist.
-fn playlist_groups(
-    obj: &serde_json::Map<String, Value>,
-) -> Vec<&serde_json::Map<String, Value>> {
+fn playlist_groups(obj: &serde_json::Map<String, Value>) -> Vec<&serde_json::Map<String, Value>> {
     let Some(servers) = obj.get("servers").and_then(|v| v.as_array()) else {
         return vec![obj];
     };
@@ -185,7 +183,9 @@ fn append_playlists(
     seen: &mut std::collections::HashMap<String, u32>,
 ) {
     for (name, tracks) in playlists {
-        let Some(arr) = tracks.as_array() else { continue };
+        let Some(arr) = tracks.as_array() else {
+            continue;
+        };
         let (kind, display) = classify(name);
         let mut list_id = format!("{AUDIOMUSE_ID_PREFIX}{}", clean(name));
         if list_id == AUDIOMUSE_ID_PREFIX {
@@ -198,7 +198,9 @@ fn append_playlists(
         }
         let mut parsed = Vec::new();
         for item in arr {
-            let Some(map) = item.as_object() else { continue };
+            let Some(map) = item.as_object() else {
+                continue;
+            };
             let artist = clean(&json_str(map, &["author", "artist", "albumartist"]));
             let title = clean(&json_str(map, &["title", "name"]));
             if artist.is_empty() || title.is_empty() {
@@ -228,9 +230,13 @@ fn append_playlists(
 fn mood_labels(raw: &str) -> String {
     let mut labels = Vec::new();
     for part in raw.split(',') {
-        let Some((name, score)) = part.split_once(':') else { continue };
+        let Some((name, score)) = part.split_once(':') else {
+            continue;
+        };
         let name = name.trim().to_lowercase();
-        let Ok(n) = score.trim().parse::<f64>() else { continue };
+        let Ok(n) = score.trim().parse::<f64>() else {
+            continue;
+        };
         if n >= MOOD_FLOOR && !name.is_empty() {
             labels.push(name);
         }
@@ -254,8 +260,12 @@ fn map_track(track: &serde_json::Map<String, Value>) -> Option<Score> {
     let mut sad = 0.0;
     let mut dance = 0.0;
     for part in features_raw.split(',') {
-        let Some((name, score)) = part.split_once(':') else { continue };
-        let Ok(n) = score.trim().parse::<f64>() else { continue };
+        let Some((name, score)) = part.split_once(':') else {
+            continue;
+        };
+        let Ok(n) = score.trim().parse::<f64>() else {
+            continue;
+        };
         match name.trim().to_lowercase().as_str() {
             "happy" => happy = n,
             "sad" => sad = n,
@@ -266,8 +276,16 @@ fn map_track(track: &serde_json::Map<String, Value>) -> Option<Score> {
     let arousal = (energy - ENERGY_MIN) / (ENERGY_MAX - ENERGY_MIN);
     let valence = (happy - sad + 1.0) / 2.0;
     Some(Score {
-        id: track.get("id").and_then(|v| v.as_str()).unwrap_or("").into(),
-        fp: track.get("fp").and_then(|v| v.as_str()).unwrap_or("").into(),
+        id: track
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .into(),
+        fp: track
+            .get("fp")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .into(),
         artist,
         title,
         album: clean(track.get("album").and_then(|v| v.as_str()).unwrap_or("")),
@@ -275,7 +293,12 @@ fn map_track(track: &serde_json::Map<String, Value>) -> Option<Score> {
         arousal: arousal.clamp(0.0, 1.0),
         bpm: tempo,
         dance: dance.clamp(0.0, 1.0),
-        moods: mood_labels(track.get("mood_vector").and_then(|v| v.as_str()).unwrap_or("")),
+        moods: mood_labels(
+            track
+                .get("mood_vector")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+        ),
     })
 }
 
@@ -294,7 +317,10 @@ pub fn scores_from_json(body: &str) -> Result<(Vec<Score>, bool), String> {
             }
         }
     }
-    let has_more = value.get("has_more").and_then(|v| v.as_bool()).unwrap_or(false);
+    let has_more = value
+        .get("has_more")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     Ok((rows, has_more))
 }
 
@@ -349,8 +375,11 @@ fn fetch(url: &str, token: &str) -> Result<String, String> {
 /// AudioMuse's mixes alone (no scores), for the iPod's playlist plan.
 pub fn fetch_mixes(config: &AppConfig) -> Result<Vec<Playlist>, String> {
     let base = normalize_base(&config.credentials.audiomuse_url);
-    let body = fetch(&format!("{base}/api/playlists"), &config.credentials.audiomuse_token)
-        .map_err(|e| format!("AudioMuse: {e}"))?;
+    let body = fetch(
+        &format!("{base}/api/playlists"),
+        &config.credentials.audiomuse_token,
+    )
+    .map_err(|e| format!("AudioMuse: {e}"))?;
     playlists_from_json(&body).map_err(|e| format!("AudioMuse: {e}"))
 }
 
@@ -381,7 +410,10 @@ pub fn prepare(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> PullResult
     result.score_path = storage::join(&root, &[SCORE_IMPORT]);
     let base = normalize_base(&config.credentials.audiomuse_url);
     progress("Fetching AudioMuse playlists...");
-    match fetch(&format!("{base}/api/playlists"), &config.credentials.audiomuse_token) {
+    match fetch(
+        &format!("{base}/api/playlists"),
+        &config.credentials.audiomuse_token,
+    ) {
         Ok(body) => match playlists_from_json(&body) {
             Ok(mixes) => {
                 result.log(format!("{} mix(es)", mixes.len()));
@@ -447,7 +479,10 @@ fn prepare_stock(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> PullResu
             return result;
         };
         result.ipod = true;
-        result.stock_dir = root.join(crate::ipod::PLAYLISTS).to_string_lossy().into_owned();
+        result.stock_dir = root
+            .join(crate::ipod::PLAYLISTS)
+            .to_string_lossy()
+            .into_owned();
         result.entry_prefix = format!("/{folder}/");
         result.ipod_root = root.to_string_lossy().into_owned();
         result.ipod_folder = folder;
@@ -459,7 +494,10 @@ fn prepare_stock(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> PullResu
     result.selection = config.selection();
     let base = normalize_base(&config.credentials.audiomuse_url);
     progress("Fetching AudioMuse playlists...");
-    match fetch(&format!("{base}/api/playlists"), &config.credentials.audiomuse_token) {
+    match fetch(
+        &format!("{base}/api/playlists"),
+        &config.credentials.audiomuse_token,
+    ) {
         Ok(body) => match playlists_from_json(&body) {
             Ok(mixes) => {
                 result.log(format!("{} mix(es)", mixes.len()));
@@ -474,7 +512,11 @@ fn prepare_stock(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> PullResu
         let index = crate::likes::LibraryIndex::from_catalog(&result.source_dir);
         if !index.entries.is_empty() {
             let mut notes = Vec::new();
-            crate::playlists::remember(config, &[crate::playlists::audiomuse_source(&result.mixes, &index)], &mut notes);
+            crate::playlists::remember(
+                config,
+                &[crate::playlists::audiomuse_source(&result.mixes, &index)],
+                &mut notes,
+            );
             result.logs.extend(notes);
             let plan = ipod_plan(&result, &index);
             result.logs.extend(crate::playlists::summary(&plan.0));
@@ -491,15 +533,21 @@ fn prepare_stock(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> PullResu
 /// playlists read now, Navidrome's kept as they are. Stock Walkman: the mixes
 /// read now; the library playlists are kept as the last sync wrote them
 /// (only it knows which tracks are on the Walkman). Returns the plan and notes.
-fn ipod_plan(result: &PullResult, index: &crate::likes::LibraryIndex) -> (crate::playlists::IpodPlan, Vec<String>) {
+fn ipod_plan(
+    result: &PullResult,
+    index: &crate::likes::LibraryIndex,
+) -> (crate::playlists::IpodPlan, Vec<String>) {
     use crate::playlists;
     let mut notes = Vec::new();
     let sel = &result.selection;
     let mut mixes = playlists::audiomuse_source(&result.mixes, index);
-    mixes.playlists.retain(|p| sel.wants_playlist("audiomuse", &p.name, &p.id));
+    mixes
+        .playlists
+        .retain(|p| sel.wants_playlist("audiomuse", &p.name, &p.id));
     let mut sources = vec![mixes];
     // a copy this app wrote of a playlist not chosen is removed
-    let left_out = |origin: playlists::Origin, name: &str| !sel.wants_playlist(origin.as_str(), name, "");
+    let left_out =
+        |origin: playlists::Origin, name: &str| !sel.wants_playlist(origin.as_str(), name, "");
     if !result.ipod {
         let dev = playlists::Device::stock(std::path::Path::new(&result.stock_dir));
         return (playlists::plan_device_with(&dev, sources, &left_out), notes);
@@ -509,10 +557,13 @@ fn ipod_plan(result: &PullResult, index: &crate::likes::LibraryIndex) -> (crate:
             s.playlists.retain(|p| sel.wants_library_playlist(&p.name));
             sources.push(s)
         }
-        None => notes.push("playlist folder not reachable; library playlists on the iPod kept".to_string()),
+        None => notes
+            .push("playlist folder not reachable; library playlists on the iPod kept".to_string()),
     }
     // as Choose music shows them: one per name, none mostly missing
-    let dropped = playlists::drop_hidden(&mut sources, &|origin, p| sel.includes_playlist(origin.as_str(), &p.name, &p.id));
+    let dropped = playlists::drop_hidden(&mut sources, &|origin, p| {
+        sel.includes_playlist(origin.as_str(), &p.name, &p.id)
+    });
     playlists::hidden_notes(dropped, &mut notes);
     let dev = playlists::Device::ipod(std::path::Path::new(&result.ipod_root), &result.ipod_folder);
     (playlists::plan_device_with(&dev, sources, &left_out), notes)
@@ -558,13 +609,14 @@ fn commit_stock(mut result: PullResult, dry_run: bool) -> PullResult {
     commit_ipod(result, &index)
 }
 
-
 /// The mixes join the player's other playlists in one plan, so a mix is never
 /// written next to a playlist of the same name.
 fn commit_ipod(mut result: PullResult, index: &crate::likes::LibraryIndex) -> PullResult {
     use crate::playlists;
     if index.entries.is_empty() {
-        result.error = "The library is not indexed yet (Index library first); playlists on the player kept".into();
+        result.error =
+            "The library is not indexed yet (Index library first); playlists on the player kept"
+                .into();
         return result;
     }
     let (plan, notes) = ipod_plan(&result, index);
@@ -597,7 +649,11 @@ pub fn preview_rows(result: &PullResult) -> Vec<String> {
     if !result.error.is_empty() {
         rows.insert(0, result.error.clone());
     }
-    rows.push(format!("{} mix(es), {} score(s)", result.mixes.len(), result.scores.len()));
+    rows.push(format!(
+        "{} mix(es), {} score(s)",
+        result.mixes.len(),
+        result.scores.len()
+    ));
     rows
 }
 
@@ -629,11 +685,19 @@ mod tests {
         assert_eq!(lists.len(), 3, "{lists:?}");
         assert!(lists.iter().all(|item| item.id.starts_with("am:")));
         assert_eq!(
-            lists.iter().find(|item| item.kind == "automatic").unwrap().name,
+            lists
+                .iter()
+                .find(|item| item.kind == "automatic")
+                .unwrap()
+                .name,
             "Late"
         );
         assert_eq!(
-            lists.iter().find(|item| item.kind == "instant").unwrap().name,
+            lists
+                .iter()
+                .find(|item| item.kind == "instant")
+                .unwrap()
+                .name,
             "Bus"
         );
         let rendered = render_playlists(&lists);
