@@ -121,32 +121,36 @@ pub fn enrich(path: &Path) -> Option<Enrichment> {
             Some(Enrichment { key, tags })
         }
         "mp3" => mp3_enrich(&mut file),
-        "wav" => wav_key(&mut file).map(|key| Enrichment {
-            key,
-            ..Enrichment::default()
-        }),
-        "aiff" | "aif" => aiff_key(&mut file).map(|key| Enrichment {
-            key,
-            ..Enrichment::default()
-        }),
-        "dsf" => dsf_key(&mut file).map(|key| Enrichment {
-            key,
-            ..Enrichment::default()
-        }),
-        "dff" => dff_key(&mut file).map(|key| Enrichment {
-            key,
-            ..Enrichment::default()
-        }),
-        "m4a" | "alac" => mp4_key(&mut file).map(|key| Enrichment {
-            key,
-            ..Enrichment::default()
-        }),
-        "aac" => aac_key(&mut file).map(|key| Enrichment {
-            key,
-            ..Enrichment::default()
-        }),
+        "wav" => wav_key(&mut file).map(|key| with_tags(key, path)),
+        "aiff" | "aif" => aiff_key(&mut file).map(|key| with_tags(key, path)),
+        "dsf" => dsf_key(&mut file).map(|key| with_tags(key, path)),
+        "dff" => dff_key(&mut file).map(|key| with_tags(key, path)),
+        "m4a" | "alac" => mp4_key(&mut file).map(|key| with_tags(key, path)),
+        "aac" => aac_key(&mut file).map(|key| with_tags(key, path)),
         _ => sniff_enrich(&mut file),
     }
+}
+
+/// Formats whose tags `with_tags` reads (FLAC and MP3 have readers of their
+/// own). Their rows are read again by a full index (`catalog::TAGS_VERSION`).
+pub const LOFTY_TAGGED: &[&str] = &[".m4a", ".alac", ".aac", ".wav", ".aiff", ".aif", ".dsf", ".dff"];
+
+/// `key` with the file's tags, read with lofty (as the iPod and Zune code
+/// reads them); none when it can't read them.
+fn with_tags(key: String, path: &Path) -> Enrichment {
+    let tags = match crate::ipod::tags::read(path) {
+        Ok(t) => Tags {
+            artist: t.artist,
+            title: t.title,
+            album: t.album,
+            album_artist: t.album_artist,
+            track_no: t.track as i32,
+            genre: t.genres.first().map(|g| genre_name(g)).unwrap_or_default(),
+            year: t.year as i32,
+        },
+        Err(_) => Tags::default(),
+    };
+    Enrichment { key, tags }
 }
 
 fn sniff_enrich(file: &mut File) -> Option<Enrichment> {
@@ -1025,6 +1029,66 @@ mod tests {
         assert_eq!(genre_name("(8)"), "Jazz");
         assert_eq!(genre_name("(17)Rock"), "Rock");
         assert_eq!(genre_name("Post-Punk"), "Post-Punk");
+    }
+
+    #[test]
+    fn wav_tags_are_read() {
+        use lofty::config::WriteOptions;
+        use lofty::tag::{Accessor, Tag, TagExt, TagType};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.wav");
+        let data = vec![0u8; 16_000];
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + data.len() as u32).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(8_000u32.to_le_bytes());
+        wav.extend(16_000u32.to_le_bytes());
+        wav.extend(2u16.to_le_bytes());
+        wav.extend(16u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend((data.len() as u32).to_le_bytes());
+        wav.extend(&data);
+        std::fs::write(&path, &wav).unwrap();
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.set_artist("Iggy and The Stooges".into());
+        tag.set_title("Search and Destroy".into());
+        tag.set_album("Raw Power".into());
+        tag.set_track(1);
+        tag.save_to_path(&path, WriteOptions::default()).unwrap();
+        let e = enrich(&path).unwrap();
+        assert!(e.key.starts_with("wav-"), "{}", e.key);
+        assert_eq!(
+            (e.tags.artist.as_str(), e.tags.title.as_str(), e.tags.album.as_str(), e.tags.track_no),
+            ("Iggy and The Stooges", "Search and Destroy", "Raw Power", 1)
+        );
+    }
+
+    #[test]
+    fn m4a_tags_are_read_when_ffmpeg_is_here() {
+        let Ok(ff) = crate::zune::convert::find("") else {
+            eprintln!("no ffmpeg here: skipped");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.m4a");
+        let ok = std::process::Command::new(&ff.path)
+            .args(["-v", "error", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", "1"])
+            .args(["-c:a", "aac", "-metadata", "artist=Alkaline Trio", "-metadata", "title=Mr. Chainsaw"])
+            .args(["-metadata", "album=From Here to Infirmary", "-metadata", "track=2/12"])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        let e = enrich(&path).unwrap();
+        assert!(!e.key.is_empty());
+        assert_eq!(
+            (e.tags.artist.as_str(), e.tags.title.as_str(), e.tags.album.as_str(), e.tags.track_no),
+            ("Alkaline Trio", "Mr. Chainsaw", "From Here to Infirmary", 2)
+        );
     }
 
     fn flac_with_picture(md5: [u8; 16], picture_len: usize) -> Vec<u8> {

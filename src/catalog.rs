@@ -141,9 +141,10 @@ pub struct FileRow {
     pub year: i32,
 }
 
-/// Rows read with an older tag reader (no album artist, genre, year) are
-/// read again on a full library re-index.
-pub const TAGS_VERSION: i32 = 1;
+/// Rows read with an older tag reader are read again on a full library
+/// re-index. 1: album artist, genre and year. 2: tags of M4A, WAV, AIFF and
+/// DSD files (`keys::LOFTY_TAGGED`), which were left untagged before.
+pub const TAGS_VERSION: i32 = 2;
 
 #[derive(Clone, Copy, Debug)]
 pub struct RefreshOpts {
@@ -829,9 +830,12 @@ impl Catalog {
         if let Ok(mut stmt) = self.db.prepare(
             "SELECT id, rel, rel_fold, size, mtime, content_key, artist, title, album, track_no, suffix, \
              album_artist, genre, year FROM files WHERE volume_id = ? \
-             AND (content_key = '' OR (artist = '' AND title = '') OR (?2 AND tags_v < ?3))",
+             AND (content_key = '' OR (artist = '' AND title = '') OR (?2 AND (tags_v < 1 \
+             OR (tags_v < ?3 AND suffix IN (SELECT value FROM json_each(?4))))))",
         ) {
-            if let Ok(rows) = stmt.query_map(params![volume_id, retag, TAGS_VERSION], |row| {
+            // version 2 reads tags of M4A, WAV and the like: only those are read again
+            let lofty = serde_json::to_string(crate::keys::LOFTY_TAGGED).unwrap_or_default();
+            if let Ok(rows) = stmt.query_map(params![volume_id, retag, TAGS_VERSION, lofty], |row| {
                 Ok(EnrichJob {
                     prev: Some(Existing {
                         id: row.get(0)?,
@@ -1400,6 +1404,51 @@ mod tests {
             (r.genre.as_str(), r.year, r.artist.as_str()),
             ("Jazz", 1958, "Ahmad Jamal")
         );
+    }
+
+    #[test]
+    fn a_full_reindex_reads_wav_and_m4a_tags_the_old_reader_left_out() {
+        use lofty::config::WriteOptions;
+        use lofty::tag::{Accessor, Tag, TagExt, TagType};
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        std::fs::create_dir_all(lib.join("Stooges/Raw Power")).unwrap();
+        let wav = lib.join("Stooges/Raw Power/01 Search and Destroy.wav");
+        std::fs::write(&wav, tiny_wav()).unwrap();
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.set_artist("Iggy and The Stooges".into());
+        tag.set_title("Search and Destroy".into());
+        tag.set_album("Raw Power".into());
+        tag.save_to_path(&wav, WriteOptions::default()).unwrap();
+        let flac = lib.join("Stooges/Raw Power/02.flac");
+        std::fs::write(&flac, crate::keys::test_flac([4; 16], &["ARTIST=The Stooges", "TITLE=Gimme Danger"])).unwrap();
+        let db = tmp.path().join("cat.sqlite");
+        let src = lib.to_string_lossy().into_owned();
+        let mut cat = Catalog::open(Some(&db)).unwrap();
+        cat.refresh_source(&src, RefreshOpts::default(), None);
+        // as reader version 1 left them: the WAV named from its file only, and
+        // a FLAC row marked so it shows whether it is read again
+        cat.db
+            .execute_batch(
+                "UPDATE files SET artist = '', album = '', title = '01 Search and Destroy', tags_v = 1 \
+                 WHERE suffix = '.wav'; \
+                 UPDATE files SET artist = 'not read again', tags_v = 1 WHERE suffix = '.flac';",
+            )
+            .unwrap();
+        let rows = |cat: &Catalog| {
+            let mut r = cat.files_for(KIND_SOURCE, Some(&src));
+            r.sort_by(|a, b| a.rel.cmp(&b.rel));
+            r
+        };
+        cat.refresh_source(&src, RefreshOpts { fast: true, ..RefreshOpts::default() }, None);
+        assert_eq!(rows(&cat)[0].artist, "", "the everyday index leaves it");
+        cat.refresh_source(&src, RefreshOpts::default(), None);
+        let r = rows(&cat);
+        assert_eq!(
+            (r[0].artist.as_str(), r[0].album.as_str(), r[0].title.as_str()),
+            ("Iggy and The Stooges", "Raw Power", "Search and Destroy")
+        );
+        assert_eq!(r[1].artist, "not read again", "FLAC tags were read right already");
     }
 
     fn tiny_wav() -> Vec<u8> {

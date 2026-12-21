@@ -135,7 +135,10 @@ impl std::fmt::Display for ZuneError {
         match self {
             ZuneError::NotPlugged => write!(f, "the Zune is not plugged in"),
             ZuneError::Open(e) => write!(f, "could not open the Zune ({e}). {}", open_hint()),
-            ZuneError::Protocol(e) => write!(f, "the Zune did not answer as expected: {e}"),
+            ZuneError::Protocol(e) => match known_cause(e) {
+                Some(why) => write!(f, "{why} ({e})"),
+                None => write!(f, "the Zune did not answer as expected: {e}"),
+            },
             ZuneError::NoKeys(p) => write!(f, "{p}"),
             ZuneError::KeysRefused(e) => write!(f, "the Zune refused the MTPZ key file ({e})"),
         }
@@ -143,6 +146,20 @@ impl std::fmt::Display for ZuneError {
 }
 
 impl std::error::Error for ZuneError {}
+
+/// What a device error means, when the user can do something about it.
+fn known_cause(e: &str) -> Option<&'static str> {
+    let e = e.to_ascii_lowercase();
+    if e.contains("response 0x200c") {
+        Some("the Zune is full")
+    } else if e.contains("response 0x2019") {
+        Some("the Zune is busy: wait for it, or unplug it and plug it back in")
+    } else if e.contains("no such device") || e.contains("disconnected") {
+        Some("the Zune was unplugged")
+    } else {
+        None
+    }
+}
 
 fn open_hint() -> &'static str {
     if cfg!(target_os = "macos") {
@@ -269,7 +286,19 @@ impl Session {
         format: u16,
         depth: u32,
     ) -> Result<HashMap<u32, HashMap<u16, AnyValue>>, ZuneError> {
-        let d = self
+        let d = self.prop_list_raw(handle, format, depth)?;
+        parse_prop_list(&d)
+            .ok_or_else(|| ZuneError::Protocol("ObjectPropList was cut short".into()))
+    }
+
+    /// `prop_list` as the Zune sent it: an ObjectPropList dataset.
+    pub fn prop_list_raw(
+        &mut self,
+        handle: u32,
+        format: u16,
+        depth: u32,
+    ) -> Result<Vec<u8>, ZuneError> {
+        Ok(self
             .t
             .transact(
                 op::GET_OBJECT_PROP_LIST,
@@ -278,9 +307,7 @@ impl Session {
             )
             .map_err(|e| ZuneError::Protocol(format!("GetObjectPropList: {}", describe(&e))))?
             .data
-            .unwrap_or_default();
-        parse_prop_list(&d)
-            .ok_or_else(|| ZuneError::Protocol("ObjectPropList was cut short".into()))
+            .unwrap_or_default())
     }
 
     /// The properties the device takes for objects of `format`.
@@ -368,6 +395,72 @@ pub fn parse_prop_list(d: &[u8]) -> Option<HashMap<u32, HashMap<u16, AnyValue>>>
         out.entry(handle).or_default().insert(code, value);
     }
     Some(out)
+}
+
+/// One element of an ObjectPropList: handle, property, datatype and the
+/// value's bytes as sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawProp {
+    pub handle: u32,
+    pub code: u16,
+    pub datatype: u16,
+    pub value: Vec<u8>,
+}
+
+/// Bytes a scalar of this MTP datatype takes.
+fn scalar_width(dt: u16) -> Option<usize> {
+    Some(match dt & 0x0FFF {
+        0x0001 | 0x0002 => 1,
+        0x0003 | 0x0004 => 2,
+        0x0005 | 0x0006 => 4,
+        0x0007 | 0x0008 => 8,
+        0x0009 | 0x000A => 16,
+        _ => return None,
+    })
+}
+
+/// An ObjectPropList dataset split into its elements, with each value's
+/// bytes untouched (for recording what a Zune sent).
+pub fn split_prop_list(d: &[u8]) -> Option<Vec<RawProp>> {
+    let u16_at = |i: usize| Some(u16::from_le_bytes(d.get(i..i + 2)?.try_into().ok()?));
+    let u32_at = |i: usize| Some(u32::from_le_bytes(d.get(i..i + 4)?.try_into().ok()?));
+    if d.is_empty() {
+        return Some(Vec::new());
+    }
+    let n = u32_at(0)?;
+    let mut at = 4;
+    let mut out = Vec::new();
+    for _ in 0..n {
+        let handle = u32_at(at)?;
+        let code = u16_at(at + 4)?;
+        let datatype = u16_at(at + 6)?;
+        at += 8;
+        let len = match datatype {
+            0xFFFF => 1 + 2 * *d.get(at)? as usize,
+            dt if dt & 0x4000 != 0 => 4 + u32_at(at)? as usize * scalar_width(dt)?,
+            dt => scalar_width(dt)?,
+        };
+        out.push(RawProp {
+            handle,
+            code,
+            datatype,
+            value: d.get(at..at + len)?.to_vec(),
+        });
+        at += len;
+    }
+    (at == d.len()).then_some(out)
+}
+
+/// The ObjectPropList dataset of these elements.
+pub fn join_prop_list(items: &[RawProp]) -> Vec<u8> {
+    let mut out = (items.len() as u32).to_le_bytes().to_vec();
+    for p in items {
+        out.extend(p.handle.to_le_bytes());
+        out.extend(p.code.to_le_bytes());
+        out.extend(p.datatype.to_le_bytes());
+        out.extend(&p.value);
+    }
+    out
 }
 
 /// A StorageInfo dataset (PIMA 15740 5.2.2).
@@ -522,11 +615,38 @@ mod tests {
     }
 
     #[test]
+    fn a_prop_list_splits_and_joins_back_byte_for_byte() {
+        use squirt_mtp::dataset::encode_string;
+        let mut d = 3u32.to_le_bytes().to_vec();
+        for (h, code, dt, v) in [
+            (7u32, 0xDC44u16, 0xFFFFu16, encode_string("Army of Me")),
+            (7, 0xDC8B, 0x0004, 3u16.to_le_bytes().to_vec()),
+            (7, 0xDC86, 0x4002, [2, 0, 0, 0, 0xAB, 0xCD].to_vec()),
+        ] {
+            d.extend(h.to_le_bytes());
+            d.extend(code.to_le_bytes());
+            d.extend(dt.to_le_bytes());
+            d.extend(v);
+        }
+        let items = split_prop_list(&d).unwrap();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[2].value, [2, 0, 0, 0, 0xAB, 0xCD]);
+        assert_eq!(join_prop_list(&items), d);
+        let parsed = parse_prop_list(&d).unwrap();
+        assert_eq!(parsed[&7][&0xDC44], AnyValue::Str("Army of Me".into()));
+        assert!(split_prop_list(&d[..d.len() - 1]).is_none(), "cut short");
+    }
+
+    #[test]
     fn errors_name_the_fix() {
         let e = ZuneError::NoKeys(keys::Problem::Missing("/x/.mtpz-data".into()));
         assert!(e.to_string().contains("no MTPZ key file"));
         assert!(ZuneError::Open("busy".into())
             .to_string()
             .contains("could not open the Zune"));
+        let full = ZuneError::Protocol("SendObject: response 0x200c".into()).to_string();
+        assert!(full.starts_with("the Zune is full"), "{full}");
+        let other = ZuneError::Protocol("SendObject: response 0x2002".into()).to_string();
+        assert!(other.contains("did not answer as expected"), "{other}");
     }
 }

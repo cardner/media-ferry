@@ -1958,7 +1958,14 @@ pub fn live_budget_bytes(path: &str, held: u64) -> u64 {
     let Some((_, free)) = storage::disk_usage(path) else {
         return 0;
     };
-    (free + held).saturating_sub(HEADROOM_BYTES)
+    budget_from_free(free, held)
+}
+
+/// The room a sync may fill: free space and what the plan replaces, less
+/// headroom. A budget of 0 means "unknown, no limit", so a player too full to
+/// take anything gets 1 byte: nothing fits.
+fn budget_from_free(free: u64, held: u64) -> u64 {
+    (free + held).saturating_sub(HEADROOM_BYTES).max(1)
 }
 
 pub fn live_total_bytes(path: &str) -> u64 {
@@ -2774,5 +2781,14 @@ mod eta_tests {
     fn formats_rate() {
         assert_eq!(human_rate(800.0), "800 B/s");
         assert_eq!(human_rate(12.5 * 1024.0 * 1024.0), "12.5 MB/s");
+    }
+
+    #[test]
+    fn a_full_player_has_room_for_nothing_not_everything() {
+        let gb = 1024 * 1024 * 1024;
+        assert_eq!(crate::walkman::budget_from_free(10 * gb, 0), 10 * gb - crate::walkman::HEADROOM_BYTES);
+        assert_eq!(crate::walkman::budget_from_free(gb / 10, 0), 1, "0.1 GB free is under the headroom");
+        assert_eq!(crate::walkman::budget_from_free(0, 0), 1);
+        assert_eq!(crate::walkman::budget_from_free(gb / 10, 2 * gb), 2 * gb + gb / 10 - crate::walkman::HEADROOM_BYTES);
     }
 }

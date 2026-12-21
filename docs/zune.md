@@ -40,6 +40,8 @@ For planning, a file still to convert counts at half its size, which is on the s
 
 Listing the Zune (Preview, Refresh, Index the player) matches its tracks to your library by their tags: album and title, then artist, then track number. A matched track counts as that library file, so a sync doesn't send it again. Tracks that match nothing (podcasts, music not in your library) are left alone.
 
+A matched track that is its library file copied over without converting (an ALAC or FLAC file put on as it is, by other software) won't play: the Zune skips it. Media Ferry spots these by their size, and the next sync sends a converted copy in their place.
+
 With the whole library chosen for the Zune, matched tracks stay and the rest of the space is filled. With **music chosen for the player** (`4`), the Zune holds exactly that: a sync removes every other track it can tie to your library, including ones that were there before Media Ferry. Only the unmatched ones stay.
 
 ## Plays and hearts

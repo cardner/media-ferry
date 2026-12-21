@@ -108,12 +108,59 @@ fn track_from_props(handle: u32, format: u16, p: &HashMap<u16, AnyValue>) -> Dev
     }
 }
 
+/// Ten tracks as a classic Zune sent them (GetObjectPropList), names and IDs
+/// replaced: recorded by `record_tracks_for_replay` in tests/zune_hardware.rs.
+#[cfg(test)]
+pub(crate) const CLASSIC_FIXTURE: &[u8] =
+    include_bytes!("../../tests/fixtures/zune/classic-tracks.mtp");
+
+/// The tracks of [`CLASSIC_FIXTURE`], read as a sync reads them.
+#[cfg(test)]
+pub(crate) fn classic_tracks() -> Vec<DeviceTrack> {
+    let objects = super::device::parse_prop_list(CLASSIC_FIXTURE).expect("the fixture parses");
+    let mut out: Vec<DeviceTrack> = objects
+        .iter()
+        .map(|(&h, p)| {
+            let format = match p.get(&crate::zune::objects::zprop::OBJECT_FORMAT) {
+                Some(AnyValue::Int(f)) => *f as u16,
+                _ => 0,
+            };
+            track_from_props(h, format, p)
+        })
+        .collect();
+    out.sort_by_key(|t| t.handle);
+    out
+}
+
 /// A tag folded for matching: Unicode NFKC, lowercase, letters and digits only.
 fn fold(s: &str) -> String {
     s.nfkc()
         .flat_map(char::to_lowercase)
         .filter(|c| c.is_alphanumeric())
         .collect()
+}
+
+/// Content key given to a matched track that is its library file copied over
+/// without converting (an ALAC or FLAC file sent as is, by other software or an
+/// older sync): the Zune can't play it and skips it. Not the library's key, so
+/// the plan sees a changed file and sends it again, converted.
+pub const UNCONVERTED: &str = "unconverted";
+
+/// Whether the Zune's `t` is a library file that needs converting
+/// (`lossless`) copied over as it was: about its size, where a converted
+/// AAC 256k copy is a quarter or so.
+pub fn unconverted_copy(library_size: u64, lossless: bool, t: &DeviceTrack) -> bool {
+    lossless && library_size > 0 && t.size.saturating_mul(4) >= library_size.saturating_mul(3)
+}
+
+/// Whether a library file is converted before it goes on a Zune, as far as
+/// the catalog knows (an `.m4a` whose codec isn't known yet counts as AAC).
+fn needs_converting(cat: &Catalog, rel: &str, content_key: &str) -> bool {
+    match crate::ipod::tags::ext_of(rel).as_str() {
+        ".mp3" | ".wma" => false,
+        ".m4a" | ".mp4" => cat.codec(content_key).as_deref() == Some("alac"),
+        _ => true,
+    }
 }
 
 /// The library file a track on the Zune is, and how it was found.
@@ -252,6 +299,9 @@ pub struct IndexStats {
     pub adopted: usize,
     pub foreign: usize,
     pub gone: usize,
+    /// Matched tracks copied over unconverted, which the Zune can't play: the
+    /// next sync replaces them.
+    pub unconverted: usize,
 }
 
 impl IndexStats {
@@ -272,8 +322,37 @@ impl IndexStats {
                 self.gone
             ));
         }
+        if self.unconverted > 0 {
+            s.push_str(&format!(
+                "; {} matched but not converted, so the Zune can't play them: they are sent again, converted",
+                self.unconverted
+            ));
+        }
         s
     }
+}
+
+/// Gives matched tracks that are unconverted copies the [`UNCONVERTED`] key,
+/// so the plan replaces them. Tracks this computer sent are never marked.
+/// Returns how many are marked.
+fn mark_unconverted(cat: &Catalog, m: &mut Matching) -> usize {
+    let mut n = 0;
+    for found in m
+        .adopted
+        .iter_mut()
+        .chain(m.known.iter_mut().filter(|k| k.object.adopted))
+    {
+        let o = &mut found.object;
+        if o.content_key != UNCONVERTED
+            && unconverted_copy(o.size, needs_converting(cat, &o.rel, &o.content_key), &found.track)
+        {
+            o.content_key = UNCONVERTED.into();
+        }
+        if o.content_key == UNCONVERTED {
+            n += 1;
+        }
+    }
+    n
 }
 
 /// Lists the Zune behind `root`, matches its tracks, and writes the result to
@@ -293,7 +372,8 @@ pub fn index(
 
     let table = cat.zune_objects(&serial);
     let library = cat.files_for(catalog::KIND_SOURCE, None);
-    let m = match_tracks(&tracks, &table, &library);
+    let mut m = match_tracks(&tracks, &table, &library);
+    let unconverted = mark_unconverted(cat, &mut m);
     let db = |e: rusqlite::Error| ZuneError::Protocol(format!("catalog: {e}"));
     cat.set_zune_objects(&serial, &m.objects()).map_err(db)?;
     cat.replace_dest_rows(catalog::KIND_INTERNAL, root, &m.rows())
@@ -305,6 +385,7 @@ pub fn index(
         adopted: m.adopted.len() + matched_before,
         foreign: m.foreign.len(),
         gone: m.gone,
+        unconverted,
     })
 }
 
@@ -451,6 +532,109 @@ mod tests {
         assert!(m.adopted.is_empty());
     }
 
+    fn replayed(handle: u32) -> DeviceTrack {
+        classic_tracks()
+            .into_iter()
+            .find(|t| t.handle == handle)
+            .unwrap()
+    }
+
+    #[test]
+    fn replayed_classic_tracks_read_as_recorded() {
+        let items = crate::zune::device::split_prop_list(CLASSIC_FIXTURE).unwrap();
+        assert_eq!(items.len(), 450);
+        assert_eq!(crate::zune::device::join_prop_list(&items), CLASSIC_FIXTURE);
+        let tracks = classic_tracks();
+        assert_eq!(tracks.len(), 10);
+
+        // a track on a various-artists album
+        let t = replayed(0x0100_010d);
+        assert_eq!(
+            (t.format, t.title.as_str(), t.artist.as_str(), t.album_artist.as_str()),
+            (0x3009, "Títle 1 — ünïcode", "Artist 5", "Artist 3")
+        );
+        assert_eq!((t.album.as_str(), t.track_no), ("Album 4", 9));
+        assert_eq!((t.plays, t.rating, t.duration_ms, t.size), (1, 0, 146_329, 5_853_184));
+        assert_eq!(t.file_name, "File 2.mp3");
+        assert!(!t.podcast);
+        // a hearted WMA, an AAC, a podcast episode
+        let wma = replayed(0x0100_0240);
+        assert_eq!((wma.format, wma.rating), (0xB901, 8));
+        assert_eq!(replayed(0x0100_05f1).format, 0xB215);
+        let pod = replayed(0x1000_0014);
+        assert!(pod.podcast);
+        assert_eq!((pod.album.as_str(), pod.track_no, pod.plays), ("", 0, 1));
+        assert_eq!(replayed(0x0100_0157).track_no, 0);
+    }
+
+    #[test]
+    fn replayed_tracks_match_their_library_files() {
+        let tracks = classic_tracks();
+        // the library has every track but the podcast, under its album artist
+        let library: Vec<FileRow> = tracks
+            .iter()
+            .filter(|t| !t.podcast)
+            .map(|t| {
+                let rel = format!("{}/{}/{:02} {}.flac", t.album_artist, t.album, t.track_no, t.title);
+                lib(&rel, &t.artist, &t.album, &t.title, t.track_no as i32)
+            })
+            .collect();
+        let m = match_tracks(&tracks, &HashMap::new(), &library);
+        assert_eq!(m.adopted.len(), 9, "{:?}", m.foreign);
+        assert_eq!(m.foreign.len(), 1);
+        assert!(m.foreign[0].podcast);
+        let various = m
+            .adopted
+            .iter()
+            .filter(|a| a.object.rel.starts_with("Artist 3/Album 4/"))
+            .count();
+        assert_eq!(various, 5, "the various-artists album, under its album artist");
+    }
+
+    #[test]
+    fn a_lossless_file_copied_over_as_is_is_not_kept() {
+        let t = |size| DeviceTrack {
+            size,
+            ..dev(1, "Alkaline Trio", "From Here to Infirmary", "Mr. Chainsaw", 2)
+        };
+        // the library's ALAC file is 26.4 MB; the Zune's copy is it, tags off
+        assert!(unconverted_copy(26_360_538, true, &t(26_300_045)));
+        // converted to AAC 256k: about a quarter
+        assert!(!unconverted_copy(26_360_538, true, &t(7_400_000)));
+        // an AAC or MP3 library file is sent as it is
+        assert!(!unconverted_copy(8_000_000, false, &t(8_000_000)));
+    }
+
+    #[test]
+    fn matched_alac_copies_are_marked_and_aac_ones_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
+        let mut alac = lib("Alkaline Trio/Infirmary/02 Mr. Chainsaw.m4a", "Alkaline Trio", "Infirmary", "Mr. Chainsaw", 2);
+        alac.size = 26_360_538;
+        alac.content_key = "mp4-alac".into();
+        cat.set_codec("mp4-alac", "alac");
+        let mut aac = lib("Doughboys/Crush/01 Shine.m4a", "Doughboys", "Crush", "Shine", 1);
+        aac.size = 5_000_000;
+        aac.content_key = "mp4-aac".into();
+        cat.set_codec("mp4-aac", "aac");
+        let mut on_zune = vec![
+            dev(1, "Alkaline Trio", "Infirmary", "Mr. Chainsaw", 2),
+            dev(2, "Doughboys", "Crush", "Shine", 1),
+        ];
+        on_zune[0].size = 26_300_045;
+        on_zune[1].size = 4_990_000;
+        let mut m = match_tracks(&on_zune, &HashMap::new(), &[alac, aac]);
+        assert_eq!(m.adopted.len(), 2);
+        assert_eq!(mark_unconverted(&cat, &mut m), 1);
+        let key = |h: u32| m.adopted.iter().find(|a| a.object.handle == h).unwrap().object.content_key.clone();
+        assert_eq!(key(1), UNCONVERTED);
+        assert_eq!(key(2), "mp4-aac");
+        // a later listing finds the row in the table: still marked
+        let table: HashMap<u32, ZuneObject> = m.objects().into_iter().map(|o| (o.handle, o)).collect();
+        let mut again = match_tracks(&on_zune, &table, &[]);
+        assert_eq!(mark_unconverted(&cat, &mut again), 1);
+    }
+
     #[test]
     fn props_become_a_track() {
         let p = HashMap::from([
@@ -475,10 +659,16 @@ mod tests {
             adopted: 5,
             foreign: 3,
             gone: 1,
+            unconverted: 0,
         };
         assert_eq!(
             s.summary(),
             "Zune: 10 tracks — 2 synced from here, 5 matched to the library, 3 from other software (left alone); 1 removed on the Zune since last time"
         );
+        let s = IndexStats {
+            unconverted: 12,
+            ..s
+        };
+        assert!(s.summary().ends_with("; 12 matched but not converted, so the Zune can't play them: they are sent again, converted"));
     }
 }

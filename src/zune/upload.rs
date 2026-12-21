@@ -664,6 +664,143 @@ mod tests {
         );
     }
 
+    /// Six MP3s in a library folder, and the uploads that send them.
+    fn six_tracks(lib: &Path) -> Vec<Upload> {
+        (1..=6)
+            .map(|i| {
+                let rel = format!("Art/Alb/0{i} Song.mp3");
+                std::fs::create_dir_all(lib.join("Art/Alb")).unwrap();
+                std::fs::write(lib.join(&rel), vec![b'x'; 10 + i]).unwrap();
+                up(lib, &rel)
+            })
+            .collect()
+    }
+
+    fn send(dev: &mut Fake, table: &mut HashMap<u32, ZuneObject>, cat: &mut Catalog, uploads: Vec<Upload>) -> SyncResult {
+        let mut result = SyncResult::default();
+        let work = Work {
+            uploads,
+            ..Work::default()
+        };
+        let mut w = Writer::new(dev, 1);
+        apply("s", &mut w, table, &work, None, cat, &mut result, &mut |_, _, _| {});
+        result
+    }
+
+    #[test]
+    fn an_unplugged_zune_stops_the_sync_and_the_next_one_sends_the_rest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        let uploads = six_tracks(&lib);
+        let mut cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
+        let mut dev = Fake {
+            unplug_after: Some(2),
+            ..Fake::default()
+        };
+        let mut table = HashMap::new();
+        let result = send(&mut dev, &mut table, &mut cat, uploads.clone());
+        assert_eq!((result.copied, result.failed), (2, 3), "{:?}", result.logs);
+        assert!(
+            result.logs.iter().any(|l| l == "Zune: stopped after 3 failures in a row; 1 not sent"),
+            "{:?}",
+            result.logs
+        );
+        assert!(
+            result.logs.iter().any(|l| l.starts_with("! Art/Alb/03 Song.mp3: the Zune was unplugged")),
+            "{:?}",
+            result.logs
+        );
+        assert_eq!(table.len(), 2, "what was sent is kept");
+
+        // plugged back in: the plan leaves out what is on it already
+        dev.unplug_after = None;
+        dev.gone = false;
+        let rest: Vec<Upload> = uploads
+            .into_iter()
+            .filter(|u| !table.values().any(|o| o.rel == u.rel))
+            .collect();
+        assert_eq!(rest.len(), 4);
+        let result = send(&mut dev, &mut table, &mut cat, rest);
+        assert_eq!((result.copied, result.failed), (4, 0), "{:?}", result.logs);
+        let mut on_zune: Vec<String> = dev
+            .paths()
+            .into_iter()
+            .filter(|p| p.ends_with(".mp3"))
+            .collect();
+        on_zune.dedup();
+        assert_eq!(on_zune.len(), 6, "each track once: {on_zune:?}");
+        assert_eq!(table.len(), 6);
+    }
+
+    #[test]
+    fn one_failed_send_does_not_count_toward_giving_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        let mut cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
+        // busy, busy, ok, busy, busy, ok: never three in a row
+        let mut dev = Fake {
+            send_script: [Some(0x2019), Some(0x2019), None, Some(0x2019), Some(0x2019), None].into(),
+            ..Fake::default()
+        };
+        let mut table = HashMap::new();
+        let result = send(&mut dev, &mut table, &mut cat, six_tracks(&lib));
+        assert_eq!((result.copied, result.failed), (2, 4), "{:?}", result.logs);
+        assert!(!result.logs.iter().any(|l| l.contains("stopped")), "{:?}", result.logs);
+        assert!(
+            result.logs.iter().any(|l| l.starts_with("! Art/Alb/01 Song.mp3: the Zune is busy")),
+            "{:?}",
+            result.logs
+        );
+    }
+
+    #[test]
+    fn a_full_zune_stops_the_sync_and_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        let mut cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
+        let mut dev = Fake {
+            send_script: [None, Some(0x200C), Some(0x200C), Some(0x200C)].into(),
+            ..Fake::default()
+        };
+        let mut table = HashMap::new();
+        let result = send(&mut dev, &mut table, &mut cat, six_tracks(&lib));
+        assert_eq!((result.copied, result.failed), (1, 3), "{:?}", result.logs);
+        assert!(
+            result.logs.iter().any(|l| l.starts_with("! Art/Alb/02 Song.mp3: the Zune is full")),
+            "{:?}",
+            result.logs
+        );
+        assert!(
+            result.logs.iter().any(|l| l.ends_with("; 2 not sent")),
+            "{:?}",
+            result.logs
+        );
+        assert_eq!(table.len(), 1);
+    }
+
+    #[test]
+    fn a_track_that_cannot_join_its_album_is_taken_off_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        let mut cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
+        let mut dev = Fake {
+            link_script: [None, Some(0x2019)].into(),
+            ..Fake::default()
+        };
+        let mut table = HashMap::new();
+        let uploads: Vec<Upload> = six_tracks(&lib).into_iter().take(3).collect();
+        let result = send(&mut dev, &mut table, &mut cat, uploads);
+        assert_eq!((result.copied, result.failed), (2, 1), "{:?}", result.logs);
+        assert!(
+            result.logs.iter().any(|l| l.starts_with("! Art/Alb/02 Song.mp3: the Zune is busy")),
+            "{:?}",
+            result.logs
+        );
+        assert!(dev.by_path("Music/Art/Alb/02 Song.mp3").is_none(), "{:?}", dev.paths());
+        let album = dev.objects.values().find(|o| o.format == format::ALBUM).unwrap();
+        assert_eq!(album.refs.len(), 2, "the two sent tracks are in the album");
+    }
+
     #[test]
     fn a_sync_moves_removes_replaces_adds_and_skips_what_needs_converting() {
         let tmp = tempfile::tempdir().unwrap();

@@ -2788,6 +2788,33 @@ mod zune_tests {
     }
 
     #[test]
+    fn replayed_hearts_read_as_likes_and_follow_them() {
+        let tracks = crate::zune::library::classic_tracks();
+        let keys = zune_keys(&tracks, &BTreeMap::new());
+        assert_eq!(keys.len(), 9, "the podcast is left out");
+        let mut hearted: Vec<&str> = keys
+            .values()
+            .filter(|(_, _, r)| *r == HEART)
+            .map(|(_, m, _)| m.title.as_str())
+            .collect();
+        hearted.sort();
+        assert_eq!(hearted, ["Title 11", "Title 22"]);
+
+        // liked elsewhere now: one other track, and neither hearted one
+        let desired: BTreeMap<String, TrackMeta> = [meta("Artist 9", "Title 7")]
+            .into_iter()
+            .map(|m| (track_key(&m.artist, &m.title), m))
+            .collect();
+        let keys = zune_keys(&tracks, &desired);
+        let (changes, kept_broken) = zune_heart_changes(&keys, &desired);
+        assert_eq!(
+            changes,
+            [(0x0100_010e, HEART), (0x0100_0148, 0), (0x0100_0240, 0)]
+        );
+        assert_eq!(kept_broken, 0);
+    }
+
+    #[test]
     fn zune_plays_upload_as_the_zune() {
         let (header, _) = parse_scrobbler_log(crate::zune::stats::LOG_HEADER);
         assert_eq!(log_media_player(&header, false), "Zune");

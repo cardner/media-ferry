@@ -549,10 +549,22 @@ impl<'a, L: Link> Writer<'a, L> {
             progress,
         )?;
 
-        let mut refs = self.link.references(album)?;
-        if !refs.contains(&handle) {
+        // A track out of its album is missing from the classic's Albums
+        // menu, so one that can't be linked is taken off again.
+        let linked = self.link.references(album).and_then(|mut refs| {
+            if refs.contains(&handle) {
+                return Ok(());
+            }
             refs.push(handle);
-            self.link.set_references(album, &refs)?;
+            self.link.set_references(album, &refs)
+        });
+        if let Err(e) = linked {
+            return Err(match self.link.delete(handle) {
+                Ok(()) => e,
+                Err(_) => ZuneError::Protocol(format!(
+                    "{e}; the track was sent but is not in its album"
+                )),
+            });
         }
         let mut cover_set = false;
         if let Some(jpeg) = cover {
@@ -712,6 +724,18 @@ pub mod fake {
         pub unsupported: Vec<u16>,
         /// Properties it takes, per format (all when not listed).
         pub props: HashMap<u16, Vec<u16>>,
+        /// How each send of a file goes, in turn: `Some(code)` fails it with
+        /// that MTP response, `None` (or an empty script) lets it through.
+        pub send_script: std::collections::VecDeque<Option<u16>>,
+        /// After this many files have gone through, the Zune is unplugged
+        /// while the next one is sent: that and every later call fails.
+        pub unplug_after: Option<usize>,
+        /// Files that went through.
+        pub sent: usize,
+        /// Unplugged.
+        pub gone: bool,
+        /// How each SetObjectReferences goes, in turn, as `send_script`.
+        pub link_script: std::collections::VecDeque<Option<u16>>,
     }
 
     impl Fake {
@@ -741,6 +765,16 @@ pub mod fake {
         ZuneError::Protocol("response 0x2009".into())
     }
 
+    impl Fake {
+        /// Fails the call when the Zune has been unplugged.
+        fn plugged(&self) -> Result<(), ZuneError> {
+            if self.gone {
+                return Err(ZuneError::Protocol("io: device disconnected".into()));
+            }
+            Ok(())
+        }
+    }
+
     impl Link for Fake {
         fn supports(&self, format: u16) -> bool {
             !self.unsupported.contains(&format)
@@ -749,6 +783,7 @@ pub mod fake {
             self.props.get(&format).cloned()
         }
         fn children(&mut self, _: u32, parent: u32) -> Result<Vec<(u32, String)>, ZuneError> {
+            self.plugged()?;
             if parent != ROOT && !self.objects.contains_key(&parent) {
                 return Err(missing());
             }
@@ -768,6 +803,7 @@ pub mod fake {
             data: Option<&[u8]>,
             progress: &mut dyn FnMut(usize),
         ) -> Result<u32, ZuneError> {
+            self.plugged()?;
             if !self.supports(format) {
                 return Err(ZuneError::Protocol(
                     "SendObjectPropList: response 0x2016".into(),
@@ -782,6 +818,16 @@ pub mod fake {
             }
             if data.map(<[u8]>::len) == self.fail_send_len && data.is_some() {
                 return Err(ZuneError::Protocol("SendObject: response 0x2002".into()));
+            }
+            if data.is_some() && self.unplug_after.is_some_and(|n| self.sent >= n) {
+                self.gone = true;
+                self.plugged()?;
+            }
+            if data.is_some() {
+                if let Some(code) = self.send_script.pop_front().flatten() {
+                    return Err(ZuneError::Protocol(format!("SendObject: response {code:#06x}")));
+                }
+                self.sent += 1;
             }
             self.next += 1;
             let h = self.next;
@@ -799,16 +845,24 @@ pub mod fake {
             Ok(h)
         }
         fn references(&mut self, h: u32) -> Result<Vec<u32>, ZuneError> {
+            self.plugged()?;
             self.objects
                 .get(&h)
                 .map(|o| o.refs.clone())
                 .ok_or_else(missing)
         }
         fn set_references(&mut self, h: u32, refs: &[u32]) -> Result<(), ZuneError> {
+            self.plugged()?;
+            if let Some(code) = self.link_script.pop_front().flatten() {
+                return Err(ZuneError::Protocol(format!(
+                    "SetObjectReferences: response {code:#06x}"
+                )));
+            }
             self.objects.get_mut(&h).ok_or_else(missing)?.refs = refs.to_vec();
             Ok(())
         }
         fn prop_raw(&mut self, h: u32, code: u16) -> Result<Vec<u8>, ZuneError> {
+            self.plugged()?;
             let o = self.objects.get(&h).ok_or_else(missing)?;
             if let Some(r) = o.raw.get(&code) {
                 return Ok(r.clone());
@@ -823,6 +877,7 @@ pub mod fake {
             })
         }
         fn set_prop(&mut self, h: u32, code: u16, data: &[u8]) -> Result<(), ZuneError> {
+            self.plugged()?;
             self.objects
                 .get_mut(&h)
                 .ok_or_else(missing)?
@@ -831,6 +886,7 @@ pub mod fake {
             Ok(())
         }
         fn delete(&mut self, h: u32) -> Result<(), ZuneError> {
+            self.plugged()?;
             self.objects.remove(&h).map(|_| ()).ok_or_else(missing)
         }
     }

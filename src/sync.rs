@@ -1244,7 +1244,12 @@ pub type ProgressFn<'a> = &'a mut dyn FnMut(&str, u64, u64);
 /// for a file that is converted, the converted file's size once it is in the
 /// cache, else an estimate on the safe side (`convert::SIZE_RATIO`).
 fn zune_cost(cat: &Catalog, src_root: &str, e: &FileEntry, on_zune: Option<&DeviceScan>) -> u64 {
-    if on_zune.is_some_and(|s| s.files.contains_key(&storage::fold_rel(&e.rel_path))) {
+    let rel = storage::fold_rel(&e.rel_path);
+    // on the Zune already costs nothing, unless it goes again, converted
+    if on_zune.is_some_and(|s| {
+        s.files.contains_key(&rel)
+            && s.content_keys.get(&rel).map(String::as_str) != Some(crate::zune::library::UNCONVERTED)
+    }) {
         return 0;
     }
     let ext = crate::ipod::tags::ext_of(&e.rel_path);
