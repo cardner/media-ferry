@@ -10,6 +10,7 @@
 pub mod device;
 pub mod keys;
 pub mod library;
+pub mod convert;
 pub mod objects;
 pub mod upload;
 

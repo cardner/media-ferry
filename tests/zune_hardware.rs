@@ -171,12 +171,26 @@ fn write_test_1_add() {
     use media_ferry::zune::objects::{Link, Writer};
     use media_ferry::zune::upload;
     let path = std::path::PathBuf::from(std::env::var("ZUNE_TEST_TRACK").expect("set ZUNE_TEST_TRACK"));
-    let upload::Ready::Track(mut track) = upload::prepare(&path, "", None) else {
-        panic!("the Zune does not play {}", path.display());
+    let (mut track, file) = match upload::prepare(&path, "", None) {
+        upload::Ready::Track(t) => (t, path.clone()),
+        upload::Ready::Convert { track, what, rate } => {
+            let ff = media_ferry::zune::convert::find("").expect("ffmpeg");
+            let cache = std::env::temp_dir().join("media-ferry-zune-test");
+            let started = std::time::Instant::now();
+            let out = media_ferry::zune::convert::converted(&ff, &cache, &path, "", rate).expect("convert");
+            println!(
+                "{what} at {rate} Hz converted with {} in {:.1}s: {:.1} MB → {:.1} MB",
+                ff.encoder,
+                started.elapsed().as_secs_f64(),
+                std::fs::metadata(&path).unwrap().len() as f64 / 1e6,
+                std::fs::metadata(&out).unwrap().len() as f64 / 1e6
+            );
+            (track, out)
+        }
     };
     track.album = TEST_ALBUM.into();
     track.album_artist = TEST_ALBUM.into();
-    let bytes = std::fs::read(&path).unwrap();
+    let bytes = std::fs::read(&file).unwrap();
     let cover = upload::cover_jpeg(&path);
     println!(
         "{:?} — {:.1} MB, cover {}",
@@ -332,6 +346,12 @@ fn zune_sync_dry_run() {
         e.0 += 1;
         e.1 += j.transfer_bytes;
     }
+    for pass in ["first (empty codec cache)", "second (cached)"] {
+        let started = std::time::Instant::now();
+        let preview = sync::sync_library(&config, &report, true, &mut |_, _, _| {});
+        let line = preview.logs.iter().find(|l| l.starts_with("Zune:")).cloned().unwrap_or_default();
+        println!("preview, {pass}: {:.1}s — {line}", started.elapsed().as_secs_f64());
+    }
     println!("selection: {}", config.selection().summary());
     println!("copy jobs: {}", jobs.len());
     for (e, (n, b)) in &by_ext {
@@ -464,5 +484,150 @@ fn print_names_with() {
         let hits: Vec<String> =
             Link::children(&mut s, storage, h.0).unwrap().into_iter().map(|(_, n)| n).filter(|n| n.contains(&needle)).collect();
         println!("{top}: {hits:?}");
+    }
+}
+
+/// One album per kind of file in the library (DSD aside), none of them on
+/// the Zune yet. Override with ZUNE_SYNC_ONLY: library folders, `;` between.
+const SYNC_TEST_FOLDERS: &[(&str, &str)] = &[
+    ("FLAC", "American Football/[1999] American Football"),
+    ("ALAC", "Johnny Cash/Songs Of Our Soil"),
+    ("AAC", "Doughboys/Crush"),
+    ("MP3", "With the Punches/Keep It Going"),
+    ("WAV", "Oasis/(What's The Story) Morning Glory_"),
+];
+
+/// WRITES TO THE ZUNE (unless ZUNE_SYNC_DRY is set): a real sync of a few
+/// album folders ([`SYNC_TEST_FOLDERS`]), taken straight from the library
+/// (not the plan, which leaves out what doesn't fit). It sends every file in
+/// them through `zune::upload::run`, converting as needed, with the real
+/// catalog, then checks the catalog records each one as on the Zune, so a
+/// sync of them sends nothing. Removes nothing; a later full sync removes
+/// them if they aren't in its plan.
+#[test]
+#[ignore = "needs a Zune on USB; writes to it"]
+fn sync_one_folder() {
+    use media_ferry::catalog::{Catalog, KIND_SOURCE};
+    use media_ferry::zune::upload::{self, Upload, Work};
+    let folders: Vec<String> = match std::env::var("ZUNE_SYNC_ONLY") {
+        Ok(v) => v.split(';').map(str::to_string).collect(),
+        Err(_) => SYNC_TEST_FOLDERS.iter().map(|(_, f)| f.to_string()).collect(),
+    };
+    let folders: Vec<String> = folders.iter().map(|f| f.trim().trim_end_matches('/').replace('\\', "/") + "/").collect();
+    let zune = device::list().into_iter().next().expect("no Zune on USB");
+    let config = AppConfig::load_without_detect();
+    assert!(config.dest_drive().contains(&zune.serial), "make the Zune the active device first: {}", config.dest_drive());
+    let mut cat = Catalog::open(None).expect("catalog");
+    let src_root = std::path::PathBuf::from(config.source_dir());
+    let mut uploads = Vec::new();
+    for folder in &folders {
+        let mut rows: Vec<_> = cat
+            .files_for(KIND_SOURCE, None)
+            .into_iter()
+            .filter(|r| r.rel.replace('\\', "/").starts_with(folder.as_str()))
+            .collect();
+        rows.sort_by(|a, b| a.rel.cmp(&b.rel));
+        let mb: u64 = rows.iter().map(|r| r.size).sum::<u64>() / 1_000_000;
+        let mut kinds: Vec<String> = rows.iter().map(|r| media_ferry::ipod::tags::ext_of(&r.rel)).collect();
+        kinds.dedup();
+        println!("{folder}: {} file(s), {mb} MB, {}", rows.len(), kinds.join(" "));
+        assert!(!rows.is_empty(), "no library files under {folder}");
+        for r in rows {
+            let src = src_root.join(&r.rel);
+            uploads.push(Upload {
+                src: src.to_string_lossy().into_owned(),
+                label: format!("+ {}", r.rel),
+                rel: r.rel,
+                content_key: r.content_key,
+                size: r.size,
+            });
+        }
+    }
+    let on_zune = cat.zune_objects(&zune.serial);
+    let fold = |s: &str| s.replace('\\', "/").to_lowercase();
+    let there: std::collections::HashSet<String> = on_zune.values().map(|o| fold(&o.rel)).collect();
+    let already: Vec<&str> = uploads.iter().filter(|u| there.contains(&fold(&u.rel))).map(|u| u.rel.as_str()).collect();
+    assert!(already.is_empty(), "on the Zune already: {already:?}");
+    if std::env::var_os("ZUNE_SYNC_DRY").is_some() {
+        return;
+    }
+    let work = Work { uploads, ..Work::default() };
+    let started = std::time::Instant::now();
+    let result = upload::run(
+        &config.dest_drive(),
+        &config.settings.zune_key_file,
+        &config.settings.zune_ffmpeg,
+        &mut cat,
+        &work,
+        &mut |_, _, _| {},
+    );
+    println!("--- sync log ({:.0}s) ---", started.elapsed().as_secs_f64());
+    for l in &result.logs {
+        println!("{l}");
+    }
+    println!("sent {}, skipped {}, failed {}", result.copied, result.skipped, result.failed);
+    // what a sync compares against: each file on the Zune, unchanged
+    let table = cat.zune_objects(&zune.serial);
+    let missing: Vec<&str> = work
+        .uploads
+        .iter()
+        .filter(|u| !table.values().any(|o| fold(&o.rel) == fold(&u.rel) && o.content_key == u.content_key))
+        .map(|u| u.rel.as_str())
+        .collect();
+    println!("recorded as on the Zune: {} of {}", work.uploads.len() - missing.len(), work.uploads.len());
+    assert!(missing.is_empty() && result.failed == 0, "not recorded: {missing:?}");
+}
+
+/// Read-only: the smallest album folders still to send, per file type (an
+/// m4a folder's type is its first file's codec), for picking `sync_one_folder`
+/// folders.
+#[test]
+#[ignore = "needs a Zune on USB; reads the library"]
+fn print_folders_by_type() {
+    use media_ferry::sync::{self, ScanOpts};
+    let zune = device::list().into_iter().next().expect("no Zune on USB");
+    let mut config = AppConfig::load_without_detect();
+    let key = format!("{}{}", device::SERIAL_PREFIX, zune.serial);
+    if !config.settings.devices.contains_key(&key) {
+        config.settings.devices.insert(
+            key.clone(),
+            media_ferry::walkman::DeviceProfile {
+                name: "Zune".into(),
+                internal_serial: key.clone(),
+                internal_drive: zune.uri(),
+                device_kind: KIND_ZUNE.into(),
+                ..Default::default()
+            },
+        );
+    }
+    config.settings.active_device = key;
+    let report = sync::build_scan_report(&config, ScanOpts { library: false, dest: true }, &mut |_, _, _| {});
+    let jobs = sync::build_copy_jobs(&config, report.plan.as_ref().expect("a plan"), &report.device_scans);
+    // folder -> (exts seen, files, bytes, first src)
+    let mut folders: std::collections::BTreeMap<String, (std::collections::BTreeSet<String>, usize, u64, String)> = Default::default();
+    for j in &jobs {
+        let rel = j.library_rel().replace('\\', "/");
+        let folder = rel.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
+        let e = folders.entry(folder).or_insert_with(|| (Default::default(), 0, 0, j.src.clone()));
+        e.0.insert(media_ferry::ipod::tags::ext_of(&j.src));
+        e.1 += 1;
+        e.2 += j.transfer_bytes;
+    }
+    let mut by_type: std::collections::BTreeMap<String, Vec<(u64, usize, String, String)>> = Default::default();
+    for (folder, (exts, n, bytes, first)) in &folders {
+        let mut kinds: Vec<String> = exts.iter().map(|e| e.trim_start_matches('.').to_string()).collect();
+        if exts.contains(".m4a") {
+            let codec = media_ferry::zune::upload::mp4_codec(std::path::Path::new(first));
+            kinds = kinds.into_iter().map(|k| if k == "m4a" { format!("m4a/{codec}") } else { k }).collect();
+        }
+        let all = kinds.join("+");
+        by_type.entry(all.clone()).or_default().push((*bytes, *n, folder.clone(), all));
+    }
+    for (kind, mut v) in by_type {
+        v.sort();
+        println!("{kind}: {} folder(s)", v.len());
+        for (bytes, n, folder, _) in v.iter().take(4) {
+            println!("  {n} files, {:.0} MB — {folder}", *bytes as f64 / 1e6);
+        }
     }
 }

@@ -485,9 +485,14 @@ impl App {
             }
             Ok(TaskResult::Logs {
                 title,
-                logs,
+                mut logs,
                 rescan,
             }) => {
+                // kept on disk, so the log can be read after this screen closes
+                match crate::tasklog::save(&title, &logs) {
+                    Ok(path) => logs.push(format!("Log saved: {}", crate::zune::keys::shown(&path))),
+                    Err(e) => logs.push(format!("Log not saved: {e}")),
+                }
                 self.show_text(&title, logs);
                 if rescan {
                     self.rescan();
@@ -1347,6 +1352,11 @@ impl App {
                 if let Ok(n) = answer.parse() {
                     self.config.set_sd_max_gb(n);
                 }
+            }
+            "zune_ffmpeg" => {
+                let v = if answer.trim() == "-" { String::new() } else { answer.trim().to_string() };
+                self.config.settings.zune_ffmpeg = v;
+                self.toast = crate::zune::convert::status(&self.config.settings.zune_ffmpeg);
             }
             "zune_keys" => {
                 let v = if answer.trim() == "-" { String::new() } else { answer.trim().to_string() };
@@ -2251,6 +2261,7 @@ fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
         ("step_lb_plays", "Sync: ListenBrainz play counts (iPod)"),
         ("zune_keys", "Zune key file (- = ~/.mtpz-data)"),
         ("zune_check", "Zune connection"),
+        ("zune_ffmpeg", "Zune ffmpeg, for AAC 256k (- = find one)"),
         ("creds_file", "Credentials saved in"),
     ]
 }
@@ -2431,6 +2442,7 @@ fn settings_value(app: &App, kind: &str) -> String {
         }
         "creds_file" => Credentials::path().display().to_string(),
         "zune_keys" => crate::zune::keys::status(&app.config.settings.zune_key_file),
+        "zune_ffmpeg" => crate::zune::convert::status(&app.config.settings.zune_ffmpeg),
         "zune_check" => "⏎ open the Zune and try the MTPZ handshake (writes nothing)".into(),
         _ => String::new(),
     }

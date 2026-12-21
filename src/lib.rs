@@ -26,6 +26,7 @@ pub mod selection;
 pub mod sprites;
 pub mod storage;
 pub mod sync;
+pub mod tasklog;
 pub mod termimg;
 pub mod theme;
 pub mod tui;

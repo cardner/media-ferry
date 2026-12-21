@@ -72,6 +72,10 @@ CREATE TABLE IF NOT EXISTS zune_objects (
     track_no INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (serial, handle)
 );
+CREATE TABLE IF NOT EXISTS codecs (
+    content_key TEXT PRIMARY KEY,
+    codec TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS files_key ON files(content_key) WHERE content_key != '';
 CREATE INDEX IF NOT EXISTS files_tags ON files(artist, title) WHERE artist != '' AND title != '';
 "#;
@@ -998,6 +1002,24 @@ impl Catalog {
             }
         }
         tx.commit()
+    }
+
+    /// The audio codec found in a file with this content key ("aac",
+    /// "alac", …), as remembered by [`Self::set_codec`].
+    pub fn codec(&self, content_key: &str) -> Option<String> {
+        self.db
+            .query_row("SELECT codec FROM codecs WHERE content_key = ?", params![content_key], |r| r.get(0))
+            .ok()
+    }
+
+    pub fn set_codec(&self, content_key: &str, codec: &str) {
+        if content_key.is_empty() {
+            return;
+        }
+        let _ = self.db.execute(
+            "INSERT OR REPLACE INTO codecs(content_key, codec) VALUES (?, ?)",
+            params![content_key, codec],
+        );
     }
 
     pub fn forget_dest_file(&self, kind: &str, root: &str, rel: &str) {

@@ -218,6 +218,10 @@ pub struct SyncSettings {
     /// MTPZ key file for Zunes; empty = `~/.mtpz-data`. See `zune::keys`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub zune_key_file: String,
+    /// ffmpeg for converting music for a Zune; empty = find one. See
+    /// `zune::convert`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub zune_ffmpeg: String,
 }
 
 /// Sync's per-service switches (Settings ▸ Sync: …).
@@ -272,6 +276,7 @@ impl Default for SyncSettings {
             devices: BTreeMap::new(),
             sync_steps: SyncSteps::default(),
             zune_key_file: String::new(),
+            zune_ffmpeg: String::new(),
         }
     }
 }
@@ -305,6 +310,9 @@ impl SyncSettings {
         }
         if let Some(s) = data.get("zune_key_file").and_then(|v| v.as_str()) {
             settings.zune_key_file = s.to_string();
+        }
+        if let Some(s) = data.get("zune_ffmpeg").and_then(|v| v.as_str()) {
+            settings.zune_ffmpeg = s.to_string();
         }
         // A missing switch keeps its default, so an older file still loads.
         if let Some(steps) = data.get("sync_steps").filter(|v| v.is_object()) {

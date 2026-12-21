@@ -9,3 +9,5 @@ sync.json
 .sony-sync/catalog.sqlite-wal
 .sony-sync/remote_playlists.json
 .sony-sync/contentkeys.json
+.sony-sync/logs/
+.sony-sync/zune-convert/

@@ -1227,22 +1227,45 @@ pub fn catalog_index_line(config: &AppConfig, report: &ScanReport) -> String {
 /// A progress callback: message, done, total.
 pub type ProgressFn<'a> = &'a mut dyn FnMut(&str, u64, u64);
 
+/// Zune: what a library file takes on the Zune, for the plan's budget.
+/// Nothing when it is there already (the budget is the Zune's free space);
+/// for a file that is converted, the converted file's size once it is in the
+/// cache, else an estimate on the safe side (`convert::SIZE_RATIO`).
+fn zune_cost(cat: &Catalog, src_root: &str, e: &FileEntry, on_zune: Option<&DeviceScan>) -> u64 {
+    if on_zune.is_some_and(|s| s.files.contains_key(&storage::fold_rel(&e.rel_path))) {
+        return 0;
+    }
+    let ext = crate::ipod::tags::ext_of(&e.rel_path);
+    let converted = match ext.as_str() {
+        ".mp3" | ".wma" => false,
+        // known once a Preview has looked; an unknown one counts at full size
+        ".m4a" | ".mp4" => cat.codec(&e.content_key).as_deref() == Some("alac"),
+        _ => true,
+    };
+    if !converted {
+        return e.size;
+    }
+    let src = Path::new(src_root).join(&e.rel_path);
+    let cached = crate::zune::convert::cache_path(&crate::zune::convert::cache_dir(), &e.content_key, &src);
+    match fs::metadata(&cached) {
+        Ok(m) if m.len() > 0 => m.len(),
+        _ => (e.size as f64 * crate::zune::convert::SIZE_RATIO) as u64,
+    }
+}
+
 /// Zune: tracks that were on the Zune before Media Ferry and match a library
 /// file stay on it, unless music is chosen for the player. They go in the plan
-/// first, so the space left is shared out as usual. Returns the bytes kept
-/// per library folder.
+/// first; being on the Zune, they take none of the budget.
 fn keep_zune_matched(
     config: &AppConfig,
     cat: &Catalog,
     source_files: &HashMap<String, Vec<FileEntry>>,
-    used: &mut u64,
     plan: &mut LibraryPlan,
     result: &mut SyncResult,
-) -> HashMap<String, u64> {
-    let mut kept_by_folder: HashMap<String, u64> = HashMap::new();
+) {
     let root = config.internal_drive();
     let Some(serial) = crate::zune::device::serial_of(&root) else {
-        return kept_by_folder;
+        return;
     };
     let matched: HashSet<String> = cat
         .zune_objects(serial)
@@ -1251,26 +1274,19 @@ fn keep_zune_matched(
         .map(|o| storage::fold_rel(&o.rel))
         .collect();
     if matched.is_empty() {
-        return kept_by_folder;
+        return;
     }
-    let (mut count, mut bytes) = (0usize, 0u64);
-    for (folder, files) in source_files {
+    let mut count = 0usize;
+    for files in source_files.values() {
         for e in files.iter().filter(|e| matched.contains(&storage::fold_rel(&e.rel_path))) {
             if plan.desired_files.insert(e.rel_path.clone()) {
-                *kept_by_folder.entry(folder.clone()).or_default() += e.size;
                 count += 1;
-                bytes += e.size;
             }
         }
     }
-    *used += bytes;
     if count > 0 {
-        result.log(format!(
-            "Zune: keeping {count} tracks that were on it already ({})",
-            walkman::human_size(bytes)
-        ));
+        result.log(format!("Zune: keeping {count} tracks that were on it already"));
     }
-    kept_by_folder
 }
 
 pub fn build_library_plan(
@@ -1325,10 +1341,16 @@ pub fn build_library_plan(
     } else {
         "SD Card"
     };
-    let held = device_scans
-        .get(&dest_drive)
-        .map(|s| s.total_size())
-        .unwrap_or(0);
+    // Zune: its free space is the budget, and what is on it costs nothing (it
+    // stores converted files, whose sizes the catalog doesn't know)
+    let held = if config.is_zune() {
+        0
+    } else {
+        device_scans
+            .get(&dest_drive)
+            .map(|s| s.total_size())
+            .unwrap_or(0)
+    };
     let budget = config.dest_budget_bytes(held);
     result.log(format!(
         "Destination: {dest_label} ({dest_drive}), budget {}",
@@ -1353,6 +1375,15 @@ pub fn build_library_plan(
             )
         })
         .collect();
+    if config.is_zune() {
+        let on_zune = device_scans.get(&dest_drive);
+        for (folder, size) in folder_sizes.iter_mut() {
+            *size = source_files
+                .get(folder)
+                .map(|v| v.iter().map(|e| zune_cost(cat, &src, e, on_zune)).sum())
+                .unwrap_or(0);
+        }
+    }
     folder_sizes.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
     let sample = config.sample_bytes();
     let selection = config.selection();
@@ -1361,6 +1392,9 @@ pub fn build_library_plan(
         if sample > 0 {
             result.log("sample_gb is not used while music is chosen for this player");
         }
+        let on_zune = device_scans.get(&dest_drive);
+        let zune = config.is_zune();
+        let cost = |e: &FileEntry| if zune { zune_cost(cat, &src, e, on_zune) } else { e.size };
         add_selection(
             &selection,
             &source_files,
@@ -1368,6 +1402,7 @@ pub fn build_library_plan(
             &src,
             config.is_ipod(),
             budget,
+            &cost,
             &mut used,
             &mut plan,
             result,
@@ -1388,11 +1423,8 @@ pub fn build_library_plan(
         );
     }
     if config.is_zune() && !selecting {
-        let kept = keep_zune_matched(config, cat, &source_files, &mut used, &mut plan, result);
-        // A folder's kept tracks are counted already: only the rest needs room.
-        for (folder, size) in folder_sizes.iter_mut() {
-            *size = size.saturating_sub(kept.get(folder.as_str()).copied().unwrap_or(0));
-        }
+        // on the Zune already, so they cost nothing (`zune_cost`)
+        keep_zune_matched(config, cat, &source_files, &mut plan, result);
     }
     for (folder, size) in folder_sizes
         .into_iter()
@@ -1668,6 +1700,8 @@ fn add_selection(
     src: &str,
     ipod: bool,
     budget: u64,
+    // what a file takes on the player (a Zune's converted files are smaller)
+    cost: &dyn Fn(&FileEntry) -> u64,
     used: &mut u64,
     plan: &mut LibraryPlan,
     result: &mut SyncResult,
@@ -1711,7 +1745,8 @@ fn add_selection(
     let (mut files, mut bytes) = (0usize, 0u64);
     let mut cut: Vec<(String, usize)> = Vec::new();
     for (entry, reason) in resolved.files {
-        if budget > 0 && *used + entry.size > budget {
+        let size = cost(&entry);
+        if budget > 0 && *used + size > budget {
             let label = reason.describe();
             match cut.iter_mut().find(|(l, _)| *l == label) {
                 Some((_, n)) => *n += 1,
@@ -1719,8 +1754,8 @@ fn add_selection(
             }
             continue;
         }
-        *used += entry.size;
-        bytes += entry.size;
+        *used += size;
+        bytes += size;
         files += 1;
         if reason != Reason::Library {
             plan.why
@@ -3085,14 +3120,38 @@ pub fn sync_library_with(
             add
         ));
         if config.is_zune() {
-            let convert = jobs
-                .iter()
-                .filter(|j| crate::zune::upload::zune_format(&crate::ipod::tags::ext_of(&j.src), "aac").is_none())
-                .count();
+            let cat = Catalog::open(None).ok();
+            let total = jobs.len() as u64;
+            let mut convert = 0;
+            for (i, j) in jobs.iter().enumerate() {
+                if i % 64 == 0 {
+                    progress("Zune: checking formats", i as u64, total);
+                }
+                let path = Path::new(&j.src);
+                let needs = match &cat {
+                    Some(cat) => crate::zune::upload::needs_converting(cat, path, &j.content_key),
+                    None => crate::zune::upload::zune_format(&crate::ipod::tags::ext_of(&j.src), "aac").is_none(),
+                };
+                convert += usize::from(needs);
+            }
             if convert > 0 {
-                r.log(format!(
-                    "Zune: {convert} of these need converting first (FLAC and the like), which this build doesn't do yet: they will be skipped"
-                ));
+                use crate::zune::convert;
+                let setting = &config.settings.zune_ffmpeg;
+                r.log(match convert::find(setting) {
+                    Ok(ff) => format!(
+                        "Zune: {convert} of these (FLAC, ALAC and the like) are converted to AAC {} first, with {} ({}); converted files are kept for next time",
+                        convert::BITRATE,
+                        crate::zune::keys::shown(&ff.path),
+                        ff.encoder
+                    ),
+                    Err(why) if setting.trim().is_empty() && convert::can_fetch() => format!(
+                        "Zune: {convert} of these (FLAC, ALAC and the like) are converted to AAC {} first; {why}, so the sync downloads one",
+                        convert::BITRATE
+                    ),
+                    Err(why) => format!(
+                        "Zune: {convert} of these (FLAC, ALAC and the like) need converting, and will be skipped: {why}"
+                    ),
+                });
             }
         }
         for rel in report.stale_files.iter().take(80) {
@@ -3215,6 +3274,7 @@ fn sync_zune(
     let result = crate::zune::upload::run(
         &dest,
         &config.settings.zune_key_file,
+        &config.settings.zune_ffmpeg,
         &mut cat,
         &work,
         progress,
@@ -4303,8 +4363,8 @@ mod tests {
         let mut config = test_config("zune://test-serial", crate::walkman::KIND_ZUNE);
         config.settings.source_dir = lib.to_string_lossy().into_owned();
         config.settings.playlist_dir = tmp.path().join("none").to_string_lossy().into_owned();
-        // Room for two of the three 100-byte files.
-        config.settings.active_profile_mut().internal_max_gb = 250.0 / (1024.0 * 1024.0 * 1024.0);
+        // A 100-byte FLAC is counted at 50 (converted to AAC); room for one.
+        config.settings.active_profile_mut().internal_max_gb = 75.0 / (1024.0 * 1024.0 * 1024.0);
         let mut cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
         let matched = crate::catalog::ZuneObject {
             handle: 7,
@@ -4314,9 +4374,13 @@ mod tests {
         };
         cat.set_zune_objects("test-serial", &[matched]).unwrap();
 
+        // Z is on the Zune, so it takes none of the budget
+        let mut on_zune = DeviceScan::default();
+        on_zune.files.insert(storage::fold_rel("Z/z/1.flac"), (100, 0.0));
+        let scans = HashMap::from([("zune://test-serial".to_string(), on_zune)]);
         let plan_now = |config: &AppConfig, cat: &Catalog| {
             let mut result = SyncResult::default();
-            let plan = build_library_plan(config, &mut result, &HashMap::new(), cat, None).unwrap();
+            let plan = build_library_plan(config, &mut result, &scans, cat, None).unwrap();
             let mut wanted: Vec<String> = plan.desired_files.iter().map(|d| d.replace('\\', "/")).collect();
             wanted.sort();
             (wanted, result.logs)

@@ -58,7 +58,7 @@ pub struct Embedded {
 }
 
 pub fn embedded_image(path: &Path) -> Option<Embedded> {
-    let file = lofty::read_from_path(path).ok()?;
+    let file = crate::ipod::tags::open_tagged(path).ok()?;
     let mut first: Option<Embedded> = None;
     for tag in file.tags() {
         for p in tag.pictures() {
