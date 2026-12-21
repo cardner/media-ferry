@@ -31,12 +31,20 @@ pub const DEFAULT_MEDIA_PLAYER: &str = "Sony Walkman";
 /// In every error where the server refused the token.
 pub const TOKEN_REJECTED: &str = "token rejected";
 
+/// The error when ListenBrainz knows no recording for an artist and title.
+pub const NO_MATCH: &str = "no MusicBrainz match on ListenBrainz";
+
 #[derive(Debug, Clone)]
 pub struct LbError(pub String);
 
 impl LbError {
     pub fn token_rejected(&self) -> bool {
         self.0.contains(TOKEN_REJECTED)
+    }
+
+    /// ListenBrainz answered, but has no recording to love.
+    pub fn no_match(&self) -> bool {
+        self.0 == NO_MATCH
     }
 }
 
@@ -270,7 +278,7 @@ impl ListenBrainz {
     pub fn love(&mut self, artist: &str, title: &str) -> Result<(), LbError> {
         let mbid = self
             .lookup_recording(artist, title)?
-            .ok_or_else(|| LbError("no MusicBrainz match on ListenBrainz".into()))?;
+            .ok_or_else(|| LbError(NO_MATCH.into()))?;
         let id = RecordingId::Mbid(mbid);
         self.send_feedback(&id, 1)?;
         self.ids.insert(track_key(artist, title), id);
@@ -284,7 +292,7 @@ impl ListenBrainz {
             Some(id) => id,
             None => RecordingId::Mbid(
                 self.lookup_recording(artist, title)?
-                    .ok_or_else(|| LbError("no MusicBrainz match on ListenBrainz".into()))?,
+                    .ok_or_else(|| LbError(NO_MATCH.into()))?,
             ),
         };
         self.send_feedback(&id, 0)?;

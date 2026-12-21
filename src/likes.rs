@@ -229,7 +229,15 @@ pub struct State {
     /// Keyed `stock:<device id>:<internal|sd>`.
     #[serde(default)]
     pub stock_playlist_paths: BTreeMap<String, Vec<String>>,
+    /// Likes ListenBrainz had no recording for, by key: when that was last
+    /// found (Unix seconds). They are tried again after [`RETRY_UNMATCHED_SECS`].
+    #[serde(default)]
+    pub unmatched: BTreeMap<String, i64>,
 }
+
+/// How long a like ListenBrainz couldn't match waits before it is tried
+/// again: MusicBrainz grows, but every try is a lookup.
+pub const RETRY_UNMATCHED_SECS: i64 = 30 * 24 * 3600;
 
 fn state_version() -> u32 {
     STATE_VERSION
@@ -244,8 +252,45 @@ impl Default for State {
             last_sync: 0.0,
             version: STATE_VERSION,
             stock_playlist_paths: BTreeMap::new(),
+            unmatched: BTreeMap::new(),
         }
     }
+}
+
+/// A like key whose artist starts with the track number, as an older reader
+/// took it from file names (`01 Courtney Barnett - Elevator Operator.m4a`):
+/// the key without it, when that differs.
+fn without_track_number(key: &str) -> Option<String> {
+    let (artist, title) = key.split_once(UNIT)?;
+    let digits = artist.chars().take_while(char::is_ascii_digit).count();
+    if digits == 0 || digits > 3 {
+        return None;
+    }
+    let rest = artist[digits..].trim_start_matches([' ', '.', '-', '_']);
+    if rest.len() == artist.len() - digits || rest.is_empty() {
+        return None; // "311", "10cc": no separator after the number
+    }
+    Some(format!("{rest}{UNIT}{title}"))
+}
+
+/// Drops like keys that are another liked key with a track number stuck to
+/// the artist (see [`without_track_number`]), from the likes and every
+/// snapshot. Returns how many were dropped from the likes.
+fn drop_numbered_twins(state: &mut State) -> usize {
+    let junk: Vec<String> = state
+        .liked
+        .keys()
+        .filter(|k| without_track_number(k).is_some_and(|clean| state.liked.contains_key(&clean)))
+        .cloned()
+        .collect();
+    for k in &junk {
+        state.liked.remove(k);
+        state.unmatched.remove(k);
+        for snap in state.snapshots.values_mut() {
+            snap.keys.remove(k);
+        }
+    }
+    junk.len()
 }
 
 impl State {
@@ -268,6 +313,8 @@ impl State {
         state.last_sync = data.last_sync;
         state.version = data.version;
         state.stock_playlist_paths = data.stock_playlist_paths;
+        state.unmatched = data.unmatched;
+        drop_numbered_twins(&mut state);
         state
     }
 
@@ -1354,6 +1401,9 @@ impl Plan {
 pub struct ApplyResult {
     pub loved: u32,
     pub unloved: u32,
+    /// Likes ListenBrainz has no recording for: found now, or waiting since
+    /// an earlier try (`State::unmatched`).
+    pub unmatched: u32,
     pub listenbrainz_failed: Vec<(String, String)>,
     pub logs: Vec<String>,
 }
@@ -1679,10 +1729,25 @@ pub fn apply_plan(
     // What ListenBrainz holds after this run. Saved as its snapshot so a track it
     // could not match is retried next time instead of read as an un-love.
     let mut lb_now = lb_view.tracks.clone();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    // a like that is no longer wanted needs no retry
+    state.unmatched.retain(|k, _| plan.desired.contains_key(k));
+    let mut no_match_now: Vec<String> = Vec::new();
     if sink.enabled {
         if let Some(lb) = listenbrainz {
             for key in &sink.add {
                 let meta = &plan.desired[key];
+                if state
+                    .unmatched
+                    .get(key)
+                    .is_some_and(|&at| now - at < RETRY_UNMATCHED_SECS)
+                {
+                    result.unmatched += 1;
+                    continue;
+                }
                 if dry_run {
                     result.loved += 1;
                     continue;
@@ -1691,6 +1756,12 @@ pub fn apply_plan(
                     Ok(()) => {
                         result.loved += 1;
                         lb_now.insert(key.clone(), meta.clone());
+                        state.unmatched.remove(key);
+                    }
+                    Err(err) if err.no_match() => {
+                        result.unmatched += 1;
+                        state.unmatched.insert(key.clone(), now);
+                        no_match_now.push(key.clone());
                     }
                     Err(err) => result
                         .listenbrainz_failed
@@ -1721,6 +1792,22 @@ pub fn apply_plan(
             ));
             for (key, err) in result.listenbrainz_failed.clone().iter().take(20) {
                 result.log(format!("  ! {} — {err}", plan.label(key)));
+            }
+            if result.unmatched > 0 {
+                let next = state
+                    .unmatched
+                    .values()
+                    .map(|at| at + RETRY_UNMATCHED_SECS)
+                    .min()
+                    .unwrap_or(now + RETRY_UNMATCHED_SECS);
+                let days = ((next - now).max(0) + 86_399) / 86_400;
+                result.log(format!(
+                    "ListenBrainz: {} like(s) have no MusicBrainz match; tried again in {days} day(s)",
+                    result.unmatched
+                ));
+                for key in no_match_now.iter().take(10) {
+                    result.log(format!("  ? {}", plan.label(key)));
+                }
             }
         }
     }
@@ -2818,5 +2905,177 @@ mod zune_tests {
     fn zune_plays_upload_as_the_zune() {
         let (header, _) = parse_scrobbler_log(crate::zune::stats::LOG_HEADER);
         assert_eq!(log_media_player(&header, false), "Zune");
+    }
+}
+
+#[cfg(test)]
+mod unmatched_tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use super::*;
+
+    /// A ListenBrainz on localhost that knows no recording: `{}` to every
+    /// request. Returns its address and how many requests it has had.
+    fn no_match_server() -> (String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", listener.local_addr().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&hits);
+        std::thread::spawn(move || {
+            for mut conn in listener.incoming().flatten() {
+                let mut buf = [0u8; 8192];
+                let _ = conn.read(&mut buf);
+                counted.fetch_add(1, Ordering::SeqCst);
+                let _ = conn.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                );
+            }
+        });
+        (addr, hits)
+    }
+
+    fn love_plan(keys: &[(&str, &str)]) -> Plan {
+        let desired: BTreeMap<String, TrackMeta> = keys
+            .iter()
+            .map(|(a, t)| {
+                (
+                    track_key(a, t),
+                    TrackMeta {
+                        artist: a.to_string(),
+                        title: t.to_string(),
+                        when: 0,
+                    },
+                )
+            })
+            .collect();
+        let mut plan = Plan {
+            desired: desired.clone(),
+            ..Plan::default()
+        };
+        plan.views.insert(
+            "listenbrainz".into(),
+            SourceView {
+                name: "listenbrainz".into(),
+                available: true,
+                ..SourceView::default()
+            },
+        );
+        plan.sinks.insert(
+            "listenbrainz".into(),
+            SinkPlan {
+                add: desired.keys().cloned().collect(),
+                enabled: true,
+                ..SinkPlan::default()
+            },
+        );
+        plan
+    }
+
+    #[test]
+    fn likes_without_a_musicbrainz_match_wait_a_month() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (api, hits) = no_match_server();
+        let creds = Credentials {
+            listenbrainz_token: "t".into(),
+            listenbrainz_user: "u".into(),
+            listenbrainz_url: api,
+            ..Credentials::default()
+        };
+        let config = LikesConfig {
+            listenbrainz_enabled: true,
+            musicbee_export_playlist: false,
+            device_playlist: false,
+            device_import: false,
+            internal_root: tmp.path().to_string_lossy().into_owned(),
+            ..LikesConfig::default()
+        };
+        let mut state = State {
+            path: tmp.path().join("state.json"),
+            ..State::default()
+        };
+        let plan = love_plan(&[("CHEWIE", "Crosshairs"), ("CHEWIE", "Language")]);
+
+        let mut lb = ListenBrainz::new(&creds).unwrap();
+        let first = apply_plan(&config, &plan, &mut state, Some(&mut lb), false);
+        assert_eq!((first.loved, first.unmatched), (0, 2), "{:?}", first.logs);
+        assert!(first.listenbrainz_failed.is_empty(), "not counted as failures");
+        assert!(
+            first.logs.iter().any(|l| l.contains("2 like(s) have no MusicBrainz match; tried again in 30 day(s)")),
+            "{:?}",
+            first.logs
+        );
+        assert_eq!(state.unmatched.len(), 2);
+        let asked = hits.load(Ordering::SeqCst);
+        assert_eq!(asked, 2, "one lookup each");
+
+        // the next sync asks nothing
+        let mut lb = ListenBrainz::new(&creds).unwrap();
+        let again = apply_plan(&config, &plan, &mut state, Some(&mut lb), false);
+        assert_eq!(again.unmatched, 2);
+        assert_eq!(hits.load(Ordering::SeqCst), asked);
+
+        // a month later they are tried again
+        for at in state.unmatched.values_mut() {
+            *at -= RETRY_UNMATCHED_SECS;
+        }
+        let mut lb = ListenBrainz::new(&creds).unwrap();
+        apply_plan(&config, &plan, &mut state, Some(&mut lb), false);
+        assert_eq!(hits.load(Ordering::SeqCst), asked + 2);
+
+        // one no longer liked is forgotten
+        let fewer = love_plan(&[("CHEWIE", "Language")]);
+        let mut lb = ListenBrainz::new(&creds).unwrap();
+        apply_plan(&config, &fewer, &mut state, Some(&mut lb), false);
+        assert_eq!(state.unmatched.keys().cloned().collect::<Vec<_>>(), [track_key("CHEWIE", "Language")]);
+    }
+
+    #[test]
+    fn likes_with_a_track_number_on_the_artist_are_dropped_when_their_twin_is_liked() {
+        let m = |a: &str, t: &str| {
+            (
+                track_key(a, t),
+                TrackMeta {
+                    artist: a.into(),
+                    title: t.into(),
+                    when: 0,
+                },
+            )
+        };
+        let mut state = State {
+            liked: [
+            m("01 Courtney Barnett", "Elevator Operator"),
+            m("Courtney Barnett", "Elevator Operator"),
+            m("02 Courtney Barnett", "Pedestrian At Best"), // no twin: kept
+            m("311", "Down"),                               // a band, not a number
+            m("10cc", "I'm Not in Love"),
+            ]
+            .into(),
+            ..State::default()
+        };
+        state.set_snapshot("musicbee", state.liked.clone());
+        assert_eq!(drop_numbered_twins(&mut state), 1);
+        assert!(!state.liked.contains_key(&track_key("01 Courtney Barnett", "Elevator Operator")));
+        assert_eq!(state.liked.len(), 4);
+        assert_eq!(state.snapshot("musicbee").keys.len(), 4);
+        assert_eq!(without_track_number(&track_key("311", "Down")), None);
+        assert_eq!(without_track_number(&track_key("10cc", "x")), None);
+    }
+}
+
+#[cfg(test)]
+mod real_state {
+    /// Reads your likes state (`paths::likes_state_path`) and says what loading
+    /// it drops; saves nothing.
+    #[test]
+    #[ignore = "reads your likes state"]
+    fn loading_your_state_drops_the_numbered_twins() {
+        let path = crate::paths::likes_state_path();
+        let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let before = raw["liked"].as_object().unwrap().len();
+        let state = super::State::load(&path);
+        println!("{}: {before} liked, {} after loading", path.display(), state.liked.len());
     }
 }

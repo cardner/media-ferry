@@ -1355,7 +1355,7 @@ fn remove_album_tracks() {
     let tracks = session.music_tracks(&mut |_| {}).unwrap();
     let doomed: Vec<_> = tracks
         .iter()
-        .filter(|t| t.album == album && !ours.get(&t.handle).is_some_and(|o| !o.adopted))
+        .filter(|t| t.album == album && ours.get(&t.handle).is_none_or(|o| o.adopted))
         .collect();
     for t in &doomed {
         println!("  {:#010x} {:02} {} ({:.1} MB)", t.handle, t.track_no, t.title, t.size as f64 / 1e6);
