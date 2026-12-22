@@ -58,22 +58,14 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<bool> {
     Ok(true)
 }
 
-/// The icons built into this binary, next to it (and in the data root's
-/// `assets/`), replacing older ones. Also says whether the ones next to the
-/// binary were new or changed.
+/// The icons built into this binary, next to it, replacing older ones. Also
+/// says whether they were new or changed.
 pub fn ensure_icons_next_to_exe() -> Result<(PathBuf, PathBuf, bool)> {
     let exe = exe_path()?;
     let dir = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
     let ico = dir.join("media-ferry.ico");
     let png = dir.join("media-ferry.png");
     let changed = write_if_changed(&ico, ICON_ICO)? | write_if_changed(&png, ICON_PNG)?;
-    // Also keep copies in the data root so a cargo-run from target/ still finds assets/.
-    let assets = paths::assets_dir();
-    if assets != dir {
-        let _ = fs::create_dir_all(&assets);
-        let _ = write_if_changed(&assets.join("media-ferry.ico"), ICON_ICO);
-        let _ = write_if_changed(&assets.join("media-ferry.png"), ICON_PNG);
-    }
     Ok((ico, png, changed))
 }
 
@@ -198,15 +190,25 @@ pub fn write_macos_command(path: &Path, exe: &Path, workdir: &Path, png: &Path) 
     Ok(())
 }
 
+/// The script the Mac app opens, next to the program.
+fn command_beside(exe: &Path) -> PathBuf {
+    exe.with_file_name(format!("{APP_TITLE}.command"))
+}
+
+/// What the Mac app does. It opens a script in Terminal as Finder would:
+/// telling Terminal to run it would need the user's leave to control Terminal.
+fn macos_app_source(command: &Path) -> String {
+    let open = format!("open -a Terminal {}", shlex(&command.to_string_lossy()));
+    format!("do shell script {}\n", osascript_string(&open))
+}
+
 pub fn write_macos_app(path: &Path, exe: &Path, workdir: &Path, png: &Path) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let script = macos_shell_command(exe, workdir);
-    let source = format!(
-        "tell application \"Terminal\"\n  do script {}\n  activate\nend tell\n",
-        osascript_string(&script)
-    );
+    let command = command_beside(exe);
+    write_macos_command(&command, exe, workdir, png)?;
+    let source = macos_app_source(&command);
     let completed = Command::new("osacompile")
         .args(["-o", &path.to_string_lossy()])
         .stdin(std::process::Stdio::piped())
@@ -359,6 +361,8 @@ pub fn default_shortcut_paths() -> Result<Vec<PathBuf>> {
 pub fn install_shortcut_to(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let exe = exe_path()?;
     let workdir = workdir();
+    // the shortcuts start in it
+    let _ = fs::create_dir_all(&workdir);
     let (ico, png, _) = ensure_icons_next_to_exe()?;
     remove_legacy_shortcuts(paths);
     let mut written = Vec::new();
@@ -435,16 +439,143 @@ pub fn refresh_shortcuts() -> Vec<PathBuf> {
     }
     let changed = ensure_icons_next_to_exe()
         .map(|(_, _, c)| c)
-        .unwrap_or(false);
+        .unwrap_or(false)
+        // an app from before it had a script beside the program
+        || (cfg!(target_os = "macos") && exe_path().is_ok_and(|e| !command_beside(&e).exists()));
     if !legacy && !changed {
         return Vec::new();
     }
     install_shortcut_to(&paths).unwrap_or_default()
 }
 
+/// Removes `shortcuts` and, when `exe` is in `program` (the folder the install
+/// script uses), the program. Returns what was removed and what could not be.
+/// A program elsewhere, such as a build in the repo, stays.
+fn uninstall_from(
+    shortcuts: &[PathBuf],
+    exe: &Path,
+    program: &Path,
+) -> (Vec<PathBuf>, Vec<String>) {
+    let mut removed = remove_legacy_shortcuts(shortcuts);
+    let mut kept = Vec::new();
+    let mut note = |path: PathBuf, done: std::io::Result<()>| match done {
+        Ok(()) => removed.push(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => kept.push(format!("{}: {e}", path.display())),
+    };
+    for path in shortcuts {
+        let done = match path.is_dir() {
+            true => fs::remove_dir_all(path),
+            false => fs::remove_file(path),
+        };
+        note(path.clone(), done);
+    }
+    let real = |p: &Path| fs::canonicalize(p).ok();
+    let installed = exe.parent().and_then(real);
+    if installed.is_none() || installed != real(program) {
+        return (removed, kept);
+    }
+    // what the install script and `ensure_icons_next_to_exe` put there
+    for name in [
+        "media-ferry.ico",
+        "media-ferry.png",
+        "media-ferry.old",
+        "COPYING",
+        "THIRD-PARTY-NOTICES.txt",
+    ] {
+        let _ = fs::remove_file(program.join(name));
+    }
+    let _ = fs::remove_file(command_beside(exe));
+    let done = if cfg!(windows) {
+        // a running program cannot be deleted there, only moved
+        let away = format!("media-ferry-removed-{}.exe", std::process::id());
+        fs::rename(exe, std::env::temp_dir().join(away))
+    } else {
+        fs::remove_file(exe)
+    };
+    note(exe.to_path_buf(), done);
+    // only goes when nothing else is in it
+    let _ = fs::remove_dir(program);
+    (removed, kept)
+}
+
+pub fn uninstall() -> Result<(Vec<PathBuf>, Vec<String>)> {
+    Ok(uninstall_from(
+        &default_shortcut_paths()?,
+        &exe_path()?,
+        &paths::program_dir(),
+    ))
+}
+
+/// Keeps a window that opened just for the app until ⏎, so an error in it can
+/// be read. macOS's Terminal keeps its window by itself.
+pub fn hold_window() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::GetConsoleProcessList;
+        let mut ids = [0u32; 2];
+        // SAFETY: the buffer holds as many ids as it is said to
+        let others = unsafe { GetConsoleProcessList(ids.as_mut_ptr(), 2) } > 1;
+        if !others {
+            eprintln!("\nPress Enter to close this window.");
+            let _ = std::io::stdin().read_line(&mut String::new());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uninstall_takes_the_installed_program_and_leaves_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("Media Ferry");
+        let program = data.join("app");
+        let app = tmp.path().join("Media Ferry.app");
+        let link = tmp.path().join("Media Ferry.command");
+        let fill = || {
+            fs::create_dir_all(&program).unwrap();
+            fs::create_dir_all(app.join("Contents")).unwrap();
+            for name in [
+                "media-ferry",
+                "media-ferry.png",
+                "Media Ferry.command",
+                "COPYING",
+                "THIRD-PARTY-NOTICES.txt",
+            ] {
+                fs::write(program.join(name), "x").unwrap();
+            }
+            fs::write(&link, "x").unwrap();
+            fs::write(data.join("sync.json"), "{}").unwrap();
+        };
+        let shortcuts = [link.clone(), app.clone(), tmp.path().join("never.lnk")];
+
+        // a build elsewhere: only the shortcuts go
+        fill();
+        let built = data.join("media-ferry");
+        fs::write(&built, "x").unwrap();
+        let (removed, kept) = uninstall_from(&shortcuts, &built, &program);
+        assert_eq!(removed, [link.clone(), app.clone()]);
+        assert!(kept.is_empty() && built.exists() && program.join("media-ferry").exists());
+
+        fill();
+        let exe = program.join("media-ferry");
+        let (removed, kept) = uninstall_from(&shortcuts, &exe, &program);
+        assert_eq!(removed, [link.clone(), app.clone(), exe]);
+        assert!(kept.is_empty() && !program.exists());
+        assert!(data.join("sync.json").is_file());
+    }
+
+    #[test]
+    fn the_mac_app_opens_its_script_without_controlling_terminal() {
+        let source = macos_app_source(Path::new("/a b/it's.command"));
+        assert_eq!(
+            source,
+            "do shell script \"open -a Terminal '/a b/it'\\\\''s.command'\"\n"
+        );
+        assert!(!source.contains("tell"));
+    }
 
     #[test]
     fn icons_are_replaced_when_they_change() {

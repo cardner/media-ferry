@@ -35,10 +35,58 @@ pub mod theme;
 pub mod trace;
 pub mod tui;
 pub mod walkman;
+pub mod welcome;
 pub mod zune;
 
+/// `--uninstall`: the program and its shortcuts go, settings stay. Secrets in
+/// another store would be left there unseen, so that needs a second yes.
+fn uninstall(sure: bool) -> i32 {
+    let store = credentials::Credentials::load_stored().map(|c| c.place.store);
+    if let Some(store) = store.ok().filter(|s| *s != secrets::Store::File) {
+        println!("Your tokens and passwords are in {}.", store.name());
+        if !sure {
+            println!(
+                "To bring them back first, open Media Ferry and set Settings > Keep secrets in to: file\n\
+                 To leave them there and uninstall now: media-ferry --uninstall --yes\n\
+                 Nothing was removed."
+            );
+            return 1;
+        }
+    }
+    let (removed, kept) = match launch::uninstall() {
+        Ok(done) => done,
+        Err(e) => {
+            eprintln!("could not uninstall: {e}");
+            return 1;
+        }
+    };
+    for path in &removed {
+        println!("removed {}", path.display());
+    }
+    for why in &kept {
+        eprintln!("could not remove {why}");
+    }
+    println!("Your settings, catalog and downloads were kept in:");
+    let accounts = credentials::Credentials::path();
+    let mut folders = vec![paths::data_root()];
+    folders.extend(accounts.parent().map(|p| p.to_path_buf()));
+    folders.dedup();
+    for folder in folders {
+        println!("  {}", folder.display());
+    }
+    i32::from(!kept.is_empty())
+}
+
 pub fn run(args: &[String]) -> i32 {
+    let has = |name: &str| args.iter().any(|a| a == name);
+    if has("--version") || has("-V") {
+        println!("media-ferry {}", env!("CARGO_PKG_VERSION"));
+        return 0;
+    }
     paths::load_dotenv();
+    if has("--uninstall") {
+        return uninstall(has("--yes"));
+    }
     if args.iter().any(|a| a == "--install-shortcut") {
         match launch::install_shortcut() {
             Ok(paths) => {
@@ -61,7 +109,7 @@ pub fn run(args: &[String]) -> i32 {
         }
     } else if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "Media Ferry\n\n  media-ferry                 open the dashboard\n  media-ferry --install-shortcut   Desktop + Start Menu / Applications\n"
+            "Media Ferry\n\n  media-ferry                 open the dashboard\n  media-ferry --install-shortcut   Desktop + Start Menu / Applications\n  media-ferry --uninstall          remove the program and shortcuts, keep settings\n  media-ferry --version\n"
         );
         0
     } else {
@@ -72,6 +120,7 @@ pub fn run(args: &[String]) -> i32 {
             Ok(()) => 0,
             Err(err) => {
                 eprintln!("{err}");
+                launch::hold_window();
                 1
             }
         }

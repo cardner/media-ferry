@@ -669,3 +669,51 @@ fn early_ipods_list_episodes_by_show() {
         assert!(all.iter().all(|l| !l.1.contains(&four)), "{all:?}");
     }
 }
+
+/// Each firmware keeps episodes elsewhere: a change moves them, leaving none.
+#[test]
+fn a_change_of_firmware_leaves_no_episodes_behind() {
+    let mut p = Pretend::new("rockwheel");
+    p.sync();
+    assert_eq!(p.on_ipod(), [TWO, FOUR]);
+    let own = p.ipod.join("Podcasts/Mine/talk.mp3");
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    fs::write(&own, mp3(5)).unwrap();
+    let recorded = |p: &Pretend, below: &str| {
+        let on = Catalog::open(None).unwrap().podcast_on_player("PRETEND");
+        assert!(on.iter().all(|o| p.ipod.join(&o.object).is_file()));
+        on.iter().filter(|o| o.object.starts_with(below)).count()
+    };
+
+    let music = p.ipod.join("iPod_Control/Music");
+    fs::create_dir_all(&music).unwrap();
+    fs::write(p.ipod.join("iPod_Control/iTunes/iTunesDB"), empty_itunesdb()).unwrap();
+    let profile = p.config.settings.active_profile_mut();
+    profile.ipod_firmware = "repriseos".into();
+    profile.internal_drive = music.to_string_lossy().into_owned();
+    // the preview says so, and forgets and removes nothing
+    let text = p.preview();
+    assert!(text.contains("2 episodes from this iPod's other"), "{text}");
+    assert_eq!(p.on_ipod(), [TWO, FOUR]);
+    assert_eq!(recorded(&p, "Podcasts/"), 2);
+    let text = p.sync();
+    assert!(!p.ipod.join("Podcasts/Salt & Tide").exists(), "{text}");
+    assert!(own.is_file());
+    assert_eq!(recorded(&p, "iPod_Control/Music/"), 2, "{text}");
+
+    // and back, with the podcast off: they go, and none is copied
+    let profile = p.config.settings.active_profile_mut();
+    profile.ipod_firmware = "rockwheel".into();
+    profile.internal_drive = p.ipod.join("Music").to_string_lossy().into_owned();
+    p.rule().off = true;
+    let old: Vec<PathBuf> = Catalog::open(None)
+        .unwrap()
+        .podcast_on_player("PRETEND")
+        .iter()
+        .map(|o| p.ipod.join(&o.object))
+        .collect();
+    let text = p.sync();
+    assert!(old.iter().all(|f| !f.exists()), "{text}");
+    assert_eq!(recorded(&p, ""), 0);
+    assert!(own.is_file());
+}

@@ -743,7 +743,16 @@ fn plan_diff_buckets_add_modify_remove_unchanged() {
 #[allow(clippy::incompatible_msrv)]
 fn age_dir(dir: &Path, unix_secs: u64) {
     let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(unix_secs);
-    fs::File::open(dir)
+    let mut open = fs::OpenOptions::new();
+    #[cfg(not(windows))]
+    open.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_WRITE_ATTRIBUTES, and FILE_FLAG_BACKUP_SEMANTICS to open a folder
+        open.access_mode(0x100).custom_flags(0x0200_0000);
+    }
+    open.open(dir)
         .unwrap()
         .set_times(fs::FileTimes::new().set_modified(when))
         .unwrap();

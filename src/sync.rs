@@ -2200,7 +2200,8 @@ fn source_entry(src: &str, rel: &str) -> Option<FileEntry> {
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
     Some(FileEntry {
-        rel_path: rel.to_string(),
+        // as the catalog writes it
+        rel_path: rel.replace('\\', "/"),
         size: md.len(),
         mtime,
         content_key: String::new(),
@@ -2457,10 +2458,13 @@ pub(crate) fn playlist_tracks(path: &Path, source_dir: &str) -> Vec<String> {
 }
 
 fn strip_source_prefix(path: &Path, source_dir: &str) -> Option<String> {
-    let folded = storage::fold_path(&path.to_string_lossy());
+    let path = path.to_string_lossy();
+    let folded = storage::fold_path(&path);
     let src = storage::fold_path(source_dir);
     let src = src.trim_end_matches(['\\', '/']);
-    let rest = folded.strip_prefix(src)?;
+    folded.strip_prefix(src)?;
+    // folding keeps every length: the rest as it was written, for its case
+    let rest = path.get(src.len()..)?;
     let rest = rest.trim_start_matches(['\\', '/']);
     if rest.is_empty() {
         return None;
@@ -3589,6 +3593,12 @@ pub fn sync_library_with(
             deferred.into_iter().cloned().collect(),
         )
     };
+    // before anything comes off: what does would count as free and as held
+    let music = report
+        .device_scans
+        .get(&dest)
+        .map_or(0, |s| s.total_size());
+    let podcasts = crate::podcast::sync::Room::of(config, music);
     let mut result = if ready.is_empty() {
         SyncResult::default()
     } else {
@@ -3597,11 +3607,6 @@ pub fn sync_library_with(
     let mut early = std::mem::take(&mut pre.logs);
     early.append(&mut result.logs);
     result.logs = early;
-    let music = report
-        .device_scans
-        .get(&dest)
-        .map_or(0, |s| s.total_size());
-    let podcasts = crate::podcast::sync::Room::of(config, music);
     for line in crate::podcast::sync::remove(config, podcasts) {
         result.log(line);
     }
@@ -5554,7 +5559,12 @@ mod tests {
         let mut config = test_config(&saved, walkman::KIND_IPOD);
         config.settings.active_profile_mut().sd_drive = "/nonexistent/sd".into();
         config.settings.active_profile_mut().dest = "sd".into();
-        assert_eq!(config.dest_drive(), music, "an iPod has no SD card");
+        // as paths: Windows takes either separator
+        assert_eq!(
+            Path::new(&config.dest_drive()),
+            Path::new(&music),
+            "an iPod has no SD card"
+        );
         let result = rebuild_ipod_database(&config, &mut |_, _, _| {});
         assert_eq!(result.failed, 0, "{:?}", result.logs);
         assert_eq!(

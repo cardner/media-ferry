@@ -2,9 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
 
 use crate::keys;
@@ -129,6 +129,29 @@ CREATE INDEX IF NOT EXISTS files_key ON files(content_key) WHERE content_key != 
 CREATE INDEX IF NOT EXISTS files_tags ON files(artist, title) WHERE artist != '' AND title != '';
 "#;
 
+/// Columns added after the first catalogs were made: table, column, and how it
+/// is declared. `SCHEMA` leaves a table that already exists as it is, so
+/// `upgrade` adds these.
+const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
+    // An older catalog's folder list may be missing folders, so it is not
+    // trusted (no `dirs_complete:` flag) until a walk rewrites it.
+    ("dirs", "rel", "TEXT NOT NULL DEFAULT ''"),
+    ("files", "album_artist", "TEXT NOT NULL DEFAULT ''"),
+    ("files", "genre", "TEXT NOT NULL DEFAULT ''"),
+    ("files", "year", "INTEGER NOT NULL DEFAULT 0"),
+    ("files", "tags_v", "INTEGER NOT NULL DEFAULT 0"),
+    ("files", "length_ms", "INTEGER NOT NULL DEFAULT 0"),
+    // The format of each track on a Zune: 0 until the Zune is listed again.
+    ("zune_objects", "format", "INTEGER NOT NULL DEFAULT 0"),
+];
+
+/// How long a query waits for another connection's lock.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long `Catalog::open` waits for another opener that is creating or
+/// upgrading the catalog, which takes a while for a large one.
+const UPGRADE_TIMEOUT: Duration = Duration::from_secs(30);
+
 static LIBRARY_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Counts this process's writes to library (source) rows: a value derived
@@ -243,97 +266,79 @@ impl Catalog {
             let _ = std::fs::create_dir_all(dir);
         }
         let db = Connection::open(&path)?;
-        db.execute_batch(
-            "PRAGMA foreign_keys = ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;",
-        )?;
-        db.execute_batch(SCHEMA)?;
+        db.busy_timeout(BUSY_TIMEOUT)?;
+        db.execute_batch("PRAGMA foreign_keys = ON;")?;
+        set_wal(&db)?;
+        db.execute_batch("PRAGMA synchronous=NORMAL;")?;
         let cat = Self { path, db };
-        cat.migrate_rels()?;
-        cat.migrate_tag_columns()?;
-        cat.migrate_zune_objects()?;
+        if !cat.is_current()? {
+            cat.upgrade()?;
+        }
         Ok(cat)
     }
 
-    /// The format of each track on a Zune, added after the first catalogs were
-    /// made. 0 until the Zune is listed again.
-    fn migrate_zune_objects(&self) -> rusqlite::Result<()> {
-        let has: i64 = self.db.query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('zune_objects') WHERE name = 'format'",
-            [],
-            |row| row.get(0),
-        )?;
-        if has == 0 {
-            self.db.execute_batch(
-                "ALTER TABLE zune_objects ADD COLUMN format INTEGER NOT NULL DEFAULT 0",
-            )?;
+    /// Whether the catalog has everything `upgrade` adds. Only reads, so an
+    /// ordinary open does not wait for a writer.
+    fn is_current(&self) -> rusqlite::Result<bool> {
+        let mut stmt = self.db.prepare("SELECT name FROM sqlite_master")?;
+        let have: HashSet<String> = stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if !schema_names().all(|name| have.contains(name)) {
+            return Ok(false);
         }
-        Ok(())
-    }
-
-    /// Album artist, genre and year, added after the first catalogs were made.
-    fn migrate_tag_columns(&self) -> rusqlite::Result<()> {
-        let mut stmt = self.db.prepare("PRAGMA table_info(files)")?;
-        let have: Vec<String> = stmt
-            .query_map([], |row| row.get::<_, String>(1))?
-            .filter_map(|r| r.ok())
-            .collect();
-        drop(stmt);
-        let mut stmt = self.db.prepare("PRAGMA table_info(dirs)")?;
-        let dir_cols: Vec<String> = stmt
-            .query_map([], |row| row.get::<_, String>(1))?
-            .filter_map(|r| r.ok())
-            .collect();
-        drop(stmt);
-        if !dir_cols.iter().any(|c| c == "rel") {
-            // an older catalog: its folder list may be missing folders, so it
-            // is not trusted (no `dirs_complete:` flag) until a walk rewrites it
-            self.db
-                .execute_batch("ALTER TABLE dirs ADD COLUMN rel TEXT NOT NULL DEFAULT ''")?;
-        }
-        for (col, ddl) in [
-            (
-                "album_artist",
-                "ALTER TABLE files ADD COLUMN album_artist TEXT NOT NULL DEFAULT ''",
-            ),
-            (
-                "genre",
-                "ALTER TABLE files ADD COLUMN genre TEXT NOT NULL DEFAULT ''",
-            ),
-            (
-                "year",
-                "ALTER TABLE files ADD COLUMN year INTEGER NOT NULL DEFAULT 0",
-            ),
-            (
-                "tags_v",
-                "ALTER TABLE files ADD COLUMN tags_v INTEGER NOT NULL DEFAULT 0",
-            ),
-            (
-                "length_ms",
-                "ALTER TABLE files ADD COLUMN length_ms INTEGER NOT NULL DEFAULT 0",
-            ),
-        ] {
-            if !have.iter().any(|c| c == col) {
-                self.db.execute_batch(ddl)?;
+        for (table, column, _) in ADDED_COLUMNS {
+            if !self.has_column(table, column)? {
+                return Ok(false);
             }
         }
-        Ok(())
+        self.rels_canonical()
+    }
+
+    /// Create or upgrade the catalog in one transaction that takes the write
+    /// lock first. Openers that arrive together go one at a time, and each
+    /// looks at what is missing only once it has the lock.
+    fn upgrade(&self) -> rusqlite::Result<()> {
+        self.db.busy_timeout(UPGRADE_TIMEOUT)?;
+        let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        tx.execute_batch(SCHEMA)?;
+        for (table, column, decl) in ADDED_COLUMNS {
+            if !self.has_column(table, column)? {
+                tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"))?;
+            }
+        }
+        let rels_changed = !self.rels_canonical()?;
+        if rels_changed {
+            self.migrate_rels()?;
+        }
+        tx.commit()?;
+        if rels_changed {
+            bump_library_generation();
+        }
+        self.db.busy_timeout(BUSY_TIMEOUT)
+    }
+
+    fn has_column(&self, table: &str, column: &str) -> rusqlite::Result<bool> {
+        self.db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?) WHERE name = ?)",
+            params![table, column],
+            |row| row.get(0),
+        )
+    }
+
+    /// Whether `migrate_rels` has run.
+    fn rels_canonical(&self) -> rusqlite::Result<bool> {
+        self.db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM meta WHERE key = 'rel_canonical' AND value = '1')",
+            [],
+            |row| row.get(0),
+        )
     }
 
     /// Rewrite `rel` / `rel_fold` to the canonical form. Keys, tags, size, and
-    /// mtime stay so an already indexed library is not re-read.
+    /// mtime stay so an already indexed library is not re-read. Runs inside
+    /// `upgrade`'s transaction.
     fn migrate_rels(&self) -> rusqlite::Result<()> {
-        let done: Option<String> = self
-            .db
-            .query_row(
-                "SELECT value FROM meta WHERE key = 'rel_canonical'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if done.as_deref() == Some("1") {
-            return Ok(());
-        }
-        bump_library_generation();
         let mut stmt = self
             .db
             .prepare("SELECT id, volume_id, rel, rel_fold, content_key FROM files")?;
@@ -372,12 +377,11 @@ impl Catalog {
             // would violate UNIQUE or drop a key, so leave the group as stored.
             skip.extend(ids.iter().copied());
         }
-        let tx = self.db.unchecked_transaction()?;
         for (id, _, _, _) in &plan {
             if skip.contains(id) {
                 continue;
             }
-            tx.execute(
+            self.db.execute(
                 "UPDATE files SET rel_fold = ? WHERE id = ?",
                 params![format!("\u{1}{id}"), id],
             )?;
@@ -386,17 +390,16 @@ impl Catalog {
             if skip.contains(id) {
                 continue;
             }
-            tx.execute(
+            self.db.execute(
                 "UPDATE files SET rel = ?, rel_fold = ? WHERE id = ?",
                 params![display, fold, id],
             )?;
         }
-        tx.execute(
+        self.db.execute(
             "INSERT INTO meta(key, value) VALUES ('rel_canonical', '1') \
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             [],
         )?;
-        tx.commit()?;
         Ok(())
     }
 
@@ -1685,6 +1688,32 @@ impl Drop for Catalog {
     }
 }
 
+/// The tables and indexes `SCHEMA` makes.
+fn schema_names() -> impl Iterator<Item = &'static str> {
+    SCHEMA
+        .split("IF NOT EXISTS ")
+        .skip(1)
+        .filter_map(|rest| rest.split_whitespace().next())
+}
+
+/// Turn on WAL mode, which the file then keeps. Switching needs the file to
+/// itself, and SQLite can report it busy at once instead of waiting out the
+/// busy timeout, so other openers are waited for here.
+fn set_wal(db: &Connection) -> rusqlite::Result<()> {
+    let deadline = Instant::now() + UPGRADE_TIMEOUT;
+    loop {
+        match db.execute_batch("PRAGMA journal_mode=WAL;") {
+            Err(e)
+                if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            result => return result,
+        }
+    }
+}
+
 struct Existing {
     id: i64,
     rel_fold: String,
@@ -1848,7 +1877,6 @@ fn import_json_keys(_path: &Path) -> HashMap<String, Value> {
 mod tests {
     use super::*;
     use std::fs::File;
-    use std::time::{Duration, SystemTime};
 
     #[test]
     fn a_library_refresh_bumps_the_library_generation() {
@@ -1883,6 +1911,80 @@ mod tests {
         assert!(plan.iter().any(|d| d.contains("files_key")), "{plan:?}");
         assert_eq!(cat.length_ms("k"), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Open `path` from many threads at the same moment.
+    fn open_at_once(path: &Path) {
+        const OPENERS: usize = 16;
+        let start = std::sync::Barrier::new(OPENERS);
+        std::thread::scope(|s| {
+            let openers: Vec<_> = (0..OPENERS)
+                .map(|_| {
+                    s.spawn(|| {
+                        start.wait();
+                        Catalog::open(Some(path)).map(|cat| cat.is_current())
+                    })
+                })
+                .collect();
+            for opener in openers {
+                assert_eq!(opener.join().unwrap(), Ok(Ok(true)));
+            }
+        });
+    }
+
+    #[test]
+    fn a_new_catalog_can_be_opened_by_many_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        for i in 0..5 {
+            open_at_once(&tmp.path().join(format!("{i}.sqlite")));
+        }
+    }
+
+    #[test]
+    fn an_old_catalog_can_be_opened_by_many_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        for i in 0..5 {
+            let path = tmp.path().join(format!("{i}.sqlite"));
+            {
+                // as the first version left it: no later columns, `\` in
+                // paths, and not yet in WAL mode
+                let db = Connection::open(&path).unwrap();
+                db.execute_batch(SCHEMA).unwrap();
+                for (table, column, _) in ADDED_COLUMNS {
+                    // `SCHEMA` has some of them, for new catalogs
+                    let _ = db.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column}"));
+                }
+                db.execute_batch(
+                    r"INSERT INTO volumes(id, kind, serial) VALUES (1, 'source', 's');
+                      INSERT INTO files(volume_id, rel, rel_fold, size, mtime, content_key)
+                      VALUES (1, 'Artist\01.flac', 'artist\01.flac', 1, 1, 'k');",
+                )
+                .unwrap();
+            }
+            open_at_once(&path);
+            let cat = Catalog::open(Some(&path)).unwrap();
+            let row: (String, String, String) = cat
+                .db
+                .query_row("SELECT rel, content_key, album_artist FROM files", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .unwrap();
+            assert_eq!(row, ("Artist/01.flac".into(), "k".into(), String::new()));
+        }
+    }
+
+    #[test]
+    fn a_current_catalog_opens_while_another_is_writing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("c.sqlite");
+        let writer = Catalog::open(Some(&path)).unwrap();
+        writer.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let start = Instant::now();
+        let cat = Catalog::open(Some(&path)).unwrap();
+        assert!(start.elapsed() < BUSY_TIMEOUT, "waited for the writer");
+        assert_eq!(cat.is_current(), Ok(true));
+        // closing a catalog waits for writers, to checkpoint it
+        writer.db.execute_batch("ROLLBACK").unwrap();
     }
 
     fn podcast_item(guid: &str, url: &str, title: &str, day: i64) -> crate::podcast::feed::Item {

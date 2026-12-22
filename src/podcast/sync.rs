@@ -163,6 +163,8 @@ impl Job {
         let on: HashSet<(String, String)> = self
             .on_player()
             .into_iter()
+            // one from the other firmware is of no use there: it goes on again
+            .filter(|o| self.misplaced(&o.object).is_none())
             .map(|o| (o.show, o.episode))
             .collect();
         rules::plan(&self.rules, episodes, &on, space)
@@ -188,9 +190,15 @@ impl Job {
                 p.sd_max_gb > 0.0
             }
         });
-        let (mut ours, mut stay) = (0, 0);
+        let (mut ours, mut stay, mut misplaced) = (0, 0, 0);
         let episodes = self.zune.is_some().then(|| self.episodes());
         for o in self.on_player() {
+            if let Some(file) = self.misplaced(&o.object) {
+                if self.decides(&o.show) {
+                    misplaced += fs::metadata(file).map_or(0, |m| m.len());
+                }
+                continue;
+            }
             let bytes = match &episodes {
                 // as the plan counts them
                 Some(episodes) => episodes
@@ -208,6 +216,8 @@ impl Job {
                 stay += bytes;
             }
         }
+        // these come off first, and `budget` counts them neither free nor held
+        let budget = if limited { budget } else { budget + misplaced };
         if limited || self.fnn.is_some() {
             // among the music, `budget` has counted them already
             budget.saturating_sub(stay).max(1)
@@ -232,6 +242,63 @@ impl Job {
             }
         };
         (plain && inside).then(|| self.root.join(rel))
+    }
+
+    /// The file of an episode copied when this iPod ran the other firmware
+    /// (RockWheel or RepriseOS), which keeps them elsewhere.
+    fn misplaced(&self, object: &str) -> Option<PathBuf> {
+        if self.zune.is_some() {
+            return None;
+        }
+        let rel = Path::new(object);
+        let plain = rel.components().all(|c| matches!(c, Component::Normal(_)));
+        let parts: Vec<&str> = object.split('/').collect();
+        let there = match (&self.fnn, parts.as_slice()) {
+            (Some(_), [folder, _, _]) => *folder == FOLDER,
+            (None, [control, music, fnn, name]) => {
+                control.eq_ignore_ascii_case("iPod_Control")
+                    && music.eq_ignore_ascii_case("Music")
+                    && crate::ipod::is_short_layout(&format!("{fnn}/{name}"))
+            }
+            _ => false,
+        };
+        (plain && there).then(|| self.root.join(rel))
+    }
+
+    /// Takes off the episodes the other firmware left. Returns how many
+    /// could not be; those stay recorded, for the next sync to try again.
+    fn remove_misplaced(&self, logs: &mut Vec<String>) -> usize {
+        let (mut removed, mut failed) = (0, 0);
+        for o in self.on_player() {
+            let Some(file) = self.misplaced(&o.object) else {
+                continue;
+            };
+            if !self.decides(&o.show) {
+                continue;
+            }
+            match fs::remove_file(&file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    failed += 1;
+                    logs.push(format!("Podcasts: could not remove {}: {e}", o.object));
+                }
+                _ => {
+                    let _ = self
+                        .catalog
+                        .drop_podcast_on_player(&self.serial, &o.show, &o.episode);
+                    removed += 1;
+                    if let Some(folder) = file.parent().filter(|_| self.fnn.is_some()) {
+                        tidy(folder);
+                    }
+                }
+            }
+        }
+        if removed > 0 {
+            logs.push(format!(
+                "Podcasts: removed {} from this iPod's other firmware",
+                count(removed)
+            ));
+        }
+        failed
     }
 
     /// Fills in lengths feeds leave out, from the files. Without one, an
@@ -283,6 +350,14 @@ impl Job {
         let mut deleted = 0;
         for mut o in before {
             let Some(file) = self.file(&o.object) else {
+                // kept until a sync has removed the file
+                let gone = |e: std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+                if self
+                    .misplaced(&o.object)
+                    .is_some_and(|f| !fs::symlink_metadata(f).is_err_and(gone))
+                {
+                    now_on.push(o);
+                }
                 continue;
             };
             match fs::symlink_metadata(&file) {
@@ -418,7 +493,7 @@ impl Job {
             .into_iter()
             .map(|o| ((o.show, o.episode), o.object))
             .collect();
-        let mut failed = 0;
+        let mut failed = self.remove_misplaced(logs);
         for d in plan.with(Action::Remove) {
             let object = objects.get(&(d.show.clone(), d.episode.clone()));
             let Some(file) = object.and_then(|o| self.file(o)) else {
@@ -456,7 +531,15 @@ impl Job {
         let episodes = self.episodes();
         let plan = self.plan(&episodes, space);
         let (mut copied, mut failed) = (0, 0);
+        // a copy would take the place of its record, and leave the file behind
+        let stuck: HashSet<(String, String)> = self
+            .on_player()
+            .into_iter()
+            .filter(|o| self.misplaced(&o.object).is_some())
+            .map(|o| (o.show, o.episode))
+            .collect();
         let todo: Vec<(&Episode, PathBuf)> = wanted(&plan, &episodes, Action::Add)
+            .filter(|e| !stuck.contains(&(e.show.clone(), e.id.clone())))
             .filter_map(|e| Some((e, download::existing(&self.downloads, e)?)))
             .collect();
         let mut folders = HashSet::new();
@@ -668,6 +751,17 @@ impl Job {
             let length = hours(e.length_s.into());
             let gap = if length.is_empty() { "" } else { " · " };
             out.push(format!("+ podcast: {} · {show}{gap}{length}", e.title));
+        }
+        let misplaced = self
+            .on_player()
+            .iter()
+            .filter(|o| self.decides(&o.show) && self.misplaced(&o.object).is_some())
+            .count();
+        if misplaced > 0 {
+            out.push(format!(
+                "Podcasts: {} from this iPod's other firmware would be removed",
+                count(misplaced)
+            ));
         }
         let left = self
             .on_player()
