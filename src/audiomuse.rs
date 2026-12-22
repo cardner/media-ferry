@@ -81,7 +81,7 @@ pub fn configured(config: &AppConfig) -> bool {
     config.credentials.audiomuse_ready()
 }
 
-fn normalize_base(url: &str) -> String {
+pub(crate) fn normalize_base(url: &str) -> String {
     let text = url.trim().trim_end_matches('/');
     if text.is_empty() {
         return String::new();

@@ -1,0 +1,157 @@
+name: release
+
+# A v* tag builds, tests the installers and leaves a draft release, to be
+# published by hand: that is what makes `releases/latest` move. A pull request
+# that changes any of this does the same without the release.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .cargo/**
+      - scripts/install.*
+      - scripts/test-install.*
+      - scripts/third-party-notices.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      # the oldest macOS that Rust and the installer support on both chips
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check that the tag is the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(cargo metadata --format-version 1 --no-deps --locked | jq -r '.packages[0].version')
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME, but Cargo.toml says $version"
+            exit 1
+          fi
+      # no build cache: a release is built from its source alone
+      - name: Test
+        if: github.event_name != 'pull_request' # ci.yml does it there
+        run: cargo test --locked
+      - name: Build for Apple silicon and Intel
+        if: runner.os == 'macOS'
+        run: |
+          targets="aarch64-apple-darwin x86_64-apple-darwin"
+          rustup target add $targets
+          mkdir -p dist package
+          for t in $targets; do cargo build --release --locked --target "$t"; done
+          lipo -create -output package/media-ferry target/{aarch64,x86_64}-apple-darwin/release/media-ferry
+          codesign --force --sign - package/media-ferry
+          python3 scripts/third-party-notices.py $targets > package/THIRD-PARTY-NOTICES.txt
+          cp COPYING package/
+          tar -czf dist/media-ferry-macos.tar.gz -C package media-ferry COPYING THIRD-PARTY-NOTICES.txt
+      - name: Build for Windows
+        if: runner.os == 'Windows'
+        run: |
+          target=x86_64-pc-windows-msvc
+          mkdir -p dist package
+          cargo build --release --locked --target "$target"
+          cp "target/$target/release/media-ferry.exe" COPYING package/
+          python scripts/third-party-notices.py "$target" > package/THIRD-PARTY-NOTICES.txt
+          cd package && 7z a -tzip ../dist/media-ferry-windows-x64.zip ./*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-${{ runner.os }}
+          path: dist/*
+          if-no-files-found: error
+
+  files:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: built-*
+          path: dist
+          merge-multiple: true
+      - run: |
+          cp scripts/install.sh scripts/install.ps1 dist/
+          cd dist
+          sha256sum -- * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt .
+          cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: dist/*
+          if-no-files-found: error
+
+  install:
+    needs: files
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: dist
+      - if: runner.os == 'macOS'
+        run: scripts/test-install.sh dist
+      # the PowerShell that comes with Windows
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: scripts\test-install.ps1 dist
+
+  draft:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: install
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the draft release
+      id-token: write # says which workflow run built the files
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: dist
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          at="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          cat > notes.md <<NOTES
+          Install or update on a Mac, in Terminal:
+
+          \`\`\`
+          curl -fsSL $at/releases/latest/download/install.sh | sh
+          \`\`\`
+
+          On Windows, in PowerShell:
+
+          \`\`\`
+          irm $at/releases/latest/download/install.ps1 | iex
+          \`\`\`
+
+          Source of this version: $at/tree/$GITHUB_REF_NAME
+          NOTES
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
+            --title "Media Ferry ${GITHUB_REF_NAME#v}" --notes-file notes.md --generate-notes

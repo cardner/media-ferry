@@ -63,9 +63,13 @@ target/release/media-ferry --install-shortcut
 `--install-shortcut` adds a launcher. Re-running it replaces the old Python shortcuts at the same names, so existing pins keep working.
 
 - Windows: a Desktop and Start Menu shortcut, using `media-ferry.ico` next to the exe. It opens in Windows Terminal when `wt.exe` is on PATH, otherwise a plain console.
-- macOS: a Desktop `.command` (opens Terminal.app) and `~/Applications/Media Ferry.app`, which you can drag to the Dock.
+- macOS: a Desktop `.command` (opens Terminal.app) and `~/Applications/Media Ferry.app`, which you can drag to the Dock. The app opens a script kept next to the program.
 
 Or run `target/release/media-ferry` to open the dashboard in the current terminal.
+
+The first time, it asks for your music folder: the one with a folder for each artist. Choose it in the system's folder window, type it, or drag it into the terminal. It is checked for songs, then indexed.
+
+`media-ferry --uninstall` removes the shortcuts, and the program if it was installed in its standard place. Settings stay, and it says where they are. `media-ferry --version` prints the version.
 
 ## Quick start
 
@@ -284,7 +288,7 @@ Terminals that show pictures draw each player's own artwork: iTerm2 and WezTerm 
 <details>
 <summary>Files</summary>
 
-`sync.json`, `.env` and the dot folders are in the program's folder or the nearest folder above it that holds a `sync.json`. Set `SONY_SYNC_ROOT` to use another. The folder you start the app from is never used, as these files choose servers and programs to run.
+`sync.json`, `.env` and the dot folders are in this repo when you run a build from its `target` folder. Any other copy of the program uses `~/Library/Application Support/Media Ferry` on macOS, `%LOCALAPPDATA%\Media Ferry` on Windows and `~/.local/share/Media Ferry` on Linux. Set `SONY_SYNC_ROOT` to use another. The folder you start the app from, and those around the program, are never used, as these files choose servers and programs to run.
 
 | What | Where |
 |---|---|

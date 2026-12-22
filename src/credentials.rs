@@ -416,8 +416,15 @@ impl Credentials {
         let secret = SERVERS
             .iter()
             .any(|(url, secrets)| *url == url_field && secrets.iter().any(|s| self.has(s)));
+        // as it is used: these two take an address without a scheme as http
+        let address = self.get(url_field);
+        let address = match url_field {
+            "navidrome_url" => crate::navidrome::base_url(address),
+            "audiomuse_url" => crate::audiomuse::normalize_base(address),
+            _ => address.trim().to_string(),
+        };
         secret
-            && url::Url::parse(self.get(url_field).trim()).is_ok_and(|u| {
+            && url::Url::parse(&address).is_ok_and(|u| {
                 u.scheme() == "http"
                     && match u.host() {
                         Some(url::Host::Domain(d)) => {
@@ -868,6 +875,13 @@ mod tests {
             assert!(!clear(fine), "{fine}");
         }
         assert!(!creds(&[("audiomuse_url", "http://nas.local")]).sent_in_the_clear("audiomuse_url"));
+        // without a scheme both are asked over http
+        assert!(clear("nas.example.com:4533") && clear("nas"));
+        let nd = [
+            ("navidrome_url", "nas.example.com:4533"),
+            ("navidrome_api_key", "k"),
+        ];
+        assert!(creds(&nd).sent_in_the_clear("navidrome_url"));
     }
 
     /// A file with two secrets, a server and a name.
