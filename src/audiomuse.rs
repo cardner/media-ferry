@@ -372,14 +372,18 @@ fn fetch(url: &str, token: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+/// AudioMuse may need none.
+fn token(config: &AppConfig) -> Result<String, String> {
+    let token = config.credentials.secret("audiomuse_token");
+    token.map_err(|e| format!("AudioMuse token: {e}"))
+}
+
 /// AudioMuse's mixes alone (no scores), for the iPod's playlist plan.
 pub fn fetch_mixes(config: &AppConfig) -> Result<Vec<Playlist>, String> {
     let base = normalize_base(&config.credentials.audiomuse_url);
-    let body = fetch(
-        &format!("{base}/api/playlists"),
-        &config.credentials.audiomuse_token,
-    )
-    .map_err(|e| format!("AudioMuse: {e}"))?;
+    let body = token(config)
+        .and_then(|token| fetch(&format!("{base}/api/playlists"), &token))
+        .map_err(|e| format!("AudioMuse: {e}"))?;
     playlists_from_json(&body).map_err(|e| format!("AudioMuse: {e}"))
 }
 
@@ -409,11 +413,15 @@ pub fn prepare(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> PullResult
     result.playlist_path = storage::join(&root, &[PLAYLIST_IMPORT]);
     result.score_path = storage::join(&root, &[SCORE_IMPORT]);
     let base = normalize_base(&config.credentials.audiomuse_url);
+    let token = match token(config) {
+        Ok(token) => token,
+        Err(err) => {
+            result.error = err;
+            return result;
+        }
+    };
     progress("Fetching AudioMuse playlists...");
-    match fetch(
-        &format!("{base}/api/playlists"),
-        &config.credentials.audiomuse_token,
-    ) {
+    match fetch(&format!("{base}/api/playlists"), &token) {
         Ok(body) => match playlists_from_json(&body) {
             Ok(mixes) => {
                 result.log(format!("{} mix(es)", mixes.len()));
@@ -431,7 +439,7 @@ pub fn prepare(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> PullResult
     loop {
         match fetch(
             &format!("{base}/api/sync?include_embeddings=false&page={page}&limit={PAGE_LIMIT}"),
-            &config.credentials.audiomuse_token,
+            &token,
         ) {
             Ok(body) => match scores_from_json(&body) {
                 Ok((rows, more)) => {
@@ -493,11 +501,15 @@ fn prepare_stock(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> PullResu
     result.source_dir = config.source_dir();
     result.selection = config.selection();
     let base = normalize_base(&config.credentials.audiomuse_url);
+    let token = match token(config) {
+        Ok(token) => token,
+        Err(err) => {
+            result.error = err;
+            return result;
+        }
+    };
     progress("Fetching AudioMuse playlists...");
-    match fetch(
-        &format!("{base}/api/playlists"),
-        &config.credentials.audiomuse_token,
-    ) {
+    match fetch(&format!("{base}/api/playlists"), &token) {
         Ok(body) => match playlists_from_json(&body) {
             Ok(mixes) => {
                 result.log(format!("{} mix(es)", mixes.len()));

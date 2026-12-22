@@ -27,7 +27,7 @@ use crate::art::{self, ArtRaster};
 use crate::audiomuse;
 use crate::badge;
 use crate::catalog;
-use crate::credentials::Credentials;
+use crate::credentials::{Credentials, Moved};
 use crate::eject;
 use crate::ferry;
 use crate::likes;
@@ -35,6 +35,7 @@ use crate::listenbrainz::ListenBrainz;
 use crate::navidrome;
 use crate::night;
 use crate::rain;
+use crate::secrets::{self, Place, Store};
 use crate::sprites;
 use crate::storage;
 use crate::sync::{self, AppConfig, ScanReport};
@@ -99,6 +100,8 @@ struct App {
     confirm_action: ConfirmAction,
     /// The removals the last sync or cleanup preview showed (folded paths).
     confirmed: Arc<HashSet<String>>,
+    /// Where secrets were kept before they were moved, to be asked about.
+    old_copy: Option<Place>,
     likes: Option<likes::Session>,
     likes_plan: Option<likes::Plan>,
     /// A previewed iPod playlist plan waiting for its confirm.
@@ -219,6 +222,14 @@ enum TaskResult {
     PodcastIndexChecked(Result<(bool, String), String>),
     /// A Zune was opened and its MTPZ handshake tried (Settings ▸ Zune connection).
     ZuneChecked(Result<String, String>),
+    /// The store with the Podcast Index key was opened, or why not.
+    PodcastsReady(Option<String>),
+    /// Accounts saved in another store, and what to say then.
+    AccountsSaved(Result<Credentials, String>, String),
+    /// The secrets were moved to this store.
+    SecretsMoved(Store, Result<Moved, String>),
+    /// The old copy in 1Password was archived.
+    OldCopyArchived(Result<(), String>),
     /// Songs counted in a new library folder, and whether that was all of them.
     LibraryCounted(usize, bool),
 }
@@ -239,6 +250,8 @@ enum ConfirmAction {
     Eject,
     /// Delete the credentials file from before the app was renamed.
     DeleteOldCredentials,
+    /// Archive the app's 1Password item (`old_copy`), its secrets moved.
+    ArchiveOldCopy,
     /// Copy another player's chosen music (`copy_from`) to the active one.
     CopySelection,
 }
@@ -348,6 +361,7 @@ impl App {
             confirm_buf: String::new(),
             confirm_action: ConfirmAction::None,
             confirmed: Arc::default(),
+            old_copy: None,
             likes: None,
             likes_plan: None,
             pending_playlists: None,
@@ -487,6 +501,8 @@ impl App {
         if self.busy {
             return;
         }
+        // whoever said no to the last task may say yes to this one
+        secrets::forget_trouble();
         self.begin(title);
         let progress = Arc::clone(&self.progress);
         crate::trace::mark(&format!("task.start {title}"));
@@ -678,8 +694,8 @@ impl App {
                 self.screen = Screen::Devices;
             }
             Ok(TaskResult::TokenChecked { token, result }) => {
-                self.finish_token_check(token, result);
                 self.screen = Screen::Settings;
+                self.finish_token_check(token, result);
             }
             Ok(TaskResult::NavidromeKeyChecked { key, result }) => {
                 self.screen = Screen::Settings;
@@ -699,6 +715,27 @@ impl App {
                     Err(why) => format!("Zune: {why}"),
                 };
                 self.screen = Screen::Settings;
+            }
+            Ok(TaskResult::PodcastsReady(trouble)) => {
+                self.open_podcasts();
+                if let (Some(why), Some(screen)) = (trouble, self.podcasts.as_mut()) {
+                    screen.note = Err(format!("searching Apple only: {why}"));
+                }
+            }
+            Ok(TaskResult::AccountsSaved(result, done)) => {
+                self.screen = Screen::Settings;
+                self.finish_accounts(result, done);
+            }
+            Ok(TaskResult::SecretsMoved(to, result)) => {
+                self.screen = Screen::Settings;
+                self.finish_move(to, result);
+            }
+            Ok(TaskResult::OldCopyArchived(result)) => {
+                self.screen = Screen::Settings;
+                self.toast = match result {
+                    Ok(()) => "the item is in 1Password's archive".into(),
+                    Err(why) => format!("the item is still in 1Password: {why}"),
+                };
             }
             Ok(TaskResult::LibraryCounted(songs, all)) => {
                 self.toast = match (songs, all) {
@@ -1069,6 +1106,20 @@ impl App {
     }
 
     fn open_podcasts(&mut self) {
+        // its searches use the Podcast Index key, which may be in a store that
+        // has not been opened yet; without it they use Apple's directory only
+        let creds = &self.config.credentials;
+        let fields = ["podcastindex_key", "podcastindex_secret"];
+        if fields.iter().all(|f| creds.has(f))
+            && creds.podcastindex().is_none()
+            && secrets::state(&creds.place).is_none()
+        {
+            let creds = creds.clone();
+            self.spawn("Opening podcasts", move |_| {
+                TaskResult::PodcastsReady(creds.secret(fields[0]).err())
+            });
+            return;
+        }
         match crate::podcast::screen::PodcastScreen::open(self.podcast_player()) {
             Ok(screen) => {
                 self.toast.clear();
@@ -1512,6 +1563,16 @@ impl App {
                 };
                 self.screen = self.overlay_back();
             }
+            ConfirmAction::ArchiveOldCopy => {
+                self.screen = self.overlay_back();
+                if let Some(old) = self.old_copy.take() {
+                    self.spawn("Archiving the old copy", move |p| {
+                        p("Asking 1Password...", 0, 0);
+                        let done = secrets::discard(&old).map_err(|t| t.to_string());
+                        TaskResult::OldCopyArchived(done)
+                    });
+                }
+            }
             ConfirmAction::CopySelection => {
                 self.screen = self.overlay_back();
                 self.copy_selection();
@@ -1666,14 +1727,17 @@ impl App {
                 if self.busy {
                     return;
                 }
-                if answer == CLEAR {
-                    if self.store_credential("listenbrainz_token", "")
-                        && self.store_credential("listenbrainz_user", "")
-                    {
-                        self.toast = "ListenBrainz token cleared".into();
-                    }
-                    self.reload_likes_credentials();
+                if answer == CLEAR || is_reference(&answer) {
                     self.screen = back;
+                    let (value, done) = if answer == CLEAR {
+                        ("", "ListenBrainz token cleared")
+                    } else {
+                        (answer.as_str(), "saved — ⏎ on ListenBrainz user checks it")
+                    };
+                    self.save_accounts(
+                        &[("listenbrainz_token", value), ("listenbrainz_user", "")],
+                        done.into(),
+                    );
                     return;
                 }
                 self.check_token(answer);
@@ -1683,11 +1747,14 @@ impl App {
                 if self.busy {
                     return;
                 }
-                if answer == CLEAR {
-                    if self.store_credential("navidrome_api_key", "") {
-                        self.toast = "Navidrome API key cleared".into();
-                    }
+                if answer == CLEAR || is_reference(&answer) {
                     self.screen = back;
+                    let (value, done) = if answer == CLEAR {
+                        ("", "Navidrome API key cleared")
+                    } else {
+                        (answer.as_str(), "saved")
+                    };
+                    self.save_accounts(&[("navidrome_api_key", value)], done.into());
                     return;
                 }
                 self.check_navidrome_key(answer);
@@ -1699,12 +1766,14 @@ impl App {
                 }
                 let value = if answer == CLEAR { "" } else { answer.as_str() };
                 self.screen = back;
-                if !self.store_credential(credential_field(&kind), value) {
+                let done = if value.is_empty() { "cleared" } else { "saved" };
+                self.save_accounts(&[(credential_field(&kind), value)], done.into());
+                // in another store it is still being saved
+                if self.busy || value.is_empty() || self.toast != done {
                     return;
                 }
                 let creds = &self.config.credentials;
                 self.toast = match creds.podcastindex() {
-                    _ if value.is_empty() => "cleared".into(),
                     Some((key, secret)) => {
                         self.spawn("Checking Podcast Index", move |p| {
                             p("Contacting Podcast Index...", 0, 0);
@@ -1714,7 +1783,7 @@ impl App {
                         });
                         return;
                     }
-                    None if creds.podcastindex_key.is_empty() => {
+                    None if !creds.has("podcastindex_key") => {
                         "saved — it needs the Podcast Index key too".into()
                     }
                     None => "saved — it needs the Podcast Index secret too".into(),
@@ -1725,15 +1794,14 @@ impl App {
             | "fanart_key" => {
                 let field = credential_field(&kind);
                 let value = if answer == CLEAR { "" } else { answer.as_str() };
-                if self.store_credential(field, value) {
-                    self.reload_likes_credentials();
-                    self.toast = if value.is_empty() {
-                        "cleared".into()
-                    } else {
-                        "saved".into()
-                    };
-                }
+                let done = if value.is_empty() { "cleared" } else { "saved" };
                 self.screen = back;
+                self.save_accounts(&[(field, value)], done.into());
+                return;
+            }
+            "secret_store" => {
+                self.screen = back;
+                self.move_secrets(&answer);
                 return;
             }
             _ => {}
@@ -1921,11 +1989,11 @@ impl App {
                         };
                     }
                     "lb_user" => {
-                        let token = self.config.credentials.listenbrainz_token.clone();
-                        if token.is_empty() {
-                            self.toast = "set the ListenBrainz token first".into();
+                        if self.config.credentials.listenbrainz_ready() {
+                            // the saved one, wherever it is
+                            self.check_token(String::new());
                         } else {
-                            self.check_token(token);
+                            self.toast = "set the ListenBrainz token first".into();
                         }
                     }
                     _ => self.prompt(label, kind),
@@ -2106,15 +2174,85 @@ impl App {
         }
     }
 
-    /// Save one credential to the per-user credentials file. False (with a toast)
-    /// if it could not be written.
-    fn store_credential(&mut self, field: &str, value: &str) -> bool {
-        match self.config.credentials.store(field, value) {
-            Ok(()) => true,
-            Err(err) => {
-                self.toast = format!("could not save credentials: {err}");
-                false
+    /// Saves accounts, then says `done`. A secret kept in another store is
+    /// saved by a task, as that store may ask the user.
+    fn save_accounts(&mut self, pairs: &[(&'static str, &str)], done: String) {
+        let mut creds = self.config.credentials.clone();
+        let elsewhere =
+            !creds.place.is_file() && pairs.iter().any(|(field, _)| Credentials::is_secret(field));
+        let name = creds.place.store.name();
+        let pairs: Vec<(&str, String)> = pairs.iter().map(|(f, v)| (*f, v.to_string())).collect();
+        let save = move || {
+            for (field, value) in &pairs {
+                creds.store(field, value).map_err(|e| e.to_string())?;
             }
+            Ok(creds)
+        };
+        if elsewhere {
+            self.spawn("Saving the account", move |p| {
+                p(&format!("Saving to {name}..."), 0, 0);
+                TaskResult::AccountsSaved(save(), done)
+            });
+        } else {
+            self.finish_accounts(save(), done);
+        }
+    }
+
+    fn finish_accounts(&mut self, result: Result<Credentials, String>, done: String) {
+        match result {
+            Ok(creds) => {
+                self.config.credentials = creds;
+                self.toast = done;
+            }
+            Err(err) => {
+                // the first of two may have been saved
+                self.config.credentials = Credentials::load();
+                self.toast = format!("could not save credentials: {err}");
+            }
+        }
+        self.reload_likes_credentials();
+    }
+
+    /// Settings ▸ Keep secrets in.
+    fn move_secrets(&mut self, answer: &str) {
+        let Some((to, vault, account)) = parse_store(answer) else {
+            self.toast = "type file, keychain or 1password (or: 1password Vault@account)".into();
+            return;
+        };
+        if to == self.config.credentials.place.store {
+            self.toast = format!("secrets are in {} already", to.name());
+            return;
+        }
+        self.spawn("Moving secrets", move |p| {
+            p(&format!("Moving secrets to {}...", to.name()), 0, 0);
+            TaskResult::SecretsMoved(to, Credentials::move_secrets(to, &vault, &account))
+        });
+    }
+
+    fn finish_move(&mut self, to: Store, result: Result<Moved, String>) {
+        self.config.credentials = Credentials::load();
+        self.reload_likes_credentials();
+        let moved = match result {
+            Ok(moved) => moved,
+            Err(why) => {
+                self.toast = format!("nothing was moved: {why}");
+                return;
+            }
+        };
+        self.toast = match moved.count {
+            0 => format!("secrets will be kept in {}", to.name()),
+            n => format!("{n} secret(s) moved to {}", to.name()),
+        };
+        if !moved.note.is_empty() {
+            self.toast = format!("{}, but {}", self.toast, moved.note);
+        }
+        if moved.left.is_some() {
+            self.old_copy = moved.left;
+            self.ask(
+                "Archive the Media Ferry item in 1Password?",
+                ConfirmAction::ArchiveOldCopy,
+            );
+            self.confirm_note = "It still holds a copy of the secrets just moved.".into();
         }
     }
 
@@ -2149,7 +2287,9 @@ impl App {
 
     fn check_token(&mut self, token: String) {
         let mut creds = self.config.credentials.clone();
-        creds.listenbrainz_token = token.clone();
+        if !token.is_empty() {
+            creds.listenbrainz_token = token.clone();
+        }
         creds.listenbrainz_user.clear();
         self.spawn("Checking ListenBrainz token", move |p| {
             p("Contacting ListenBrainz...", 0, 0);
@@ -2178,15 +2318,15 @@ impl App {
         use navidrome::KeyProblem;
         match result {
             Ok(user) => {
-                if self.store_credential("navidrome_api_key", &key)
-                    && self.store_credential("navidrome_user", &user)
-                {
-                    self.toast = if self.config.credentials.navidrome_password.is_empty() {
-                        format!("Navidrome: key for {user}")
-                    } else {
-                        format!("Navidrome: key for {user} — the saved password is no longer used; - clears it")
-                    };
-                }
+                let done = if self.config.credentials.has("navidrome_password") {
+                    format!("Navidrome: key for {user} — the saved password is no longer used; - clears it")
+                } else {
+                    format!("Navidrome: key for {user}")
+                };
+                self.save_accounts(
+                    &[("navidrome_api_key", &key), ("navidrome_user", &user)],
+                    done,
+                );
             }
             Err(KeyProblem::Rejected(err)) => self.toast = format!("{err} — not saved"),
             Err(KeyProblem::Unsupported(err)) => {
@@ -2194,9 +2334,10 @@ impl App {
             }
             // Offline: keep the key, it is checked again on the next pull.
             Err(KeyProblem::Unreachable(err)) => {
-                if self.store_credential("navidrome_api_key", &key) {
-                    self.toast = format!("saved, not verified: {err}");
-                }
+                self.save_accounts(
+                    &[("navidrome_api_key", &key)],
+                    format!("saved, not verified: {err}"),
+                );
             }
         }
     }
@@ -2204,24 +2345,28 @@ impl App {
     fn finish_token_check(&mut self, token: String, result: Result<String, String>) {
         match result {
             Ok(name) => {
-                if self.store_credential("listenbrainz_token", &token)
-                    && self.store_credential("listenbrainz_user", &name)
-                {
-                    self.toast = format!("ListenBrainz: signed in as {name}");
-                }
+                let done = format!("ListenBrainz: signed in as {name}");
+                let mut pairs = vec![
+                    ("listenbrainz_token", &*token),
+                    ("listenbrainz_user", &name),
+                ];
+                pairs.retain(|(field, value)| *field != "listenbrainz_token" || !value.is_empty());
+                self.save_accounts(&pairs, done);
             }
+            // the saved token was checked: nothing to save
+            Err(err) if token.is_empty() => self.toast = err,
             // The server answered and refused the token: do not keep it.
             Err(err) if err.contains(crate::listenbrainz::TOKEN_REJECTED) => {
                 self.toast = format!("{err} — not saved");
             }
             // Offline or server trouble: keep the token, check again later.
             Err(err) => {
-                if self.store_credential("listenbrainz_token", &token) {
-                    self.toast = format!("saved, not verified: {err}");
-                }
+                self.save_accounts(
+                    &[("listenbrainz_token", &token)],
+                    format!("saved, not verified: {err}"),
+                );
             }
         }
-        self.reload_likes_credentials();
     }
 
     fn handle_prompt(&mut self, key: KeyEvent) {
@@ -2336,6 +2481,11 @@ fn prompt_seed(app: &App, kind: &str) -> String {
         "lb_url" => app.config.credentials.listenbrainz_url.clone(),
         "nd_url" => app.config.credentials.navidrome_url.clone(),
         "nd_user" => app.config.credentials.navidrome_user.clone(),
+        "secret_store" => match app.config.credentials.place.store {
+            Store::File => "file".into(),
+            Store::Keychain => "keychain".into(),
+            Store::OnePassword => "1password".into(),
+        },
         "am_url" => app.config.credentials.audiomuse_url.clone(),
         "internal" => app.config.internal_drive(),
         "sd" => app.config.sd_drive(),
@@ -2679,6 +2829,7 @@ fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
         ("zune_check", "Zune connection"),
         ("zune_lossless", "Zune: lossless music as"),
         ("zune_ffmpeg", "Zune ffmpeg, for converting (- = find one)"),
+        ("secret_store", "Keep secrets in (file/keychain/1password)"),
         ("creds_file", "Credentials saved in"),
     ];
     if crate::credentials::old_file().is_some() {
@@ -2885,7 +3036,9 @@ fn settings_value(app: &App, kind: &str) -> String {
             .active_profile()
             .map_or(0.0, |p| p.podcasts.max_gb)
             .to_string(),
-        "lb_token" => mask(&app.config.credentials.listenbrainz_token),
+        "lb_token" | "am_token" | "nd_key" | "pi_key" | "pi_secret" | "fanart_key" => {
+            secret_value(&app.config.credentials, credential_field(kind))
+        }
         "lb_user" => {
             let creds = &app.config.credentials;
             if !creds.listenbrainz_user.is_empty() {
@@ -2908,7 +3061,6 @@ fn settings_value(app: &App, kind: &str) -> String {
                 server_value(&app.config.credentials, "audiomuse_url", url.clone())
             }
         }
-        "am_token" => mask(&app.config.credentials.audiomuse_token),
         "nd_url" | "nd_user" => {
             let creds = &app.config.credentials;
             let value = if kind == "nd_url" {
@@ -2925,18 +3077,15 @@ fn settings_value(app: &App, kind: &str) -> String {
                 }
             }
         }
-        "nd_key" => mask(&app.config.credentials.navidrome_api_key),
-        "pi_key" => mask(&app.config.credentials.podcastindex_key),
-        "pi_secret" => mask(&app.config.credentials.podcastindex_secret),
-        "fanart_key" => mask(&app.config.credentials.fanart_key),
         "nd_password" => {
             let creds = &app.config.credentials;
-            if creds.navidrome_uses_key() && !creds.navidrome_password.is_empty() {
+            if creds.navidrome_uses_key() && creds.has("navidrome_password") {
                 "not used (API key saved) — - clears".into()
             } else {
-                mask(&creds.navidrome_password)
+                secret_value(creds, "navidrome_password")
             }
         }
+        "secret_store" => store_value(&app.config.credentials.place),
         "creds_file" => {
             let problem = &app.config.credentials.problem;
             if problem.is_empty() {
@@ -5100,9 +5249,62 @@ fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
     }
 }
 
-/// Whether a secret is set, and nothing of what it is.
-fn mask(value: &str) -> String {
-    if value.is_empty() { "(empty)" } else { "saved" }.into()
+/// Whether a secret is set and where, and nothing of what it is.
+fn secret_value(creds: &Credentials, field: &str) -> String {
+    if !creds.has(field) {
+        "(empty)".into()
+    } else if let Some(reference) = creds.place.points_to(field) {
+        format!("from {reference}")
+    } else if creds.place.held.contains_key(field) {
+        format!("saved in {}", creds.place.store.name())
+    } else {
+        "saved".into()
+    }
+}
+
+/// Settings ▸ Keep secrets in: the store, and how it went last time.
+fn store_value(place: &Place) -> String {
+    let name = place.store.name();
+    match secrets::state(place) {
+        _ if place.is_file() => format!("{name}, readable only by you"),
+        Some(Err(trouble)) => format!("{name} · {trouble}"),
+        Some(Ok(())) => format!("{name} · open until Media Ferry closes"),
+        None => format!("{name} · opened when a task needs it"),
+    }
+}
+
+/// `file`, `keychain`, or `1password`, which may name a vault and an account
+/// (`1password Work@team.1password.com`).
+fn parse_store(answer: &str) -> Option<(Store, String, String)> {
+    let answer = answer.trim();
+    let (word, rest) = answer
+        .split_once(char::is_whitespace)
+        .unwrap_or((answer, ""));
+    let (vault, account) = rest.rsplit_once('@').unwrap_or((rest, ""));
+    let store = match word.to_lowercase().as_str() {
+        "file" => Store::File,
+        "keychain" | "keyring" => Store::Keychain,
+        "1password" => Store::OnePassword,
+        _ => return None,
+    };
+    if store != Store::OnePassword && !rest.trim().is_empty() {
+        return None;
+    }
+    Some((store, vault.trim().into(), account.trim().into()))
+}
+
+/// Typed for a secret: where 1Password has it, not the secret itself.
+fn is_reference(typed: &str) -> bool {
+    secrets::reference(typed).is_some()
+}
+
+/// What a task is doing. A store that is being opened may be asking the user
+/// something, perhaps in a window behind this one.
+fn doing(p: &Progress) -> String {
+    match secrets::asking() {
+        Some(store) => format!("Waiting for {}: approve it there if it asks", store.name()),
+        None => p.message.clone(),
+    }
 }
 
 const ART_MIN_LOGS: u16 = 42;
@@ -5373,10 +5575,9 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         gauge_idx = 2;
     }
     if p.total == 0 {
-        let msg = if p.message.is_empty() {
-            "please wait".to_string()
-        } else {
-            p.message.clone()
+        let msg = match doing(&p) {
+            none if none.is_empty() => "please wait".to_string(),
+            message => message,
         };
         let loader = Line::from(vec![
             Span::styled(
@@ -5403,7 +5604,7 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         let gauge_title = if p.message.is_empty() {
             Line::from("")
         } else {
-            tagged_line(&p.message)
+            tagged_line(&doing(&p))
         };
         frame.render_widget(
             Gauge::default()
@@ -6986,6 +7187,71 @@ mod dest_bar_tests {
         assert_eq!(r.width, crate::ferry::MAX_WIDTH + 2);
         assert!(super::ferry_panel_rect(ratatui::layout::Rect::new(0, 0, 70, 20)).is_none());
         assert!(super::ferry_panel_rect(ratatui::layout::Rect::new(0, 0, 120, 13)).is_none());
+    }
+
+    #[test]
+    fn settings_say_where_secrets_are() {
+        use crate::secrets::Store;
+        let mut app = super::App::new();
+        app.config.credentials = Default::default();
+        let value = |app: &super::App, kind| super::settings_value(app, kind);
+        assert!(value(&app, "secret_store").contains("only by you"));
+        assert_eq!(value(&app, "lb_token"), "(empty)");
+        let place = &mut app.config.credentials.place;
+        place.store = Store::OnePassword;
+        place
+            .held
+            .insert("listenbrainz_token".into(), "op://Private/LB/token".into());
+        assert_eq!(value(&app, "lb_token"), "from op://Private/LB/token");
+        assert!(value(&app, "secret_store").contains("1Password"));
+        assert_eq!(super::prompt_seed(&app, "secret_store"), "1password");
+
+        let parse = |s: &str| super::parse_store(s);
+        let none = String::new;
+        assert_eq!(parse(" File "), Some((Store::File, none(), none())));
+        assert_eq!(parse("keychain"), Some((Store::Keychain, none(), none())));
+        assert_eq!(
+            parse("1Password My Vault@my.1password.com"),
+            Some((
+                Store::OnePassword,
+                "My Vault".into(),
+                "my.1password.com".into()
+            ))
+        );
+        assert_eq!(
+            parse("1password"),
+            Some((Store::OnePassword, none(), none()))
+        );
+        assert_eq!(
+            (parse("dropbox"), parse(""), parse("file x")),
+            (None, None, None)
+        );
+    }
+
+    #[test]
+    fn the_old_copy_is_asked_about_and_failures_say_so() {
+        use crate::credentials::Moved;
+        use crate::secrets::{Place, Store};
+        let mut app = super::App::new();
+        app.screen = super::Screen::Settings;
+        app.finish_move(Store::Keychain, Err("1Password was not unlocked".into()));
+        assert_eq!(app.toast, "nothing was moved: 1Password was not unlocked");
+        assert!(app.screen == super::Screen::Settings);
+        let left = Place {
+            store: Store::OnePassword,
+            item: "i".into(),
+            ..Place::default()
+        };
+        app.finish_move(
+            Store::File,
+            Ok(Moved {
+                count: 2,
+                left: Some(left),
+                note: String::new(),
+            }),
+        );
+        assert!(app.screen == super::Screen::Confirm);
+        assert!(render(&app, 120, 34).contains("Archive the Media Ferry item"));
     }
 
     #[test]

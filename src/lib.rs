@@ -24,6 +24,7 @@ pub mod playlists;
 pub mod podcast;
 mod private_file;
 pub mod rain;
+pub mod secrets;
 pub mod selection;
 pub mod sprites;
 pub mod storage;

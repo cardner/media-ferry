@@ -39,6 +39,11 @@ url = "2"
 # Columns of episode titles, which can hold emoji and CJK (ratatui's own).
 unicode-width = "0.2"
 
+# Accounts in macOS Keychain or Windows Credential Manager. Linux uses the
+# system's `secret-tool` (see src/secrets.rs), which saves some 60 packages.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+keyring = { version = "3.6", default-features = false, features = ["apple-native", "windows-native"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
@@ -48,7 +53,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Power",
 ] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]

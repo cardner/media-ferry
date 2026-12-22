@@ -235,11 +235,19 @@ ListenBrainz, AudioMuse, Navidrome and Podcast Index are set up once in **Settin
 | Navidrome user / password | Only for servers without API keys. Sent only as a salted token. |
 | Podcast Index key / secret | Optional. Podcast searches then cover Podcast Index as well as Apple's directory. Both are free from [api.podcastindex.org](https://api.podcastindex.org/). |
 | fanart.tv key | Optional. More pictures for a Zune HD's artists ([docs/zune.md](docs/zune.md)). A personal key is free from [fanart.tv](https://fanart.tv/). |
+| Keep secrets in | Where tokens, keys and passwords are saved: `file` (the default), `keychain` or `1password`. See below. |
 | Sync: likes | Run the likes step during **Sync library**. On by default. |
 | Sync: missing artist pictures (Zune HD) | Download pictures for artists the library has none for, by MusicBrainz id. On by default. |
 | Sync: Navidrome playlists (iPod) | Pull Navidrome playlists during sync. On by default. |
 | Sync: AudioMuse mixes (iPod) | Pull AudioMuse mixes during sync. Off by default. |
 | Sync: ListenBrainz play counts (iPod) | Show ListenBrainz play counts on the iPod. On by default. |
+
+**Where secrets are kept.** Type `file`, `keychain` or `1password` at **Keep secrets in**. Saved secrets are written to the new place, read back and compared before the old copy goes, and if any step fails they stay where they were. Addresses and user names stay in the credentials file. A secret is read when a task first needs it, and stays in memory until you close the app. If you refuse, the steps that need it are skipped and the log says so; the music still syncs.
+
+- `keychain` is macOS Keychain, Windows Credential Manager, or the Linux Secret Service (needs `secret-tool`, from `libsecret-tools` or `libsecret`). macOS asks for permission again after each update of Media Ferry, because the app is not signed.
+- `1password` needs [1Password's command-line tool](https://www.1password.dev/cli/) and, in the 1Password app, Settings ▸ Developer ▸ **Integrate with 1Password CLI**. On macOS 27, also allow the terminal you start Media Ferry from: System Settings ▸ Privacy & Security ▸ Files & Folders ▸ your terminal ▸ **Data shared by 1Password**, then quit and reopen the terminal. Media Ferry makes an item called *Media Ferry*. To choose the vault, and the account if you have several, type `1password Vault@my.1password.com`. To use an item you already have, copy a field's secret reference in 1Password and paste it (`op://…`) as the token, key or password. Media Ferry never changes those items.
+
+These protect backups and copied files. They give less protection from a harmful program running as you.
 
 Secrets show only as *saved*. A server whose address starts with `http://` is marked *not encrypted* when a secret is sent to it. If the credentials file is damaged, Settings says so and nothing is saved over it until you fix or delete it. The same goes for `sync.json`, and nothing is synced until then. A library or playlist folder must exist and not be on the player; one on a network share or removable drive can be saved while it is not connected. Type `-` in a prompt to clear a value. A switch that cannot run says why (*not an iPod*, *Navidrome not set up*, …). The switches are saved in `sync.json` as `sync_steps` once one is changed.
 
@@ -291,9 +299,9 @@ Terminals that show pictures draw each player's own artwork: iTerm2 and WezTerm 
 | On the player | `.walkman-sync/` (playlist plan, iPod tag cache) |
 | Downloaded ADB tools | `%LOCALAPPDATA%\Media Ferry\platform-tools` or `~/Library/Application Support/Media Ferry/platform-tools` |
 
-On macOS and Linux, only your user can open these files; the app sees to that each time it starts. On Windows they have the rights of the folder they are in. Nothing here is encrypted, so an unencrypted backup of these folders can be read.
+On macOS and Linux, only your user can open these files; the app sees to that each time it starts. On Windows they have the rights of the folder they are in. Nothing here is encrypted (secrets moved to a keychain or 1Password are not here), so an unencrypted backup of these folders can be read.
 
-To delete it all, quit the app, then delete `sync.json`, `likesync.json`, `.env`, `.sony-sync/`, `.likesync/` and the folder that holds `credentials.json`. Upload waiting plays first: deleting `.sony-sync/` loses them. Your music and what is on the players stay. To let go of an account, also revoke its token or key on that service's site.
+To delete it all, quit the app, then delete `sync.json`, `likesync.json`, `.env`, `.sony-sync/`, `.likesync/` and the folder that holds `credentials.json`. Before that, set **Keep secrets in** to `file` if you moved them, so no copy stays in the keychain. Upload waiting plays first: deleting `.sony-sync/` loses them. Your music and what is on the players stay. To let go of an account, also revoke its token or key on that service's site.
 
 </details>
 

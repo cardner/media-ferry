@@ -3501,11 +3501,13 @@ pub fn sync_library_with(
         progress("Zune: syncing likes", 0, 0);
         before_ipod_db(&mut result);
         if let Ok(mut cat) = Catalog::open(None) {
-            let finder = config
-                .settings
-                .sync_steps
-                .artist_pictures
-                .then(|| crate::zune::artist_find::Finder::new(&config.credentials.fanart_key));
+            let finder = config.settings.sync_steps.artist_pictures.then(|| {
+                let key = config.credentials.secret("fanart_key").unwrap_or_else(|e| {
+                    result.log(format!("fanart.tv key: {e}; looking without it"));
+                    String::new()
+                });
+                crate::zune::artist_find::Finder::new(&key)
+            });
             let sent = crate::zune::artists::sync(
                 &config.dest_drive(),
                 &config.settings.zune_key_file,

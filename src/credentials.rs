@@ -10,6 +10,9 @@
 //! A file saved before the app was renamed (under `Walkman Sync`) is moved to
 //! the new place when the app starts (`retire_old_file`).
 //!
+//! The secrets can be moved to the system's keychain or to 1Password
+//! (`crate::secrets`); `secrets` in the file then says where they are.
+//!
 //! `SONY_SYNC_CREDENTIALS` overrides the path. Environment variables
 //! (`LISTENBRAINZ_TOKEN`, `LISTENBRAINZ_USER`, `LISTENBRAINZ_URL`, `AUDIOMUSE_URL`,
 //! `AUDIOMUSE_TOKEN`, `NAVIDROME_URL`, `NAVIDROME_API_KEY`, `NAVIDROME_USER`, `NAVIDROME_PASSWORD`,
@@ -24,6 +27,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::secrets::{self, Place, Secrets, Store};
 
 pub const DEFAULT_LISTENBRAINZ_API: &str = "https://api.listenbrainz.org";
 
@@ -123,6 +128,10 @@ pub struct Credentials {
     /// fanart.tv: more artist pictures for a Zune HD (`zune::artist_find`).
     #[serde(default)]
     pub fanart_key: String,
+    /// Where the secrets are. Unless that is this file, their fields above
+    /// are empty here, or hold one from the environment.
+    #[serde(default, rename = "secrets", skip_serializing_if = "Place::is_file")]
+    pub place: Place,
     /// Why the saved file could not be read; empty when it could. Nothing is
     /// saved over such a file.
     #[serde(skip)]
@@ -144,7 +153,9 @@ impl fmt::Debug for Credentials {
                 out.field(field, &value);
             }
         }
-        out.field("problem", &self.problem).finish()
+        out.field("secrets", &self.place)
+            .field("problem", &self.problem)
+            .finish()
     }
 }
 
@@ -200,12 +211,12 @@ impl Credentials {
     fn fill_from(&mut self, source: impl Fn(&str, &str, &str) -> Option<String>) -> bool {
         let fixed: Vec<&str> = SERVERS
             .iter()
-            .filter(|(_, secrets)| secrets.iter().any(|s| !self.get(s).is_empty()))
+            .filter(|(_, secrets)| secrets.iter().any(|s| self.has(s)))
             .map(|(url, _)| *url)
             .collect();
         let mut changed = false;
         for (field, env, key) in FIELDS {
-            if !self.get(field).is_empty() || fixed.contains(&field) {
+            if self.has(field) || fixed.contains(&field) {
                 continue;
             }
             let value = source(field, env, key).unwrap_or_default();
@@ -222,8 +233,32 @@ impl Credentials {
     }
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        let mut file = self.clone();
+        if !self.place.is_file() {
+            for field in SECRETS {
+                file.set(field, "");
+            }
+        }
+        let text = serde_json::to_string_pretty(&file).map_err(std::io::Error::other)?;
         crate::private_file::write(path, (text + "\n").as_bytes())
+    }
+
+    /// Is this set? A secret in another store counts, read or not.
+    pub fn has(&self, field: &str) -> bool {
+        !self.get(field).is_empty() || self.place.held.contains_key(field)
+    }
+
+    /// A secret, from wherever it is; empty when there is none. The first
+    /// read of another store may wait for the user: only for background tasks.
+    pub fn secret(&self, field: &str) -> Result<String, String> {
+        match self.get(field) {
+            "" => secrets::secret(&self.place, field).map_err(|t| t.to_string()),
+            here => Ok(here.to_string()),
+        }
+    }
+
+    pub fn is_secret(field: &str) -> bool {
+        SECRETS.contains(&field)
     }
 
     pub fn get(&self, field: &str) -> &str {
@@ -271,7 +306,14 @@ impl Credentials {
 
     fn store_in(&mut self, path: &Path, field: &str, value: &str) -> std::io::Result<()> {
         let mut stored = Self::load_from(path).map_err(std::io::Error::other)?;
-        stored.set(field, value);
+        let elsewhere = Self::is_secret(field) && !stored.place.is_file();
+        let before = stored.place.clone();
+        if Self::is_secret(field) {
+            keep(&mut stored.place, field, value).map_err(std::io::Error::other)?;
+        }
+        if !elsewhere {
+            stored.set(field, value);
+        }
         // a secret keeps the server in use when it was typed, which may have
         // come from the environment
         for (url, secrets) in SERVERS {
@@ -279,18 +321,101 @@ impl Credentials {
                 stored.set(url, self.get(url));
             }
         }
-        stored.save_to(path)?;
-        self.set(field, value);
+        if let Err(e) = stored.save_to(path) {
+            // nothing would point at a new item
+            if before.item != stored.place.item {
+                let _ = secrets::discard(&stored.place);
+            }
+            return Err(e);
+        }
+        self.set(field, if elsewhere { "" } else { value });
+        self.place = stored.place;
         self.problem.clear();
         Ok(())
+    }
+
+    /// Moves every saved secret to another store: written there, read back
+    /// and compared before the old copy goes. When any step fails they stay
+    /// where they were. `vault` and `account` are for 1Password.
+    pub fn move_secrets(to: Store, vault: &str, account: &str) -> Result<Moved, String> {
+        Self::move_secrets_in(&Self::path(), to, vault, account)
+    }
+
+    fn move_secrets_in(
+        path: &Path,
+        to: Store,
+        vault: &str,
+        account: &str,
+    ) -> Result<Moved, String> {
+        let mut stored = Self::load_from(path)?;
+        let old = stored.place.clone();
+        if old.store == to {
+            return Err(format!("they are in {} already", to.name()));
+        }
+        let all: Secrets = if old.is_file() {
+            SECRETS
+                .iter()
+                .filter(|f| !stored.get(f).is_empty())
+                .map(|f| (f.to_string(), stored.get(f).to_string()))
+                .collect()
+        } else {
+            secrets::read_all(&old).map_err(|t| t.to_string())?
+        };
+        let mut new = Place {
+            store: to,
+            vault: vault.into(),
+            account: account.into(),
+            ..Place::default()
+        };
+        if to == Store::File {
+            for (field, value) in &all {
+                stored.set(field, value);
+            }
+        } else if all.is_empty() {
+            // nothing to move, but it has to be there
+            secrets::vault(to).map_err(|t| t.to_string())?;
+        } else {
+            secrets::put(&mut new, &all).map_err(|t| t.to_string())?;
+        }
+        stored.place = new.clone();
+        let saved = stored.save_to(path).map_err(|e| e.to_string());
+        let saved = saved.and_then(|()| Self::load_from(path));
+        let kept = saved.and_then(|now| {
+            let same =
+                now.place == new && (to != Store::File || all.iter().all(|(f, v)| now.get(f) == v));
+            same.then_some(())
+                .ok_or_else(|| format!("{} did not keep them", path.display()))
+        });
+        if let Err(why) = kept {
+            if to != Store::File && !all.is_empty() {
+                let _ = secrets::discard(&new);
+            }
+            return Err(why);
+        }
+        let mut moved = Moved {
+            count: all.len(),
+            ..Moved::default()
+        };
+        match old.store {
+            Store::File => {}
+            Store::Keychain => {
+                if let Err(why) = secrets::discard(&old) {
+                    moved.note = format!("the old copy is still there: {why}");
+                }
+            }
+            // theirs to decide: 1Password may sync it to other devices
+            Store::OnePassword if !old.item.is_empty() => moved.left = Some(old),
+            Store::OnePassword => {}
+        }
+        Ok(moved)
     }
 
     /// The server at `url_field` would get its secret unencrypted: plain
     /// `http`, and not on this computer.
     pub fn sent_in_the_clear(&self, url_field: &str) -> bool {
-        let secret = SERVERS.iter().any(|(url, secrets)| {
-            *url == url_field && secrets.iter().any(|s| !self.get(s).is_empty())
-        });
+        let secret = SERVERS
+            .iter()
+            .any(|(url, secrets)| *url == url_field && secrets.iter().any(|s| self.has(s)));
         secret
             && url::Url::parse(self.get(url_field).trim()).is_ok_and(|u| {
                 u.scheme() == "http"
@@ -315,7 +440,7 @@ impl Credentials {
     }
 
     pub fn listenbrainz_ready(&self) -> bool {
-        !self.listenbrainz_token.trim().is_empty()
+        self.has("listenbrainz_token")
     }
 
     pub fn audiomuse_ready(&self) -> bool {
@@ -325,27 +450,58 @@ impl Credentials {
     pub fn navidrome_ready(&self) -> bool {
         !self.navidrome_url.trim().is_empty()
             && (self.navidrome_uses_key()
-                || (!self.navidrome_user.trim().is_empty() && !self.navidrome_password.is_empty()))
+                || (!self.navidrome_user.trim().is_empty() && self.has("navidrome_password")))
     }
 
-    /// The key and secret, once both are saved.
+    /// The key and secret, once both are saved. From another store only when
+    /// it has been opened: the Podcasts screen asks for them as it draws.
     pub fn podcastindex(&self) -> Option<(String, String)> {
-        let (key, secret) = (
-            self.podcastindex_key.trim(),
-            self.podcastindex_secret.trim(),
-        );
-        (!key.is_empty() && !secret.is_empty()).then(|| (key.into(), secret.into()))
+        let have = |field: &str| {
+            let value = match self.get(field) {
+                "" => secrets::peek(&self.place, field)?,
+                here => here.to_string(),
+            };
+            Some(value.trim().to_string()).filter(|v| !v.is_empty())
+        };
+        Some((have("podcastindex_key")?, have("podcastindex_secret")?))
     }
 
     /// API key auth wins over user and password when both are saved.
     pub fn navidrome_uses_key(&self) -> bool {
-        !self.navidrome_api_key.trim().is_empty()
+        self.has("navidrome_api_key")
     }
 
     /// Fill empty fields from a parsed `listen_sources.conf`. True if any changed.
     pub fn fill_missing(&mut self, values: &BTreeMap<String, String>) -> bool {
         self.fill_from(|_, _, key| values.get(key).cloned())
     }
+}
+
+/// What [`Credentials::move_secrets`] did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Moved {
+    pub count: usize,
+    /// The app's 1Password item with the old copy, to ask the user about.
+    pub left: Option<Place>,
+    /// What did not work, though nothing is lost.
+    pub note: String,
+}
+
+/// Puts one secret where `place` says (nothing to do for the file). One typed
+/// as `op://…` is a field of the user's own to read it from.
+fn keep(place: &mut Place, field: &str, value: &str) -> Result<(), String> {
+    let done = match secrets::reference(value) {
+        Some(_) if place.store != Store::OnePassword => {
+            return Err(
+                "that is a 1Password reference: choose 1Password under Keep secrets in first"
+                    .into(),
+            )
+        }
+        Some(reference) => secrets::point(place, field, &reference?),
+        None if place.is_file() => Ok(()),
+        None => secrets::put(place, &Secrets::from([(field.into(), value.into())])),
+    };
+    done.map_err(|t| t.to_string())
 }
 
 /// The file from before the app was renamed. `None` with a path of the user's own.
@@ -712,5 +868,185 @@ mod tests {
             assert!(!clear(fine), "{fine}");
         }
         assert!(!creds(&[("audiomuse_url", "http://nas.local")]).sent_in_the_clear("audiomuse_url"));
+    }
+
+    /// A file with two secrets, a server and a name.
+    fn saved_file(dir: &Path) -> (PathBuf, Credentials) {
+        let path = dir.join("credentials.json");
+        let c = creds(&[
+            ("listenbrainz_token", "s3cret-lb"),
+            ("listenbrainz_user", "joe"),
+            ("navidrome_password", "s3cret \"nd\"\n"),
+            ("navidrome_url", "https://nd.example"),
+        ]);
+        c.save_to(&path).unwrap();
+        (path, c)
+    }
+
+    fn same_accounts(path: &Path, want: &Credentials) {
+        let now = Credentials::load_from(path).unwrap();
+        for (field, _, _) in FIELDS {
+            let got = now.secret(field).unwrap();
+            assert_eq!(got, want.get(field), "{field}");
+            assert_eq!(now.has(field), want.has(field), "{field}");
+        }
+        assert!(now.listenbrainz_ready());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secrets_move_between_all_stores() {
+        use crate::secrets::tests::{close_stores, keychain_entry, FakeOp};
+        let dir = tempfile::tempdir().unwrap();
+        let (path, had) = saved_file(dir.path());
+        let op = FakeOp::install();
+        let go = |to| {
+            let moved = Credentials::move_secrets_in(&path, to, "", "").unwrap();
+            assert_eq!(moved.count, 2);
+            close_stores();
+            same_accounts(&path, &had);
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(text.contains("s3cret"), to == Store::File, "{text}");
+            moved
+        };
+        go(Store::Keychain);
+        assert!(keychain_entry().unwrap().contains("s3cret-lb"));
+        assert_eq!(go(Store::OnePassword).left, None);
+        assert_eq!(keychain_entry(), None, "the old copy goes");
+        let left = go(Store::Keychain).left.unwrap();
+        assert!(
+            op.items()[&left.item].to_string().contains("s3cret-lb"),
+            "asked about first"
+        );
+        go(Store::File);
+        assert_eq!(Credentials::load_from(&path).unwrap(), had);
+        assert!(!op.read("args.log").contains("s3cret"));
+        assert!(Credentials::move_secrets_in(&path, Store::File, "", "").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_move_that_fails_changes_nothing() {
+        use crate::secrets::tests::{keychain_entry, lock_keychain, FakeOp};
+        let dir = tempfile::tempdir().unwrap();
+        let (path, had) = saved_file(dir.path());
+        let before = std::fs::read(&path).unwrap();
+        let op = FakeOp::install();
+        for mode in ["dismissed", "garbage", "forgets"] {
+            op.mode(mode);
+            assert!(Credentials::move_secrets_in(&path, Store::OnePassword, "", "").is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), before, "{mode}");
+        }
+        op.mode("");
+        lock_keychain(true);
+        assert!(Credentials::move_secrets_in(&path, Store::Keychain, "", "").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        lock_keychain(false);
+
+        // out of a locked store, or one that lost something
+        Credentials::move_secrets_in(&path, Store::Keychain, "", "").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        lock_keychain(true);
+        assert!(Credentials::move_secrets_in(&path, Store::File, "", "").is_err());
+        lock_keychain(false);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        same_accounts(&path, &had);
+
+        // the file cannot be written: the new copy is taken back
+        use std::os::unix::fs::PermissionsExt;
+        let set = |m| std::fs::set_permissions(dir.path(), PermissionsExt::from_mode(m)).unwrap();
+        set(0o500);
+        let got = Credentials::move_secrets_in(&path, Store::OnePassword, "", "");
+        set(0o700);
+        assert!(got.is_err());
+        let items = op.items();
+        assert!(items
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|i| i["archived"] == true));
+        assert!(keychain_entry().is_some());
+        same_accounts(&path, &had);
+    }
+
+    #[test]
+    fn the_podcast_index_key_never_waits_for_a_store() {
+        use crate::secrets::tests::close_stores;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        let pair = [("podcastindex_key", "k"), ("podcastindex_secret", "s")];
+        let c = creds(&pair);
+        assert_eq!(c.podcastindex(), Some(("k".into(), "s".into())));
+        c.save_to(&path).unwrap();
+        Credentials::move_secrets_in(&path, Store::Keychain, "", "").unwrap();
+        close_stores();
+        let c = Credentials::load_from(&path).unwrap();
+        assert!(c.podcastindex().is_none() && c.has("podcastindex_key"));
+        c.secret("podcastindex_key").unwrap();
+        assert_eq!(c.podcastindex(), Some(("k".into(), "s".into())));
+    }
+
+    #[test]
+    fn a_locked_secret_is_set_and_keeps_its_server() {
+        use crate::secrets::tests::lock_keychain;
+        let dir = tempfile::tempdir().unwrap();
+        let (path, _) = saved_file(dir.path());
+        Credentials::move_secrets_in(&path, Store::Keychain, "", "").unwrap();
+        lock_keychain(true);
+        let mut c = Credentials::load_from(&path).unwrap();
+        // neither the environment's token nor its server gets in
+        c.fill_from(|_, _, _| Some("https://elsewhere.example".into()));
+        assert_eq!(
+            (c.get("listenbrainz_token"), c.get("listenbrainz_url")),
+            ("", "")
+        );
+        assert!(c.listenbrainz_ready() && c.navidrome_ready());
+        assert!(c
+            .secret("listenbrainz_token")
+            .unwrap_err()
+            .contains("locked"));
+        // not saved, and nothing lost
+        let before = std::fs::read(&path).unwrap();
+        assert!(c.store_in(&path, "listenbrainz_token", "new").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        // an address is not a secret
+        c.store_in(&path, "audiomuse_url", "http://am").unwrap();
+
+        lock_keychain(false);
+        c.store_in(&path, "listenbrainz_token", "s3cret-new")
+            .unwrap();
+        assert_eq!(c.secret("listenbrainz_token").unwrap(), "s3cret-new");
+        assert!(!format!("{c:?}").contains("s3cret"));
+        c.store_in(&path, "listenbrainz_token", "").unwrap();
+        assert!(!c.listenbrainz_ready());
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("s3cret"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reference_needs_one_password() {
+        use crate::secrets::tests::FakeOp;
+        let dir = tempfile::tempdir().unwrap();
+        let (path, had) = saved_file(dir.path());
+        let mut c = had.clone();
+        let own = "op://Private/Own/password";
+        let err = c.store_in(&path, "listenbrainz_token", own).unwrap_err();
+        assert!(err.to_string().contains("choose 1Password"));
+        assert_eq!(Credentials::load_from(&path).unwrap(), had);
+
+        let op = FakeOp::install();
+        op.write(
+            "items.json",
+            r#"{"Own": {"id": "Own", "fields": [{"id": "password", "label": "password", "value": "mine"}]}}"#,
+        );
+        Credentials::move_secrets_in(&path, Store::OnePassword, "", "").unwrap();
+        let mut c = Credentials::load_from(&path).unwrap();
+        c.store_in(&path, "listenbrainz_token", own).unwrap();
+        assert_eq!(c.secret("listenbrainz_token").unwrap(), "mine");
+        assert_eq!(
+            c.secret("navidrome_password").unwrap(),
+            had.navidrome_password
+        );
+        assert!(std::fs::read_to_string(&path).unwrap().contains(own));
     }
 }

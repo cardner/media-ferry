@@ -94,6 +94,8 @@ pub struct ListenBrainz {
     pub username: String,
     ids: HashMap<String, RecordingId>,
     last_call: Instant,
+    /// Opens the token's store at the first request, if it is in one.
+    creds: Credentials,
 }
 
 impl ListenBrainz {
@@ -108,6 +110,7 @@ impl ListenBrainz {
             username: creds.listenbrainz_user.trim().to_string(),
             ids: HashMap::new(),
             last_call: Instant::now() - Duration::from_secs(1),
+            creds: creds.clone(),
         })
     }
 
@@ -126,6 +129,11 @@ impl ListenBrainz {
         query: &[(&str, String)],
         body: Option<&Value>,
     ) -> Result<Value, LbError> {
+        if self.token.is_empty() {
+            let token = self.creds.secret("listenbrainz_token");
+            let token = token.map_err(|e| LbError(format!("ListenBrainz token: {e}")))?;
+            self.token = token.trim().to_string();
+        }
         let url = format!("{}{path}", self.api);
         let mut last_err = LbError("ListenBrainz request failed".into());
         for attempt in 0..5u32 {

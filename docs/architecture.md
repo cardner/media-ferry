@@ -54,6 +54,7 @@ All without live hardware or live servers:
 - `--install-shortcut` IconLocation and macOS `.command` paths (in temp dirs);
 - audio-only walks that skip cover art, nested playlists and AppleDouble files while marking leftover player sidecars stale;
 - the credentials file (round trip, `0600` on macOS/Linux, first-run import only, never saved over when damaged, a saved secret only sent to its saved server, the old file's removal);
+- the secret stores (`src/secrets.rs`): moves between the file, a keychain kept in memory and a stand-in for 1Password's `op` (`tests/fake_op.py`, needs `python3`), with refusals, hangs and lost items. Tests never touch the real ones;
 - `.env` setting account variables only;
 - ListenBrainz listen payloads and feedback parsing, and scrobble batching that keeps unsent rows;
 - the Devices screen (plugged vs saved players, sprite and list layouts) and the sprites themselves.
