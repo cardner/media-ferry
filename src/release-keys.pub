@@ -1,0 +1,7 @@
+# The public keys that sign Media Ferry's releases, one to a line. The app only
+# installs an update that one of them signed (src/update.rs), and
+# scripts/sign-release.sh signs with the first. The second is a backup, whose
+# private half is kept somewhere else.
+#
+# A release needs both. To replace a key, first publish a version that has the
+# new one and is signed with an old one.

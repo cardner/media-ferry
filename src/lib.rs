@@ -27,6 +27,7 @@ pub mod rain;
 pub mod secrets;
 pub mod settings;
 pub mod selection;
+pub mod signature;
 pub mod sprites;
 pub mod storage;
 pub mod sync;

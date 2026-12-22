@@ -906,6 +906,7 @@ name = "media-ferry"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "base64",
  "blake2",
  "crossterm",
  "dirs",
@@ -920,6 +921,7 @@ dependencies = [
  "ratatui",
  "rayon",
  "regex",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

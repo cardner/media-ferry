@@ -73,7 +73,7 @@ You can read [`install.sh`](scripts/install.sh) or [`install.ps1`](scripts/insta
 
 - **First start:** it asks for your music folder, the one with a folder for each artist. Choose it in the system's folder window, type it, or drag it into the terminal. It is checked for songs, then indexed.
 - **Open it later** from the Media Ferry icon: on the Desktop, and in the Start Menu on Windows or `~/Applications` on a Mac, from where you can drag it to the Dock.
-- **Update:** when a new version is out, the menu says so: press `u`, then `⏎`. It is downloaded, checked against the release's checksums and run once before it replaces the old one, and your settings are kept. Pasting the same line again, with Media Ferry closed, also updates it.
+- **Update:** when a new version is out, the menu says so: press `u`, then `⏎`. It is downloaded, checked against the release's signed checksums and run once before it replaces the old one, and your settings are kept. Pasting the same line again, with Media Ferry closed, also updates it.
 - **Uninstall:** paste the line for your system. It removes the program and its icons, keeps your settings and says where they are.
 
   ```
@@ -392,6 +392,8 @@ A build keeps its settings and catalog in this repo, apart from an installed cop
 `target/release/media-ferry --install-shortcut` points the Desktop, Start Menu and `~/Applications` icons at your build. On Windows they open in Windows Terminal when `wt.exe` is on PATH, otherwise in a plain console.
 
 To release, set the version in `Cargo.toml` and push a matching tag (`v0.2.0`). [`release.yml`](.github/workflows/release.yml) builds both systems, tests the installers and leaves a draft release to publish by hand.
+
+Then run `scripts/sign-release.sh v0.2.0` on your own computer, and publish the draft. It checks that GitHub built the files from that tag, then signs their checksums with a key kept in 1Password. Installed copies only accept an update signed by a key in [`src/release-keys.pub`](src/release-keys.pub), and a tag without both keys there does not build.
 
 ```
 cargo test
