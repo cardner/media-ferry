@@ -1223,6 +1223,9 @@ fn looks_like_sd_storage(name: &str) -> bool {
 }
 
 fn detect_adb() -> (String, String) {
+    if !crate::adb::worth_asking() {
+        return (String::new(), String::new());
+    }
     let output = adb_command().arg("devices").output().ok();
     let Some(output) = output else {
         return (String::new(), String::new());

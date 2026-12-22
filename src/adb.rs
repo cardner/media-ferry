@@ -83,6 +83,31 @@ pub fn adb_bin() -> String {
         .clone()
 }
 
+/// Whether to look for players with `adb`: when it is already here, or when a
+/// player that needs it is plugged in. Looking would otherwise download it for
+/// people with no Android player.
+pub fn worth_asking() -> bool {
+    find_existing_adb().is_some() || (!skip_fetch() && debuggable_player_plugged_in())
+}
+
+/// A USB device with USB debugging on, seen without `adb`. Windows lists the
+/// interfaces only of a device with several, as one also sharing files has.
+fn debuggable_player_plugged_in() -> bool {
+    use nusb::MaybeFuture;
+    let Ok(mut devices) = nusb::list_devices().wait() else {
+        return false;
+    };
+    devices.any(|d| {
+        d.interfaces()
+            .any(|i| is_adb_interface(i.class(), i.subclass(), i.protocol()))
+    })
+}
+
+/// The numbers Android gives its debugging interface.
+fn is_adb_interface(class: u8, subclass: u8, protocol: u8) -> bool {
+    (class, subclass, protocol) == (0xff, 0x42, 0x01)
+}
+
 pub fn find_existing_adb() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("SONY_SYNC_ADB") {
         let path = PathBuf::from(p.trim());
@@ -283,6 +308,17 @@ mod tests {
         );
         assert!(enclosed_platform_tools_path("platform-tools/../adb").is_none());
         assert!(enclosed_platform_tools_path("/tmp/adb").is_none());
+    }
+
+    #[test]
+    fn only_the_debugging_interface_calls_for_adb() {
+        assert!(is_adb_interface(0xff, 0x42, 0x01));
+        // fastboot, file transfer (MTP), a disk, a Zune
+        for (class, subclass, protocol) in
+            [(0xff, 0x42, 0x03), (6, 1, 1), (8, 6, 0x50), (0xff, 0xff, 0)]
+        {
+            assert!(!is_adb_interface(class, subclass, protocol));
+        }
     }
 
     #[test]
