@@ -1820,3 +1820,66 @@ fn planned_playlists() {
         println!("{:#?}", result.logs);
     }
 }
+
+const TEST_PODCAST: &str = "Media Ferry test";
+
+/// WRITES TO THE ZUNE, step 1 of 2: puts ZUNE_TEST_TRACK (an MP3 or AAC file)
+/// on it as an episode of the podcast "Media Ferry test" and leaves it there,
+/// to check under Podcasts that it shows, plays and resumes.
+#[test]
+#[ignore = "writes to a Zune on USB"]
+fn write_podcast_1_add() {
+    use media_ferry::zune::objects::{Episode, Show, Writer};
+    use media_ferry::zune::{podcasts, upload};
+    let path =
+        std::path::PathBuf::from(std::env::var("ZUNE_TEST_TRACK").expect("set ZUNE_TEST_TRACK"));
+    let upload::Ready::Track(track) = upload::prepare(&path, "", None) else {
+        panic!("an MP3 or AAC file");
+    };
+    let show = Show {
+        title: TEST_PODCAST.into(),
+        author: "Media Ferry".into(),
+        url: "https://example.com/media-ferry-test.xml".into(),
+    };
+    let episode = Episode {
+        title: format!("Test episode: {}", track.extension),
+        author: show.author.clone(),
+        description: "A test from Media Ferry. It can be deleted.".into(),
+        url: format!("https://example.com/test.{}", track.extension),
+        published: "20261222T110000.0".into(),
+        duration_ms: track.duration_ms,
+        format: track.format,
+        extension: track.extension,
+    };
+    let bytes = std::fs::read(&path).unwrap();
+    let cover = upload::cover_jpeg(&path);
+    let (mut session, storage) = open_trusted();
+    let before = podcasts::list(&mut session).unwrap();
+    let handle = Writer::new(&mut session, storage)
+        .push_episode(&show, &episode, &bytes, cover.as_deref(), &mut |_| {})
+        .expect("upload");
+    let after = podcasts::list(&mut session).unwrap();
+    let ours = after.iter().find(|e| e.handle == handle);
+    println!("{ours:?}");
+    assert_eq!(ours.expect("listed as an episode").show, TEST_PODCAST);
+    assert_eq!(after.len(), before.len() + 1);
+}
+
+/// WRITES TO THE ZUNE, step 2 of 2: prints where the test episodes were left,
+/// then deletes them.
+#[test]
+#[ignore = "writes to a Zune on USB"]
+fn write_podcast_2_remove() {
+    use media_ferry::zune::{objects::Writer, podcasts};
+    let (mut session, storage) = open_trusted();
+    let before = podcasts::list(&mut session).unwrap();
+    let ours: Vec<_> = before.iter().filter(|e| e.show == TEST_PODCAST).collect();
+    for e in &ours {
+        println!("{}: {} play(s), left at {} ms", e.title, e.plays, e.place_ms);
+        Writer::new(&mut session, storage)
+            .remove_episode(e.handle)
+            .expect("delete");
+    }
+    let after = podcasts::list(&mut session).unwrap();
+    assert_eq!(after.len(), before.len() - ours.len());
+}

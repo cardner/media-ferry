@@ -1,15 +1,18 @@
-//! Podcasts from a feed onto a pretend iPod with RockWheel, through the same
-//! calls the app makes. Everything is in a temp folder; the feed is served
+//! Podcasts from a feed onto pretend iPods with RockWheel and RepriseOS, through
+//! the same calls the app makes. Everything is in a temp folder; the feed is served
 //! from this computer.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 use lofty::file::TaggedFileExt;
 use lofty::tag::{Accessor, ItemKey};
 use media_ferry::catalog::Catalog;
+use media_ferry::ipod::chunk::{Chunk, ITunesDb};
+use media_ferry::ipod::{build, hash58};
 use media_ferry::podcast::rules::{Rule, ShowRule};
 use media_ferry::podcast::store::Store;
 use media_ferry::podcast::sync as podcasts;
@@ -22,28 +25,47 @@ fn mp3(frames: usize) -> Vec<u8> {
     one.repeat(frames)
 }
 
-fn feed(base: &str) -> String {
+const GUID: &str = "000A27001234ABCD";
+
+/// Where the app keeps its files is one setting for the whole program.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+fn feed(base: &str, cover: bool) -> String {
+    let image = if cover {
+        format!("<itunes:image href=\"{base}/cover.png\"/>")
+    } else {
+        String::new()
+    };
     let items: String = (1..=4)
         .rev()
         .map(|n| {
             format!(
                 "<item><title>Part {n}: who/what?</title><guid>g{n}</guid>\
                  <pubDate>0{n} Dec 2026 08:00:00 +0000</pubDate>\
+                 <itunes:duration>600</itunes:duration>\
                  <enclosure url=\"{base}/{n}.mp3\" length=\"41700\" type=\"audio/mpeg\"/></item>"
             )
         })
         .collect();
     format!(
         "<rss xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\"><channel>\
-         <title>Salt &amp; Tide</title><itunes:author>Dara Finch</itunes:author>{items}</channel></rss>"
+         <title>Salt &amp; Tide</title><itunes:author>Dara Finch</itunes:author>{image}{items}</channel></rss>"
     )
 }
 
+fn cover() -> Vec<u8> {
+    let red = image::RgbImage::from_pixel(700, 700, image::Rgb([200, 30, 30]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    red.write_to(&mut png, image::ImageOutputFormat::Png)
+        .unwrap();
+    png.into_inner()
+}
+
 /// Serves the feed and its episodes; episode 3 is missing.
-fn serve() -> String {
+fn serve(with_cover: bool) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let rss = feed(&base);
+    let rss = feed(&base, with_cover);
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut stream = stream;
@@ -58,6 +80,7 @@ fn serve() -> String {
             let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
             let (status, body) = match path.as_str() {
                 "/rss" => ("200 OK", rss.clone().into_bytes()),
+                "/cover.png" => ("200 OK", cover()),
                 "/3.mp3" => ("404 Not Found", Vec::new()),
                 _ => ("200 OK", mp3(100)),
             };
@@ -95,7 +118,38 @@ fn database(root: &Path, files: &[(&str, i32, i32)]) {
     fs::write(root.join(".rockbox/database_4.tcd"), names).unwrap();
 }
 
+/// The iTunesDB of an iPod just set up: an empty library, signed for `GUID`.
+fn empty_itunesdb() -> Vec<u8> {
+    let chunk = |tag: &[u8; 4], len: usize, kids: Vec<Chunk>| {
+        let mut h = vec![0u8; len];
+        h[..4].copy_from_slice(tag);
+        h[4..8].copy_from_slice(&(len as u32).to_le_bytes());
+        Chunk::new(tag, h, kids, Vec::new())
+    };
+    let mut master = chunk(
+        b"mhyp",
+        0x6C,
+        vec![build::string_mhod(build::TITLE, "iPod")],
+    );
+    master.header[0x14] = 1;
+    let section = |kind: u32, list: Chunk| {
+        let mut s = chunk(b"mhsd", 0x60, vec![list]);
+        s.set_u32(12, kind);
+        s
+    };
+    let lists = vec![
+        section(4, chunk(b"mhla", 0x5C, Vec::new())),
+        section(1, chunk(b"mhlt", 0x5C, Vec::new())),
+        section(3, chunk(b"mhlp", 0x5C, vec![master.clone()])),
+        section(2, chunk(b"mhlp", 0x5C, vec![master])),
+    ];
+    let mut root = chunk(b"mhbd", 0xF4, lists);
+    root.set_u32(0x10, 0x75);
+    hash58::sign(&root.to_bytes(), &hash58::parse_guid(GUID).unwrap()).unwrap()
+}
+
 struct Pretend {
+    _alone: MutexGuard<'static, ()>,
     tmp: tempfile::TempDir,
     config: AppConfig,
     ipod: PathBuf,
@@ -103,7 +157,14 @@ struct Pretend {
 }
 
 impl Pretend {
-    fn new() -> Self {
+    fn new(firmware: &str) -> Self {
+        let alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let reprise = firmware == "repriseos";
+        let music = if reprise {
+            "iPod_Control/Music"
+        } else {
+            "Music"
+        };
         let tmp = tempfile::tempdir().unwrap();
         let at = tmp.path();
         std::env::set_var("SONY_SYNC_ROOT", at);
@@ -118,14 +179,19 @@ impl Pretend {
             playlists.clone(),
             ipod.join("iPod_Control/iTunes"),
             ipod.join(".rockbox"),
-            ipod.join("Music"),
+            ipod.join(music),
         ] {
             fs::create_dir_all(dir).unwrap();
+        }
+        if reprise {
+            fs::write(ipod.join("iPod_Control/iTunes/iTunesDB"), empty_itunesdb()).unwrap();
         }
         fs::write(library.join("Ann/Album/1.mp3"), mp3(50)).unwrap();
 
         let mut store = Store::load().unwrap();
-        let (show, _) = store.follow(&format!("{}/rss", serve()), "x").unwrap();
+        let (show, _) = store
+            .follow(&format!("{}/rss", serve(reprise)), "x")
+            .unwrap();
         store.save().unwrap();
 
         let mut settings = media_ferry::walkman::SyncSettings {
@@ -137,11 +203,12 @@ impl Pretend {
         };
         let mut profile = media_ferry::walkman::DeviceProfile {
             name: "ipod".into(),
-            internal_drive: ipod.join("Music").to_string_lossy().into_owned(),
+            internal_drive: ipod.join(music).to_string_lossy().into_owned(),
             internal_serial: "PRETEND".into(),
             dest: "internal".into(),
             device_kind: media_ferry::walkman::KIND_IPOD.into(),
-            ipod_firmware: "rockwheel".into(),
+            ipod_firmware: firmware.into(),
+            ipod_guid: GUID.into(),
             ..Default::default()
         };
         profile.podcasts.shows.insert(
@@ -160,6 +227,7 @@ impl Pretend {
             new_walkman: String::new(),
         };
         Self {
+            _alone: alone,
             tmp,
             config,
             ipod,
@@ -203,7 +271,7 @@ const ONE: &str = "2026-12-01 Part 1_ who_what_.mp3";
 
 #[test]
 fn episodes_go_on_are_played_and_come_off() {
-    let mut p = Pretend::new();
+    let mut p = Pretend::new("rockwheel");
     // a podcast someone put there without this app
     let own = p.ipod.join("Podcasts/Mine/talk.mp3");
     fs::create_dir_all(own.parent().unwrap()).unwrap();
@@ -311,4 +379,193 @@ fn episodes_go_on_are_played_and_come_off() {
     p.config.settings.active_profile_mut().ipod_firmware = "stock".into();
     assert!(podcasts::unsupported(&p.config).contains("RockWheel"));
     assert!(p.preview().is_empty());
+}
+
+/// What an iPod's iTunesDB says of its podcasts and songs.
+#[derive(Debug, Default, PartialEq)]
+struct Listed {
+    songs: Vec<String>,
+    /// Title, plays, place in ms, whether it has a picture.
+    episodes: Vec<(String, u32, u32, bool)>,
+    /// The Podcasts menu: headings, and the episodes below them.
+    menu: Vec<String>,
+}
+
+fn text(c: &Chunk, kind: u32) -> String {
+    let m = c.find(b"mhod").find(|m| m.get_u32(12) == kind).unwrap();
+    let units: Vec<u16> = m.body[16..]
+        .chunks_exact(2)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    String::from_utf16(&units).unwrap()
+}
+
+impl Pretend {
+    fn db(&self) -> ITunesDb {
+        let bytes = fs::read(self.ipod.join("iPod_Control/iTunes/iTunesDB")).unwrap();
+        assert!(hash58::verify(&bytes, &hash58::parse_guid(GUID).unwrap()));
+        ITunesDb::from_bytes(&bytes).unwrap()
+    }
+
+    fn listed(&self) -> Listed {
+        let mut db = self.db();
+        let mut out = Listed::default();
+        let mut titles = std::collections::HashMap::new();
+        let mut last = 0;
+        for m in db.tracks() {
+            let (id, title) = (m.get_u32(0x10), text(m, build::TITLE));
+            assert!(id > last, "ids go up");
+            last = id;
+            assert!(self.ipod.join(build::location_of(m)).is_file(), "{title}");
+            titles.insert(id, title.clone());
+            if m.get_u32(0xD0) == 4 {
+                assert_eq!(text(m, build::ALBUM), "Salt & Tide");
+                assert_eq!(text(m, build::ARTIST), "Dara Finch");
+                assert_eq!(m.header[0xA5..0xA8], [1, 1, 1]);
+                let (plays, place) = (m.get_u32(0x50), m.get_u32(0x6C));
+                assert_eq!(m.header[0xB2], if plays > 0 { 1 } else { 2 });
+                out.episodes
+                    .push((title, plays, place, m.get_u32(0x160) != 0));
+            } else {
+                assert_eq!(m.get_u32(0xD0), 1);
+                out.songs.push(title);
+            }
+        }
+        out.episodes.sort();
+        for section in [2, 3] {
+            let list = db.section_list(section).unwrap();
+            let entries =
+                |pl: &Chunk| -> Vec<u32> { pl.find(b"mhip").map(|c| c.get_u32(0x18)).collect() };
+            assert_eq!(entries(&list.children[0]).len(), out.songs.len());
+            let shows: Vec<&Chunk> = list.find(b"mhyp").filter(|p| p.header[0x2A] == 1).collect();
+            assert!(shows.len() <= 1);
+            out.menu.clear();
+            let mut heading = 0;
+            for c in shows.iter().flat_map(|p| p.find(b"mhip")) {
+                if c.get_u32(0x10) == 0x100 {
+                    assert_eq!(section, 3);
+                    heading = c.get_u32(0x14);
+                    out.menu.push(format!("[{}]", text(c, build::TITLE)));
+                } else {
+                    assert_eq!(c.get_u32(0x20), heading);
+                    out.menu.push(titles[&c.get_u32(0x18)].clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// The iPod's `Play Counts`: plays and place of tracks, by title.
+    fn played(&self, what: &[(&str, u32, u32)]) {
+        let db = self.db();
+        let tracks = db.tracks();
+        let mut out = vec![0u8; 96];
+        out[..4].copy_from_slice(b"mhdp");
+        for (at, v) in [(4, 96), (8, 28), (12, tracks.len() as u32)] {
+            out[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        for m in tracks {
+            let title = text(m, build::TITLE);
+            let hit = what.iter().find(|w| w.0 == title);
+            let (plays, place) = hit.map_or((0, 0), |w| (w.1, w.2));
+            for v in [plays, 0, place, 0, 0, 0, 0] {
+                out.extend(v.to_le_bytes());
+            }
+        }
+        fs::write(self.ipod.join("iPod_Control/iTunes/Play Counts"), out).unwrap();
+    }
+
+    fn files(&self) -> usize {
+        fs::read_dir(self.ipod.join("iPod_Control/Music"))
+            .unwrap()
+            .map(|d| d.unwrap().path())
+            .filter(|d| d.is_dir())
+            .map(|d| fs::read_dir(d).unwrap().count())
+            .sum()
+    }
+}
+
+#[test]
+fn repriseos_lists_episodes_from_the_itunesdb() {
+    let mut p = Pretend::new("repriseos");
+    assert_eq!(podcasts::unsupported(&p.config), "");
+    let [one, two, four] = [1, 2, 4].map(|n| format!("Part {n}: who/what?"));
+    let episode = |t: &str, plays, place| (t.to_string(), plays, place, true);
+    let head = || "[Salt & Tide]".to_string();
+
+    let log = p.sync();
+    assert!(log.contains("2 episode(s) copied, 0 failed"), "{log}");
+    let first = p.listed();
+    // it has no title tag, so it goes by its file name on the iPod
+    assert_eq!(first.songs.len(), 1, "{log}");
+    let song = first.songs[0].clone();
+    assert_eq!(first.episodes, [episode(&two, 0, 0), episode(&four, 0, 0)]);
+    assert_eq!(first.menu, [head(), four.clone(), two.clone()]);
+    assert_eq!(p.files(), 3);
+    assert!(!p.ipod.join("Podcasts").exists());
+
+    // nothing new: all stays, also when only the database is rebuilt
+    let log = p.sync();
+    assert!(!log.contains("+ podcast"), "{log}");
+    assert_eq!(p.listed(), first);
+    sync::rebuild_ipod_database(&p.config, &mut |_, _, _| {});
+    assert_eq!(p.listed(), first);
+
+    // one left part way: its place is kept on the iPod and here
+    p.played(&[(&four, 0, 61_000), (&song, 2, 0)]);
+    podcasts::read_player(&p.config);
+    let known = |p: &Pretend, id: &str| {
+        let all = Catalog::open(None).unwrap().podcast_episodes(&p.show);
+        all.into_iter().find(|e| e.id == id).unwrap()
+    };
+    assert_eq!(known(&p, "g4").position_ms, 61_000);
+    p.sync();
+    let now = p.listed();
+    assert_eq!(
+        now.episodes,
+        [episode(&two, 0, 0), episode(&four, 0, 61_000)]
+    );
+    assert!(!p.ipod.join("iPod_Control/iTunes/Play Counts").exists());
+
+    // one finished: it goes, the next comes, and the other keeps its place
+    p.played(&[(&two, 1, 0), (&four, 0, 61_000)]);
+    let log = p.sync();
+    assert!(
+        log.contains("- podcast: Part 2: who/what? (played)"),
+        "{log}"
+    );
+    assert!(known(&p, "g2").played && !known(&p, "g4").played);
+    let now = p.listed();
+    assert_eq!(now.songs, first.songs);
+    assert_eq!(
+        now.episodes,
+        [episode(&one, 0, 0), episode(&four, 0, 61_000)]
+    );
+    assert_eq!(now.menu, [head(), four.clone(), one.clone()]);
+    assert_eq!(p.files(), 3);
+
+    // a song's plays are still the song's
+    let db = p.db();
+    let song = db.tracks().into_iter().find(|m| m.get_u32(0xD0) == 1);
+    assert_eq!(song.unwrap().get_u32(0x50), 2);
+
+    // a file that went missing is copied again, not marked played
+    let gone = db
+        .tracks()
+        .into_iter()
+        .find(|m| text(m, build::TITLE) == one)
+        .map(build::location_of)
+        .unwrap();
+    fs::remove_file(p.ipod.join(gone)).unwrap();
+    let log = p.sync();
+    assert!(log.contains("+ podcast: Part 1"), "{log}");
+    assert_eq!(p.listed(), now);
+
+    // off: every episode goes, and the menu with them
+    p.rule().off = true;
+    p.sync();
+    let end = p.listed();
+    assert_eq!((end.songs.len(), end.episodes.len()), (1, 0));
+    assert!(end.menu.is_empty());
+    assert_eq!(p.files(), 1);
 }

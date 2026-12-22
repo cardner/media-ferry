@@ -10,6 +10,8 @@
 //!   (`upload`, `objects`);
 //! - swaps hearts with the likes sync (`crate::likes`, `stats`);
 //! - writes the library playlists (`playlists`);
+//! - puts podcast episodes on a classic Zune and reads their plays
+//!   (`podcasts`, `crate::podcast::sync`);
 //! - hands a Zune HD the artist pictures it asks for (`artists`).
 //!
 //! Listing what is on it (`library`, kept between reads by `listing`) makes Preview work as for any player.
@@ -27,6 +29,7 @@ pub mod library;
 mod listing;
 pub mod objects;
 pub mod playlists;
+pub mod podcasts;
 pub mod stats;
 pub mod upload;
 pub mod wmal;

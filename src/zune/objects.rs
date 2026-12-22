@@ -15,11 +15,10 @@
 use std::collections::HashMap;
 
 use squirt_mtp::container::op;
-use squirt_mtp::dataset::Reader;
-pub use squirt_mtp::device::PropValue;
-use squirt_mtp::device::{encode_prop_list, prop};
+use squirt_mtp::dataset::{encode_string, Reader};
+use squirt_mtp::device::prop;
 
-use super::device::{Session, ZuneError};
+use super::device::{AnyValue, Session, ZuneError};
 
 /// The storage root, as a parent handle.
 pub const ROOT: u32 = 0xFFFF_FFFF;
@@ -34,6 +33,63 @@ pub mod format {
     /// Abstract audio/video playlist: its tracks are its references.
     pub const PLAYLIST: u16 = 0xBA05;
     pub const JPEG: u16 = 0x3801;
+    /// A podcast (the Zune software calls it a series).
+    pub const SHOW: u16 = 0xBA0B;
+}
+
+/// A property's value, as sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PropValue {
+    U8(u8),
+    U16(u16),
+    U32(u32),
+    U64(u64),
+    Str(String),
+    /// Text as an array of 16-bit characters, for addresses and descriptions,
+    /// which can be longer than a string's 254. Sent with a NUL at its end:
+    /// without one the Zune reads on past it.
+    Long(String),
+}
+
+impl PropValue {
+    fn datatype(&self) -> u16 {
+        match self {
+            Self::U8(_) => 0x0002,
+            Self::U16(_) => 0x0004,
+            Self::U32(_) => 0x0006,
+            Self::U64(_) => 0x0008,
+            Self::Str(_) => 0xFFFF,
+            Self::Long(_) => 0x4004,
+        }
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        match self {
+            Self::U8(v) => vec![*v],
+            Self::U16(v) => v.to_le_bytes().to_vec(),
+            Self::U32(v) => v.to_le_bytes().to_vec(),
+            Self::U64(v) => v.to_le_bytes().to_vec(),
+            Self::Str(v) => encode_string(v),
+            Self::Long(v) => {
+                let chars: Vec<u16> = v.encode_utf16().chain([0]).collect();
+                let mut out = (chars.len() as u32).to_le_bytes().to_vec();
+                chars.iter().for_each(|c| out.extend(c.to_le_bytes()));
+                out
+            }
+        }
+    }
+}
+
+/// An ObjectPropList dataset for a new object.
+fn encode_prop_list(props: &[(u16, PropValue)]) -> Vec<u8> {
+    let mut out = (props.len() as u32).to_le_bytes().to_vec();
+    for (code, value) in props {
+        out.extend(0u32.to_le_bytes());
+        out.extend(code.to_le_bytes());
+        out.extend(value.datatype().to_le_bytes());
+        out.extend(value.encode());
+    }
+    out
 }
 
 pub mod zprop {
@@ -45,6 +101,21 @@ pub mod zprop {
     pub const SAMPLE_FORMAT: u16 = 0xDC81;
     pub const SAMPLE_DATA: u16 = 0xDC86;
     pub const DATE_AUTHORED: u16 = 0xDC47;
+    pub const DESCRIPTION: u16 = 0xDC48;
+    /// Both 1 on every podcast the Zune software made.
+    pub const SHOW_KIND: u16 = 0xDA9C;
+    pub const SHOW_STATE: u16 = 0xDA9D;
+    /// Handle of an episode's podcast.
+    pub const SHOW_REF: u16 = 0xDA9E;
+    /// A podcast's feed, or an episode's file.
+    pub const SOURCE_URL: u16 = 0xDD60;
+    pub const SHOW_NAME: u16 = 0xDA9A;
+    /// What an audio file is; [`AUDIO_PODCAST`] for an episode. It reads back
+    /// as 0, but without it the Zune files an episode as a song.
+    pub const META_GENRE: u16 = 0xDC95;
+    pub const AUDIO_PODCAST: u16 = 64;
+    /// Milliseconds into an episode it was left at.
+    pub const PLACE: u16 = 0xDD62;
 }
 
 /// The device operations the writer needs. [`Session`] sends them over USB.
@@ -75,6 +146,9 @@ pub trait Link {
     /// say (then everything is sent). The classic Zune has no artist or album
     /// links on tracks: they join their album through its references.
     fn props_supported(&mut self, format: u16) -> Option<Vec<u16>>;
+    /// The property `code` of every object of `format`. Podcasts are not among
+    /// their folder's children, so this is how they are found.
+    fn values(&mut self, format: u16, code: u16) -> Result<Vec<(u32, AnyValue)>, ZuneError>;
 }
 
 impl Link for Session {
@@ -84,6 +158,16 @@ impl Link for Session {
 
     fn props_supported(&mut self, format: u16) -> Option<Vec<u16>> {
         Session::props_supported(self, format).ok()
+    }
+
+    fn values(&mut self, format: u16, code: u16) -> Result<Vec<(u32, AnyValue)>, ZuneError> {
+        let d = self.prop_list_of(0xFFFF_FFFF, format, code as u32, 0)?;
+        let props = super::device::parse_prop_list(&d)
+            .ok_or_else(|| ZuneError::Protocol("ObjectPropList was cut short".into()))?;
+        Ok(props
+            .into_iter()
+            .filter_map(|(h, mut p)| Some((h, p.remove(&code)?)))
+            .collect())
     }
 
     fn children(&mut self, storage: u32, parent: u32) -> Result<Vec<(u32, String)>, ZuneError> {
@@ -133,7 +217,7 @@ impl Link for Session {
                 (size >> 32) as u32,
                 size as u32,
             ],
-            Some(&encode_prop_list(0, props)),
+            Some(&encode_prop_list(props)),
             &mut |_| {},
         )?;
         let handle = *params
@@ -204,6 +288,18 @@ pub fn encode_u32_array(v: &[u32]) -> Vec<u8> {
 
 fn decode_string(raw: &[u8]) -> String {
     Reader::new(raw).string().unwrap_or_default()
+}
+
+/// Text the Zune keeps as a string or as an array of characters.
+pub fn long_text(v: &AnyValue) -> String {
+    match v {
+        AnyValue::Str(s) => s.clone(),
+        AnyValue::Array(a) => {
+            let chars: Vec<u16> = a.iter().map(|&c| c as u16).take_while(|&c| c != 0).collect();
+            String::from_utf16_lossy(&chars)
+        }
+        _ => String::new(),
+    }
 }
 
 fn decode_u32(raw: &[u8]) -> Option<u32> {
@@ -330,6 +426,44 @@ pub fn safe_name(s: &str) -> String {
 
 fn s(code: u16, v: &str) -> (u16, PropValue) {
     (code, PropValue::Str(zune_text(v)))
+}
+
+/// A podcast, as the Zune keeps it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Show {
+    pub title: String,
+    pub author: String,
+    /// Its feed.
+    pub url: String,
+}
+
+/// One episode to put on the Zune.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Episode {
+    pub title: String,
+    pub author: String,
+    pub description: String,
+    /// Where its file came from.
+    pub url: String,
+    /// `YYYYMMDDTHHMMSS.0`, or empty.
+    pub published: String,
+    pub duration_ms: u32,
+    /// MTP object format, one of [`format`]'s audio formats.
+    pub format: u16,
+    /// File extension without the dot.
+    pub extension: String,
+}
+
+/// `s` cut to at most `max` UTF-16 units, as MTP counts them.
+fn cut(s: &str, max: usize) -> String {
+    let mut left = max;
+    s.chars()
+        .take_while(|c| {
+            let fits = c.len_utf16() <= left;
+            left -= c.len_utf16().min(left);
+            fits
+        })
+        .collect()
 }
 
 /// A pushed track: its handle and its album object's.
@@ -595,17 +729,8 @@ impl<'a, L: Link> Writer<'a, L> {
         let mut cover_set = false;
         if let Some(jpeg) = cover {
             if !self.has_cover(album) {
-                let mut data = (jpeg.len() as u32).to_le_bytes().to_vec();
-                data.extend_from_slice(jpeg);
                 // A cover the device refuses does not undo the track.
-                if self.link.set_prop(album, zprop::SAMPLE_DATA, &data).is_ok() {
-                    let _ = self.link.set_prop(
-                        album,
-                        zprop::SAMPLE_FORMAT,
-                        &format::JPEG.to_le_bytes(),
-                    );
-                    cover_set = true;
-                }
+                cover_set = self.set_cover(album, jpeg);
                 self.covered.insert(album, true);
             }
         }
@@ -614,6 +739,119 @@ impl<'a, L: Link> Writer<'a, L> {
             album,
             cover_set,
         })
+    }
+
+    pub(super) fn parent_of(&mut self, handle: u32) -> Option<u32> {
+        let raw = self.link.prop_raw(handle, prop::PARENT_OBJECT).ok()?;
+        decode_u32(&raw).filter(|&p| p != 0 && p != ROOT)
+    }
+
+    /// Deletes `folder` if it is an empty one inside `Podcasts`.
+    pub(super) fn tidy_podcast_folder(&mut self, folder: u32) {
+        let podcasts = self.find(ROOT, "Podcasts").ok().flatten();
+        if podcasts.is_none() || self.parent_of(folder) != podcasts {
+            return;
+        }
+        let empty = self
+            .link
+            .children(self.storage, folder)
+            .is_ok_and(|kids| kids.is_empty());
+        if empty {
+            let _ = self.remove_object(folder);
+        }
+    }
+
+    /// The podcast's object, found by its feed or its name, or made. Shows the
+    /// Zune software made are used as they are.
+    fn show(&mut self, show: &Show, cover: Option<&[u8]>) -> Result<u32, ZuneError> {
+        for (code, wanted) in [
+            (zprop::SOURCE_URL, show.url.clone()),
+            (prop::NAME, cut(&zune_text(&show.title), 200)),
+        ] {
+            let found = self.link.values(format::SHOW, code)?;
+            let same = |v: &AnyValue| !wanted.is_empty() && long_text(v) == wanted;
+            if let Some((h, _)) = found.iter().find(|(_, v)| same(v)) {
+                return Ok(*h);
+            }
+        }
+        let dir = self.folder(ROOT, "Series")?;
+        let title = cut(&show.title, 200);
+        let h = self.make(
+            dir,
+            format::SHOW,
+            &[
+                s(prop::OBJECT_FILE_NAME, &format!("{}.ser", cut(&safe_name(&title), 100))),
+                s(prop::NAME, &title),
+                s(prop::ARTIST, &cut(&show.author, 200)),
+                (zprop::SHOW_KIND, PropValue::U8(1)),
+                (zprop::SHOW_STATE, PropValue::U32(1)),
+                (zprop::SOURCE_URL, PropValue::Long(show.url.clone())),
+            ],
+        )?;
+        if let Some(jpeg) = cover {
+            self.set_cover(h, jpeg);
+        }
+        Ok(h)
+    }
+
+    /// Sets an album's or podcast's picture. False when the Zune refuses it.
+    fn set_cover(&mut self, object: u32, jpeg: &[u8]) -> bool {
+        let mut data = (jpeg.len() as u32).to_le_bytes().to_vec();
+        data.extend_from_slice(jpeg);
+        let set = self.link.set_prop(object, zprop::SAMPLE_DATA, &data).is_ok();
+        if set {
+            let format = format::JPEG.to_le_bytes();
+            let _ = self.link.set_prop(object, zprop::SAMPLE_FORMAT, &format);
+        }
+        set
+    }
+
+    /// Puts one episode on the Zune, under Podcasts, with its podcast made if
+    /// it isn't there yet. `cover` is a JPEG within 240×240. Returns the
+    /// episode's handle.
+    pub fn push_episode(
+        &mut self,
+        show: &Show,
+        e: &Episode,
+        bytes: &[u8],
+        cover: Option<&[u8]>,
+        progress: &mut dyn FnMut(usize),
+    ) -> Result<u32, ZuneError> {
+        let podcasts = self.folder(ROOT, "Podcasts")?;
+        let dir = self.folder(podcasts, &cut(&safe_name(&show.title), 100))?;
+        let series = self.show(show, cover)?;
+        let title = cut(&e.title, 200);
+        let stem = cut(&safe_name(&title), 100);
+        let mut file = format!("{stem}.{}", e.extension);
+        let mut n = 2;
+        while self.find(dir, &file)?.is_some() {
+            file = format!("{stem} ({n}).{}", e.extension);
+            n += 1;
+        }
+        let mut props = vec![
+            s(prop::OBJECT_FILE_NAME, &file),
+            s(prop::NAME, &title),
+            s(prop::ARTIST, &cut(&e.author, 200)),
+            (prop::DURATION, PropValue::U32(e.duration_ms)),
+            (zprop::META_GENRE, PropValue::U16(zprop::AUDIO_PODCAST)),
+            (zprop::SHOW_REF, PropValue::U32(series)),
+            s(zprop::SHOW_NAME, &cut(&show.title, 200)),
+            (zprop::PLACE, PropValue::U32(0)),
+            (zprop::SOURCE_URL, PropValue::Long(e.url.clone())),
+            (
+                zprop::DESCRIPTION,
+                PropValue::Long(cut(&zune_text(&e.description), 1000)),
+            ),
+        ];
+        if !e.published.is_empty() {
+            props.push(s(zprop::DATE_AUTHORED, &e.published));
+        }
+        let props = self.taken(e.format, props);
+        let h = self
+            .link
+            .create(self.storage, dir, e.format, &props, Some(bytes), progress)?;
+        self.names.entry(dir).or_default().insert(file, h);
+        Ok(h)
     }
 
     /// Deletes tracks, takes them out of their albums, deletes albums left
@@ -706,7 +944,6 @@ impl<'a, L: Link> Writer<'a, L> {
 pub mod fake {
     //! A Zune in memory, for tests.
     use super::*;
-    use squirt_mtp::dataset::encode_string;
 
     #[derive(Debug, Clone, Default)]
     pub struct Object {
@@ -808,6 +1045,24 @@ pub mod fake {
         fn props_supported(&mut self, format: u16) -> Option<Vec<u16>> {
             self.props.get(&format).cloned()
         }
+        fn values(&mut self, format: u16, code: u16) -> Result<Vec<(u32, AnyValue)>, ZuneError> {
+            self.plugged()?;
+            Ok(self
+                .objects
+                .iter()
+                .filter(|(_, o)| o.format == format)
+                .filter_map(|(&h, o)| {
+                    let v = match o.props.get(&code)? {
+                        PropValue::Str(s) | PropValue::Long(s) => AnyValue::Str(s.clone()),
+                        PropValue::U8(n) => AnyValue::Int(i128::from(*n)),
+                        PropValue::U16(n) => AnyValue::Int(i128::from(*n)),
+                        PropValue::U32(n) => AnyValue::Int(i128::from(*n)),
+                        PropValue::U64(n) => AnyValue::Int(i128::from(*n)),
+                    };
+                    Some((h, v))
+                })
+                .collect())
+        }
         fn children(&mut self, _: u32, parent: u32) -> Result<Vec<(u32, String)>, ZuneError> {
             self.plugged()?;
             if parent != ROOT && !self.objects.contains_key(&parent) {
@@ -895,10 +1150,7 @@ pub mod fake {
             }
             Ok(match (code, o.props.get(&code)) {
                 (prop::PARENT_OBJECT, _) => o.parent.to_le_bytes().to_vec(),
-                (_, Some(PropValue::Str(s))) => encode_string(s),
-                (_, Some(PropValue::U32(v))) => v.to_le_bytes().to_vec(),
-                (_, Some(PropValue::U16(v))) => v.to_le_bytes().to_vec(),
-                (_, Some(PropValue::U64(v))) => v.to_le_bytes().to_vec(),
+                (_, Some(v)) => v.encode(),
                 (_, None) => 0u32.to_le_bytes().to_vec(),
             })
         }
@@ -1166,5 +1418,50 @@ mod year_tests {
         assert!(!super::plausible_year(1));
         assert!(super::plausible_year(1959));
         assert!(super::plausible_year(2026));
+    }
+}
+
+#[cfg(test)]
+mod podcast_tests {
+    use super::fake::Fake;
+    use super::*;
+
+    #[test]
+    fn an_episode_goes_under_its_podcast() {
+        let mut z = Fake::default();
+        let show = Show {
+            title: "Salt: Tide".into(),
+            author: "Ann".into(),
+            url: "https://salt.example/rss".into(),
+        };
+        let e = Episode {
+            title: "One?".into(),
+            url: "https://salt.example/1.mp3".into(),
+            description: "x".repeat(3000),
+            published: "20260102T030405.0".into(),
+            duration_ms: 5000,
+            format: format::MP3,
+            extension: "mp3".into(),
+            ..Episode::default()
+        };
+        let mut w = Writer::new(&mut z, 1);
+        let one = w.push_episode(&show, &e, b"abc", Some(b"jpg"), &mut |_| {}).unwrap();
+        // another session, and a second episode of the same name
+        let two = Writer::new(&mut z, 1)
+            .push_episode(&show, &e, b"abc", None, &mut |_| {})
+            .unwrap();
+        assert_eq!(z.path_of(one), "Podcasts/Salt_ Tide/One_.mp3");
+        assert_eq!(z.path_of(two), "Podcasts/Salt_ Tide/One_ (2).mp3");
+        let series = z.by_path("Series/Salt_ Tide.ser").unwrap();
+        assert_eq!(z.objects[&one].u32(zprop::SHOW_REF), series);
+        assert_eq!(z.objects[&two].u32(zprop::SHOW_REF), series);
+        assert_eq!(z.objects.values().filter(|o| o.format == format::SHOW).count(), 1);
+    }
+
+    #[test]
+    fn long_text_ends_in_a_nul() {
+        assert_eq!(PropValue::Long("ab".into()).encode(), [3, 0, 0, 0, 97, 0, 98, 0, 0, 0]);
+        let list = encode_prop_list(&[(0xDA9C, PropValue::U8(1))]);
+        assert_eq!(list, [1, 0, 0, 0, 0, 0, 0, 0, 0x9C, 0xDA, 2, 0, 1]);
     }
 }

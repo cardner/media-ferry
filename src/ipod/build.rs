@@ -3,10 +3,11 @@
 //! Ported from morgenman/RepriseOS-Sync-Tool `ipodsync/build.py` @ 477c54f (GPL-3.0).
 //! Field layouts follow libgpod's writer (itdb_itunesdb.c: mk_mhit, mk_mhod,
 //! mk_mhia, mk_mhip, mhod 53). Everything we don't set stays zero, as libgpod
-//! writes it. Podcasts, videos and Genius from the original are not ported yet;
+//! writes it. Videos and Genius from the original are not ported yet;
 //! existing Genius Mix playlists are kept (pruned to tracks that still exist).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 
 use anyhow::{bail, Result};
 use sha1::{Digest, Sha1};
@@ -25,6 +26,7 @@ pub const GENRE: u32 = 5;
 pub const FILETYPE: u32 = 6;
 pub const COMPOSER: u32 = 12;
 pub const GROUPING: u32 = 13;
+pub const DESCRIPTION: u32 = 14;
 pub const ALBUM_ARTIST: u32 = 22;
 pub const ALBUM_ALBUM: u32 = 200;
 pub const ALBUM_ARTIST_MHIA: u32 = 201;
@@ -79,6 +81,11 @@ pub struct Track {
     pub stream_rate: u32,
     /// ... (0 = played natively)
     pub stream_channels: u32,
+    /// An episode: listed under Podcasts, not among the songs.
+    pub podcast: bool,
+    /// When an episode came out, unix seconds.
+    pub released: i64,
+    pub description: String,
     // assigned at build time
     pub id: u32,
     pub dbid: u64,
@@ -253,7 +260,15 @@ pub fn mhit(t: &Track, id_0x24: &[u8]) -> Chunk {
     put_u32(&mut h, 0x9C, t.skipcount);
     put_u32(&mut h, 0xA0, mac(t.last_skipped));
     put_u64(&mut h, 0xA8, t.dbid); // dbid2
-    put_u32(&mut h, 0xD0, 1); // media type: audio
+    put_u32(&mut h, MEDIA_TYPE, 1); // audio
+    if t.podcast {
+        put_u32(&mut h, MEDIA_TYPE, PODCAST);
+        put_u32(&mut h, RELEASED, mac(t.released));
+        h[0xA5] = 1; // skipped when shuffling
+        h[0xA6] = 1; // remembers its place
+        h[0xA7] = 1; // Now Playing shows the podcast
+        h[0xB2] = if t.playcount > 0 { 1 } else { 2 }; // 2 = the unplayed dot
+    }
     put_u32(&mut h, 0x120, t.album_id);
     h[0x124..0x12C].copy_from_slice(&id_0x24[..8]);
     put_u32(&mut h, 0x12C, size);
@@ -272,6 +287,7 @@ pub fn mhit(t: &Track, id_0x24: &[u8]) -> Chunk {
         (COMPOSER, &t.composer),
         (GROUPING, &t.grouping),
         (ALBUM_ARTIST, &t.album_artist),
+        (DESCRIPTION, &t.description),
     ] {
         if !val.is_empty() {
             kids.push(string_mhod(typ, val));
@@ -516,6 +532,7 @@ fn is_master(pl: &Chunk) -> bool {
     pl.header.len() > 0x14 && pl.header[0x14] == 1
 }
 const MEDIA_TYPE: usize = 0xD0;
+const RELEASED: usize = 0x8C;
 /// Set for a podcast, and with the video bit for a video podcast.
 const PODCAST: u32 = 4;
 
@@ -542,14 +559,54 @@ pub fn location_of(mhit: &Chunk) -> String {
         .replace(':', "/")
 }
 
-/// The podcasts Finder or iTunes put on the iPod. They are carried over as
-/// they are: this app doesn't write podcasts into an iTunesDB, and must not
-/// turn them into songs.
+/// An episode this app put on the iPod, for its iTunesDB.
+#[derive(Clone, Debug, Default)]
+pub struct Episode {
+    /// Relative to the iPod root, '/'-separated.
+    pub path: String,
+    pub title: String,
+    pub show: String,
+    pub author: String,
+    pub description: String,
+    /// Unix seconds; 0 = unknown.
+    pub published: i64,
+    /// Folder with the podcast's `cover.jpg`.
+    pub cover_dir: Option<PathBuf>,
+}
+
+impl Episode {
+    /// What the feed says goes before what the file's tags say.
+    pub fn track(&self, t: &TagInfo, size: u64, mtime: i64) -> Track {
+        let mut track = track_from_tags(&self.path, t, size, mtime);
+        track.podcast = true;
+        track.released = self.published;
+        for (to, from) in [
+            (&mut track.title, &self.title),
+            (&mut track.album, &self.show),
+            (&mut track.artist, &self.author),
+        ] {
+            if !from.is_empty() {
+                to.clone_from(from);
+            }
+        }
+        // the podcast is one album, whoever an episode's tags credit
+        track.album_artist.clear();
+        track.compilation = false;
+        track.genre = "Podcast".into();
+        track.description = self.description.chars().take(2000).collect();
+        track
+    }
+}
+
+/// The podcasts in the iTunesDB, Finder's and this app's. Those there already
+/// are carried over as they are, with their plays and places.
 #[derive(Default)]
 pub struct Podcasts {
     pub mhits: Vec<Chunk>,
     /// Their ids in the old database -> in the new one.
     ids: HashMap<u32, u32>,
+    /// Their ids in the new database.
+    live: HashSet<u32>,
 }
 
 impl Podcasts {
@@ -562,8 +619,23 @@ impl Podcasts {
                 .filter(podcast)
                 .map(|m| (*m).clone())
                 .collect(),
-            ids: HashMap::new(),
+            ..Default::default()
         }
+    }
+
+    /// Adds an episode the database does not have yet. `number_from` gives it
+    /// its id.
+    pub fn add(&mut self, track: &Track, id_0x24: &[u8]) {
+        self.mhits.push(mhit(track, id_0x24));
+    }
+
+    /// Plays and place (ms) of each, by lowercase path.
+    pub fn places(&self) -> HashMap<String, (u32, u64)> {
+        let place = |m: &Chunk| (m.get_u32(0x50), u64::from(m.get_u32(0x6C)));
+        self.mhits
+            .iter()
+            .map(|m| (location_of(m).to_lowercase(), place(m)))
+            .collect()
     }
 
     /// Adds what was played on the iPod since the database was written.
@@ -593,7 +665,11 @@ impl Podcasts {
     /// their own way, so their old ids may be a song's.
     pub fn number_from(&mut self, first: u32) {
         for (id, m) in (first..).zip(&mut self.mhits) {
-            self.ids.insert(m.get_u32(0x10), id);
+            let old = m.get_u32(0x10);
+            if old != 0 {
+                self.ids.insert(old, id);
+            }
+            self.live.insert(id);
             m.set_u32(0x10, id);
         }
     }
@@ -610,6 +686,57 @@ impl Podcasts {
         mhit.header[0xA4] = if id != 0 { 1 } else { 2 };
         put_u32(&mut mhit.header, 0x160, id);
     }
+}
+
+/// The Podcasts playlist as iTunes writes it: in section 2 a flat list, in
+/// section 3, which the Podcasts menu reads, each podcast has a heading its
+/// episodes point at, newest first. `old` is the one it replaces.
+fn podcasts_playlist(master: &Chunk, old: Option<&Chunk>, mhits: &[Chunk], grouped: bool) -> Chunk {
+    let mut pl = match old {
+        Some(old) => old.clone(),
+        None => {
+            let mut pl = playlist(master, "Podcasts", &[]);
+            put_u16(&mut pl.header, 0x2A, 1);
+            pl
+        }
+    };
+    pl.children.retain(|c| !c.is(b"mhip"));
+    let mut shows: BTreeMap<String, Vec<&Chunk>> = BTreeMap::new();
+    for m in mhits {
+        shows
+            .entry(Podcasts::show_of(m).to_lowercase())
+            .or_default()
+            .push(m);
+    }
+    // headings and entries are numbered after the tracks
+    let mut next = mhits.iter().map(|m| m.get_u32(0x10)).max().unwrap_or(0) + 1;
+    let mut number = || {
+        next += 1;
+        next - 1
+    };
+    let mut pos = 0;
+    for episodes in shows.values_mut() {
+        episodes.sort_by_key(|m| (std::cmp::Reverse(m.get_u32(RELEASED)), m.get_u32(0x10)));
+        let mut group = 0;
+        if grouped {
+            group = number();
+            let mut heading = mhip(0, 0);
+            heading.set_u32(0x10, 0x100);
+            heading.set_u32(0x14, group);
+            heading.children = vec![string_mhod(TITLE, &Podcasts::show_of(episodes[0]))];
+            pl.children.push(heading);
+        }
+        for m in episodes {
+            let mut item = mhip(m.get_u32(0x10), pos);
+            if grouped {
+                item.set_u32(0x14, number());
+                item.set_u32(0x20, group);
+            }
+            pl.children.push(item);
+            pos += 1;
+        }
+    }
+    pl
 }
 
 /// Removes a podcast's heading once none of its episodes are left.
@@ -776,7 +903,7 @@ pub fn apply_tracks(
         }
     }
     let mut ids: HashSet<u32> = tracks.iter().map(|t| t.id).collect();
-    ids.extend(podcasts.ids.values());
+    ids.extend(&podcasts.live);
     for st in [2u32, 3] {
         let Some(&i) = secs.get(&st) else { continue };
         let Some(list) = db.root.children[i].children.first_mut() else {
@@ -785,6 +912,15 @@ pub fn apply_tracks(
         let Some(mi) = list.children.iter().position(is_master) else {
             bail!("playlist section {st} has no master playlist");
         };
+        for pl in list.children.iter_mut().filter(|p| is_podcasts(p)) {
+            // a removed episode's old id may be another one's new id
+            pl.children.retain(|c| {
+                !c.is(b"mhip")
+                    || c.get_u32(0x10) != 0
+                    || podcasts.ids.contains_key(&c.get_u32(0x18))
+            });
+            drop_empty_groups(pl);
+        }
         for item in list
             .children
             .iter_mut()
@@ -832,19 +968,21 @@ pub fn apply_tracks(
                 !c.is(b"mhip") || ids.contains(&c.get_u32(0x18)) || c.get_u32(0x10) != 0
             });
         }
-        for pl in &mut shows {
-            // a removed episode's id may be a song's by now
-            pl.children.retain(|c| {
-                !c.is(b"mhip")
-                    || c.get_u32(0x10) != 0
-                    || podcasts.ids.values().any(|id| *id == c.get_u32(0x18))
-            });
-            drop_empty_groups(pl);
+        // episodes in no list yet: written anew, with all of them
+        let listed: HashSet<u32> = shows
+            .iter()
+            .flat_map(|p| p.find(b"mhip"))
+            .map(|c| c.get_u32(0x18))
+            .collect();
+        if !podcasts.live.is_subset(&listed) {
+            let mhits = &podcasts.mhits;
+            shows = vec![podcasts_playlist(&master, shows.first(), mhits, st == 3)];
         }
         let mut children = vec![master];
-        children.extend(shows);
         children.extend(kept);
         children.extend(mixes);
+        // last, as tried on a real iPod
+        children.extend(shows);
         list.children = children;
     }
     Ok(tracks)

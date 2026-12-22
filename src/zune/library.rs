@@ -299,7 +299,8 @@ pub fn match_tracks(
             same_artist(row) && same_track(row) && !taken.contains(&catalog_rel_key(&row.rel))
         });
         match found {
-            Some(row) if !t.title.is_empty() => {
+            // an episode is never a song, whatever its name
+            Some(row) if !t.title.is_empty() && !t.podcast => {
                 taken.insert(catalog_rel_key(&row.rel));
                 m.adopted.push(Matched {
                     object: ZuneObject {

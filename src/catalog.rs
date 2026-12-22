@@ -1430,7 +1430,7 @@ impl Catalog {
         {
             let mut update = tx.prepare(
                 "UPDATE podcast_episodes SET guid = ?, url = ?, title = ?, description = ?, \
-                 published = ?, feed_order = ?, length_s = ?, size = ?, in_feed = 1 \
+                 published = ?, feed_order = ?, length_s = IFNULL(NULLIF(?, 0), length_s), size = ?, in_feed = 1 \
                  WHERE show = ? AND id = ?",
             )?;
             let mut insert = tx.prepare(
@@ -1497,6 +1497,15 @@ impl Catalog {
             "UPDATE podcast_episodes SET file = ?, file_size = ?, error = '' \
              WHERE show = ? AND id = ?",
             params![file, size as i64, show, id],
+        )?;
+        Ok(())
+    }
+
+    /// The length of an episode's file, for one whose feed gives none.
+    pub fn set_podcast_length(&self, show: &str, id: &str, length_s: u32) -> rusqlite::Result<()> {
+        self.db.execute(
+            "UPDATE podcast_episodes SET length_s = ? WHERE show = ? AND id = ? AND length_s = 0",
+            params![length_s, show, id],
         )?;
         Ok(())
     }

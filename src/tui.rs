@@ -2824,7 +2824,7 @@ fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
             "step_artist_pictures",
             "Sync: missing artist pictures (Zune HD)",
         ),
-        ("step_podcast_feeds", "Sync: check podcast feeds (iPod)"),
+        ("step_podcast_feeds", "Sync: check podcast feeds (iPod, Zune)"),
         ("zune_keys", "Zune key file (- = ~/.mtpz-data)"),
         ("zune_check", "Zune connection"),
         ("zune_lossless", "Zune: lossless music as"),

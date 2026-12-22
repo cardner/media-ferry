@@ -3484,7 +3484,16 @@ pub fn sync_library_with(
         return r;
     }
     if config.is_zune() {
+        // worked out first, as the music was planned around it
+        let podcasts = crate::podcast::sync::Room::of(config, 0);
+        let removed = crate::podcast::sync::remove(config, podcasts);
         let mut result = sync_zune(config, report, &jobs, progress);
+        for line in removed {
+            result.log(line);
+        }
+        for line in crate::podcast::sync::copy(config, podcasts, progress) {
+            result.log(line);
+        }
         progress("Zune: writing playlists", 0, 0);
         if let Ok(mut cat) = Catalog::open(None) {
             let (playlists, all) = plan.zune_playlists();
@@ -3805,6 +3814,15 @@ pub fn write_ipod_database(
             cover_dirs.insert(key, Path::new(&src).join(dir));
         }
     }
+    // without them, episodes would be written as songs
+    let episodes = match crate::podcast::sync::episodes_on(config) {
+        Ok(episodes) => episodes,
+        Err(e) => {
+            result.failed += 1;
+            result.log(format!("iTunesDB not written: podcasts: {e}"));
+            return;
+        }
+    };
     let remote_plays = profile.map(|p| p.ipod_listenbrainz_plays).unwrap_or(true);
     let opts = crate::ipod::Options {
         folders: vec![folder.clone()],
@@ -3814,6 +3832,7 @@ pub fn write_ipod_database(
             .filter(|g| !g.is_empty()),
         artwork: profile.map(|p| p.ipod_artwork).unwrap_or(true),
         cover_dirs,
+        episodes,
         remote_plays,
         plays_source: if remote_plays {
             listenbrainz_plays_source(config)

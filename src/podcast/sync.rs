@@ -1,4 +1,5 @@
-//! Puts episodes on an iPod with RockWheel, and reads what was played there.
+//! Puts episodes on an iPod with RockWheel or RepriseOS, or a classic Zune, and
+//! reads what was played there.
 //!
 //! RockWheel lists every file below a folder named `Podcasts` in its Podcasts
 //! menu, not among the music (`apps/tagcache.c`, `unsynced_kind()`): shows by
@@ -6,6 +7,13 @@
 //! each. So an episode goes to `/Podcasts/<show>/<date> <title>.mp3` with
 //! those tags set, and played state comes back from RockWheel's own database:
 //! a place means begun, no place and a play means played.
+//!
+//! RepriseOS lists what its iTunesDB says is a podcast. There an episode is
+//! stored as music is, under `iPod_Control/Music/Fnn/`, and [`episodes_on`]
+//! tells the iTunesDB writer (`crate::ipod::sync_db`) which files they are.
+//! Plays and places come back from the iTunesDB and `Play Counts`.
+//!
+//! A Zune takes them over MTP: see [`zune`].
 //!
 //! A sync calls, in order: [`prepare`] (read the player, check feeds,
 //! download), [`remove`], then after the music [`copy`]. Only files this app
@@ -21,9 +29,11 @@ use super::rules::{self, Action, Plan, PodcastSelection};
 use super::store::{Podcast, Store};
 use super::{art, download, now, refresh, short_hash, Episode, OnPlayer};
 use crate::catalog::Catalog;
-use crate::ipod::{tagcache, Firmware};
+use crate::ipod::{build, tagcache, Firmware};
 use crate::sync::AppConfig;
 use crate::walkman::human_size;
+
+mod zune;
 
 const FOLDER: &str = "Podcasts";
 const COVER: &str = "cover.jpg";
@@ -47,7 +57,7 @@ pub fn is_podcast_path(path: &str) -> bool {
 /// Why this player gets no podcasts, for the screen; empty when it does.
 pub fn unsupported(config: &AppConfig) -> &'static str {
     if config.is_zune() {
-        return "Not copied yet: this version can't put podcasts on a Zune.";
+        return "";
     }
     let firmware = config
         .settings
@@ -55,15 +65,19 @@ pub fn unsupported(config: &AppConfig) -> &'static str {
         .filter(|_| config.is_ipod())
         .and_then(|p| crate::walkman::ipod_firmware_known(&p.internal_drive, &p.ipod_firmware));
     match firmware {
-        Some(Firmware::RockWheel) => "",
-        Some(_) => "Not copied yet: so far podcasts only go on iPods with RockWheel.",
-        None => "Podcasts go on iPods with RockWheel. Connect this one to check.",
+        Some(Firmware::RockWheel | Firmware::RepriseOs) => "",
+        Some(_) => "Not copied yet: podcasts only go on Zunes, and iPods with RockWheel or RepriseOS.",
+        None => "Podcasts go on iPods with RockWheel or RepriseOS. Connect this one to check.",
     }
 }
 
 /// One player and everything known about its podcasts.
 struct Job {
+    /// Empty for a Zune, which has no files to reach.
     root: PathBuf,
+    zune: Option<zune::ZunePlayer>,
+    /// The folder of the music when episodes go among it (RepriseOS).
+    fnn: Option<String>,
     serial: String,
     rules: PodcastSelection,
     store: Store,
@@ -79,8 +93,15 @@ impl Job {
         if !unsupported(config).is_empty() || !config.dest_is_connected() {
             return Ok(None);
         }
-        let Some((root, _)) = crate::sync::ipod_layout(&config.dest_drive()) else {
-            return Ok(None);
+        let zune = config.is_zune().then(|| zune::ZunePlayer {
+            uri: config.dest_drive(),
+            key_file: config.settings.zune_key_file.clone(),
+            ffmpeg: config.settings.zune_ffmpeg.clone(),
+        });
+        let (root, music) = match crate::sync::ipod_layout(&config.dest_drive()) {
+            _ if zune.is_some() => Default::default(),
+            Some(layout) => layout,
+            None => return Ok(None),
         };
         let Some(profile) = config.settings.active_profile() else {
             return Ok(None);
@@ -96,6 +117,8 @@ impl Job {
         download::check_dir(&downloads, Path::new(&config.source_dir()))?;
         Ok(Some(Self {
             root,
+            fnn: (zune.is_none() && crate::ipod::uses_short_names(&music)).then_some(music),
+            zune,
             serial,
             rules: profile.podcasts.clone(),
             store: Store::load()?,
@@ -155,16 +178,27 @@ impl Job {
             }
         });
         let (mut ours, mut stay) = (0, 0);
+        let episodes = self.zune.is_some().then(|| self.episodes());
         for o in self.on_player() {
-            let file = self.file(&o.object).and_then(|f| fs::metadata(f).ok());
-            let bytes = file.map_or(0, |m| m.len());
+            let bytes = match &episodes {
+                // as the plan counts them
+                Some(episodes) => episodes
+                    .iter()
+                    .find(|e| e.show == o.show && e.id == o.episode)
+                    .map_or(0, Episode::bytes),
+                None => {
+                    let file = self.file(&o.object).and_then(|f| fs::metadata(f).ok());
+                    file.map_or(0, |m| m.len())
+                }
+            };
             if self.decides(&o.show) {
                 ours += bytes;
             } else {
                 stay += bytes;
             }
         }
-        if limited {
+        if limited || self.fnn.is_some() {
+            // among the music, `budget` has counted them already
             budget.saturating_sub(stay).max(1)
         } else {
             // free space, which the podcasts there now are not part of
@@ -177,24 +211,56 @@ impl Job {
     fn file(&self, object: &str) -> Option<PathBuf> {
         let rel = Path::new(object);
         let plain = rel.components().all(|c| matches!(c, Component::Normal(_)));
-        let inside = rel.components().count() == 3
-            && rel.components().next() == Some(Component::Normal(FOLDER.as_ref()));
+        let inside = match &self.fnn {
+            Some(music) => object
+                .strip_prefix(&format!("{music}/"))
+                .is_some_and(|o| crate::ipod::is_short_layout(o) && o.matches('/').count() == 1),
+            None => {
+                rel.components().count() == 3
+                    && rel.components().next() == Some(Component::Normal(FOLDER.as_ref()))
+            }
+        };
         (plain && inside).then(|| self.root.join(rel))
+    }
+
+    /// Fills in lengths feeds leave out, from the files. Without one, an
+    /// episode left near its end would never count as played.
+    fn fill_lengths(&self) {
+        for e in self.episodes().iter().filter(|e| e.length_s == 0) {
+            let length = download::existing(&self.downloads, e)
+                .and_then(|file| crate::ipod::tags::read(&file).ok())
+                .map_or(0, |tags| tags.length_ms / 1000);
+            if length > 0 {
+                let _ = self.catalog.set_podcast_length(&e.show, &e.id, length);
+            }
+        }
     }
 
     /// Takes in what was played and deleted on the player.
     fn read(&mut self, logs: &mut Vec<String>) {
+        self.fill_lengths();
+        if let Some(zune) = self.zune.take() {
+            self.read_zune(&zune, logs);
+            self.zune = Some(zune);
+            return;
+        }
         let before = self.on_player();
         if before.is_empty() || !self.root.is_dir() {
             return;
         }
-        let places: HashMap<String, (u32, u64)> = match tagcache::Db::open(&self.root) {
-            Ok(db) => db
-                .entries
-                .into_iter()
-                .filter(|e| is_podcast_path(&e.path))
-                .map(|e| (fold(&e.path), (e.playcount, u64::from(e.position_ms))))
-                .collect(),
+        let places = if self.fnn.is_some() {
+            crate::ipod::podcast_places(&self.root)
+        } else {
+            tagcache::Db::open(&self.root).map(|db| {
+                db.entries
+                    .into_iter()
+                    .filter(|e| is_podcast_path(&e.path))
+                    .map(|e| (fold(&e.path), (e.playcount, u64::from(e.position_ms))))
+                    .collect()
+            })
+        };
+        let places: HashMap<String, (u32, u64)> = match places {
+            Ok(places) => places,
             Err(e) => {
                 logs.push(format!(
                     "Podcasts: could not read what was played on the iPod: {e:#}"
@@ -213,7 +279,9 @@ impl Job {
                     // Deleted on the iPod: done with, so it must not come
                     // back. When its whole folder is gone too, the iPod was
                     // more likely wiped, and it may.
-                    if file.parent().is_some_and(Path::is_dir)
+                    // RepriseOS can't delete one, so there it was lost.
+                    if self.fnn.is_none()
+                        && file.parent().is_some_and(Path::is_dir)
                         && self
                             .catalog
                             .mark_podcast_played(&o.show, &o.episode, true)
@@ -230,8 +298,12 @@ impl Job {
                     if let Some(&(plays, place)) = places.get(&fold(&o.object)) {
                         // RockWheel counts a play each time one is left, so
                         // plays only mean "played" when no place is kept. A
-                        // rebuilt database counts from 0 again.
-                        if place > 0 {
+                        // rebuilt database counts from 0 again. RepriseOS
+                        // counts one that was heard to its end.
+                        if self.fnn.is_some() {
+                            o.position_ms = place;
+                            o.plays = plays;
+                        } else if place > 0 {
                             o.position_ms = place;
                         } else if plays >= o.plays {
                             o.position_ms = 0;
@@ -325,6 +397,9 @@ impl Job {
     }
 
     fn remove(&self, space: Option<u64>, logs: &mut Vec<String>) -> usize {
+        if let Some(zune) = &self.zune {
+            return self.remove_zune(zune, space, logs);
+        }
         let episodes = self.episodes();
         let plan = self.plan(&episodes, space);
         let objects: HashMap<(String, String), String> = self
@@ -349,7 +424,7 @@ impl Job {
                         .catalog
                         .drop_podcast_on_player(&self.serial, &d.show, &d.episode);
                     logs.push(format!("- podcast: {title} ({})", d.why.text()));
-                    if let Some(folder) = file.parent() {
+                    if let Some(folder) = file.parent().filter(|_| self.fnn.is_none()) {
                         tidy(folder);
                     }
                 }
@@ -364,6 +439,9 @@ impl Job {
         logs: &mut Vec<String>,
         progress: Progress,
     ) -> (usize, usize) {
+        if let Some(zune) = &self.zune {
+            return self.copy_zune(zune, space, logs, progress);
+        }
         let episodes = self.episodes();
         let plan = self.plan(&episodes, space);
         let (mut copied, mut failed) = (0, 0);
@@ -390,6 +468,11 @@ impl Job {
                 }
             }
         }
+        if self.fnn.is_some() {
+            progress("Podcasts: covers", 0, 0);
+            self.keep_covers();
+            return (copied, failed);
+        }
         for (folder, image) in folders {
             // for episodes with no picture of their own
             let cover = folder.join(COVER);
@@ -404,6 +487,55 @@ impl Job {
             crate::ipod::rockwheel::clean_apple_double(&self.root, &[FOLDER]);
         }
         (copied, failed)
+    }
+
+    /// Fetches the covers the iTunesDB writer needs. They are kept here: it
+    /// goes through all the pictures at each sync.
+    fn keep_covers(&self) {
+        let shows: HashSet<String> = self.on_player().into_iter().map(|o| o.show).collect();
+        for podcast in shows.iter().filter_map(|id| self.store.get(id)) {
+            let dir = cover_dir(&self.downloads, &podcast.image);
+            let cover = dir.join(COVER);
+            if podcast.image.is_empty() || cover.exists() {
+                continue;
+            }
+            if let Some(bytes) = art::jpeg(&podcast.image, COVER_SIDE) {
+                let partial = dir.join("cover.partial");
+                let _ = fs::create_dir_all(&dir)
+                    .and_then(|()| fs::write(&partial, bytes))
+                    .and_then(|()| fs::rename(&partial, &cover));
+            }
+        }
+    }
+
+    /// Where an episode goes on this iPod, under a name not yet taken.
+    fn free_path(&self, podcast: &Podcast, e: &Episode, ext: &str) -> String {
+        if let Some(music) = &self.fnn {
+            let path = |n: usize| {
+                let key = format!("{FOLDER}/{}/{} {n}.{ext}", podcast.id, short_hash(&e.id));
+                format!("{music}/{}", crate::ipod::short_path(&key))
+            };
+            let mut n = 0;
+            while self.root.join(path(n)).exists() {
+                n += 1;
+            }
+            return path(n);
+        }
+        let (y, m, d) = civil(e.published);
+        let day = if e.published > 0 {
+            format!("{y:04}-{m:02}-{d:02} ")
+        } else {
+            String::new()
+        };
+        let folder = format!("{FOLDER}/{}", name(&podcast.title, 60));
+        let stem = format!("{day}{}", name(&e.title, 100));
+        let object = format!("{folder}/{stem}.{ext}");
+        if self.root.join(&object).exists() {
+            // another episode of that name, or a file that isn't ours. Under
+            // a name with its own id it can only be this episode.
+            return format!("{folder}/{stem} {}.{ext}", short_hash(&e.id));
+        }
+        object
     }
 
     fn copy_one(
@@ -440,32 +572,19 @@ impl Job {
     ) -> Result<String, String> {
         let io = |e: std::io::Error| e.to_string();
         let size = fs::metadata(source).map_err(io)?.len();
-        let (y, m, d) = civil(e.published);
-        let day = if e.published > 0 {
-            format!("{y:04}-{m:02}-{d:02} ")
-        } else {
-            String::new()
-        };
-        let folder = format!("{FOLDER}/{}", name(&podcast.title, 60));
-        let stem = format!("{day}{}", name(&e.title, 100));
-        let mut object = format!("{folder}/{stem}.{ext}");
-        let mut to = self.root.join(&object);
-        if to.exists() {
-            // another episode of that name, or a file that isn't ours. Under
-            // a name with its own id it can only be this episode.
-            object = format!("{folder}/{stem} {}.{ext}", short_hash(&e.id));
-            to = self.root.join(&object);
-        }
+        let object = self.free_path(podcast, e, ext);
+        let to = self.root.join(&object);
         if let Some((_, free)) = crate::storage::disk_usage(&self.root.to_string_lossy()) {
             if free < size + KEEP_FREE {
                 return Err("the iPod is full".into());
             }
         }
-        fs::create_dir_all(self.root.join(&folder)).map_err(io)?;
+        if let Some(folder) = to.parent() {
+            fs::create_dir_all(folder).map_err(io)?;
+        }
         // not an audio name until it is whole, so the iPod never lists half
         let partial = to.with_extension("partial");
-        let written = write_file(source, &partial, size, &mut |n| progress(label, n, size))
-            .and_then(|()| fs::rename(&partial, &to));
+        let written = write_file(source, &partial, size, &mut |n| progress(label, n, size));
         if let Err(e) = written {
             let _ = fs::remove_file(&partial);
             return Err(e.to_string());
@@ -476,10 +595,18 @@ impl Job {
             object: object.clone(),
             ..Default::default()
         };
+        // recorded first: a file not known to be an episode would never be
+        // removed, and on RepriseOS would be listed as a song
         if let Err(e) = self.catalog.put_podcast_on_player(&self.serial, &on) {
-            // not known to be ours, it would never be removed
-            let _ = fs::remove_file(&to);
+            let _ = fs::remove_file(&partial);
             return Err(format!("could not record it: {e}"));
+        }
+        if let Err(why) = fs::rename(&partial, &to) {
+            let _ = fs::remove_file(&partial);
+            let _ = self
+                .catalog
+                .drop_podcast_on_player(&self.serial, &e.show, &e.id);
+            return Err(why.to_string());
         }
         Ok(object)
     }
@@ -489,7 +616,16 @@ impl Job {
         let episodes = self.episodes();
         let plan = self.plan(&episodes, space);
         let adds: Vec<&Episode> = wanted(&plan, &episodes, Action::Add).collect();
-        let removes: Vec<_> = plan.with(Action::Remove).collect();
+        let theirs: HashSet<(String, String)> = self
+            .on_player()
+            .into_iter()
+            .filter(|o| zune::is_theirs(&o.object))
+            .map(|o| (o.show, o.episode))
+            .collect();
+        let removes: Vec<_> = plan
+            .with(Action::Remove)
+            .filter(|d| !theirs.contains(&(d.show.clone(), d.episode.clone())))
+            .collect();
         let mut out = vec![format!(
             "Podcasts: {} episode(s) would be removed, {} added ({})",
             removes.len(),
@@ -513,8 +649,9 @@ impl Job {
             .count();
         if left > 0 {
             out.push(format!(
-                "Podcasts: {} of podcasts you no longer follow stay on the iPod",
-                count(left)
+                "Podcasts: {} of podcasts you no longer follow stay on the {}",
+                count(left),
+                if self.zune.is_some() { "Zune" } else { "iPod" }
             ));
         }
         if plan.no_room() > 0 {
@@ -525,6 +662,13 @@ impl Job {
         }
         out
     }
+}
+
+fn cover_dir(downloads: &Path, image: &str) -> PathBuf {
+    downloads
+        .join("covers")
+        .join("full")
+        .join(short_hash(image))
 }
 
 fn count(n: usize) -> String {
@@ -710,6 +854,45 @@ pub fn space(config: &AppConfig, budget: u64) -> u64 {
     }
 }
 
+/// The episodes among the music of an iPod whose iTunesDB is to be written.
+/// They are known by the catalog alone: with the feeds' titles missing, their
+/// tags say what they are.
+pub fn episodes_on(config: &AppConfig) -> Result<Vec<build::Episode>, String> {
+    let Some(serial) = config.settings.active_profile().map(|p| p.primary_serial()) else {
+        return Ok(Vec::new());
+    };
+    let catalog = Catalog::open(None).map_err(|e| format!("catalog: {e}"))?;
+    let store = Store::load().unwrap_or_default();
+    let downloads = download::default_dir();
+    let mut known: HashMap<String, Vec<Episode>> = HashMap::new();
+    let mut out = Vec::new();
+    for on in catalog.podcast_on_player(serial) {
+        if is_podcast_path(&on.object) {
+            continue; // from when it ran RockWheel
+        }
+        let mut episode = build::Episode {
+            path: on.object,
+            ..Default::default()
+        };
+        if let Some(podcast) = store.get(&on.show) {
+            episode.show.clone_from(&podcast.title);
+            episode.author.clone_from(&podcast.author);
+            let dir = cover_dir(&downloads, &podcast.image);
+            episode.cover_dir = dir.is_dir().then_some(dir);
+        }
+        let episodes = known
+            .entry(on.show.clone())
+            .or_insert_with(|| catalog.podcast_episodes(&on.show));
+        if let Some(e) = episodes.iter().find(|e| e.id == on.episode) {
+            episode.title.clone_from(&e.title);
+            episode.description.clone_from(&e.description);
+            episode.published = e.published;
+        }
+        out.push(episode);
+    }
+    Ok(out)
+}
+
 /// What is left of `budget` for music once the podcasts have their space.
 pub fn music_budget(config: &AppConfig, budget: u64) -> u64 {
     if budget == 0 {
@@ -732,6 +915,8 @@ pub struct Room(Option<u64>);
 impl Room {
     /// `held` is the bytes of music on the player.
     pub fn of(config: &AppConfig, held: u64) -> Self {
+        // the music on a Zune costs nothing: its budget is the free space
+        let held = if config.is_zune() { 0 } else { held };
         let space = space(config, config.dest_budget_bytes(held));
         Self((space > 0).then_some(space))
     }
