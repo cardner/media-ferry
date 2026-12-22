@@ -1,6 +1,6 @@
 # Media Ferry
 
-One `media-ferry` binary (Windows `.exe`, macOS) that ferries your music library, playlists, likes and ListenBrainz scrobbles to and from Sony Walkmans, iPods and Android players. No Python runtime.
+One `media-ferry` binary (Windows `.exe`, macOS) that ferries your music library, playlists, likes and ListenBrainz scrobbles to and from Sony Walkmans, iPods, Zunes and Android players.
 
 <p align="center">
   <img src="assets/players/ipod.png" height="96" alt="iPod Classic">
@@ -55,21 +55,39 @@ flowchart LR
 
 ## Install
 
+Paste one line. It installs Media Ferry for your user, adds an icon to your Desktop and opens the app. There is no administrator password to type, and nothing else to install first.
+
+**On a Mac** (macOS 11 or later), open Terminal: press `⌘ space`, type `Terminal`, press `⏎`. Then paste:
+
 ```
-cargo build --release
-target/release/media-ferry --install-shortcut
+curl -fsSL https://github.com/cardner/media-ferry/releases/latest/download/install.sh | sh
 ```
 
-`--install-shortcut` adds a launcher. Re-running it replaces the old Python shortcuts at the same names, so existing pins keep working.
+**On Windows** (64-bit), open PowerShell: press the Windows key, type `PowerShell`, press `⏎`. Then paste:
 
-- Windows: a Desktop and Start Menu shortcut, using `media-ferry.ico` next to the exe. It opens in Windows Terminal when `wt.exe` is on PATH, otherwise a plain console.
-- macOS: a Desktop `.command` (opens Terminal.app) and `~/Applications/Media Ferry.app`, which you can drag to the Dock. The app opens a script kept next to the program.
+```
+irm https://github.com/cardner/media-ferry/releases/latest/download/install.ps1 | iex
+```
 
-Or run `target/release/media-ferry` to open the dashboard in the current terminal.
+You can read [`install.sh`](scripts/install.sh) or [`install.ps1`](scripts/install.ps1) first.
 
-The first time, it asks for your music folder: the one with a folder for each artist. Choose it in the system's folder window, type it, or drag it into the terminal. It is checked for songs, then indexed.
+- **First start:** it asks for your music folder, the one with a folder for each artist. Choose it in the system's folder window, type it, or drag it into the terminal. It is checked for songs, then indexed.
+- **Open it later** from the Media Ferry icon: on the Desktop, and in the Start Menu on Windows or `~/Applications` on a Mac, from where you can drag it to the Dock.
+- **Update:** quit Media Ferry and paste the same line again. Your settings are kept.
+- **Uninstall:** paste the line for your system. It removes the program and its icons, keeps your settings and says where they are.
 
-`media-ferry --uninstall` removes the shortcuts, and the program if it was installed in its standard place. Settings stay, and it says where they are. `media-ferry --version` prints the version.
+  ```
+  "$HOME/Library/Application Support/Media Ferry/app/media-ferry" --uninstall
+  ```
+
+  ```
+  & "$env:LOCALAPPDATA\Programs\Media Ferry\media-ferry.exe" --uninstall
+  ```
+
+Good to know:
+
+- The program is not signed. Install it with the line above rather than downloading it in a browser, which brings up security warnings. Smart App Control, antivirus or a computer managed by your work can still block it.
+- A Zune needs a key file that you supply, ffmpeg to convert music it cannot play, and on Windows also a different USB driver. See [Zune](#zune-classic-and-zune-hd).
 
 ## Quick start
 
@@ -341,6 +359,19 @@ From the Last.fm version: likes and scrobbles now go to ListenBrainz.
 MusicBee likes stay Windows-only. The scripts `audit_scrobbles.py`, `paste_lastfm.py` and `tracklist_scrobbler.py` are still Python, still use Last.fm, and are not part of the app.
 
 ## Development
+
+Build and run it with [Rust](https://rustup.rs):
+
+```
+cargo build --release
+target/release/media-ferry
+```
+
+A build keeps its settings and catalog in this repo, apart from an installed copy's. To carry them over to an installed copy, copy `sync.json`, `likesync.json`, `.env`, `.sony-sync/` and `.likesync/`, whichever exist, to its [data folder](#files-and-environment-variables) while the app is closed.
+
+`target/release/media-ferry --install-shortcut` points the Desktop, Start Menu and `~/Applications` icons at your build. On Windows they open in Windows Terminal when `wt.exe` is on PATH, otherwise in a plain console.
+
+To release, set the version in `Cargo.toml` and push a matching tag (`v0.2.0`). [`release.yml`](.github/workflows/release.yml) builds both systems, tests the installers and leaves a draft release to publish by hand.
 
 ```
 cargo test
