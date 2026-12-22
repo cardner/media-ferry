@@ -2200,7 +2200,8 @@ fn source_entry(src: &str, rel: &str) -> Option<FileEntry> {
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
     Some(FileEntry {
-        rel_path: rel.to_string(),
+        // as the catalog writes it
+        rel_path: rel.replace('\\', "/"),
         size: md.len(),
         mtime,
         content_key: String::new(),
