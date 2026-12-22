@@ -2,6 +2,7 @@
 
 use std::io::stdout;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -41,6 +42,7 @@ use crate::sprites;
 use crate::storage;
 use crate::sync::{self, AppConfig, ScanReport};
 use crate::theme::{self, keycap};
+use crate::update;
 use crate::walkman::{self, DetectedDevice};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -94,6 +96,11 @@ struct App {
     text_rows: Vec<String>,
     /// The Settings screen: its section, row and search (`settings.rs`).
     page: settings::Page,
+    updates: update::Updates,
+    /// The first scan is done, so an update may be looked for.
+    scanned: bool,
+    /// Start again once the terminal is as it was.
+    restart: bool,
     /// ListenBrainz refused the saved token when it was last checked.
     token_refused: bool,
     /// Where secrets are to be moved (`parse_store`), once confirmed.
@@ -239,6 +246,8 @@ enum TaskResult {
     AccountsSaved(Result<Credentials, String>, String),
     /// The secrets were moved to this store.
     SecretsMoved(Store, Result<Moved, String>),
+    /// This version was put in place of the running one, or why not.
+    Updated(String, Result<(), String>),
     /// The old copy in 1Password was archived.
     OldCopyArchived(Result<(), String>),
     /// Songs counted in a new library folder, and whether that was all of them.
@@ -266,6 +275,10 @@ enum ConfirmAction {
     Eject,
     /// Delete the credentials file from before the app was renamed.
     DeleteOldCredentials,
+    /// Download the new version and put it in place.
+    InstallUpdate,
+    /// Start the new version now.
+    Restart,
     /// Move the secrets to another store (`move_to`).
     MoveSecrets,
     /// Archive the app's 1Password item (`old_copy`), its secrets moved.
@@ -370,6 +383,9 @@ impl App {
             text_title: String::new(),
             text_rows: Vec::new(),
             page: settings::Page::default(),
+            updates: update::Updates::load(),
+            scanned: false,
+            restart: false,
             token_refused: false,
             move_to: String::new(),
             overlay_parent: Screen::Dashboard,
@@ -466,7 +482,11 @@ impl App {
     }
 
     fn begin(&mut self, title: &str) {
-        let dest = self.config.dest_drive();
+        // an update has nothing to do with the player
+        let dest = match title {
+            UPDATING => String::new(),
+            _ => self.config.dest_drive(),
+        };
         let (dest_total, dest_used) = storage::disk_usage(&dest)
             .map(|(total, free)| (total, total.saturating_sub(free)))
             .unwrap_or((0, volume_used(self, &dest)));
@@ -551,7 +571,10 @@ impl App {
             self.screen = self.overlay_back();
         }
         match handle.join() {
-            Ok(TaskResult::Scan { config, report }) => self.apply_scan(config, report),
+            Ok(TaskResult::Scan { config, report }) => {
+                self.apply_scan(config, report);
+                self.scanned = true;
+            }
             Ok(TaskResult::Ejected {
                 name,
                 config,
@@ -752,6 +775,10 @@ impl App {
             Ok(TaskResult::SecretsMoved(to, result)) => {
                 self.screen = Screen::Settings;
                 self.finish_move(to, result);
+            }
+            Ok(TaskResult::Updated(version, result)) => {
+                self.screen = Screen::Settings;
+                self.finish_update(version, result);
             }
             Ok(TaskResult::OldCopyArchived(result)) => {
                 self.screen = Screen::Settings;
@@ -1690,6 +1717,15 @@ impl App {
                 };
                 self.screen = self.overlay_back();
             }
+            ConfirmAction::InstallUpdate => {
+                self.screen = self.overlay_back();
+                self.install_update();
+            }
+            ConfirmAction::Restart => {
+                self.screen = self.overlay_back();
+                self.restart = true;
+                self.should_quit = true;
+            }
             ConfirmAction::MoveSecrets => {
                 self.screen = self.overlay_back();
                 let answer = std::mem::take(&mut self.move_to);
@@ -2010,6 +2046,11 @@ impl App {
     fn handle_key(&mut self, key: KeyEvent) {
         if self.busy || self.screen == Screen::Loading {
             if matches!(key.code, KeyCode::Char('q') | KeyCode::Esc) {
+                // its download can be stopped without leaving
+                if is_updating(&self.progress.lock().unwrap()) {
+                    self.updates.cancel.store(true, Ordering::Relaxed);
+                    return;
+                }
                 self.should_quit = true;
             }
             return;
@@ -2051,6 +2092,13 @@ impl App {
                 }
             }
             KeyCode::Enter => self.dispatch(ACTIONS[self.menu].2),
+            KeyCode::Char('u') if update_line(self).is_some() => {
+                self.page.go_to(match self.updates.replaced {
+                    Some(_) => "update_restart",
+                    None => "update_install",
+                });
+                self.open_settings();
+            }
             KeyCode::Char('r') => self.refresh_plan(),
             KeyCode::Esc | KeyCode::Char('q') => self.should_quit = true,
             KeyCode::Char(c) => {
@@ -2151,6 +2199,23 @@ impl App {
                 self.confirm_note =
                     "It holds accounts that differ from the ones saved now.".into();
             }
+            "update_now" => self.updates.start(update::Source::of_this_app(), true),
+            "update_check" => {
+                let on = !self.config.settings.update_check;
+                self.config.settings.update_check = on;
+                if self.save_settings() {
+                    self.toast = format!("{}: {}", row.label, if on { "on" } else { "off" });
+                }
+            }
+            "update_notes" => {
+                if let Some(new) = self.updates.available() {
+                    let title = format!("What's new — Media Ferry {}", new.version);
+                    let rows = new.notes.lines().map(String::from).collect();
+                    self.show_text(&title, rows);
+                }
+            }
+            "update_install" => self.ask_to_update(),
+            "update_restart" => self.ask_to_restart(),
             "zune_check" => self.check_zune(),
             "ipod_by_show" => self.toast = toggle_podcasts_by_show(&mut self.config),
             "lb_user" => {
@@ -2173,6 +2238,87 @@ impl App {
                 }
                 _ => {}
             },
+        }
+    }
+
+    /// After the first scan, when nothing else runs: clears up after an update
+    /// that worked, and looks for the next one. Each turn of the main loop.
+    fn poll_updates(&mut self) {
+        if self.scanned && !self.busy {
+            self.scanned = false;
+            if self.updates.installed && self.updates.replaced.is_none() {
+                update::tidy(&crate::paths::program_dir());
+            }
+            if self.config.settings.update_check && self.updates.is_due() {
+                self.updates.start(update::Source::of_this_app(), false);
+            }
+        }
+        if let Some(said) = self.updates.poll() {
+            self.page.loaded = None;
+            if !said.is_empty() && self.screen == Screen::Settings {
+                self.toast = said;
+            }
+        }
+    }
+
+    fn ask_to_update(&mut self) {
+        let Some(new) = self.updates.available() else {
+            return;
+        };
+        if !self.updates.installed {
+            let rows = vec![
+                "This copy was not made by the install line, so it does not update itself.".into(),
+                "To install the new version, quit and paste this line:".into(),
+                String::new(),
+                update::install_line(),
+            ];
+            self.show_text("Install update", rows);
+            return;
+        }
+        let question = format!(
+            "Install Media Ferry {}? It is a download of {}.",
+            new.version,
+            walkman::human_size(new.size)
+        );
+        self.ask(&question, ConfirmAction::InstallUpdate);
+        let keychain = self.config.credentials.place.store == Store::Keychain;
+        self.confirm_note = match keychain && cfg!(target_os = "macos") {
+            true => "Your settings are kept. macOS will ask again before the new version may read your keychain.",
+            false => "Your settings are kept.",
+        }
+        .into();
+    }
+
+    fn install_update(&mut self) {
+        let Some(new) = self.updates.available().cloned() else {
+            return;
+        };
+        let cancel = Arc::clone(&self.updates.cancel);
+        cancel.store(false, Ordering::Relaxed);
+        self.spawn(UPDATING, move |p| {
+            let source = update::Source::of_this_app();
+            let program = crate::paths::program_dir();
+            let done = update::install(&source, &new, &program, &cancel, p);
+            TaskResult::Updated(new.version, done)
+        });
+    }
+
+    fn finish_update(&mut self, version: String, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                self.updates.replaced = Some(version);
+                self.page.go_to("update_restart");
+                self.ask_to_restart();
+            }
+            Err(why) if why == update::CANCELLED => self.toast = "update cancelled".into(),
+            Err(why) => self.toast = format!("not updated: {why}"),
+        }
+    }
+
+    fn ask_to_restart(&mut self) {
+        if let Some(version) = &self.updates.replaced {
+            let question = format!("Media Ferry {version} is installed. Restart now?");
+            self.ask(&question, ConfirmAction::Restart);
         }
     }
 
@@ -2618,9 +2764,12 @@ impl App {
     }
 
     fn cancel_confirm(&mut self) {
+        self.toast = match self.confirm_action {
+            ConfirmAction::Restart => "it starts when you next open Media Ferry".into(),
+            _ => "cancelled".into(),
+        };
         self.confirm_action = ConfirmAction::None;
         self.confirm_buf.clear();
-        self.toast = "cancelled".into();
         self.screen = self.overlay_back();
     }
 
@@ -3044,6 +3193,8 @@ fn loaded_settings(app: &App) -> settings::Loaded {
         early_ipod: config.is_ipod()
             && walkman::ipod_is_early(&config.internal_drive()) != Some(false),
         old_credentials: crate::credentials::old_file().is_some(),
+        update: app.updates.available().is_some(),
+        replaced: app.updates.replaced.is_some(),
     };
     let values = settings::ROWS
         .iter()
@@ -3064,12 +3215,49 @@ fn loaded_settings(app: &App) -> settings::Loaded {
                 },
                 amber: false,
             },
-            settings::Status {
-                text: format!("version {}", env!("CARGO_PKG_VERSION")),
-                amber: false,
-            },
+            about_status(app),
         ],
     }
+}
+
+fn about_status(app: &App) -> settings::Status {
+    let news = match (app.updates.available(), &app.updates.replaced) {
+        (Some(new), _) => format!("{} is ready", new.version),
+        (None, Some(_)) => "restart to update".into(),
+        _ => String::new(),
+    };
+    settings::Status {
+        amber: !news.is_empty(),
+        text: match news.is_empty() {
+            true => format!("version {}", update::CURRENT),
+            false => news,
+        },
+    }
+}
+
+/// How this version stands to the latest.
+fn version_value(app: &App) -> String {
+    let updates = &app.updates;
+    let stands = match (&updates.replaced, updates.available()) {
+        (Some(new), _) => format!("{new} starts after a restart"),
+        (None, Some(new)) => format!("{} is ready", new.version),
+        _ if updates.checking() => "checking…".into(),
+        _ if updates.checked_at() == 0 => "not checked yet".into(),
+        _ => {
+            let when = catalog::format_age(updates.checked_at() as f64);
+            format!("up to date · checked {when}")
+        }
+    };
+    format!("{} · {stands}", update::CURRENT)
+}
+
+/// The dashboard's line about an update, and what `u` does.
+fn update_line(app: &App) -> Option<(String, &'static str)> {
+    if let Some(new) = &app.updates.replaced {
+        return Some((format!("Media Ferry {new} is installed"), "restart"));
+    }
+    let new = app.updates.available()?;
+    Some((format!("Media Ferry {} is ready", new.version), "update"))
 }
 
 fn library_status(app: &App) -> settings::Status {
@@ -3442,7 +3630,18 @@ fn settings_value(app: &App, kind: &str) -> String {
             let line = crate::zune::convert::status(&app.config.settings.zune_ffmpeg);
             line.trim_start_matches("· ").into()
         },
-        "version" => env!("CARGO_PKG_VERSION").into(),
+        "version" => version_value(app),
+        "update_install" => app.updates.available().map_or(String::new(), |new| {
+            format!("{} · {}", new.version, walkman::human_size(new.size))
+        }),
+        "update_restart" => app.updates.replaced.clone().unwrap_or_default(),
+        "update_notes" => app.updates.available().map_or(String::new(), |r| r.headline()),
+        "update_now" if app.updates.checking() => "checking…".into(),
+        "update_now" => match app.updates.checked_at() {
+            0 => "never".into(),
+            at => format!("last {}", catalog::format_age(at as f64)),
+        },
+        "update_check" => if app.config.settings.update_check { "on" } else { "off" }.into(),
         "data_folder" => crate::paths::data_root().display().to_string(),
         _ => String::new(),
     }
@@ -4056,6 +4255,7 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
         ]),
     ];
     let player = player_lines(app);
+    let news = update_line(app);
 
     // Rows: header, Storage | This sync, Menu | (This player, Likes,
     // Scrobbles), footer. The top row is as tall as its longer panel, and
@@ -4071,7 +4271,7 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(header_h),
+            Constraint::Length(header_h + u16::from(news.is_some())),
             Constraint::Length(if narrow { top_h * 2 } else { top_h }),
             Constraint::Min(8),
             Constraint::Length(2),
@@ -4085,6 +4285,19 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
         },
         app,
     );
+    if let Some((news, act)) = news {
+        let line = Line::from(vec![
+            Span::styled(format!(" ● {news}   "), Style::default().fg(AMBER)),
+            keycap("u"),
+            Span::styled(format!(" {act}"), Style::default().fg(UI_MUTED)),
+        ]);
+        let row = Rect {
+            y: rows[0].y + header_h,
+            height: 1,
+            ..rows[0]
+        };
+        frame.render_widget(Paragraph::new(line), row);
+    }
     let menu_area = if narrow {
         let stacked = Layout::default()
             .direction(Direction::Vertical)
@@ -5704,6 +5917,13 @@ fn art_panel_rect(body: Rect) -> Option<Rect> {
     })
 }
 
+/// The title of the task that installs an update.
+const UPDATING: &str = "Updating Media Ferry";
+
+fn is_updating(p: &Progress) -> bool {
+    p.title == UPDATING
+}
+
 /// Indexing tasks show the ferry instead of album art.
 fn is_indexing(p: &Progress) -> bool {
     p.title.starts_with("Indexing")
@@ -5872,7 +6092,10 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
             format!(" {spin} "),
             Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
         ),
-        Span::raw(format!("{}  →  {}  ", p.title, app.config.device_name())),
+        Span::raw(match is_updating(&p) {
+            true => format!("{}  ", p.title),
+            false => format!("{}  →  {}  ", p.title, app.config.device_name()),
+        }),
     ];
     title_spans.push(Span::styled(
         format!("{} elapsed", walkman::human_elapsed(elapsed_secs(&p))),
@@ -5993,7 +6216,10 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(
         Paragraph::new(recent).block(
             Block::default()
-                .title(" recent — q quit ")
+                .title(match is_updating(&p) {
+                    true => " recent — esc cancel ",
+                    false => " recent — q quit ",
+                })
                 .borders(Borders::ALL),
         ),
         logs_area,
@@ -6141,7 +6367,14 @@ fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
         return;
     }
     let width = area.width.saturating_sub(8).clamp(42, 100);
-    let pop = popup_area(area, width, 8);
+    let text_w = usize::from(width.min(area.width).saturating_sub(4)).max(1);
+    let note = Line::raw(app.confirm_note.as_str()).width();
+    // wrapped between words, so it may need a line more
+    let note_h = match note {
+        0 => 0,
+        n => (n.div_ceil(text_w) + usize::from(n > text_w)) as u16,
+    };
+    let pop = popup_area(area, width, 8 + note_h);
     frame.render_widget(Clear, pop);
     let block = theme::popup("Confirm", theme::AMBER);
     let inner = block.inner(pop);
@@ -6150,6 +6383,7 @@ fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(2),
+            Constraint::Length(note_h),
             Constraint::Length(3),
             Constraint::Min(1),
         ])
@@ -6158,6 +6392,8 @@ fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
         Paragraph::new(app.confirm_q.clone()).wrap(Wrap { trim: false }),
         chunks[0],
     );
+    let note = Paragraph::new(app.confirm_note.clone()).style(Style::default().fg(UI_MUTED));
+    frame.render_widget(note.wrap(Wrap { trim: false }), chunks[1]);
     let input = prompt_line(
         &app.confirm_buf,
         app.confirm_buf.chars().count(),
@@ -6171,7 +6407,7 @@ fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
                 .border_style(Style::default().fg(UI_LINE))
                 .style(Style::default().bg(theme::INK)),
         ),
-        chunks[1],
+        chunks[2],
     );
     let mut keys = Vec::new();
     keys.extend(theme::hint("y", "confirm"));
@@ -6180,7 +6416,7 @@ fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
         "or type yes / no and ⏎",
         Style::default().fg(UI_MUTED),
     ));
-    frame.render_widget(Paragraph::new(Line::from(keys)), chunks[2]);
+    frame.render_widget(Paragraph::new(Line::from(keys)), chunks[3]);
 }
 
 /// The shrink confirm: a sync that removes much of what is on the player
@@ -6389,7 +6625,15 @@ fn grow_window() -> Option<(u16, u16)> {
     Some((cols, rows))
 }
 
-pub fn run() -> Result<()> {
+/// What to do once the terminal is as it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    Quit,
+    /// Start the version an update put in place.
+    Restart,
+}
+
+pub fn run() -> Result<Next> {
     let mut app = App::new();
     let original_size = grow_window();
     enable_raw_mode()?;
@@ -6405,6 +6649,7 @@ pub fn run() -> Result<()> {
     let result = loop {
         app.poll_task();
         app.poll_podcasts();
+        app.poll_updates();
         app.load_settings();
         PLACEMENTS.with_borrow_mut(Vec::clear);
         COVERS.with_borrow_mut(Vec::clear);
@@ -6442,7 +6687,10 @@ pub fn run() -> Result<()> {
     if let Some(images) = images.as_mut() {
         let _ = images.clear(&mut std::io::stdout());
     }
-    result
+    result.map(|()| match app.restart {
+        true => Next::Restart,
+        false => Next::Quit,
+    })
 }
 
 /// A terminal cell's width over its height, from the window's pixel size
@@ -7680,6 +7928,67 @@ mod dest_bar_tests {
         assert_eq!(super::accounts_status(&settings_app("ipod")).text, "none set up");
         assert_eq!(super::grouped(4210), "4,210");
         assert_eq!((super::grouped(999), super::grouped(1234567)), ("999".into(), "1,234,567".into()));
+    }
+
+    #[test]
+    fn an_update_is_offered_installed_and_restarted_only_on_a_yes() {
+        use super::{ConfirmAction, Screen};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let press = |app: &mut super::App, code| {
+            app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+        };
+        let mut app = settings_app("cinder");
+        app.updates = crate::update::Updates::default();
+        app.screen = Screen::Dashboard;
+        press(&mut app, KeyCode::Char('u'));
+        assert!(app.screen == Screen::Dashboard, "nothing to update to");
+        assert!(!render(&app, 120, 40).contains("is ready"));
+
+        app.updates = crate::update::Updates::knowing("999.0.0", 6_400_000);
+        for (w, h) in [(140, 45), (80, 24)] {
+            let body = render(&app, w, h);
+            assert!(body.contains("Media Ferry 999.0.0 is ready"), "{body}");
+            assert!(body.contains("Sync library to the player"), "{body}");
+        }
+        press(&mut app, KeyCode::Char('u'));
+        app.load_settings();
+        let body = render(&app, 140, 45);
+        assert!(body.contains("▸ Install update") && body.contains("999.0.0 is ready"));
+        // a copy that is not the installed one says how instead
+        press(&mut app, KeyCode::Enter);
+        assert!(app.screen == Screen::Text);
+        assert!(app.text_rows.contains(&crate::update::install_line()));
+
+        app.updates.installed = true;
+        app.open_settings();
+        press(&mut app, KeyCode::Enter);
+        assert!(app.confirm_action == ConfirmAction::InstallUpdate && !app.busy);
+        let body = render(&app, 80, 24);
+        assert!(body.contains("6.1 MB") && body.contains("Your settings are kept."), "{body}");
+        press(&mut app, KeyCode::Char('n'));
+        assert!(!app.busy && app.toast == "cancelled");
+
+        // esc stops the download, not the app
+        app.begin(super::UPDATING);
+        press(&mut app, KeyCode::Esc);
+        assert!(!app.should_quit);
+        assert!(app.updates.cancel.load(std::sync::atomic::Ordering::Relaxed));
+        app.busy = false;
+        app.screen = Screen::Settings;
+        app.finish_update("999.0.0".into(), Err("the download is damaged".into()));
+        assert_eq!(app.toast, "not updated: the download is damaged");
+        assert!(super::update_line(&app).unwrap().0.contains("is ready"));
+
+        app.finish_update("999.0.0".into(), Ok(()));
+        assert!(app.confirm_action == ConfirmAction::Restart);
+        press(&mut app, KeyCode::Char('n'));
+        assert!(!app.should_quit && !app.restart);
+        app.screen = Screen::Dashboard;
+        assert!(render(&app, 120, 40).contains("is installed"));
+        press(&mut app, KeyCode::Char('u'));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('y'));
+        assert!(app.should_quit && app.restart);
     }
 
     #[test]

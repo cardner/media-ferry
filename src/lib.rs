@@ -35,6 +35,7 @@ pub mod termimg;
 pub mod theme;
 pub mod trace;
 pub mod tui;
+pub mod update;
 pub mod walkman;
 pub mod welcome;
 pub mod zune;
@@ -118,7 +119,8 @@ pub fn run(args: &[String]) -> i32 {
         credentials::retire_old_file();
         launch::refresh_shortcuts();
         match tui::run() {
-            Ok(()) => 0,
+            Ok(tui::Next::Quit) => 0,
+            Ok(tui::Next::Restart) => update::restart(),
             Err(err) => {
                 eprintln!("{err}");
                 launch::hold_window();
