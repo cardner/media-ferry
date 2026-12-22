@@ -7,10 +7,13 @@
 //! * `search`, `opml` — ways to find podcasts to follow;
 //! * `download` — episode audio, resumable, never inside the music library;
 //! * `rules` — each player's rule per podcast, and what a sync would do;
-//! * `screen`, `draw` — the Podcasts screen.
+//! * `screen`, `draw` — the Podcasts screen;
+//! * `art` — its covers.
 //!
-//! Nothing here writes to a player yet.
+//! * `sync` — puts episodes on an iPod with RockWheel and reads what was
+//!   played there. No other player gets podcasts yet.
 
+pub mod art;
 pub mod download;
 pub mod draw;
 pub mod feed;
@@ -21,6 +24,7 @@ pub mod rules;
 pub mod screen;
 pub mod search;
 pub mod store;
+pub mod sync;
 mod xml;
 
 use sha2::{Digest, Sha256};

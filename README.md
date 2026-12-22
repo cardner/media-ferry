@@ -32,6 +32,7 @@ One `media-ferry` binary (Windows `.exe`, macOS) that ferries your music library
 - [Keys](#keys)
 - [Supported players](#supported-players)
 - [Choosing music](#choosing-music)
+- [Podcasts](#podcasts)
 - [Accounts and settings](#accounts-and-settings)
 - [Likes, scrobbles and mixes](#likes-scrobbles-and-mixes)
 - [Several players](#several-players)
@@ -108,6 +109,7 @@ The panel beside the log is never empty while a task runs. Everything is drawn i
 | `4` | Choose music for this player |
 | `5` | Likes |
 | `6` | Upload scrobbles |
+| `7` | Podcasts for this player (iPods with RockWheel) |
 | `9` | Clean up stale files |
 | `b` | Rebuild the iPod database (iPod only) |
 | `d` | Choose player |
@@ -205,9 +207,17 @@ Each player holds the whole library (the default) or only the music chosen for i
 
 The choice is saved in `sync.json` and can be edited by hand; see [`docs/selection.md`](docs/selection.md) for the format, the rules, `sample_gb` and `keep_existing`.
 
+## Podcasts
+
+On an iPod with RockWheel, press `7` to follow podcasts and choose what goes on it. `+` finds one by name or by its feed's address, and `o` brings in another app's OPML list. Each podcast has a rule for this player, such as "3 newest unplayed", and you can pick or leave out single episodes. Press `s` to save; nothing is copied until you sync.
+
+A sync then checks the feeds, downloads what is missing and copies it to `/Podcasts/<podcast>/` on the iPod, where RockWheel lists it under **Podcasts**. Podcasts take their space before music does. Episodes you finished, or deleted on the iPod, come off at the next sync and do not return. Only episodes Media Ferry copied are ever removed.
+
+On other iPod firmware and the Zune you can follow podcasts, but they are not copied yet. Podcasts Finder put on an iPod stay in its Podcasts menu.
+
 ## Accounts and settings
 
-ListenBrainz, AudioMuse and Navidrome are set up once in **Settings** (press `l`) and shared by every player. Credentials are saved per computer user, never on the player:
+ListenBrainz, AudioMuse, Navidrome and Podcast Index are set up once in **Settings** (press `l`) and shared by every player. Credentials are saved per computer user, never on the player:
 
 | OS | File |
 |---|---|
@@ -223,6 +233,7 @@ ListenBrainz, AudioMuse and Navidrome are set up once in **Settings** (press `l`
 | Navidrome URL | Your Navidrome (or other OpenSubsonic) server, for iPod playlists. |
 | Navidrome API key | Navidrome 0.65+: create a key in Navidrome and paste it. No password is stored. |
 | Navidrome user / password | Only for servers without API keys. Sent only as a salted token. |
+| Podcast Index key / secret | Optional. Podcast searches then cover Podcast Index as well as Apple's directory. Both are free from [api.podcastindex.org](https://api.podcastindex.org/). |
 | fanart.tv key | Optional. More pictures for a Zune HD's artists ([docs/zune.md](docs/zune.md)). A personal key is free from [fanart.tv](https://fanart.tv/). |
 | Sync: likes | Run the likes step during **Sync library**. On by default. |
 | Sync: missing artist pictures (Zune HD) | Download pictures for artists the library has none for, by MusicBrainz id. On by default. |
@@ -256,7 +267,7 @@ Press `d` to see every player, plugged in or saved:
 
 <img src="assets/screens/devices.png" width="840" alt="Devices: two players plugged in, one saved, each shown with a picture of the player">
 
-Terminals that show pictures draw each player's own artwork: iTerm2 and WezTerm (inline images), kitty and Ghostty (the kitty graphics protocol). Other terminals, and tmux or screen, get the same players as pixel sprites made of text. Set `MEDIA_FERRY_IMAGES` to `iterm`, `kitty` or `off` to choose by hand.
+Terminals that show pictures draw each player's own artwork: iTerm2 and WezTerm (inline images), kitty and Ghostty (the kitty graphics protocol). Other terminals, and tmux or screen, get the same players as pixel sprites made of text. Podcast covers work the same way. Set `MEDIA_FERRY_IMAGES` to `iterm`, `kitty` or `off` to choose by hand.
 
 `←→` move, `⏎` makes a player active, `r` looks again, `c` copies another player's chosen music to the active one, `esc` goes back. The active player has a green ●. A rescan keeps the active player while it is plugged in, otherwise it picks the first one found. An SD card is paired with its player only through the card serial saved in that player's profile.
 
@@ -295,7 +306,7 @@ To delete it all, quit the app, then delete `sync.json`, `likesync.json`, `.env`
 | `SONY_SYNC_CREDENTIALS` | Path to `credentials.json` |
 | `SONY_SYNC_ADB` | Path to `adb` (a `platform-tools` folder next to the exe is also used) |
 | `SONY_SYNC_NO_ADB_FETCH=1` | Do not download platform-tools. Google's Android SDK license applies to the download. |
-| `LISTENBRAINZ_TOKEN`, `LISTENBRAINZ_URL`, `AUDIOMUSE_URL`, `AUDIOMUSE_TOKEN`, `NAVIDROME_URL`, `NAVIDROME_API_KEY`, `NAVIDROME_USER`, `NAVIDROME_PASSWORD`, `FANART_KEY` | Used when the matching Settings row is empty (environment or `.env`). A server's address is not used when its token, key or password is saved in Settings. |
+| `LISTENBRAINZ_TOKEN`, `LISTENBRAINZ_URL`, `AUDIOMUSE_URL`, `AUDIOMUSE_TOKEN`, `NAVIDROME_URL`, `NAVIDROME_API_KEY`, `NAVIDROME_USER`, `NAVIDROME_PASSWORD`, `PODCASTINDEX_KEY`, `PODCASTINDEX_SECRET`, `FANART_KEY` | Used when the matching Settings row is empty (environment or `.env`). A server's address is not used when its token, key or password is saved in Settings. |
 
 `.env` sets only the account variables in the last row.
 

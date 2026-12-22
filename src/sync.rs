@@ -1558,7 +1558,8 @@ pub fn build_library_plan(
             .map(|s| s.total_size())
             .unwrap_or(0)
     };
-    let budget = config.dest_budget_bytes(held);
+    // podcasts have their space first
+    let budget = crate::podcast::sync::music_budget(config, config.dest_budget_bytes(held));
     let lossless = config.zune_lossless();
     result.log(format!(
         "Destination: {dest_label} ({dest_drive}), budget {}",
@@ -3552,6 +3553,14 @@ pub fn sync_library_with(
     let mut early = std::mem::take(&mut pre.logs);
     early.append(&mut result.logs);
     result.logs = early;
+    let music = report
+        .device_scans
+        .get(&dest)
+        .map_or(0, |s| s.total_size());
+    let podcasts = crate::podcast::sync::Room::of(config, music);
+    for line in crate::podcast::sync::remove(config, podcasts) {
+        result.log(line);
+    }
     let copies = execute_copies_ordered(config, &jobs, progress);
     result.copied += copies.copied;
     result.skipped += copies.skipped;
@@ -3564,6 +3573,9 @@ pub fn sync_library_with(
         for line in leftovers.logs {
             result.log(line);
         }
+    }
+    for line in crate::podcast::sync::copy(config, podcasts, progress) {
+        result.log(line);
     }
     for line in write_playlist_files(config, plan) {
         result.log(line);

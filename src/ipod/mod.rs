@@ -29,7 +29,7 @@ pub mod scrobble;
 pub mod tagcache;
 pub mod tags;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -860,6 +860,28 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
         Err(e) => return out.fail(format!("iPod cache: {e}")),
     };
 
+    // Finder's podcasts are carried over, never read as songs
+    let mut podcasts = build::Podcasts::of(&template);
+    podcasts
+        .mhits
+        .retain(|m| root.join(build::location_of(m)).is_file());
+    let podcast_files: HashSet<String> = podcasts
+        .mhits
+        .iter()
+        .map(|m| build::location_of(m).to_lowercase())
+        .collect();
+    if !podcast_files.is_empty() {
+        let known: Vec<String> = rows
+            .keys()
+            .filter(|p| podcast_files.contains(&p.to_lowercase()))
+            .cloned()
+            .collect();
+        for p in known {
+            rows.remove(&p);
+            let _ = cache.delete(&p);
+        }
+    }
+
     // 1. merge plays/skips/ratings recorded on the device since the last sync
     let pc_path = itunes.join("Play Counts");
     if pc_path.exists() && !opts.dry_run {
@@ -882,6 +904,9 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
                         rows.values().map(|r| (r.id, r.path.clone())).collect();
                     let mut device_plays: Vec<(Row, u32, i64)> = Vec::new();
                     for (pc, id) in entries.iter().zip(ids) {
+                        if podcasts.played(id, pc) {
+                            continue;
+                        }
                         let Some(row) = by_id.get(&id).and_then(|p| rows.get_mut(p)) else {
                             continue;
                         };
@@ -948,7 +973,8 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
 
     // 2. scan the disk and work out what changed
     progress("iPod: scanning", 0, 0);
-    let found = scan(root, &opts.folders);
+    let mut found = scan(root, &opts.folders);
+    found.retain(|p, _| !podcast_files.contains(&p.to_lowercase()));
     out.moved += relocate_rows(&mut rows, &found, &opts.folders, &cache);
     let todo: Vec<String> = found
         .iter()
@@ -1170,6 +1196,9 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
     pl_folders.extend(opts.folders.iter().cloned());
     let playlists = read_playlists(root, &pl_folders, &included, &mut out);
 
+    let last_id = tracks.iter().map(|t| t.id).max().unwrap_or(0);
+    podcasts.number_from(last_id.max(999) + 1);
+
     // album art: .ithmb data is appended (and synced) here; the ArtworkDB is
     // written just before the iTunesDB, so a link never points at a missing image
     let mut artwork_db: Option<Vec<u8>> = None;
@@ -1180,7 +1209,7 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
             .filter(|(p, id)| rows.get(*p).is_some_and(|r| r.id == **id))
             .map(|(p, id)| (*id, p))
             .collect();
-        let art_tracks: Vec<artwork_write::ArtTrack> = listed
+        let mut art_tracks: Vec<artwork_write::ArtTrack> = listed
             .iter()
             .filter_map(|(id, p)| {
                 let mut a = artwork_write::ArtTrack::new(*id, *dbids.get(id)?, p);
@@ -1207,6 +1236,13 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
                 Some(a)
             })
             .collect();
+        art_tracks.extend(podcasts.mhits.iter().map(|m| {
+            let dbid = u64::from(m.get_u32(0x74)) << 32 | u64::from(m.get_u32(0x70));
+            let path = build::location_of(m);
+            let mut a = artwork_write::ArtTrack::new(m.get_u32(0x10), dbid, &path);
+            a.group = format!("podcast:{}", build::Podcasts::show_of(m).to_lowercase());
+            a
+        }));
         match artwork_write::build(root, &art_tracks, cache.conn(), !opts.dry_run, progress) {
             Ok(art) => {
                 for t in tracks.iter_mut() {
@@ -1214,6 +1250,10 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
                         t.art_id = *id;
                         t.art_size = *size;
                     }
+                }
+                for m in &mut podcasts.mhits {
+                    let link = art.links.get(&m.get_u32(0x10)).copied();
+                    build::Podcasts::set_art(m, link);
                 }
                 out.logs.extend(art.logs);
                 for d in art.without_art.iter().take(20) {
@@ -1233,7 +1273,13 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
     }
 
     progress("iPod: building iTunesDB", 0, 0);
-    let tracks = match apply_tracks(&mut template, tracks, &mut rng, playlists.as_deref()) {
+    let tracks = match apply_tracks(
+        &mut template,
+        tracks,
+        &mut rng,
+        playlists.as_deref(),
+        &podcasts,
+    ) {
         Ok(t) => t,
         Err(e) => return out.fail(format!("iTunesDB build: {e}")),
     };
@@ -1253,6 +1299,12 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
         "iPod database: {} tracks (added {}, moved {}, re-read {}, removed {}; play stats merged for {})",
         out.tracks, out.added, out.moved, out.updated, out.removed, out.merged_plays
     ));
+    if !podcasts.mhits.is_empty() {
+        out.log(format!(
+            "  {} podcast episode(s) from Finder kept",
+            podcasts.mhits.len()
+        ));
+    }
     if by_album_artist > 0 {
         out.log(format!(
             "  {by_album_artist} tracks listed under their album artist (credit moved into the title)"
@@ -1601,6 +1653,133 @@ pub(crate) mod tests {
             out.logs
         );
         assert_eq!(counts(root), vec![9, 25]);
+    }
+
+    /// Puts a podcast in the iTunesDB as Finder does: an episode of media type
+    /// 4 in F01, out of the master playlist, in a Podcasts playlist of its own
+    /// with a heading. A second episode's file is gone.
+    pub(crate) fn add_finder_podcast(root: &Path, fwid: &[u8; 8]) {
+        let path = root.join("iPod_Control/iTunes/iTunesDB");
+        let mut db = ITunesDb::from_bytes(&fs::read(&path).unwrap()).unwrap();
+        let taken = db.tracks().iter().map(|m| m.get_u32(0x10)).min();
+        let first = taken.unwrap_or(1000);
+        let mhits: Vec<chunk::Chunk> = ["AAAA", "GONE"]
+            .iter()
+            .zip(first..)
+            .map(|(name, id)| {
+                let t = Track {
+                    location: format!("iPod_Control/Music/F01/{name}.mp3"),
+                    title: format!("Episode {name}"),
+                    album: "The Tide".into(),
+                    artist: "Dara Finch".into(),
+                    filetype: *b"MP3 ",
+                    size: 5,
+                    id,
+                    dbid: 77,
+                    ..Default::default()
+                };
+                let mut m = build::mhit(&t, &[0; 8]);
+                m.set_u32(0xD0, 4);
+                m.header[0xA6] = 1;
+                m.header[0xB2] = 2;
+                m
+            })
+            .collect();
+        let list = db.section_list(1).unwrap();
+        list.children.extend(mhits);
+        for section in [2, 3] {
+            let list = db.section_list(section).unwrap();
+            let mut pl = list.children[0].clone();
+            pl.children.retain(|c| c.is(b"mhod"));
+            pl.header[0x14] = 0;
+            pl.header[0x2A] = 1;
+            let mut heading = build::mhip(0, 0);
+            heading.set_u32(0x10, 256);
+            heading.set_u32(0x14, 500);
+            let mut empty = heading.clone();
+            empty.set_u32(0x14, 501);
+            let mut one = build::mhip(first, 1);
+            one.set_u32(0x20, 500);
+            let mut gone = build::mhip(first + 1, 2);
+            gone.set_u32(0x20, 501);
+            pl.children.extend([heading, one, empty, gone]);
+            list.children.push(pl);
+        }
+        fs::write(&path, hash58::sign(&db.to_bytes(), fwid).unwrap()).unwrap();
+        fs::create_dir_all(root.join("iPod_Control/Music/F01")).unwrap();
+        fs::write(root.join("iPod_Control/Music/F01/AAAA.mp3"), b"audio").unwrap();
+    }
+
+    #[test]
+    fn finders_podcasts_stay_podcasts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let fwid = fixture_ipod(root, "000A27001234ABCD");
+        let music = root.join("iPod_Control/Music/F00");
+        fs::create_dir_all(&music).unwrap();
+        for n in 1..=2 {
+            fs::write(music.join(format!("0{n}.wav")), wav(44_100, 16, 100 * n)).unwrap();
+        }
+        let opts = Options {
+            folders: vec!["iPod_Control/Music".into()],
+            ..Default::default()
+        };
+        assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
+        // its id is one of the songs' too
+        add_finder_podcast(root, &fwid);
+
+        // played part way since: Play Counts go by position
+        let mut pc = vec![0u8; 96];
+        pc[0..4].copy_from_slice(b"mhdp");
+        for (at, v) in [(4, 96u32), (8, 28), (12, 4)] {
+            chunk::put_u32(&mut pc, at, v);
+        }
+        for plays in [0u32, 0, 1, 0] {
+            let mut e = vec![0u8; 28];
+            chunk::put_u32(&mut e, 0, plays);
+            chunk::put_u32(&mut e, 8, plays * 61_000);
+            pc.extend(e);
+        }
+        fs::write(root.join("iPod_Control/iTunes/Play Counts"), &pc).unwrap();
+
+        // with and without playlists of this app's, and again
+        for round in 0..3 {
+            if round == 1 {
+                fs::create_dir_all(root.join(PLAYLISTS)).unwrap();
+                fs::write(
+                    root.join(PLAYLISTS).join("Mix.m3u8"),
+                    "../iPod_Control/Music/F00/01.wav\n",
+                )
+                .unwrap();
+            }
+            let out = sync_db(root, &opts, &mut |_, _, _| {});
+            assert!(out.ok, "{:?}", out.logs);
+            assert_eq!(out.tracks, 2, "songs only");
+            let bytes = fs::read(root.join("iPod_Control/iTunes/iTunesDB")).unwrap();
+            assert!(hash58::verify(&bytes, &fwid));
+            let mut db = ITunesDb::from_bytes(&bytes).unwrap();
+            let tracks = db.tracks();
+            let types: Vec<u32> = tracks.iter().map(|m| m.get_u32(0xD0)).collect();
+            assert_eq!(types, [1, 1, 4], "round {round}");
+            let m = tracks[2];
+            let id = m.get_u32(0x10);
+            assert_eq!((m.get_u32(0x50), m.get_u32(0x6C)), (1, 61_000));
+            assert_eq!((m.header[0xA6], m.header[0xB2]), (1, 1));
+            assert_eq!(build::location_of(m), "iPod_Control/Music/F01/AAAA.mp3");
+            for section in [2, 3] {
+                let list = db.section_list(section).unwrap();
+                let items = |pl: &chunk::Chunk| -> Vec<(u32, u32)> {
+                    pl.find(b"mhip")
+                        .map(|c| (c.get_u32(0x10), c.get_u32(0x18)))
+                        .collect()
+                };
+                assert_eq!(items(&list.children[0]).len(), 2);
+                assert!(items(&list.children[0]).iter().all(|i| i.1 != id));
+                assert_eq!(items(&list.children[1]), [(256, 0), (0, id)]);
+                assert_eq!(list.children.len(), if round == 0 { 2 } else { 3 });
+            }
+        }
+        assert!(root.join("iPod_Control/Music/F01/AAAA.mp3").is_file());
     }
 
     #[test]

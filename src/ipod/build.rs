@@ -6,7 +6,7 @@
 //! writes it. Podcasts, videos and Genius from the original are not ported yet;
 //! existing Genius Mix playlists are kept (pruned to tracks that still exist).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{bail, Result};
 use sha1::{Digest, Sha1};
@@ -515,6 +515,114 @@ fn rebuild_master(pl: &mut Chunk, tracks: &[Track]) {
 fn is_master(pl: &Chunk) -> bool {
     pl.header.len() > 0x14 && pl.header[0x14] == 1
 }
+const MEDIA_TYPE: usize = 0xD0;
+/// Set for a podcast, and with the video bit for a video podcast.
+const PODCAST: u32 = 4;
+
+fn text_of(c: &Chunk, typ: u32) -> String {
+    let Some(m) = c.find(b"mhod").find(|m| m.get_u32(12) == typ) else {
+        return String::new();
+    };
+    let len = m.body.get(4..8).map_or(0, |_| u32_at(&m.body, 4) as usize);
+    let end = (16 + len).min(m.body.len());
+    let units: Vec<u16> = m
+        .body
+        .get(16..end)
+        .unwrap_or_default()
+        .chunks_exact(2)
+        .map(|p| u16::from_le_bytes([p[0], p[1]]))
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
+/// A track's file, relative to the iPod root and '/'-separated.
+pub fn location_of(mhit: &Chunk) -> String {
+    text_of(mhit, LOCATION)
+        .trim_start_matches(':')
+        .replace(':', "/")
+}
+
+/// The podcasts Finder or iTunes put on the iPod. They are carried over as
+/// they are: this app doesn't write podcasts into an iTunesDB, and must not
+/// turn them into songs.
+#[derive(Default)]
+pub struct Podcasts {
+    pub mhits: Vec<Chunk>,
+    /// Their ids in the old database -> in the new one.
+    ids: HashMap<u32, u32>,
+}
+
+impl Podcasts {
+    pub fn of(db: &ITunesDb) -> Self {
+        let podcast = |m: &&&Chunk| m.header.len() >= 0x164 && m.get_u32(MEDIA_TYPE) & PODCAST != 0;
+        Self {
+            mhits: db
+                .tracks()
+                .iter()
+                .filter(podcast)
+                .map(|m| (*m).clone())
+                .collect(),
+            ids: HashMap::new(),
+        }
+    }
+
+    /// Adds what was played on the iPod since the database was written.
+    pub fn played(&mut self, id: u32, pc: &super::playcounts::PlayCount) -> bool {
+        let Some(m) = self.mhits.iter_mut().find(|m| m.get_u32(0x10) == id) else {
+            return false;
+        };
+        if pc.plays > 0 {
+            let plays = m.get_u32(0x50) + pc.plays;
+            m.set_u32(0x50, plays);
+            m.set_u32(0x54, plays);
+            m.header[0xB2] = 1; // no longer new
+        }
+        if pc.last_played > 0 {
+            m.set_u32(0x58, mac(pc.last_played));
+        }
+        if pc.bookmark_ms != 0 || pc.plays > 0 {
+            m.set_u32(0x6C, pc.bookmark_ms);
+        }
+        if let Some(r) = pc.rating {
+            m.header[0x1F] = r.min(100) as u8;
+        }
+        true
+    }
+
+    /// Numbers them after the songs. Finder and this app each number tracks
+    /// their own way, so their old ids may be a song's.
+    pub fn number_from(&mut self, first: u32) {
+        for (id, m) in (first..).zip(&mut self.mhits) {
+            self.ids.insert(m.get_u32(0x10), id);
+            m.set_u32(0x10, id);
+        }
+    }
+
+    pub fn show_of(mhit: &Chunk) -> String {
+        text_of(mhit, ALBUM)
+    }
+
+    /// Points one at its picture in the ArtworkDB, which is written anew.
+    pub fn set_art(mhit: &mut Chunk, link: Option<(u32, u32)>) {
+        let (id, size) = link.unwrap_or_default();
+        put_u16(&mut mhit.header, 0x7C, (id != 0) as u16);
+        put_u32(&mut mhit.header, 0x80, size);
+        mhit.header[0xA4] = if id != 0 { 1 } else { 2 };
+        put_u32(&mut mhit.header, 0x160, id);
+    }
+}
+
+/// Removes a podcast's heading once none of its episodes are left.
+fn drop_empty_groups(pl: &mut Chunk) {
+    let used: HashSet<u32> = pl
+        .find(b"mhip")
+        .filter(|c| c.get_u32(0x10) == 0)
+        .map(|c| c.get_u32(0x20))
+        .collect();
+    pl.children
+        .retain(|c| !c.is(b"mhip") || c.get_u32(0x10) == 0 || used.contains(&c.get_u32(0x14)));
+}
+
 fn is_podcasts(pl: &Chunk) -> bool {
     pl.header.len() > 0x2C && u32_at(&pl.header, 0x28) >> 16 == 1
 }
@@ -590,6 +698,7 @@ pub fn apply_tracks(
     mut tracks: Vec<Track>,
     rng: &mut Rng,
     playlists: Option<&[(String, Vec<u32>)]>,
+    podcasts: &Podcasts,
 ) -> Result<Vec<Track>> {
     if db.root.header.len() < 0x2C {
         bail!("mhbd header too short");
@@ -613,6 +722,13 @@ pub fn apply_tracks(
     }
     let mut albums: BTreeMap<(String, String), u32> = BTreeMap::new();
     let mut album_order: Vec<(String, String)> = Vec::new();
+    let mut album_id = |key: (String, String)| {
+        let n = albums.len() as u32 + 1;
+        *albums.entry(key.clone()).or_insert_with(|| {
+            album_order.push(key);
+            n
+        })
+    };
     for t in &mut tracks {
         let key = (
             t.album.clone(),
@@ -622,18 +738,31 @@ pub fn apply_tracks(
                 t.album_artist.clone()
             },
         );
-        let n = albums.len() as u32 + 1;
-        t.album_id = *albums.entry(key.clone()).or_insert_with(|| {
-            album_order.push(key);
-            n
-        });
+        t.album_id = album_id(key);
+    }
+    let mut kept_mhits = podcasts.mhits.clone();
+    for m in &mut kept_mhits {
+        let mut artist = text_of(m, ALBUM_ARTIST);
+        if artist.is_empty() {
+            artist = text_of(m, ARTIST);
+        }
+        let id = album_id((text_of(m, ALBUM), artist));
+        m.set_u32(0x120, id);
     }
 
     let secs = db.sections();
     let Some(&tracks_sec) = secs.get(&1) else {
         bail!("the iTunesDB has no tracks section");
     };
-    let mhits: Vec<Chunk> = tracks.iter().map(|t| mhit(t, &id_0x24)).collect();
+    // podcasts last: the sort indexes count from the first song
+    let mut mhits: Vec<Chunk> = tracks.iter().map(|t| mhit(t, &id_0x24)).collect();
+    mhits.extend(kept_mhits);
+    if mhits
+        .windows(2)
+        .any(|w| w[0].get_u32(0x10) >= w[1].get_u32(0x10))
+    {
+        bail!("track IDs out of order");
+    }
     match db.root.children[tracks_sec].children.first_mut() {
         Some(list) if list.is(b"mhlt") => list.children = mhits,
         _ => bail!("the tracks section has no track list"),
@@ -646,7 +775,8 @@ pub fn apply_tracks(
                 .collect();
         }
     }
-    let ids: HashSet<u32> = tracks.iter().map(|t| t.id).collect();
+    let mut ids: HashSet<u32> = tracks.iter().map(|t| t.id).collect();
+    ids.extend(podcasts.ids.values());
     for st in [2u32, 3] {
         let Some(&i) = secs.get(&st) else { continue };
         let Some(list) = db.root.children[i].children.first_mut() else {
@@ -655,12 +785,29 @@ pub fn apply_tracks(
         let Some(mi) = list.children.iter().position(is_master) else {
             bail!("playlist section {st} has no master playlist");
         };
+        for item in list
+            .children
+            .iter_mut()
+            .flat_map(|p| &mut p.children)
+            .filter(|c| c.is(b"mhip"))
+        {
+            if let Some(&id) = podcasts.ids.get(&item.get_u32(0x18)) {
+                item.set_u32(0x18, id);
+            }
+        }
+        // a podcast is not a song: only its own list has it
         rebuild_master(&mut list.children[mi], &tracks);
         let master = list.children[mi].clone();
         let mut mixes: Vec<Chunk> = list
             .children
             .iter()
             .filter(|p| is_genius_mix(p))
+            .cloned()
+            .collect();
+        let mut shows: Vec<Chunk> = list
+            .children
+            .iter()
+            .filter(|p| is_podcasts(p) && !podcasts.mhits.is_empty())
             .cloned()
             .collect();
         let mut kept: Vec<Chunk> = match playlists {
@@ -671,7 +818,7 @@ pub fn apply_tracks(
                 .iter()
                 .map(|(name, ids)| playlist(&master, name, ids))
                 .collect(),
-            // keep user playlists; podcasts are not built yet, so drop that list
+            // keep user playlists
             None => list
                 .children
                 .iter()
@@ -680,12 +827,22 @@ pub fn apply_tracks(
                 .map(|(_, p)| p.clone())
                 .collect(),
         };
-        for pl in kept.iter_mut().chain(mixes.iter_mut()) {
+        for pl in kept.iter_mut().chain(&mut mixes) {
             pl.children.retain(|c| {
                 !c.is(b"mhip") || ids.contains(&c.get_u32(0x18)) || c.get_u32(0x10) != 0
             });
         }
+        for pl in &mut shows {
+            // a removed episode's id may be a song's by now
+            pl.children.retain(|c| {
+                !c.is(b"mhip")
+                    || c.get_u32(0x10) != 0
+                    || podcasts.ids.values().any(|id| *id == c.get_u32(0x18))
+            });
+            drop_empty_groups(pl);
+        }
         let mut children = vec![master];
+        children.extend(shows);
         children.extend(kept);
         children.extend(mixes);
         list.children = children;
@@ -746,7 +903,14 @@ mod tests {
             track("Music/A/Y/01.mp3", "One", "A", "Y"),
             track("Music/A/Y/02.mp3", "Uno", "A", "Y"),
         ];
-        let out = apply_tracks(&mut db, tracks, &mut Rng::seeded(1), None).unwrap();
+        let out = apply_tracks(
+            &mut db,
+            tracks,
+            &mut Rng::seeded(1),
+            None,
+            &Podcasts::default(),
+        )
+        .unwrap();
         assert_eq!(
             out.iter().map(|t| t.id).collect::<Vec<_>>(),
             vec![1005, 1006, 1007]
@@ -795,7 +959,14 @@ mod tests {
         let mut db = ITunesDb::from_bytes(&template()).unwrap();
         let tracks = vec![track("Music/A/Y/01.mp3", "One", "A", "Y")];
         let pls = vec![("Mix".to_string(), vec![1000, 1000])];
-        apply_tracks(&mut db, tracks.clone(), &mut Rng::seeded(2), Some(&pls)).unwrap();
+        apply_tracks(
+            &mut db,
+            tracks.clone(),
+            &mut Rng::seeded(2),
+            Some(&pls),
+            &Podcasts::default(),
+        )
+        .unwrap();
         let bytes = db.to_bytes();
         let mut db = ITunesDb::from_bytes(&bytes).unwrap();
         let secs = db.sections();
@@ -811,7 +982,14 @@ mod tests {
         // Next sync without a playlist folder: playlist kept, removed track pruned.
         let mut other = track("Music/B/Z/01.mp3", "Other", "B", "Z");
         other.id = 2000;
-        apply_tracks(&mut db, vec![other], &mut Rng::seeded(3), None).unwrap();
+        apply_tracks(
+            &mut db,
+            vec![other],
+            &mut Rng::seeded(3),
+            None,
+            &Podcasts::default(),
+        )
+        .unwrap();
         let list = &db.root.children[secs[&2]].children[0];
         assert_eq!(list.children.len(), 2);
         assert_eq!(list.children[1].find(b"mhip").count(), 0);
@@ -824,7 +1002,14 @@ mod tests {
         let mut b = track("Music/b.mp3", "b", "", "");
         a.id = 1000;
         b.id = 1000;
-        assert!(apply_tracks(&mut db, vec![a, b], &mut Rng::seeded(4), None).is_err());
+        assert!(apply_tracks(
+            &mut db,
+            vec![a, b],
+            &mut Rng::seeded(4),
+            None,
+            &Podcasts::default()
+        )
+        .is_err());
     }
 
     #[test]

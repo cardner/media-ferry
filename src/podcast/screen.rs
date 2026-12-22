@@ -18,17 +18,14 @@ use std::sync::{Arc, Mutex};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use super::art::Covers;
 use super::rules::{self, Action, Decision, PodcastSelection, Rule, ShowRule, Why};
-use super::search::{Directory, Hit};
+use super::search::{Directory, Found, Hit};
 use super::store::{Podcast, Store};
 use super::{http, now, opml, refresh, Episode};
 use crate::catalog::Catalog;
 use crate::sync::AppConfig;
 
-/// Whether a sync puts episodes on players yet. Until it does, every place
-/// that shows podcast choices says so.
-pub const SYNCS: bool = false;
-pub const NOT_SYNCED: &str = "Not synced yet: this version can't copy podcasts to a player.";
 const MAX_COUNT: u32 = 50;
 
 /// The rules offered, in the popups' order.
@@ -117,7 +114,7 @@ pub enum Outcome {
 enum Msg {
     Checking(String, usize, usize),
     Checked(Vec<Podcast>),
-    Found(u64, Result<Vec<Hit>, String>),
+    Found(u64, Result<Found, String>),
     Added {
         ticket: u64,
         keep: bool,
@@ -136,6 +133,10 @@ pub struct Player {
     pub budget: u64,
     /// Bytes the music planned for it takes.
     pub music: u64,
+    /// Podcast Index key and secret, when saved.
+    pub podcast_index: Option<(String, String)>,
+    /// Why a sync puts no podcasts on it; empty when it does.
+    pub not_synced: &'static str,
 }
 
 impl Player {
@@ -149,6 +150,8 @@ impl Player {
             rules: profile.map(|p| p.podcasts.clone()).unwrap_or_default(),
             budget,
             music,
+            podcast_index: config.credentials.podcastindex(),
+            not_synced: super::sync::unsupported(config),
         }
     }
 }
@@ -180,24 +183,31 @@ pub struct PodcastScreen {
     jobs: Vec<Receiver<Msg>>,
     ticket: u64,
     directory: Arc<Mutex<Directory>>,
+    /// Who hears the words searched for.
+    pub searches: &'static str,
+    pub covers: Covers,
     pub(super) offsets: [Cell<usize>; 2],
     pub(super) page: Cell<usize>,
 }
 
 impl PodcastScreen {
     pub fn open(player: Player) -> Result<Self, String> {
-        Self::open_at(player, Store::path(), None)
+        Self::open_at(player, Store::path(), None, Some(Covers::default_dir()))
     }
 
     pub fn open_at(
         player: Player,
         store_path: PathBuf,
         catalog: Option<&std::path::Path>,
+        covers: Option<PathBuf>,
     ) -> Result<Self, String> {
         let _span = crate::trace::span("podcasts.open");
         let store = Store::load_from(&store_path)?;
         let catalog = Catalog::open(catalog).map_err(|e| format!("catalog: {e}"))?;
+        let covers = Covers::new(covers, store.podcasts.iter().map(|p| p.image.clone()));
+        let directory = Directory::new(player.podcast_index.clone());
         let mut s = Self {
+            covers,
             rules: player.rules.clone(),
             on_player: catalog
                 .podcast_on_player(&player.serial)
@@ -222,7 +232,8 @@ impl PodcastScreen {
             checking: None,
             jobs: Vec::new(),
             ticket: 0,
-            directory: Arc::default(),
+            searches: directory.names(),
+            directory: Arc::new(Mutex::new(directory)),
             offsets: Default::default(),
             page: Cell::new(10),
         };
@@ -412,6 +423,14 @@ impl PodcastScreen {
             Overlay::Unfollow(id) => {
                 match key.code {
                     KeyCode::Char('y') => self.unfollow(&id),
+                    KeyCode::Char('t') if self.has_on_player(&id) => {
+                        self.unfollow(&id);
+                        self.rules.shows.entry(id).or_default().off = true;
+                        self.note = Ok(format!(
+                            "its episodes come off {} at the next sync, once you save (s)",
+                            self.player.name
+                        ));
+                    }
                     KeyCode::Char('n') | KeyCode::Esc => {}
                     _ => self.overlay = Overlay::Unfollow(id),
                 }
@@ -841,7 +860,7 @@ impl PodcastScreen {
         }
         let ticket = self.next_ticket();
         b.waiting = Some(ticket);
-        b.note = Ok("Searching Apple's podcast directory…".into());
+        b.note = Ok(format!("Searching {}…", self.searches));
         self.overlay = Overlay::Add(b);
         let directory = Arc::clone(&self.directory);
         self.job(move |send| {
@@ -936,6 +955,10 @@ impl PodcastScreen {
         }
     }
 
+    pub(super) fn has_on_player(&self, show: &str) -> bool {
+        self.on_player.iter().any(|(s, _)| s == show)
+    }
+
     fn unfollow(&mut self, id: &str) {
         let Some(p) = self.store.unfollow(id) else {
             return;
@@ -946,7 +969,14 @@ impl PodcastScreen {
         self.row = self.row.min(self.rows().len().saturating_sub(1));
         self.episode = 0;
         self.note = Ok(format!("no longer following {}", p.title));
+        self.drop_unused_cover(&p.image);
         self.save_store();
+    }
+
+    fn drop_unused_cover(&self, url: &str) {
+        if !self.store.podcasts.iter().any(|p| p.image == url) {
+            self.covers.drop_saved(url);
+        }
     }
 
     fn select(&mut self, id: &str) {
@@ -989,6 +1019,7 @@ impl PodcastScreen {
             self.note = Ok("still checking feeds".into());
             return;
         }
+        self.covers.retry();
         self.checking = Some((String::new(), 0, 0));
         let mut store = self.store.clone();
         let catalog = self.catalog.path.clone();
@@ -1008,6 +1039,7 @@ impl PodcastScreen {
     /// Takes in what the background work has done. A podcast just added can
     /// need its rule saved: the outcome is for the app, as from [`Self::key`].
     pub fn poll(&mut self) -> Outcome {
+        self.covers.poll();
         let mut messages = Vec::new();
         self.jobs.retain(|rx| loop {
             match rx.try_recv() {
@@ -1026,10 +1058,11 @@ impl PodcastScreen {
                         if b.waiting == Some(ticket) {
                             b.waiting = None;
                             b.cursor = 0;
-                            b.note = result.map(|hits| {
+                            b.note = result.map(|Found { hits, trouble }| {
                                 b.in_list = !hits.is_empty();
                                 b.hits = hits;
                                 match b.hits.len() {
+                                    _ if !trouble.is_empty() => trouble,
                                     0 => "Nothing found. Try fewer words, or the feed's address."
                                         .into(),
                                     _ => String::new(),
@@ -1071,6 +1104,7 @@ impl PodcastScreen {
         let episode = self.current_episode().map(|i| self.episodes[i].id.clone());
         let before = self.fresh.len();
         let mut failed = Vec::new();
+        let mut old_covers = Vec::new();
         for p in podcasts {
             // unfollowed meanwhile: nothing to update
             let Some(mine) = self.store.get_mut(&p.id) else {
@@ -1082,7 +1116,13 @@ impl PodcastScreen {
             // a back catalogue read for the first time is not news
             let first = mine.checked == 0 && p.checked != 0;
             let opened = if first { now() } else { mine.opened };
+            if mine.image != p.image {
+                old_covers.push(mine.image.clone());
+            }
             *mine = Podcast { opened, ..p };
+        }
+        for url in old_covers {
+            self.drop_unused_cover(&url);
         }
         self.sort();
         self.reload();

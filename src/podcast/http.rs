@@ -82,6 +82,7 @@ pub fn get(url: &str, headers: &[(&str, &str)], total: Option<Duration>) -> Resu
     }
     let agent = agent.build();
     let mut at = url::Url::parse(url).map_err(|_| "that is not a web address")?;
+    let origin = at.origin();
     let mut permanent = true;
     let mut moved_to = None;
     for _ in 0..=MAX_REDIRECTS {
@@ -93,7 +94,10 @@ pub fn get(url: &str, headers: &[(&str, &str)], total: Option<Duration>) -> Resu
             .set("User-Agent", USER_AGENT)
             .set("Accept-Encoding", "identity");
         for (k, v) in headers {
-            req = req.set(k, v);
+            // a key is for the server it was meant for, not where that leads
+            if at.origin() == origin || !k.contains("Auth") {
+                req = req.set(k, v);
+            }
         }
         let response = match req.call() {
             Ok(r) => r,
@@ -158,6 +162,21 @@ mod tests {
             .err()
             .unwrap();
         assert!(!err.contains("s3cret") && !err.contains("t0ken"), "{err}");
+    }
+
+    #[test]
+    fn a_key_stays_with_its_own_server() {
+        let (other, seen) = serve(|_, _| response("200 OK", &[], b""));
+        let (base, _) = serve(move |_, _| response("302 Found", &[("Location", &other)], b""));
+        let headers = [("X-Auth-Key", "k3y"), ("If-None-Match", "tag")];
+        get(&base, &headers, None).unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(
+            !seen[0].contains("k3y") && seen[0].contains("tag"),
+            "{}",
+            seen[0]
+        );
     }
 
     #[test]

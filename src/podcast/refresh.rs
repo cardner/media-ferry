@@ -32,8 +32,8 @@ pub fn refresh(
         .filter(|p| ids.is_empty() || ids.contains(&p.id))
         .cloned()
         .map(|mut p| {
-            // "not changed" is no use without the episodes it refers to
-            if !catalog.has_podcast_episodes(&p.id) {
+            // "not changed" is no use without what it refers to
+            if !catalog.has_podcast_episodes(&p.id) || p.description.is_none() {
                 p.etag.clear();
                 p.last_modified.clear();
             }
@@ -94,6 +94,8 @@ fn apply(
                     p.title = feed.title;
                     p.author = feed.author;
                     p.image = feed.image;
+                    // the panel has room for two lines
+                    p.description = Some(feed.description.chars().take(400).collect());
                     p.etag = etag;
                     p.last_modified = last_modified;
                     if let Some(url) = moved_to {

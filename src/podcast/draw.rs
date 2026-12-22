@@ -1,6 +1,8 @@
 //! Draws the Podcasts screen (`screen.rs`): two panes from 100 columns, one
 //! at a time below that.
 
+use std::sync::Arc;
+
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -8,11 +10,12 @@ use ratatui::widgets::{Clear, Paragraph, Wrap};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
+use super::art::{initials, Size};
 use super::rules::{Action, Decision, Rule, Why};
-use super::screen::{
-    AddBox, Overlay, Pane, PodcastScreen, Row, RuleBox, CHOICES, NOT_SYNCED, SYNCS,
-};
+use super::screen::{AddBox, Overlay, Pane, PodcastScreen, Row, RuleBox, CHOICES};
+use super::store::Podcast;
 use super::{now, Episode};
+use crate::termimg::Placement;
 use crate::theme::{self, AMBER, AMBER_SOFT, FAINT, GREEN, GROUP, MUTED, RED, TEXT, YELLOW};
 use crate::walkman::human_size;
 
@@ -91,7 +94,7 @@ fn day(at: i64, today: i64) -> String {
 }
 
 /// Year, month and day (Howard Hinnant's `civil_from_days`).
-fn civil(at: i64) -> (i64, i64, i64) {
+pub(super) fn civil(at: i64) -> (i64, i64, i64) {
     let z = at.div_euclid(86_400) + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -126,7 +129,104 @@ fn plural(n: usize, one: &str) -> String {
 
 // ---------------------------------------------------------------- screen
 
-pub fn draw(frame: &mut Frame, area: Rect, s: &PodcastScreen) {
+/// Where this frame's covers go.
+#[derive(Default)]
+pub struct CoverSpots {
+    /// A character's width over its height in a terminal that shows pictures;
+    /// None in others, which get colours drawn as text.
+    pub pictures: Option<f64>,
+    /// The pictures to put on screen, for the caller.
+    pub placed: Vec<(Placement, Arc<Vec<u8>>)>,
+    /// A popup is over the screen: no picture may show through it.
+    covered: bool,
+}
+
+impl CoverSpots {
+    pub fn new(pictures: Option<f64>) -> Self {
+        Self {
+            pictures,
+            ..Default::default()
+        }
+    }
+
+    /// Draws a cover, or its podcast's initials, at the top left of `area`.
+    /// Returns how many columns it takes.
+    #[allow(clippy::too_many_arguments)]
+    fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        s: &PodcastScreen,
+        url: &str,
+        title: &str,
+        size: Size,
+        keep: bool,
+    ) -> u16 {
+        // square, whatever the shape of a character
+        let cols = match self.pictures {
+            Some(aspect) => (f64::from(size.rows()) / aspect).round() as u16,
+            None => size.cols(),
+        }
+        .clamp(size.cols() - size.cols() / 3, size.cols() * 3 / 2);
+        let spot = Rect {
+            width: cols,
+            height: size.rows(),
+            ..area
+        };
+        if spot.intersection(area) != spot || spot.intersection(frame.area()) != spot {
+            return cols;
+        }
+        let cover = s.covers.get(url, keep);
+        let buf = frame.buffer_mut();
+        let tile = Style::reset().bg(theme::RULE).fg(MUTED);
+        for y in spot.top()..spot.bottom() {
+            for x in spot.left()..spot.right() {
+                buf[(x, y)].set_symbol(" ").set_style(tile);
+            }
+        }
+        let Some(cover) = cover else {
+            let text = initials(title);
+            let x = spot.x + cols.saturating_sub(text.width() as u16) / 2;
+            let y = spot.y + spot.height / 2;
+            buf.set_stringn(x, y, text, cols as usize, tile.add_modifier(Modifier::BOLD));
+            return cols;
+        };
+        let drawn = cover.at(size);
+        if self.pictures.is_some() && !self.covered {
+            // the cells under it never change: iTerm2 keeps a picture only
+            // until its cells are drawn again
+            self.placed.push((
+                Placement {
+                    image: drawn.id,
+                    x: spot.x,
+                    y: spot.y,
+                    cols,
+                    rows: spot.height,
+                },
+                Arc::clone(&drawn.png),
+            ));
+            return cols;
+        }
+        let color = |x: u16, y: u16| {
+            let across = u32::from(x) * drawn.blocks.width() / u32::from(cols);
+            let [r, g, b] = drawn.blocks.get_pixel(across, u32::from(y)).0;
+            Color::Rgb(r, g, b)
+        };
+        for y in 0..spot.height {
+            for x in 0..cols {
+                let (top, low) = (color(x, y * 2), color(x, y * 2 + 1));
+                let cell = &mut buf[(spot.x + x, spot.y + y)];
+                cell.set_style(Style::reset().fg(top).bg(low));
+                // some fonts leave a line above the half block
+                cell.set_symbol(if top == low { " " } else { "▀" });
+            }
+        }
+        cols
+    }
+}
+
+pub fn draw(frame: &mut Frame, area: Rect, s: &PodcastScreen, covers: &mut CoverSpots) {
+    covers.covered = !matches!(s.overlay, Overlay::None);
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -156,11 +256,11 @@ pub fn draw(frame: &mut Frame, area: Rect, s: &PodcastScreen) {
             ])
             .split(rows[3]);
         draw_podcasts(frame, panes[0], s);
-        draw_episodes(frame, panes[1], s);
+        draw_episodes(frame, panes[1], s, covers);
     } else if s.pane == Pane::Podcasts {
         draw_podcasts(frame, rows[3], s);
     } else {
-        draw_episodes(frame, rows[3], s);
+        draw_episodes(frame, rows[3], s, covers);
     }
     draw_totals(frame, [rows[4], rows[5], rows[6]], s);
     draw_keys(frame, rows[7], s);
@@ -168,9 +268,13 @@ pub fn draw(frame: &mut Frame, area: Rect, s: &PodcastScreen) {
         Overlay::None => {}
         Overlay::Help => draw_help(frame, area),
         Overlay::Leave => draw_leave(frame, area),
-        Overlay::Unfollow(id) => draw_unfollow(frame, area, s.title_of(id)),
+        Overlay::Unfollow(id) => draw_unfollow(frame, area, s.title_of(id), s.has_on_player(id)),
         Overlay::Rule(b) => draw_rule(frame, area, s, b),
-        Overlay::Add(b) => draw_add(frame, area, s, b),
+        Overlay::Add(b) => {
+            // its own covers are on top
+            covers.covered = false;
+            draw_add(frame, area, s, b, covers)
+        }
     }
 }
 
@@ -264,6 +368,132 @@ fn filter_line(s: &PodcastScreen, pane: Pane) -> Option<Line<'static>> {
             fg(FAINT),
         ));
         Line::from(spans)
+    })
+}
+
+/// A podcast's cover, who it is by, its rule and what is chosen. `area` is 8
+/// rows high, 4 with the small cover, or 1 for the rule alone; the last row
+/// of the first two is a gap.
+fn draw_about(
+    frame: &mut Frame,
+    area: Rect,
+    s: &PodcastScreen,
+    p: &Podcast,
+    covers: &mut CoverSpots,
+) {
+    let row = |x: u16, y: u16, h: u16| {
+        Rect {
+            x: area.x + x,
+            y: area.y + y,
+            width: area.width.saturating_sub(x),
+            height: h,
+        }
+        .intersection(area)
+    };
+    let rule = s.rule_of(&p.id);
+    let mut on = vec![
+        theme::keycap("n"),
+        Span::styled(" On this player  ", fg(MUTED)),
+    ];
+    let indent: usize = on.iter().map(Span::width).sum();
+    on.push(Span::styled(
+        format!(" {} ", rule.map_or("no".into(), |r| r.describe())),
+        match rule {
+            Some(_) => fg(theme::INK).bg(AMBER).add_modifier(Modifier::BOLD),
+            None => fg(TEXT).bg(theme::CAP),
+        },
+    ));
+    let by_hand: Vec<String> = rule
+        .map(|r| [(r.pick.len(), "picked"), (r.skip.len(), "left out")])
+        .into_iter()
+        .flatten()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| format!("{n} {what}"))
+        .collect();
+    let by_hand = by_hand.join(" · ");
+    if area.height < 4 {
+        on.push(Span::styled(format!("  {by_hand}"), fg(MUTED)));
+        frame.render_widget(Paragraph::new(Line::from(on)), area);
+        return;
+    }
+
+    let size = if area.height >= 8 {
+        Size::Big
+    } else {
+        Size::Small
+    };
+    let x = covers.draw(
+        frame,
+        row(0, 0, size.rows()),
+        s,
+        &p.image,
+        &p.title,
+        size,
+        true,
+    ) + if size == Size::Big { 3 } else { 2 };
+    let known = plural(s.show_range(&p.id).len(), "episode");
+    let mut by = vec![Span::styled(known, fg(MUTED))];
+    if !p.author.is_empty() {
+        by.insert(0, Span::styled(p.author.clone(), bold(TEXT)));
+        by.insert(1, Span::styled(" · ", fg(MUTED)));
+    }
+    frame.render_widget(Paragraph::new(Line::from(by)), row(x, 0, 1));
+    let chosen = goes_on_line(s, &p.id);
+    if size == Size::Small {
+        on.push(Span::styled(format!("  {by_hand}"), fg(MUTED)));
+        frame.render_widget(Paragraph::new(vec![Line::from(on), chosen]), row(x, 1, 2));
+        return;
+    }
+    let about = p.description.as_deref().unwrap_or("");
+    let two = two_lines(about, row(x, 1, 1).width as usize);
+    frame.render_widget(Paragraph::new(two).style(fg(MUTED)), row(x, 1, 2));
+    let lines = vec![
+        Line::from(on),
+        Line::from(Span::styled(
+            format!("{}{by_hand}", " ".repeat(indent)),
+            fg(MUTED),
+        )),
+        chosen,
+    ];
+    frame.render_widget(Paragraph::new(lines), row(x, 4, 3));
+}
+
+/// The start of `text` on two lines of `w` columns, broken between words.
+fn two_lines(text: &str, w: usize) -> Vec<Line<'static>> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut first = String::new();
+    let mut used = 0;
+    for word in &words {
+        let gap = usize::from(used > 0);
+        if used > 0 && first.width() + gap + word.width() > w {
+            break;
+        }
+        if gap > 0 {
+            first.push(' ');
+        }
+        first.push_str(word);
+        used += 1;
+    }
+    let rest = words[used..].join(" ");
+    vec![Line::raw(pad(&first, w)), Line::raw(pad(&rest, w))]
+}
+
+/// "Chosen: 3 episodes · 2 h 30 min · 120 MB"
+fn goes_on_line(s: &PodcastScreen, show: &str) -> Line<'static> {
+    let (n, bytes, secs) = s.goes_on(show);
+    Line::from(match n {
+        0 => vec![Span::styled(
+            "Nothing from this podcast is chosen.",
+            fg(FAINT),
+        )],
+        _ => vec![
+            Span::styled("Chosen: ", fg(MUTED)),
+            Span::styled(plural(n, "episode"), bold(TEXT)),
+            Span::styled(
+                format!(" · {} · {}", hours(secs), human_size(bytes)),
+                fg(MUTED),
+            ),
+        ],
     })
 }
 
@@ -411,7 +641,7 @@ fn draw_podcasts(frame: &mut Frame, area: Rect, s: &PodcastScreen) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn draw_episodes(frame: &mut Frame, area: Rect, s: &PodcastScreen) {
+fn draw_episodes(frame: &mut Frame, area: Rect, s: &PodcastScreen, covers: &mut CoverSpots) {
     let here = s.pane == Pane::Episodes;
     let podcast = s.podcast();
     let title = podcast.map_or("New episodes", |p| p.title.as_str());
@@ -433,43 +663,13 @@ fn draw_episodes(frame: &mut Frame, area: Rect, s: &PodcastScreen) {
         top
     };
 
-    // who it is by, and its rule
     if let Some(p) = podcast {
-        let known = plural(s.show_range(&p.id).len(), "episode");
-        let by = if p.author.is_empty() {
-            known
-        } else {
-            format!("{} · {known}", p.author)
+        let height = match () {
+            _ if inner.height >= 24 && inner.width >= 60 => 8,
+            _ if inner.height > 12 && inner.width >= 40 => 4,
+            _ => 1,
         };
-        if inner.height > 12 {
-            frame.render_widget(
-                Paragraph::new(Span::styled(by, fg(MUTED))),
-                take(&mut inner, 1),
-            );
-        }
-        let rule = s.rule_of(&p.id);
-        let mut spans = vec![
-            theme::keycap("n"),
-            Span::styled(" On this player  ", fg(MUTED)),
-            Span::styled(
-                format!(" {} ", rule.map_or("no".into(), |r| r.describe())),
-                match rule {
-                    Some(_) => fg(theme::INK).bg(AMBER).add_modifier(Modifier::BOLD),
-                    None => fg(TEXT).bg(theme::CAP),
-                },
-            ),
-        ];
-        if let Some(r) = rule {
-            for (n, what) in [(r.pick.len(), "picked"), (r.skip.len(), "left out")] {
-                if n > 0 {
-                    spans.push(Span::styled(format!("  {n} {what}"), fg(MUTED)));
-                }
-            }
-        }
-        frame.render_widget(Paragraph::new(Line::from(spans)), take(&mut inner, 1));
-        if inner.height > 12 {
-            take(&mut inner, 1);
-        }
+        draw_about(frame, take(&mut inner, height), s, p, covers);
     }
     let mut inner = with_filter(frame, inner, s, Pane::Episodes);
 
@@ -660,33 +860,20 @@ fn draw_details(frame: &mut Frame, area: Rect, s: &PodcastScreen, e: &Episode) {
             Span::styled("━".repeat(bar - done), fg(theme::LINE)),
         ]));
     }
-    let (n, bytes, secs) = s.goes_on(&e.show);
-    let goes_on = Line::from(match n {
-        0 => vec![Span::styled(
-            "Nothing from this podcast is chosen.",
-            fg(FAINT),
-        )],
-        _ => vec![
-            Span::styled("Chosen: ", fg(MUTED)),
-            Span::styled(plural(n, "episode"), bold(TEXT)),
-            Span::styled(
-                format!(" · {} · {}", hours(secs), human_size(bytes)),
-                fg(MUTED),
-            ),
-        ],
-    });
+    // the podcast's own panel says this at its top
+    let foot = u16::from(s.podcast().is_none()).min(area.height.saturating_sub(lines.len() as u16));
     let top = Rect {
         height: lines.len() as u16,
         ..area
     };
     let text = Rect {
         y: area.y + top.height,
-        height: area.height - top.height - 1,
+        height: area.height.saturating_sub(top.height + foot),
         ..area
     };
     let last = Rect {
-        y: area.y + area.height - 1,
-        height: 1,
+        y: area.y + area.height - foot,
+        height: foot,
         ..area
     };
     frame.render_widget(Paragraph::new(lines), top);
@@ -699,7 +886,7 @@ fn draw_details(frame: &mut Frame, area: Rect, s: &PodcastScreen, e: &Episode) {
         Paragraph::new(Span::styled(text_value, fg(color))).wrap(Wrap { trim: true }),
         text,
     );
-    frame.render_widget(Paragraph::new(goes_on), last);
+    frame.render_widget(Paragraph::new(goes_on_line(s, &e.show)), last);
 }
 
 fn draw_totals(frame: &mut Frame, [totals, bar, note]: [Rect; 3], s: &PodcastScreen) {
@@ -786,7 +973,9 @@ fn draw_totals(frame: &mut Frame, [totals, bar, note]: [Rect; 3], s: &PodcastScr
             ),
             RED,
         ),
-        _ if !SYNCS && !s.store.podcasts.is_empty() => (NOT_SYNCED.into(), YELLOW),
+        _ if !s.player.not_synced.is_empty() && !s.store.podcasts.is_empty() => {
+            (s.player.not_synced.into(), YELLOW)
+        }
         _ if budget > 0 && bytes + music > budget => (
             "Podcasts take their space first; music fills what is left".into(),
             YELLOW,
@@ -953,7 +1142,7 @@ fn draw_leave(frame: &mut Frame, area: Rect) {
     );
 }
 
-fn draw_unfollow(frame: &mut Frame, area: Rect, title: &str) {
+fn draw_unfollow(frame: &mut Frame, area: Rect, title: &str, on_player: bool) {
     let inner = popup(frame, area, 66, 8, "Unfollow?");
     let lines = vec![
         Line::from(Span::styled(title.to_string(), bold(TEXT))),
@@ -964,7 +1153,16 @@ fn draw_unfollow(frame: &mut Frame, area: Rect, title: &str) {
         )),
     ];
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
-    foot(frame, inner, &[("y", "unfollow"), ("n", "keep it")]);
+    if on_player {
+        let keys = [
+            ("y", "unfollow"),
+            ("t", "and take its episodes off"),
+            ("n", "keep it"),
+        ];
+        foot(frame, inner, &keys);
+    } else {
+        foot(frame, inner, &[("y", "unfollow"), ("n", "keep it")]);
+    }
 }
 
 fn draw_rule(frame: &mut Frame, area: Rect, s: &PodcastScreen, b: &RuleBox) {
@@ -1075,8 +1273,8 @@ fn outcome_line(b: &RuleBox) -> Line<'static> {
     ))
 }
 
-fn draw_add(frame: &mut Frame, area: Rect, s: &PodcastScreen, b: &AddBox) {
-    let h = if b.hits.is_empty() { 8 } else { 26 };
+fn draw_add(frame: &mut Frame, area: Rect, s: &PodcastScreen, b: &AddBox, covers: &mut CoverSpots) {
+    let h = if b.hits.is_empty() { 8 } else { 32 };
     let inner = popup(frame, area, 96, h, "Add a podcast");
     let w = inner.width as usize;
     let field = w.saturating_sub(2);
@@ -1092,7 +1290,10 @@ fn draw_add(frame: &mut Frame, area: Rect, s: &PodcastScreen, b: &AddBox) {
             fg(if b.in_list { MUTED } else { TEXT }).bg(theme::INK),
         )),
         Line::from(Span::styled(
-            "A name, a feed address or an OPML file. Names are sent to Apple's podcast directory.",
+            format!(
+                "Name, feed address or OPML file. Names go to {}.",
+                s.searches
+            ),
             fg(FAINT),
         )),
     ];
@@ -1110,9 +1311,9 @@ fn draw_add(frame: &mut Frame, area: Rect, s: &PodcastScreen, b: &AddBox) {
         height: inner.height.saturating_sub(7),
         ..inner
     };
-    let rows = (body.height as usize / 2).max(1);
+    // three lines each, with a gap between
+    let rows = ((body.height as usize + 1) / 4).max(1);
     let off = (b.cursor + 1).saturating_sub(rows);
-    let mut lines = Vec::new();
     for (i, hit) in b.hits.iter().enumerate().skip(off).take(rows) {
         let here = i == b.cursor;
         let base = if here && b.in_list {
@@ -1120,34 +1321,51 @@ fn draw_add(frame: &mut Frame, area: Rect, s: &PodcastScreen, b: &AddBox) {
         } else {
             Style::default()
         };
+        let item = Rect {
+            y: body.y + (i - off) as u16 * 4,
+            height: 3,
+            ..body
+        }
+        .intersection(body);
+        let mark = if here { "▸" } else { "" };
+        frame.render_widget(Paragraph::new(mark).style(base.fg(AMBER)), item);
+        let spot = Rect {
+            x: item.x + 2,
+            width: item.width.saturating_sub(2),
+            ..item
+        };
+        let x = 2 + covers.draw(frame, spot, s, &hit.image, &hit.title, Size::Small, false) + 2;
+        let text = Rect {
+            x: item.x + x,
+            width: item.width.saturating_sub(x),
+            ..item
+        }
+        .intersection(item);
         let followed = s.store.find_url(&hit.feed_url).is_some();
-        let side = if followed { "✓ followed" } else { "" };
-        lines.push(Line::from(vec![
-            Span::styled(if here { "▸ " } else { "  " }, base.fg(AMBER)),
-            Span::styled(
-                pad(&hit.title, w.saturating_sub(14)),
-                if here {
-                    base.fg(TEXT).add_modifier(Modifier::BOLD)
-                } else {
-                    base.fg(TEXT)
-                },
-            ),
-            Span::styled(rpad(side, 12), base.fg(GREEN)),
-        ]));
-        let mut facts = vec![hit.author.clone(), hit.genre.clone()];
+        let side = if followed { "✓ followed " } else { "" };
+        let mut facts = vec![hit.genre.clone()];
         if hit.episodes > 0 {
             facts.push(plural(hit.episodes as usize, "episode"));
         }
         if !hit.latest.is_empty() {
             facts.push(format!("newest {}", hit.latest));
         }
+        if hit.from_index {
+            facts.push("Podcast Index".into());
+        }
         facts.retain(|f| !f.is_empty());
-        lines.push(Line::from(Span::styled(
-            pad(&format!("  {}", facts.join(" · ")), w),
-            base.fg(MUTED),
-        )));
+        let w = text.width as usize;
+        let title = if here { bold(TEXT) } else { fg(TEXT) };
+        let lines = vec![
+            Line::from(vec![
+                Span::styled(pad(&hit.title, w.saturating_sub(side.width())), title),
+                Span::styled(side, fg(GREEN)),
+            ]),
+            Line::from(Span::styled(pad(&hit.author, w), fg(MUTED))),
+            Line::from(Span::styled(pad(&facts.join(" · "), w), fg(FAINT))),
+        ];
+        frame.render_widget(Paragraph::new(lines).style(base), text);
     }
-    frame.render_widget(Paragraph::new(lines), body);
     let name = match CHOICES.get(b.choice) {
         Some((Rule::NewestUnplayed, ..)) => "3 newest unplayed",
         Some((Rule::NextUnplayed, ..)) => "next 3 unplayed, in order",

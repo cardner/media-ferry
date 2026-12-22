@@ -683,7 +683,7 @@ impl Picker {
             .unwrap_or(0);
         (
             Tree::held(config, report),
-            config.dest_budget_bytes(held_bytes),
+            crate::podcast::sync::music_budget(config, config.dest_budget_bytes(held_bytes)),
         )
     }
 

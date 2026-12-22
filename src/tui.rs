@@ -215,6 +215,8 @@ enum TaskResult {
         key: String,
         result: Result<String, navidrome::KeyProblem>,
     },
+    /// A saved Podcast Index key and secret were tried (see `check_index`).
+    PodcastIndexChecked(Result<(bool, String), String>),
     /// A Zune was opened and its MTPZ handshake tried (Settings ▸ Zune connection).
     ZuneChecked(Result<String, String>),
     /// Songs counted in a new library folder, and whether that was all of them.
@@ -680,7 +682,15 @@ impl App {
                 self.screen = Screen::Settings;
             }
             Ok(TaskResult::NavidromeKeyChecked { key, result }) => {
+                self.screen = Screen::Settings;
                 self.finish_navidrome_key(key, result);
+            }
+            Ok(TaskResult::PodcastIndexChecked(result)) => {
+                self.toast = match result {
+                    Ok((true, _)) => "Podcast Index: the key and secret work".into(),
+                    Ok((false, why)) => format!("saved, not verified: {why}"),
+                    Err(why) => why,
+                };
                 self.screen = Screen::Settings;
             }
             Ok(TaskResult::ZuneChecked(result)) => {
@@ -732,6 +742,7 @@ impl App {
         self.spawn("Scanning", move |p| {
             p("Detecting Walkman...", 0, 0);
             let _ = config.refresh_drives();
+            crate::podcast::sync::read_player(&config);
             let report = sync::build_scan_report(&config, sync::ScanOpts::CATALOG, p);
             TaskResult::Scan { config, report }
         });
@@ -948,9 +959,13 @@ impl App {
             return;
         }
         let mut config = self.config.clone();
+        let held = self.music_held();
         self.spawn("Sync preview", move |p| {
+            let _ = config.refresh_drives();
+            let podcasts = crate::podcast::sync::preview(&config, held, p);
             let report = dest_scan_report(&mut config, p);
             let mut preview = sync::sync_library(&config, &report, true, p);
+            preview.logs.splice(0..0, podcasts);
             if config.is_ipod() {
                 preview.logs.insert(
                     0,
@@ -1035,15 +1050,22 @@ impl App {
         }
     }
 
+    /// Bytes of music on the player when last scanned.
+    fn music_held(&self) -> u64 {
+        self.report
+            .as_ref()
+            .and_then(|r| r.device_scans.get(&self.config.dest_drive()))
+            .map_or(0, |s| s.total_size())
+    }
+
     fn podcast_player(&self) -> crate::podcast::screen::Player {
         let report = self.report.as_ref();
-        let held = report
-            .and_then(|r| r.device_scans.get(&self.config.dest_drive()))
-            .map_or(0, |s| s.total_size());
         let music = report
             .and_then(|r| r.plan.as_ref())
             .map_or(0, source_planned_bytes);
-        crate::podcast::screen::Player::of(&self.config, self.config.dest_budget_bytes(held), music)
+        let budget = self.config.dest_budget_bytes(self.music_held());
+        let space = crate::podcast::sync::space(&self.config, budget);
+        crate::podcast::screen::Player::of(&self.config, space, music)
     }
 
     fn open_podcasts(&mut self) {
@@ -1301,6 +1323,7 @@ impl App {
                 self.likes_plan = None;
                 let progress = Arc::clone(&self.progress);
                 let confirmed = Arc::clone(&self.confirmed);
+                let held = self.music_held();
                 self.spawn("Syncing", move |p| {
                     // iPod playlists first (library, plus Navidrome / AudioMuse when
                     // switched on in Settings), so their tracks join the plan
@@ -1316,11 +1339,15 @@ impl App {
                         let mut status = |msg: &str| p(msg, 0, 0);
                         crate::playlists::sync_step(&config, &mut status)
                     };
+                    // episodes first: the music is planned around their size
+                    let mut podcast_logs = Vec::new();
+                    crate::podcast::sync::prepare(&config, held, &mut podcast_logs, p);
                     let report = dest_scan_report(&mut config, p);
                     let extra = sync::unconfirmed_removals(&report, &confirmed);
                     if !extra.is_empty() {
                         let mut logs = removals_changed(&extra);
                         logs.extend(navidrome_logs);
+                        logs.extend(podcast_logs);
                         logs.extend(sync::sync_library(&config, &report, true, p).logs);
                         return TaskResult::SyncPreview {
                             logs,
@@ -1350,6 +1377,7 @@ impl App {
                     let result =
                         sync::sync_library_with(&config, &report, false, &mut likes_step, p);
                     let mut logs = navidrome_logs;
+                    logs.extend(podcast_logs);
                     logs.extend(result.logs);
                     TaskResult::Logs {
                         title: "Sync complete".into(),
@@ -1665,6 +1693,34 @@ impl App {
                 self.check_navidrome_key(answer);
                 return;
             }
+            "pi_key" | "pi_secret" => {
+                if self.busy {
+                    return;
+                }
+                let value = if answer == CLEAR { "" } else { answer.as_str() };
+                self.screen = back;
+                if !self.store_credential(credential_field(&kind), value) {
+                    return;
+                }
+                let creds = &self.config.credentials;
+                self.toast = match creds.podcastindex() {
+                    _ if value.is_empty() => "cleared".into(),
+                    Some((key, secret)) => {
+                        self.spawn("Checking Podcast Index", move |p| {
+                            p("Contacting Podcast Index...", 0, 0);
+                            TaskResult::PodcastIndexChecked(crate::podcast::search::check_index(
+                                key, secret,
+                            ))
+                        });
+                        return;
+                    }
+                    None if creds.podcastindex_key.is_empty() => {
+                        "saved — it needs the Podcast Index key too".into()
+                    }
+                    None => "saved — it needs the Podcast Index secret too".into(),
+                };
+                return;
+            }
             "lb_url" | "am_url" | "am_token" | "nd_url" | "nd_user" | "nd_password"
             | "fanart_key" => {
                 let field = credential_field(&kind);
@@ -1839,7 +1895,8 @@ impl App {
                     | "step_navidrome"
                     | "step_audiomuse"
                     | "step_lb_plays"
-                    | "step_artist_pictures" => {
+                    | "step_artist_pictures"
+                    | "step_podcast_feeds" => {
                         let on = toggle_sync_step(&mut self.config, kind);
                         if self.save_settings() {
                             self.toast = format!("{label}: {}", if on { "on" } else { "off" });
@@ -2603,6 +2660,8 @@ fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
             "nd_password",
             "Navidrome password, servers < 0.65 (- clears)",
         ),
+        ("pi_key", "Podcast Index key (- clears)"),
+        ("pi_secret", "Podcast Index secret (- clears)"),
         (
             "fanart_key",
             "fanart.tv key, for artist pictures (- clears)",
@@ -2615,6 +2674,7 @@ fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
             "step_artist_pictures",
             "Sync: missing artist pictures (Zune HD)",
         ),
+        ("step_podcast_feeds", "Sync: check podcast feeds (iPod)"),
         ("zune_keys", "Zune key file (- = ~/.mtpz-data)"),
         ("zune_check", "Zune connection"),
         ("zune_lossless", "Zune: lossless music as"),
@@ -2644,6 +2704,7 @@ fn sync_step_on(config: &AppConfig, kind: &str) -> bool {
         "step_navidrome" => steps.navidrome,
         "step_audiomuse" => steps.audiomuse,
         "step_artist_pictures" => steps.artist_pictures,
+        "step_podcast_feeds" => steps.podcast_feeds,
         "step_lb_plays" => config
             .settings
             .active_profile()
@@ -2661,6 +2722,7 @@ fn toggle_sync_step(config: &mut AppConfig, kind: &str) -> bool {
         "step_navidrome" => steps.navidrome = on,
         "step_audiomuse" => steps.audiomuse = on,
         "step_artist_pictures" => steps.artist_pictures = on,
+        "step_podcast_feeds" => steps.podcast_feeds = on,
         "step_lb_plays" => config.settings.active_profile_mut().ipod_listenbrainz_plays = on,
         _ => {}
     }
@@ -2673,7 +2735,9 @@ fn sync_step_value(config: &AppConfig, kind: &str) -> String {
         return "off — ⏎ turn on".into();
     }
     let idle = match kind {
-        "step_navidrome" | "step_audiomuse" | "step_lb_plays" if !config.is_ipod() => {
+        "step_navidrome" | "step_audiomuse" | "step_lb_plays" | "step_podcast_feeds"
+            if !config.is_ipod() =>
+        {
             Some("not an iPod")
         }
         "step_artist_pictures" if !config.is_zune() => Some("not a Zune"),
@@ -2731,6 +2795,8 @@ fn credential_field(kind: &str) -> &'static str {
         "nd_user" => "navidrome_user",
         "nd_password" => "navidrome_password",
         "nd_key" => "navidrome_api_key",
+        "pi_key" => "podcastindex_key",
+        "pi_secret" => "podcastindex_secret",
         "fanart_key" => "fanart_key",
         _ => "",
     }
@@ -2739,7 +2805,7 @@ fn credential_field(kind: &str) -> &'static str {
 fn is_secret_prompt(kind: &str) -> bool {
     matches!(
         kind,
-        "lb_token" | "am_token" | "nd_password" | "nd_key" | "fanart_key"
+        "lb_token" | "am_token" | "nd_password" | "nd_key" | "pi_key" | "pi_secret" | "fanart_key"
     )
 }
 
@@ -2782,7 +2848,8 @@ fn settings_value(app: &App, kind: &str) -> String {
         | "step_navidrome"
         | "step_audiomuse"
         | "step_lb_plays"
-        | "step_artist_pictures" => sync_step_value(&app.config, kind),
+        | "step_artist_pictures"
+        | "step_podcast_feeds" => sync_step_value(&app.config, kind),
         "detect" => {
             if app.config.settings.auto_detect_drives {
                 "auto — ⏎ refresh".into()
@@ -2859,6 +2926,8 @@ fn settings_value(app: &App, kind: &str) -> String {
             }
         }
         "nd_key" => mask(&app.config.credentials.navidrome_api_key),
+        "pi_key" => mask(&app.config.credentials.podcastindex_key),
+        "pi_secret" => mask(&app.config.credentials.podcastindex_secret),
         "fanart_key" => mask(&app.config.credentials.fanart_key),
         "nd_password" => {
             let creds = &app.config.credentials;
@@ -3559,6 +3628,8 @@ struct PodcastNote {
     add: Vec<PreviewRow>,
     remove: Vec<PreviewRow>,
     add_bytes: u64,
+    /// Whether a sync puts podcasts on this player.
+    synced: bool,
 }
 
 impl PodcastNote {
@@ -3577,6 +3648,7 @@ impl PodcastNote {
             add: Vec::new(),
             remove: Vec::new(),
             add_bytes: s.changes(None).0,
+            synced: s.player.not_synced.is_empty(),
         };
         for (e, d) in s.episodes.iter().zip(&s.decided) {
             let Some(d) = d else { continue };
@@ -3600,7 +3672,7 @@ impl PodcastNote {
 
     fn line(&self) -> Line<'static> {
         let mut spans = vec![Span::raw("Podcasts  ")];
-        if crate::podcast::screen::SYNCS {
+        if self.synced {
             spans.extend([
                 Span::styled(
                     format!("+{}", self.add.len()),
@@ -3660,11 +3732,7 @@ impl PodcastNote {
         Some(PreviewGroup {
             title: format!(
                 "Podcasts{}  +{} · −{} · {}",
-                if crate::podcast::screen::SYNCS {
-                    ""
-                } else {
-                    " (not synced yet)"
-                },
+                if self.synced { "" } else { " (not synced yet)" },
                 self.add.len(),
                 self.remove.len(),
                 walkman::human_size(self.add_bytes)
@@ -3946,6 +4014,17 @@ fn draw_settings(frame: &mut Frame, area: Rect, app: &App) {
         chunks[2],
         &mut state,
     );
+    // a message too long for beside the keys gets the row above the list
+    let fits = Line::raw(app.toast.as_str()).width() + 74 <= area.width as usize;
+    if !fits {
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                format!("  {}", app.toast),
+                Style::default().fg(theme::AMBER),
+            )),
+            chunks[1],
+        );
+    }
     theme::footer(
         frame,
         chunks[3],
@@ -3954,7 +4033,7 @@ fn draw_settings(frame: &mut Frame, area: Rect, app: &App) {
             ("⏎", "edit / refresh mounts"),
             ("esc", "back to the menu"),
         ],
-        &app.toast,
+        if fits { &app.toast } else { "" },
     );
 }
 
@@ -4463,7 +4542,10 @@ fn draw_text(frame: &mut Frame, area: Rect, app: &App) {
 
 fn draw_podcasts(frame: &mut Frame, area: Rect, app: &App) {
     if let Some(screen) = &app.podcasts {
-        crate::podcast::draw::draw(frame, area, screen);
+        let mut covers =
+            crate::podcast::draw::CoverSpots::new(IMAGE_PROTOCOL.get().map(|_| CELL_ASPECT.get()));
+        crate::podcast::draw::draw(frame, area, screen, &mut covers);
+        COVERS.set(covers.placed);
         // a popup can reach the first row of a low terminal
         let popup = !matches!(screen.overlay, crate::podcast::screen::Overlay::None);
         if !popup || area.height >= 32 {
@@ -4668,6 +4750,9 @@ thread_local! {
     /// Player pictures the last frame wants on screen, with their kind and
     /// whether the player is plugged in.
     static PLACEMENTS: std::cell::RefCell<Vec<(crate::termimg::Placement, String, bool)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// Podcast covers the last frame wants on screen, with their PNGs.
+    static COVERS: std::cell::RefCell<Vec<(crate::termimg::Placement, Arc<Vec<u8>>)>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -5753,6 +5838,7 @@ pub fn run() -> Result<()> {
         app.poll_task();
         app.poll_podcasts();
         PLACEMENTS.with_borrow_mut(Vec::clear);
+        COVERS.with_borrow_mut(Vec::clear);
         terminal.draw(|f| draw(f, &app))?;
         if let Some(images) = images.as_mut() {
             show_pictures(&mut terminal, images, &app)?;
@@ -5802,25 +5888,34 @@ fn measure_cells() {
     }
 }
 
-/// Put the player PNGs the last frame asked for on screen.
+/// Put the pictures the last frame asked for on screen: players or covers.
 fn show_pictures(
     terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
     images: &mut crate::termimg::Images,
     app: &App,
 ) -> Result<()> {
     let wanted = PLACEMENTS.take();
-    let places: Vec<crate::termimg::Placement> = wanted.iter().map(|w| w.0.clone()).collect();
+    let covers = COVERS.take();
+    let places: Vec<crate::termimg::Placement> = wanted
+        .iter()
+        .map(|w| w.0.clone())
+        .chain(covers.iter().map(|c| c.0.clone()))
+        .collect();
     if !images.changed(&places) {
         return Ok(());
     }
-    if images.protocol() == crate::termimg::Protocol::Iterm {
+    if images.protocol() == crate::termimg::Protocol::Iterm && !images.same_spots(&places) {
         // iTerm2 pictures live in the text grid: repaint every cell to wipe
         // the old ones out before placing the new.
         terminal.clear()?;
         terminal.draw(|f| draw(f, app))?;
         PLACEMENTS.with_borrow_mut(Vec::clear);
+        COVERS.with_borrow_mut(Vec::clear);
     }
     let png = |id: u32| {
+        if let Some((_, png)) = covers.iter().find(|c| c.0.image == id) {
+            return Arc::clone(png);
+        }
         wanted
             .iter()
             .find(|w| w.0.image == id)
@@ -6371,12 +6466,19 @@ mod dest_bar_tests {
             listenbrainz_user: "walkfan".into(),
             audiomuse_url: "http://audiomuse.local:8000".into(),
             audiomuse_token: "am-secret-token".into(),
+            podcastindex_key: "PIKEY-visible-start".into(),
+            podcastindex_secret: "pisecret-tail".into(),
             ..Default::default()
         };
         app.screen = super::Screen::Settings;
+        for kind in ["pi_key", "pi_secret"] {
+            assert!(super::is_secret_prompt(kind));
+            assert_eq!(super::prompt_seed(&app, kind), "");
+            assert_eq!(super::settings_value(&app, kind), "saved");
+        }
         let body = render(&app, 120, 40);
         assert!(body.contains("ListenBrainz token"), "{body}");
-        for hidden in ["abcd", "am-s"] {
+        for hidden in ["abcd", "am-s", "PIKE", "pise"] {
             assert!(!body.contains(hidden), "{body}");
         }
         assert!(body.contains("walkfan"), "{body}");
@@ -6389,6 +6491,14 @@ mod dest_bar_tests {
             app.config.credentials.navidrome_password = secret.into();
             assert_eq!(super::settings_value(&app, "nd_password"), "saved");
         }
+
+        // a long result is not cut off beside the keys
+        app.toast = "Podcast Index refused the key or secret: check both in Settings".into();
+        for width in [80, 110, 160] {
+            let body = render(&app, width, 40);
+            assert!(body.contains(&app.toast), "{body}");
+        }
+        app.toast.clear();
 
         app.screen = super::Screen::Prompt;
         app.overlay_parent = super::Screen::Settings;
@@ -6983,6 +7093,7 @@ mod dest_bar_tests {
             add: (0..12).map(|i| row("+", i)).collect(),
             remove: vec![row("−", 90), row("−", 91)],
             add_bytes: 12 << 20,
+            synced: false,
         };
         let group = note.group().unwrap();
         assert_eq!(group.rows.len(), super::PREVIEW_ROWS + 1);
@@ -6995,10 +7106,11 @@ mod dest_bar_tests {
         let body = render(&app, 126, 42);
         assert!(body.contains("12 episodes chosen"), "{body}");
         assert!(body.contains("3 new"), "{body}");
-        assert_eq!(
-            body.contains("not synced yet"),
-            !crate::podcast::screen::SYNCS
-        );
+        assert!(body.contains("not synced yet"), "{body}");
+        app.podcast_note.as_mut().unwrap().synced = true;
+        let body = render(&app, 126, 42);
+        assert!(!body.contains("not synced yet"), "{body}");
+        assert!(body.contains("−2 remove"), "{body}");
         app.podcast_note.as_mut().unwrap().add.clear();
         app.podcast_note.as_mut().unwrap().remove.clear();
         assert!(app.podcast_note.as_ref().unwrap().group().is_none());

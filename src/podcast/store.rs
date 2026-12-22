@@ -20,8 +20,12 @@ pub struct Podcast {
     pub title: String,
     #[serde(default)]
     pub author: String,
+    /// Address of its cover.
     #[serde(default)]
     pub image: String,
+    /// None until its feed was read by a version that keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// For asking whether the feed has changed.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub etag: String,

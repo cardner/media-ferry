@@ -1531,6 +1531,37 @@ impl Catalog {
         Ok(())
     }
 
+    /// Records one episode just put on a player.
+    pub fn put_podcast_on_player(&self, serial: &str, o: &OnPlayer) -> rusqlite::Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO podcast_on_player(serial, show, episode, object, plays, \
+             position_ms) VALUES (?, ?, ?, ?, ?, ?)",
+            params![
+                serial,
+                o.show,
+                o.episode,
+                o.object,
+                o.plays,
+                o.position_ms as i64
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Records one episode just taken off a player.
+    pub fn drop_podcast_on_player(
+        &self,
+        serial: &str,
+        show: &str,
+        episode: &str,
+    ) -> rusqlite::Result<()> {
+        self.db.execute(
+            "DELETE FROM podcast_on_player WHERE serial = ? AND show = ? AND episode = ?",
+            params![serial, show, episode],
+        )?;
+        Ok(())
+    }
+
     pub fn podcast_on_player(&self, serial: &str) -> Vec<OnPlayer> {
         let Ok(mut stmt) = self.db.prepare(
             "SELECT show, episode, object, plays, position_ms FROM podcast_on_player \

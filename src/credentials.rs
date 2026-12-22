@@ -1,4 +1,4 @@
-//! Account credentials for ListenBrainz, AudioMuse and Navidrome.
+//! Account credentials for ListenBrainz, AudioMuse, Navidrome and Podcast Index.
 //!
 //! Stored once per computer user, not per Walkman and not on the player, in
 //! `credentials.json` under the OS config directory:
@@ -13,7 +13,7 @@
 //! `SONY_SYNC_CREDENTIALS` overrides the path. Environment variables
 //! (`LISTENBRAINZ_TOKEN`, `LISTENBRAINZ_USER`, `LISTENBRAINZ_URL`, `AUDIOMUSE_URL`,
 //! `AUDIOMUSE_TOKEN`, `NAVIDROME_URL`, `NAVIDROME_API_KEY`, `NAVIDROME_USER`, `NAVIDROME_PASSWORD`,
-//! `FANART_KEY`,
+//! `PODCASTINDEX_KEY`, `PODCASTINDEX_SECRET`, `FANART_KEY`,
 //! including `.env`) fill fields the file leaves empty, but never the address
 //! of a server whose secret is in the file: that secret goes only where the
 //! file says. They are written back only by the one-time first-run import, and
@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_LISTENBRAINZ_API: &str = "https://api.listenbrainz.org";
 
 /// `(field, env var, listen_sources.conf key)`.
-const FIELDS: [(&str, &str, &str); 10] = [
+const FIELDS: [(&str, &str, &str); 12] = [
     (
         "listenbrainz_token",
         "LISTENBRAINZ_TOKEN",
@@ -54,6 +54,12 @@ const FIELDS: [(&str, &str, &str); 10] = [
         "NAVIDROME_PASSWORD",
         "navidrome_password",
     ),
+    ("podcastindex_key", "PODCASTINDEX_KEY", "podcastindex_key"),
+    (
+        "podcastindex_secret",
+        "PODCASTINDEX_SECRET",
+        "podcastindex_secret",
+    ),
     ("fanart_key", "FANART_KEY", "fanart_key"),
 ];
 
@@ -72,11 +78,13 @@ const SERVERS: [(&str, &[&str]); 3] = [
     ),
 ];
 
-const SECRETS: [&str; 5] = [
+const SECRETS: [&str; 7] = [
     "listenbrainz_token",
     "audiomuse_token",
     "navidrome_api_key",
     "navidrome_password",
+    "podcastindex_key",
+    "podcastindex_secret",
     "fanart_key",
 ];
 
@@ -107,6 +115,11 @@ pub struct Credentials {
     /// Older servers: sent only as a salted MD5 token (Subsonic token auth).
     #[serde(default)]
     pub navidrome_password: String,
+    /// Podcast Index gives out a key and a secret; searching needs both.
+    #[serde(default)]
+    pub podcastindex_key: String,
+    #[serde(default)]
+    pub podcastindex_secret: String,
     /// fanart.tv: more artist pictures for a Zune HD (`zune::artist_find`).
     #[serde(default)]
     pub fanart_key: String,
@@ -224,6 +237,8 @@ impl Credentials {
             "navidrome_api_key" => &self.navidrome_api_key,
             "navidrome_user" => &self.navidrome_user,
             "navidrome_password" => &self.navidrome_password,
+            "podcastindex_key" => &self.podcastindex_key,
+            "podcastindex_secret" => &self.podcastindex_secret,
             "fanart_key" => &self.fanart_key,
             _ => "",
         }
@@ -241,6 +256,8 @@ impl Credentials {
             "navidrome_api_key" => self.navidrome_api_key = value,
             "navidrome_user" => self.navidrome_user = value,
             "navidrome_password" => self.navidrome_password = value,
+            "podcastindex_key" => self.podcastindex_key = value,
+            "podcastindex_secret" => self.podcastindex_secret = value,
             "fanart_key" => self.fanart_key = value,
             _ => {}
         }
@@ -309,6 +326,15 @@ impl Credentials {
         !self.navidrome_url.trim().is_empty()
             && (self.navidrome_uses_key()
                 || (!self.navidrome_user.trim().is_empty() && !self.navidrome_password.is_empty()))
+    }
+
+    /// The key and secret, once both are saved.
+    pub fn podcastindex(&self) -> Option<(String, String)> {
+        let (key, secret) = (
+            self.podcastindex_key.trim(),
+            self.podcastindex_secret.trim(),
+        );
+        (!key.is_empty() && !secret.is_empty()).then(|| (key.into(), secret.into()))
     }
 
     /// API key auth wins over user and password when both are saved.

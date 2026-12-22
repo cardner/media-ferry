@@ -255,6 +255,9 @@ pub struct SyncSteps {
     /// Zune HD: download pictures for artists the library has none for.
     #[serde(default = "default_true")]
     pub artist_pictures: bool,
+    /// Podcasts: check the feeds of the podcasts on the player first.
+    #[serde(default = "default_true")]
+    pub podcast_feeds: bool,
 }
 
 impl Default for SyncSteps {
@@ -264,6 +267,7 @@ impl Default for SyncSteps {
             navidrome: true,
             audiomuse: false,
             artist_pictures: true,
+            podcast_feeds: true,
         }
     }
 }
@@ -2446,6 +2450,7 @@ mod kind_tests {
             navidrome: false,
             audiomuse: true,
             artist_pictures: false,
+            podcast_feeds: true,
         };
         settings.save_to(&path).unwrap();
         assert_eq!(

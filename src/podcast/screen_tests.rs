@@ -71,7 +71,8 @@ fn setup() -> Setup {
             ..Default::default()
         },
     );
-    let s = PodcastScreen::open_at(player, dir.path().join("podcasts.json"), Some(&path)).unwrap();
+    let s = PodcastScreen::open_at(player, dir.path().join("podcasts.json"), Some(&path), None)
+        .unwrap();
     Setup { dir, s }
 }
 
@@ -103,7 +104,7 @@ fn chosen(s: &PodcastScreen) -> Vec<String> {
 fn screen(s: &PodcastScreen, w: u16, h: u16) -> String {
     let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
     terminal
-        .draw(|f| crate::podcast::draw::draw(f, f.area(), s))
+        .draw(|f| crate::podcast::draw::draw(f, f.area(), s, &mut Default::default()))
         .unwrap();
     let buf = terminal.backend().buffer();
     (0..h)
@@ -267,6 +268,21 @@ fn unfollowing_asks_and_keeps_the_rule() {
 }
 
 #[test]
+fn unfollowing_can_take_the_episodes_off() {
+    let mut t = setup();
+    press(&mut t.s, "d");
+    assert!(screen(&t.s, 80, 30).contains("take its episodes off"));
+    press(&mut t.s, "t");
+    assert_eq!(t.s.store.podcasts.len(), 1);
+    assert!(t.s.dirty() && t.s.rules.shows.values().all(|r| r.off));
+    // nothing of this one is on the player
+    press(&mut t.s, "d");
+    assert!(!screen(&t.s, 80, 30).contains("take its episodes off"));
+    press(&mut t.s, "t");
+    assert_eq!(t.s.store.podcasts.len(), 1);
+}
+
+#[test]
 fn a_feed_is_read_before_it_is_followed() {
     let two = rss(&(item("b", "B", "https://a.example/b.mp3", 2)
         + &item("a", "A", "https://a.example/a.mp3", 1)));
@@ -411,12 +427,129 @@ fn draws_at_every_size_with_every_popup() {
 }
 
 #[test]
-fn says_that_nothing_is_synced_yet() {
-    let t = setup();
-    for w in [80, 126] {
+fn says_when_a_player_gets_no_podcasts() {
+    let mut t = setup();
+    for (w, why) in [(80, "Not copied yet"), (126, "Not copied yet"), (80, "")] {
+        t.s.player.not_synced = why;
         let text = screen(&t.s, w, 42);
-        assert_eq!(text.contains("Not synced yet"), !SYNCS, "{text}");
+        assert_eq!(text.contains("Not copied yet"), !why.is_empty(), "{text}");
         assert!(text.contains(" ?  keys"), "{text}");
         assert!(text.contains(" s  save") && text.contains("Copper & Reed"));
     }
+}
+
+/// Every cover at this address is here.
+fn with_cover(t: &mut Setup) -> String {
+    use super::super::art::tests::{picture, wait};
+    let (base, _) = serve(|_, _| response("200 OK", &[], &picture(300, 300)));
+    for p in &mut t.s.store.podcasts {
+        p.image = base.clone();
+        p.description = Some("Guests on wind players and the rooms they play in. ".repeat(4));
+    }
+    t.s.covers = Covers::new(Some(t.dir.path().join("covers")), std::iter::empty());
+    assert!(wait(&mut t.s.covers, &base).is_some());
+    base
+}
+
+fn spots(s: &PodcastScreen, w: u16, h: u16) -> Vec<crate::termimg::Placement> {
+    let mut covers = crate::podcast::draw::CoverSpots::new(Some(0.5));
+    Terminal::new(TestBackend::new(w, h))
+        .unwrap()
+        .draw(|f| crate::podcast::draw::draw(f, f.area(), s, &mut covers))
+        .unwrap();
+    covers.placed.into_iter().map(|p| p.0).collect()
+}
+
+#[test]
+fn the_panel_shows_its_podcasts_cover() {
+    let mut t = setup();
+    assert!(
+        screen(&t.s, 126, 42).contains("CR"),
+        "initials until it is here"
+    );
+    with_cover(&mut t);
+    press(&mut t.s, "⏎");
+    for (w, h, size) in [(126, 42, (14, 7)), (80, 24, (6, 3))] {
+        let text = screen(&t.s, w, h);
+        assert!(text.contains("Dara Finch · 5 episodes"), "{text}");
+        assert!(text.contains("Chosen: 3 episodes"), "{text}");
+        let placed = spots(&t.s, w, h);
+        assert_eq!(placed.len(), 1);
+        assert_eq!((placed[0].cols, placed[0].rows), size);
+    }
+    // a popup would have the picture on top of it
+    press(&mut t.s, "?");
+    assert!(spots(&t.s, 126, 42).is_empty());
+    // no room: the rule alone
+    press(&mut t.s, "␛");
+    assert!(spots(&t.s, 60, 16).is_empty());
+    assert!(screen(&t.s, 60, 16).contains("On this player"));
+}
+
+#[test]
+fn search_results_show_covers() {
+    let mut t = setup();
+    let image = with_cover(&mut t);
+    press(&mut t.s, "+");
+    if let Overlay::Add(b) = &mut t.s.overlay {
+        b.in_list = true;
+        b.hits = (1..=9)
+            .map(|n| Hit {
+                title: format!("Podcast {n}"),
+                author: "Ines Maro".into(),
+                image: if n == 2 { String::new() } else { image.clone() },
+                ..Default::default()
+            })
+            .collect();
+    }
+    let placed = spots(&t.s, 126, 42);
+    assert_eq!(placed.len(), 5, "six fit, one has none");
+    assert!(placed.iter().all(|p| (p.cols, p.rows) == (6, 3)));
+    assert_eq!(spots(&t.s, 80, 24).len(), 3);
+    for (w, h, last) in [(126, 42, "Podcast 6"), (80, 24, "Podcast 4")] {
+        let text = screen(&t.s, w, h);
+        assert!(text.contains(last) && text.contains("Ines Maro"), "{text}");
+        assert!(
+            text.contains("On Blue Zune:") && text.contains("▸"),
+            "{text}"
+        );
+    }
+    press(&mut t.s, "↓↓↓↓↓↓↓↓");
+    assert!(screen(&t.s, 80, 24).contains("Podcast 9"));
+}
+
+#[test]
+fn the_add_box_says_who_is_searched_and_who_failed() {
+    let mut t = setup();
+    press(&mut t.s, "+");
+    let text = screen(&t.s, 126, 42);
+    assert!(text.contains("Names go to Apple."), "{text}");
+    t.s.searches = Directory::new(Some(("k".into(), "s".into()))).names();
+    let text = screen(&t.s, 80, 24);
+    assert!(text.contains("Apple and Podcast Index."), "{text}");
+
+    // what an answer from one of the two leaves on screen
+    let ticket = 7;
+    if let Overlay::Add(b) = &mut t.s.overlay {
+        b.waiting = Some(ticket);
+    }
+    t.s.job(move |send| {
+        send(Msg::Found(
+            ticket,
+            Ok(Found {
+                hits: vec![Hit {
+                    title: "Tide".into(),
+                    from_index: true,
+                    ..Default::default()
+                }],
+                trouble: "Apple is limiting searches".into(),
+            }),
+        ))
+    });
+    wait(&mut t.s);
+    let text = screen(&t.s, 126, 42);
+    assert!(
+        text.contains("Apple is limiting") && text.contains("Podcast Index"),
+        "{text}"
+    );
 }

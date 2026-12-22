@@ -99,6 +99,13 @@ impl Images {
         self.shown != wanted
     }
 
+    /// True when every picture in `wanted` lies exactly where one is now, so
+    /// each covers the old one and nothing has to be wiped out first.
+    pub fn same_spots(&self, wanted: &[Placement]) -> bool {
+        let spot = |p: &Placement| (p.x, p.y, p.cols, p.rows);
+        self.shown.iter().map(spot).eq(wanted.iter().map(spot))
+    }
+
     /// Show exactly `wanted`; `png(image)` gives a picture's bytes. Writes
     /// nothing when the screen already matches.
     pub fn show(
@@ -317,6 +324,10 @@ mod tests {
             .show(&mut out, &[place(1, 0), place(2, 30)], png)
             .unwrap();
         assert!(out.is_empty(), "same screen: nothing written");
+
+        assert!(images.same_spots(&[place(5, 0), place(6, 30)]));
+        assert!(!images.same_spots(&[place(1, 0)]));
+        assert!(!images.same_spots(&[place(1, 1), place(2, 30)]));
 
         let mut out = Vec::new();
         images.show(&mut out, &[place(2, 0)], png).unwrap();
