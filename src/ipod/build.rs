@@ -628,6 +628,8 @@ pub struct Podcasts {
     no_menu: bool,
     /// Lowercase paths of those with a playlist per show.
     by_show: HashSet<String>,
+    /// Lowercase paths of this app's.
+    mine: HashSet<String>,
 }
 
 impl Podcasts {
@@ -692,6 +694,7 @@ impl Podcasts {
     /// `number_from`.
     pub fn by_show(&mut self, mine: &HashSet<String>, all: bool) {
         self.no_menu = true;
+        self.mine.clone_from(mine);
         for m in &mut self.mhits {
             let path = location_of(m).to_lowercase();
             let show = Self::show_of(m);
@@ -708,6 +711,48 @@ impl Podcasts {
                 self.by_show.insert(path);
             }
         }
+    }
+
+    /// Takes out playlists made elsewhere that only repeat the one of a show:
+    /// all its episodes, or all but those this app added since. Returns their
+    /// names. Call it after `apply_tracks`.
+    pub fn drop_repeats(&self, db: &mut ITunesDb) -> Vec<String> {
+        let mut shows: HashMap<String, [HashSet<u32>; 2]> = HashMap::new();
+        for m in &self.mhits {
+            let path = location_of(m).to_lowercase();
+            let show = Self::show_of(m).to_lowercase();
+            if show.is_empty() || !self.by_show.contains(&path) {
+                continue;
+            }
+            let [all, theirs] = shows.entry(show).or_default();
+            all.insert(m.get_u32(0x10));
+            if !self.mine.contains(&path) {
+                theirs.insert(m.get_u32(0x10));
+            }
+        }
+        let mut names = Vec::new();
+        for section in [2, 3] {
+            let Some(list) = db.section_list(section) else {
+                continue;
+            };
+            let mut here = Vec::new();
+            list.children.retain(|p| {
+                if is_master(p) || is_podcasts(p) || is_genius_mix(p) || is_show_playlist(p) {
+                    return true;
+                }
+                let holds: HashSet<u32> = p.find(b"mhip").map(|c| c.get_u32(0x18)).collect();
+                let repeats = !holds.is_empty() && shows.values().flatten().any(|s| *s == holds);
+                if repeats {
+                    here.push(text_of(p, TITLE));
+                }
+                !repeats
+            });
+            // both sections list the same playlists
+            if here.len() > names.len() {
+                names = here;
+            }
+        }
+        names
     }
 
     /// The playlist of each show, newest episode first.
@@ -1091,6 +1136,13 @@ pub fn apply_tracks(
                     || podcasts.ids.contains_key(&c.get_u32(0x18))
             });
             drop_empty_groups(pl);
+            // the titles of headings that versions up to 0.2.0 took for its own
+            let mut titles = 0;
+            pl.children.retain(|c| {
+                let title = c.is(b"mhod") && c.get_u32(12) == TITLE;
+                titles += usize::from(title);
+                !title || titles == 1
+            });
         }
         // nor may it stand for that one in any other playlist
         for pl in list.children.iter_mut() {
@@ -1390,5 +1442,48 @@ mod tests {
         assert_eq!(decoded_stream(".wav", &t(96_000, 2, 24)), (48_000, 2));
         assert_eq!(decoded_stream(".flac", &t(176_400, 6, 24)), (44_100, 2));
         assert_eq!(decoded_stream(".opus", &t(0, 2, 0)), (48_000, 2));
+    }
+
+    #[test]
+    fn only_playlists_that_repeat_a_show_go() {
+        let mut db = ITunesDb::from_bytes(&template()).unwrap();
+        let mut podcasts = Podcasts::default();
+        for (file, show) in [("a1", "A"), ("a2", "A"), ("a3", "A"), ("b1", "B")] {
+            let mut t = track(&format!("Music/{file}.mp3"), file, "Host", show);
+            t.podcast = true;
+            podcasts.add(&t, &[0; 8]);
+        }
+        // the app added a3
+        podcasts.by_show(&HashSet::from(["music/a3.mp3".to_string()]), true);
+        podcasts.number_from(1000);
+        let mut rng = Rng::seeded(1);
+        apply_tracks(&mut db, Vec::new(), &mut rng, None, &podcasts, false).unwrap();
+        for section in [2, 3] {
+            let Some(list) = db.section_list(section) else {
+                continue;
+            };
+            let master = list.children.iter().find(|p| is_master(p)).unwrap().clone();
+            for (name, ids) in [
+                ("all of A", &[1002, 1000, 1001][..]),
+                ("iTunes' of A", &[1000, 1001]),
+                ("some of A", &[1000]),
+                ("the app's of A", &[1002]),
+                ("A and B", &[1000, 1001, 1002, 1003]),
+                ("empty", &[]),
+            ] {
+                list.children.push(playlist(&master, name, ids));
+            }
+        }
+        assert_eq!(podcasts.drop_repeats(&mut db), ["all of A", "iTunes' of A"]);
+        let list = db.section_list(2).unwrap();
+        let names: Vec<String> = list.children.iter().map(|p| text_of(p, TITLE)).collect();
+        for kept in ["some of A", "the app's of A", "A and B", "empty"] {
+            assert!(names.iter().any(|n| n == kept), "{names:?}");
+        }
+        assert_eq!(
+            names.iter().filter(|n| n.starts_with("Podcast: ")).count(),
+            2
+        );
+        assert!(podcasts.drop_repeats(&mut db).is_empty());
     }
 }

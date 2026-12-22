@@ -1393,6 +1393,13 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
         Ok(t) => t,
         Err(e) => return out.fail(format!("iTunesDB build: {e}")),
     };
+    if early && opts.all_podcasts_by_show {
+        for name in podcasts.drop_repeats(&mut template) {
+            out.log(format!(
+                "  playlist \"{name}\" removed: the show's own playlist has the same episodes"
+            ));
+        }
+    }
     let bytes = template.to_bytes();
     let signed = match &seal {
         Seal::Hash58(fwid) => match hash58::sign(&bytes, fwid) {
@@ -1927,6 +1934,28 @@ pub(crate) mod tests {
         fs::write(&path, bytes).unwrap();
     }
 
+    /// Gives podcasts ids no song has, as in a database iTunes wrote.
+    fn apart_from_songs(root: &Path, fwid: &[u8; 8]) {
+        let path = root.join("iPod_Control/iTunes/iTunesDB");
+        let mut db = ITunesDb::from_bytes(&fs::read(&path).unwrap()).unwrap();
+        let old = db.tracks()[2].get_u32(0x10);
+        let list = db.section_list(1).unwrap();
+        for m in list.children[2..].iter_mut() {
+            let id = m.get_u32(0x10);
+            m.set_u32(0x10, id + 1000);
+        }
+        for section in [2, 3] {
+            let podcasts = db.section_list(section).unwrap().children.last_mut();
+            for item in podcasts.unwrap().children.iter_mut() {
+                if item.is(b"mhip") && item.get_u32(0x18) >= old {
+                    let id = item.get_u32(0x18);
+                    item.set_u32(0x18, id + 1000);
+                }
+            }
+        }
+        fs::write(&path, hash58::sign(&db.to_bytes(), fwid).unwrap()).unwrap();
+    }
+
     fn location_at(root: &Path, n: usize) -> String {
         db_track_ids(root).swap_remove(n).1
     }
@@ -1951,25 +1980,8 @@ pub(crate) mod tests {
         let opts = two_songs(root);
         assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
         add_finder_podcast(root, &fwid);
-        // apart from the songs' ids, as in a database iTunes wrote
+        apart_from_songs(root, &fwid);
         let path = root.join("iPod_Control/iTunes/iTunesDB");
-        let mut db = ITunesDb::from_bytes(&fs::read(&path).unwrap()).unwrap();
-        let old = db.tracks()[2].get_u32(0x10);
-        let list = db.section_list(1).unwrap();
-        for m in list.children[2..].iter_mut() {
-            let id = m.get_u32(0x10);
-            m.set_u32(0x10, id + 1000);
-        }
-        for section in [2, 3] {
-            let podcasts = db.section_list(section).unwrap().children.last_mut();
-            for item in podcasts.unwrap().children.iter_mut() {
-                if item.is(b"mhip") && item.get_u32(0x18) >= old {
-                    let id = item.get_u32(0x18);
-                    item.set_u32(0x18, id + 1000);
-                }
-            }
-        }
-        fs::write(&path, hash58::sign(&db.to_bytes(), &fwid).unwrap()).unwrap();
         as_itunes_12(root, Some(&fwid));
 
         // with and without playlists of this app's, and again
@@ -2074,6 +2086,7 @@ pub(crate) mod tests {
         let mut opts = two_songs(root);
         assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
         add_finder_podcast(root, &fwid);
+        apart_from_songs(root, &fwid);
         as_itunes_12(root, None);
         let sysinfo = root.join("iPod_Control/Device/SysInfo");
         fs::write(&sysinfo, "ModelNumStr: M9460\n").unwrap();
@@ -2101,12 +2114,13 @@ pub(crate) mod tests {
             assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
             let on = look();
             for (on, before) in on.iter().zip(&before) {
-                assert_eq!(*on, (1, 1, before.2 + 1));
+                // "My shows" only repeats it
+                assert_eq!(*on, (1, 1, before.2));
             }
         }
         opts.all_podcasts_by_show = false;
         assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
-        assert_eq!(look(), before);
+        assert_eq!(look(), before.map(|b| (0, 0, b.2 - 1)));
     }
 
     #[test]

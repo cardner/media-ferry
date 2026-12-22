@@ -120,6 +120,9 @@ impl Chunk {
         if p > end {
             bail!("{} at {o:#x}: children overrun the record", tag_str(&tag));
         }
+        if &tag == b"mhyp" {
+            kids = titles_to_headings(kids);
+        }
         Ok((Chunk::new(&tag, header, kids, b[p..end].to_vec()), end))
     }
 
@@ -153,6 +156,20 @@ impl Chunk {
         out.extend(&self.body);
         out
     }
+}
+
+/// iTunes writes a podcast's heading (mhip) without counting its title (mhod)
+/// in its length, so the title reads as the playlist's. The playlist's own
+/// come before every mhip: one after an mhip is that one's.
+fn titles_to_headings(kids: Vec<Chunk>) -> Vec<Chunk> {
+    let mut out: Vec<Chunk> = Vec::with_capacity(kids.len());
+    for kid in kids {
+        match out.last_mut() {
+            Some(item) if kid.is(b"mhod") && item.is(b"mhip") => item.children.push(kid),
+            _ => out.push(kid),
+        }
+    }
+    out
 }
 
 pub fn tag_str(tag: &[u8; 4]) -> String {
@@ -312,5 +329,25 @@ pub(crate) mod tests {
     fn rejects_garbage() {
         assert!(ITunesDb::from_bytes(b"nope").is_err());
         assert!(ITunesDb::from_bytes(&[0u8; 64]).is_err());
+    }
+
+    #[test]
+    fn a_heading_keeps_the_title_itunes_puts_after_it() {
+        use crate::ipod::build::{mhip, string_mhod, TITLE};
+        let mut heading = mhip(0, 0);
+        heading.set_u32(0x10, 0x100);
+        heading.children = vec![string_mhod(TITLE, "Show")];
+        let kids = vec![string_mhod(TITLE, "Podcasts"), heading, mhip(7, 0)];
+        let whole = Chunk::new(b"mhyp", hdr(b"mhyp", 0x6C), kids, Vec::new()).to_bytes();
+        let at = whole.windows(4).position(|w| w == b"mhip").unwrap();
+        let header = whole[at + 4..at + 8].to_vec();
+        let mut itunes = whole.clone();
+        itunes[at + 8..at + 12].copy_from_slice(&header);
+        for bytes in [&whole, &itunes] {
+            let (mut list, _) = Chunk::parse(bytes, 0).unwrap();
+            assert_eq!(list.find(b"mhod").count(), 1);
+            assert!(list.find(b"mhip").all(|item| item.children.len() == 1));
+            assert_eq!(list.to_bytes(), whole);
+        }
     }
 }
