@@ -4,7 +4,7 @@
 #   curl -fsSL https://github.com/cardner/media-ferry/releases/latest/download/install.sh | sh
 #
 # It never uses sudo, changes PATH or touches your settings. To choose:
-#   MEDIA_FERRY_VERSION=v0.2.0   this version, not the latest
+#   MEDIA_FERRY_VERSION=v0.3.0   this version, not the latest
 #   MEDIA_FERRY_FILES=<folder>   release files already on this computer
 #   MEDIA_FERRY_NO_OPEN=1        do not open the app afterwards
 set -eu
@@ -39,7 +39,7 @@ main() {
     version=${MEDIA_FERRY_VERSION:-}
     case $version in
         '') from=$repo/releases/latest/download ;;
-        *[!A-Za-z0-9.+-]*) die "MEDIA_FERRY_VERSION should look like v0.2.0" ;;
+        *[!A-Za-z0-9.+-]*) die "MEDIA_FERRY_VERSION should look like v0.3.0" ;;
         *) from=$repo/releases/download/$version ;;
     esac
 
