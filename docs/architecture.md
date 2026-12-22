@@ -20,7 +20,10 @@ The first index is slow if every MP3 is hashed end to end, and the dashboard is 
 
 - **Launch** opens from the catalog. The library is walked only if the catalog has none yet. The dashboard asks for `i` once the library index is a day old.
 - `i` re-indexes changed folders. Sync, Preview and Cleanup walk first so the copy plan matches the disk.
-- **Fast walk:** each library folder's modified time is saved in the catalog (`dirs` table). A walk lists every folder one level at a time in parallel (8 at once on a network share), but stats files only in folders whose time changed. Adding, removing or renaming a file changes its folder's time; editing a file in place does not, so `I` (re-index whole library) reads every file.
+- **Fast walk:** each library folder's modified time and path are saved in the catalog (`dirs` table). A walk goes one level at a time in parallel (8 at once on a network share) and stats files only in folders whose time changed. Adding, removing or renaming a file or subfolder changes its folder's time; editing a file in place does not, so `I` (re-index whole library) reads every file.
+- **Unchanged folders are not listed:** once a walk has saved every folder (`dirs_complete:<volume>` in `meta`), a folder whose time is unchanged is only stat'd: its subfolders come from the saved list. On a 4,000-folder SMB library this took the walk from ~35–50 s to ~2–5 s. Every folder seen is saved, so the list stays complete; one too new to trust, one that could not be listed, and case twins (`CAKE` and `Cake` on a case-sensitive share, which share one folded key) and their parent are saved with time 0, so they are always listed.
+- **An empty library is not believed:** when a walk finds no audio at all, the catalog keeps its rows, and no plan is made (`library_problem` and `build_library_plan` in `src/sync.rs`), so Sync and Cleanup remove nothing. A drive that is not mounted often leaves an empty folder behind.
+- **Removals are held to the preview:** a run scans again after the yes. If it would remove a file the preview did not list (`unconfirmed_removals`), it stops and shows the new preview.
 - A folder that cannot be listed (a share refusing a request) keeps its catalog rows instead of reading as deleted.
 - **Tags:** besides artist, title, album and track number, the catalog keeps album artist, genre and year (FLAC/Ogg Vorbis comments, MP3 ID3). An older catalog gains the columns on start; `I` fills them in.
 
@@ -50,7 +53,9 @@ All without live hardware or live servers:
 - nested `sync.json` migration;
 - `--install-shortcut` IconLocation and macOS `.command` paths (in temp dirs);
 - audio-only walks that skip cover art, nested playlists and AppleDouble files while marking leftover player sidecars stale;
-- the credentials file (round trip, `0600` on macOS/Linux, first-run import only);
+- the credentials file (round trip, `0600` on macOS/Linux, first-run import only, never saved over when damaged, a saved secret only sent to its saved server, the old file's removal);
+- the secret stores (`src/secrets.rs`): moves between the file, a keychain kept in memory and a stand-in for 1Password's `op` (`tests/fake_op.py`, needs `python3`), with refusals, hangs and lost items. Tests never touch the real ones;
+- `.env` setting account variables only;
 - ListenBrainz listen payloads and feedback parsing, and scrobble batching that keeps unsent rows;
 - the Devices screen (plugged vs saved players, sprite and list layouts) and the sprites themselves.
 

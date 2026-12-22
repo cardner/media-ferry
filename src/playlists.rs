@@ -394,6 +394,7 @@ pub fn plan_device_with(
     sources: Vec<Source>,
     left_out: &dyn Fn(Origin, &str) -> bool,
 ) -> IpodPlan {
+    let _span = crate::trace::span("playlists.plan_device");
     let root = dev.root.as_path();
     let mut plan = IpodPlan {
         root: root.to_path_buf(),
@@ -714,6 +715,7 @@ pub fn listing_rows(plan: &IpodPlan) -> Vec<String> {
 /// and Navidrome as they are on the iPod (no network). None when the active
 /// player is not a connected iPod.
 pub fn ipod_listing(config: &AppConfig) -> Option<Vec<String>> {
+    let _span = crate::trace::span("playlists.ipod_listing");
     let (root, folder) = ipod_target(config)?;
     let index = LibraryIndex::from_catalog(&config.source_dir());
     let mut notes = Vec::new();
@@ -916,7 +918,8 @@ pub fn hidden_notes((dupes, thin): (usize, usize), notes: &mut Vec<String>) {
 // ── sources ────────────────────────────────────────────────────
 
 /// Library playlists (`playlist_dir`, Liked Songs excluded). None when the
-/// folder cannot be read, so their files on the iPod are kept.
+/// folder cannot be read or has none (a drive that is not mounted can leave an
+/// empty one), so their files on the iPod are kept.
 pub fn library_source(
     playlist_dir: &str,
     source_dir: &str,
@@ -925,7 +928,11 @@ pub fn library_source(
     if playlist_dir.is_empty() || !Path::new(playlist_dir).is_dir() {
         return None;
     }
-    let playlists = crate::sync::library_playlist_files(playlist_dir)
+    let files = crate::sync::library_playlist_files(playlist_dir);
+    if files.is_empty() {
+        return None;
+    }
+    let playlists = files
         .into_iter()
         .map(|path| {
             let name = path
@@ -1052,6 +1059,7 @@ pub fn ipod_target(config: &AppConfig) -> Option<(PathBuf, String)> {
 /// up) Navidrome playlists, so their tracks join the copy. AudioMuse mixes
 /// already on the iPod are kept as they are.
 pub fn sync_step(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Vec<String> {
+    let _span = crate::trace::span("playlists.sync_step");
     let Some((root, folder)) = ipod_target(config) else {
         return Vec::new();
     };
@@ -1068,8 +1076,10 @@ pub fn sync_step(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Vec<Stri
     let mut sources = Vec::new();
     match chosen_library_source(config, &index) {
         Some(s) => sources.push(s),
-        None => notes
-            .push("playlist folder not reachable; library playlists on the iPod kept".to_string()),
+        None => notes.push(
+            "playlist folder empty or not reachable; library playlists on the iPod kept"
+                .to_string(),
+        ),
     }
     let steps = &config.settings.sync_steps;
     if steps.audiomuse && crate::audiomuse::configured(config) {
@@ -1277,17 +1287,15 @@ impl RemoteCache {
     }
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
         let body = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        fs::write(path, body)
+        crate::private_file::write(path, body.as_bytes())
     }
 
     /// [`Self::load`], with the songs kept as missing matched again against
     /// the library as it is now (indexed or tagged since the last pull), so
     /// what counts as in the library never depends on when it was pulled.
     pub fn load_matched(library: &str) -> Self {
+        let _span = crate::trace::span("playlists.remote_cache_load_matched");
         let mut cache = Self::load(library);
         if cache
             .sources
@@ -1429,6 +1437,7 @@ pub fn remember(config: &AppConfig, sources: &[Source], notes: &mut Vec<String>)
 /// Read AudioMuse and Navidrome now (each that is set up) and keep their
 /// playlists in the cache. For the Choose music screen's `p`. Returns notes.
 pub fn refresh_remote(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Vec<String> {
+    let _span = crate::trace::span("playlists.refresh_remote");
     let mut notes = Vec::new();
     let index = LibraryIndex::from_catalog(&config.source_dir());
     if index.entries.is_empty() {
@@ -1547,6 +1556,10 @@ pub struct Pulled {
 /// Can the Playlists screen pull anything for the active player?
 pub fn pull_sources(config: &AppConfig) -> Vec<&'static str> {
     let mut out = Vec::new();
+    // AudioMuse writes its mixes as files on the player, and a Zune has none
+    if config.is_zune() {
+        return out;
+    }
     if crate::audiomuse::configured(config) && !crate::audiomuse::android_blocks_audiomuse(config) {
         out.push("AudioMuse");
     }
@@ -2464,9 +2477,11 @@ mod tests {
             ..Default::default()
         };
         let mut logs = Vec::new();
-        assert!(navidrome_source(std::slice::from_ref(&nav), &index, true, &mut logs)
-            .playlists
-            .is_empty());
+        assert!(
+            navidrome_source(std::slice::from_ref(&nav), &index, true, &mut logs)
+                .playlists
+                .is_empty()
+        );
         assert_eq!(
             navidrome_source(&[nav], &index, false, &mut logs).playlists[0]
                 .tracks

@@ -182,12 +182,32 @@ fn readme_shots() {
     app.begin("Syncing");
     // Overgrown is mid-copy: two tracks landed, the third half there.
     let album = "Static Gardens/Overgrown";
-    let tracks = ["01 Weeds", "02 Bloom", "03 Feedback Flowers", "04 Root System", "05 Compost"];
-    let files: Vec<(String, u64)> = tracks.iter().map(|t| (format!("{album}/{t}.mp3"), 10 << 20)).collect();
-    app.progress.lock().unwrap().copy_plan = std::sync::Arc::new(crate::rain::CopyPlan::from_files(files));
+    let tracks = [
+        "01 Weeds",
+        "02 Bloom",
+        "03 Feedback Flowers",
+        "04 Root System",
+        "05 Compost",
+    ];
+    let files: Vec<(String, u64)> = tracks
+        .iter()
+        .map(|t| (format!("{album}/{t}.mp3"), 10 << 20))
+        .collect();
+    app.progress.lock().unwrap().copy_plan =
+        std::sync::Arc::new(crate::rain::CopyPlan::from_files(files));
     let file = format!("+ {album}/03 Feedback Flowers.mp3");
-    super::note(&app.progress, &format!("+ {album}/01 Weeds.mp3"), 67 << 20, 150 << 20);
-    super::note(&app.progress, &format!("+ {album}/02 Bloom.mp3"), 77 << 20, 150 << 20);
+    super::note(
+        &app.progress,
+        &format!("+ {album}/01 Weeds.mp3"),
+        67 << 20,
+        150 << 20,
+    );
+    super::note(
+        &app.progress,
+        &format!("+ {album}/02 Bloom.mp3"),
+        77 << 20,
+        150 << 20,
+    );
     super::note(&app.progress, &file, 87 << 20, 150 << 20);
     {
         let mut p = app.progress.lock().unwrap();
@@ -278,7 +298,15 @@ fn pixels(buf: &ratatui::buffer::Buffer, scale: u32) -> image::RgbaImage {
 }
 
 /// Draw `frames` frames, `ms` apart, of a `cols`×`rows` widget into `name.gif`.
-fn gif(name: &str, cols: u16, rows: u16, scale: u32, frames: u64, ms: u64, mut draw: impl FnMut(u64, &mut ratatui::buffer::Buffer)) {
+fn gif(
+    name: &str,
+    cols: u16,
+    rows: u16,
+    scale: u32,
+    frames: u64,
+    ms: u64,
+    mut draw: impl FnMut(u64, &mut ratatui::buffer::Buffer),
+) {
     use image::codecs::gif::{GifEncoder, Repeat};
     let out = std::env::var("README_SHOTS_OUT").expect("README_SHOTS_OUT");
     let file = std::fs::File::create(format!("{out}/{name}.gif")).unwrap();
@@ -288,7 +316,8 @@ fn gif(name: &str, cols: u16, rows: u16, scale: u32, frames: u64, ms: u64, mut d
     for i in 0..frames {
         let mut buf = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, cols, rows));
         draw(i * ms, &mut buf);
-        enc.encode_frame(image::Frame::from_parts(pixels(&buf, scale), 0, 0, delay)).unwrap();
+        enc.encode_frame(image::Frame::from_parts(pixels(&buf, scale), 0, 0, delay))
+            .unwrap();
     }
 }
 
@@ -307,19 +336,36 @@ fn gifs(app: &App) {
     let first = crate::art::rasterize(&cover("Static Gardens/Overgrown"), cols, rows);
     let second = crate::art::rasterize(&cover("Mira Okonkwo/Field Notes"), cols, rows);
     let (per_album, rest) = (90u64, 14u64);
-    gif("track-rain", cols, rows, 8, per_album + rest + 30, 70, |ms, buf| {
-        let i = ms / 70;
-        let shown = if i < per_album + rest {
-            let done = (i.min(per_album) as f32 / per_album as f32) * 5.0;
-            let landing = crate::rain::Landing { tracks: 5, done: done.min(4.999) };
-            crate::rain::frame(&first, None, Some(landing), u64::MAX, 11)
-        } else {
-            let j = i - per_album - rest;
-            let landing = crate::rain::Landing { tracks: 4, done: j as f32 / 60.0 };
-            crate::rain::frame(&second, Some(&first), Some(landing), j * 70, 12)
-        };
-        super::ArtView { raster: Some(&shown) }.render(buf.area, buf);
-    });
+    gif(
+        "track-rain",
+        cols,
+        rows,
+        8,
+        per_album + rest + 30,
+        70,
+        |ms, buf| {
+            let i = ms / 70;
+            let shown = if i < per_album + rest {
+                let done = (i.min(per_album) as f32 / per_album as f32) * 5.0;
+                let landing = crate::rain::Landing {
+                    tracks: 5,
+                    done: done.min(4.999),
+                };
+                crate::rain::frame(&first, None, Some(landing), u64::MAX, 11)
+            } else {
+                let j = i - per_album - rest;
+                let landing = crate::rain::Landing {
+                    tracks: 4,
+                    done: j as f32 / 60.0,
+                };
+                crate::rain::frame(&second, Some(&first), Some(landing), j * 70, 12)
+            };
+            super::ArtView {
+                raster: Some(&shown),
+            }
+            .render(buf.area, buf);
+        },
+    );
 
     // Night music: a task with a total, from an empty sky to done.
     gif("night-music", 40, 20, 8, 160, 80, |ms, buf| {
@@ -350,12 +396,32 @@ fn gifs(app: &App) {
     .iter()
     .map(|a| crate::ferry::cover_from(&cover(a)))
     .collect();
-    gif("likes-ferry", 64, crate::ferry::ROWS, 5, crate::ferry::LOOP_MS / 100, 100, |ms, buf| {
-        crate::ferry::Ferry { ms, cargo: crate::ferry::Cargo::Covers(&covers) }.render(buf.area, buf);
-    });
+    gif(
+        "likes-ferry",
+        64,
+        crate::ferry::ROWS,
+        5,
+        crate::ferry::LOOP_MS / 100,
+        100,
+        |ms, buf| {
+            crate::ferry::Ferry {
+                ms,
+                cargo: crate::ferry::Cargo::Covers(&covers),
+            }
+            .render(buf.area, buf);
+        },
+    );
 
     // The header ferry: one loop of its smoke.
-    gif("header-ferry", crate::badge::WIDTH, crate::badge::ROWS, 12, 30, 68, |ms, buf| {
-        crate::badge::Badge { ms }.render(buf.area, buf);
-    });
+    gif(
+        "header-ferry",
+        crate::badge::WIDTH,
+        crate::badge::ROWS,
+        12,
+        30,
+        68,
+        |ms, buf| {
+            crate::badge::Badge { ms }.render(buf.area, buf);
+        },
+    );
 }

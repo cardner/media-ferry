@@ -34,6 +34,7 @@ const TAG_ALBUMARTIST: usize = 7;
 const TAG_PLAYCOUNT: usize = 15;
 const TAG_RATING: usize = 16;
 const TAG_LASTPLAYED: usize = 18;
+const TAG_LASTELAPSED: usize = 21;
 
 const FLAG_DELETED: i32 = 0x0001;
 const FLAG_DIRTYNUM: i32 = 0x0004;
@@ -60,6 +61,8 @@ pub struct Entry {
     pub playcount: u32,
     /// Local seconds, as RockWheel keeps it; 0 when never played.
     pub last_played: i64,
+    /// Where a podcast or a book was left, in ms; 0 at its start or end.
+    pub position_ms: u32,
 }
 
 pub struct Db {
@@ -192,6 +195,12 @@ impl Db {
                 rating: (seek(TAG_RATING).max(0) as u32).min(MAX_RATING),
                 playcount: seek(TAG_PLAYCOUNT).max(0) as u32,
                 last_played: seek(TAG_LASTPLAYED).max(0) as i64,
+                // the flag is the last field: a short entry has no place
+                position_ms: if entry_size >= (TAG_LASTELAPSED + 2) * 4 {
+                    seek(TAG_LASTELAPSED).max(0) as u32
+                } else {
+                    0
+                },
             });
         }
         Ok(Db {

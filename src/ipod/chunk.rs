@@ -105,7 +105,10 @@ impl Chunk {
             bail!("bad total length {total} for {} at {o:#x}", tag_str(&tag));
         }
         if is_leaf(&tag) {
-            return Ok((Chunk::new(&tag, header, Vec::new(), b[o + hlen..end].to_vec()), end));
+            return Ok((
+                Chunk::new(&tag, header, Vec::new(), b[o + hlen..end].to_vec()),
+                end,
+            ));
         }
         let mut kids = Vec::new();
         let mut p = o + hlen;
@@ -230,13 +233,18 @@ pub(crate) mod tests {
         title[0..4].copy_from_slice(b"mhod");
         put_u32(&mut title, 4, 24);
         put_u32(&mut title, 12, 1);
-        let name: Vec<u8> = "iPod".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        let name: Vec<u8> = "iPod"
+            .encode_utf16()
+            .flat_map(|u| u.to_le_bytes())
+            .collect();
         let mut body = Vec::new();
         for v in [1u32, name.len() as u32, 1, 0] {
             body.extend(v.to_le_bytes());
         }
         body.extend(name);
-        master.children.push(Chunk::new(b"mhod", title, Vec::new(), body));
+        master
+            .children
+            .push(Chunk::new(b"mhod", title, Vec::new(), body));
         let sec = |typ: u32, list: Chunk| {
             let mut h = hdr(b"mhsd", 0x60);
             put_u32(&mut h, 12, typ);
@@ -248,10 +256,27 @@ pub(crate) mod tests {
             b"mhbd",
             root_h,
             vec![
-                sec(1, Chunk::new(b"mhlt", hdr(b"mhlt", 0x5C), Vec::new(), Vec::new())),
-                sec(3, Chunk::new(b"mhlp", hdr(b"mhlp", 0x5C), vec![master.clone()], Vec::new())),
-                sec(2, Chunk::new(b"mhlp", hdr(b"mhlp", 0x5C), vec![master], Vec::new())),
-                sec(4, Chunk::new(b"mhla", hdr(b"mhla", 0x5C), Vec::new(), Vec::new())),
+                sec(
+                    1,
+                    Chunk::new(b"mhlt", hdr(b"mhlt", 0x5C), Vec::new(), Vec::new()),
+                ),
+                sec(
+                    3,
+                    Chunk::new(
+                        b"mhlp",
+                        hdr(b"mhlp", 0x5C),
+                        vec![master.clone()],
+                        Vec::new(),
+                    ),
+                ),
+                sec(
+                    2,
+                    Chunk::new(b"mhlp", hdr(b"mhlp", 0x5C), vec![master], Vec::new()),
+                ),
+                sec(
+                    4,
+                    Chunk::new(b"mhla", hdr(b"mhla", 0x5C), Vec::new(), Vec::new()),
+                ),
             ],
             Vec::new(),
         );

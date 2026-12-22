@@ -46,8 +46,8 @@ const TABLE2: [u8; 256] = hex256(
       A0E03B4DAE2AF5B0C8EBBB3C83539961172B047EBA77D626E169146355210C7D",
 );
 const FIXED: [u8; 18] = [
-    0x67, 0x23, 0xFE, 0x30, 0x45, 0x33, 0xF8, 0x90, 0x99, 0x21, 0x07, 0xC1, 0xD0, 0x12, 0xB2,
-    0xA1, 0x07, 0x81,
+    0x67, 0x23, 0xFE, 0x30, 0x45, 0x33, 0xF8, 0x90, 0x99, 0x21, 0x07, 0xC1, 0xD0, 0x12, 0xB2, 0xA1,
+    0x07, 0x81,
 ];
 
 // mhbd header fields involved in signing
@@ -224,8 +224,14 @@ mod tests {
         db[0x40] = 7;
         db[0xF0] = 0x55;
         for (guid, want) in [
-            ("000A27001234ABCD", "30a918a25579bf46b6a58f3edbb1185afbcd05e3"),
-            ("00D0E5F1A2B3C4D7", "fb9a01e2660790fba91de869e1c1bc58fd28f84e"),
+            (
+                "000A27001234ABCD",
+                "30a918a25579bf46b6a58f3edbb1185afbcd05e3",
+            ),
+            (
+                "00D0E5F1A2B3C4D7",
+                "fb9a01e2660790fba91de869e1c1bc58fd28f84e",
+            ),
         ] {
             let signed = sign(&db, &parse_guid(guid).unwrap()).unwrap();
             assert_eq!(hex::encode(&signed[HASH58]), want, "guid {guid}");

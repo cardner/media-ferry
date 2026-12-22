@@ -159,10 +159,18 @@ fn get(url: &str) -> Result<Value, ApiError> {
 }
 
 fn call(creds: &Credentials, method: &str, extra: &str) -> Result<Value, String> {
+    let mut creds = creds.clone();
+    let field = if creds.navidrome_uses_key() {
+        "navidrome_api_key"
+    } else {
+        "navidrome_password"
+    };
+    let secret = creds.secret(field);
+    creds.set(field, &secret.map_err(|e| format!("Navidrome: {e}"))?);
     let url = format!(
         "{}/rest/{method}?{}{extra}",
         base_url(&creds.navidrome_url),
-        auth_query(creds, &new_salt())
+        auth_query(&creds, &new_salt())
     );
     get(&url).map_err(|e| e.to_string())
 }

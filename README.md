@@ -32,6 +32,7 @@ One `media-ferry` binary (Windows `.exe`, macOS) that ferries your music library
 - [Keys](#keys)
 - [Supported players](#supported-players)
 - [Choosing music](#choosing-music)
+- [Podcasts](#podcasts)
 - [Accounts and settings](#accounts-and-settings)
 - [Likes, scrobbles and mixes](#likes-scrobbles-and-mixes)
 - [Several players](#several-players)
@@ -108,6 +109,7 @@ The panel beside the log is never empty while a task runs. Everything is drawn i
 | `4` | Choose music for this player |
 | `5` | Likes |
 | `6` | Upload scrobbles |
+| `7` | Podcasts for this player (iPods with RockWheel or RepriseOS, and Zunes) |
 | `9` | Clean up stale files |
 | `b` | Rebuild the iPod database (iPod only) |
 | `d` | Choose player |
@@ -119,6 +121,11 @@ The panel beside the log is never empty while a task runs. Everything is drawn i
 
 Greyed-out menu items do not apply to the active player.
 
+Sync and Clean up remove music that is not in the library or not chosen for the player, after showing you what goes. Two checks guard this:
+
+- If the library folder is missing or has no music in it (a drive that is not connected, say), nothing is planned and nothing is removed. The same goes for the playlist folder when playlists from it are chosen.
+- If a file you were not shown would be removed, the run stops and shows a new preview.
+
 ## Supported players
 
 Set the kind in Settings ▸ **Device**. Media Ferry detects most of them on its own.
@@ -129,6 +136,7 @@ Set the kind in Settings ▸ **Device**. Media Ferry detects most of them on its
 | <img src="assets/players/nw-wm1a.png" width="48" alt="NW-WM1A"> | `stock` (`wm1a`) | `DevIcon.fil` / `DevLogo.fil` | `MUSIC/` | relative `.m3u` | `Liked Songs.m3u` | `.scrobbler.log`, if a recorder writes it |
 | <img src="assets/players/nw-zx500.png" width="48" alt="NW-ZX500"> | `android-walkman` | set by hand | `Music/` | relative `.m3u8` | `Liked Songs.m3u8` | not used (the player has WiFi) |
 | <img src="assets/players/ipod.png" width="48" alt="iPod Classic"> | `ipod` (`rockbox`) | `iPod_Control/` | `iPod_Control/Music/Fnn/` | `/Playlists/*.m3u8` + iTunesDB | 5-star rating | `/.scrobbler.log` |
+| <img src="assets/players/zune-80.png" width="48" alt="Zune 80"> <img src="assets/players/zune-hd.png" width="48" alt="Zune HD"> | `zune` | USB (MTP) | `Music/` objects over MTP; lossless converted to AAC 256k | playlist objects | hearts | play counts, queued on this computer |
 
 After a copy, unplug and let the player rebuild its library (on Android: W. Music ▸ Update Database).
 
@@ -166,6 +174,15 @@ iPod Classic 6G/6.5G/7G dual-booting Rockbox and Apple firmware (stock or Repris
 
 The rest (playlists, play counts, scrobbles, artwork) is in [`docs/ipod.md`](docs/ipod.md).
 
+### Zune (classic and Zune HD)
+
+Not a drive: Media Ferry works over USB (MTP) and signs in with the Zune's MTPZ handshake, so it needs a key file you supply (`~/.mtpz-data`, or Settings ▸ **Zune key file**). FLAC, ALAC, WAV and the like are converted to AAC 256k with ffmpeg, or to WMA Lossless if you choose it (checked on the Zune HD). Plays are queued for ListenBrainz, hearts sync with your likes, and library playlists become Zune playlists. Checked on a classic Zune (Zune 80) and a 16 GB Zune HD.
+
+> [!IMPORTANT]
+> On a Mac, quit Image Capture and Photos before a sync: either can hold the Zune.
+
+Setup, formats, plays, hearts and troubleshooting are in [`docs/zune.md`](docs/zune.md).
+
 ## Choosing music
 
 Each player holds the whole library (the default) or only the music chosen for it. Press `4` (or Settings ▸ Music on this player):
@@ -190,9 +207,17 @@ Each player holds the whole library (the default) or only the music chosen for i
 
 The choice is saved in `sync.json` and can be edited by hand; see [`docs/selection.md`](docs/selection.md) for the format, the rules, `sample_gb` and `keep_existing`.
 
+## Podcasts
+
+On an iPod with RockWheel or RepriseOS, or a Zune, press `7` to follow podcasts and choose what goes on it. `+` finds one by name or by its feed's address, and `o` brings in another app's OPML list. Each podcast has a rule for this player, such as "3 newest unplayed", and you can pick or leave out single episodes. Press `s` to save; nothing is copied until you sync.
+
+A sync then checks the feeds, downloads what is missing and copies it to the player, which lists it under **Podcasts** with its cover. On RockWheel the files go to `/Podcasts/<podcast>/`; on RepriseOS they go among the music in `iPod_Control/Music/` and the iTunesDB says they are podcasts. Podcasts take their space before music does. Episodes you finished, or deleted on the iPod (RockWheel only), come off at the next sync and do not return. Only episodes Media Ferry copied are ever removed.
+
+On a Zune, episodes other software put there are used if your rules choose them, and are never removed. On other iPod firmware you can follow podcasts, but they are not copied yet. Podcasts Finder put on an iPod stay in its Podcasts menu.
+
 ## Accounts and settings
 
-ListenBrainz, AudioMuse and Navidrome are set up once in **Settings** (press `l`) and shared by every player. Credentials are saved per computer user, never on the player:
+ListenBrainz, AudioMuse, Navidrome and Podcast Index are set up once in **Settings** (press `l`) and shared by every player. Credentials are saved per computer user, never on the player:
 
 | OS | File |
 |---|---|
@@ -208,12 +233,23 @@ ListenBrainz, AudioMuse and Navidrome are set up once in **Settings** (press `l`
 | Navidrome URL | Your Navidrome (or other OpenSubsonic) server, for iPod playlists. |
 | Navidrome API key | Navidrome 0.65+: create a key in Navidrome and paste it. No password is stored. |
 | Navidrome user / password | Only for servers without API keys. Sent only as a salted token. |
+| Podcast Index key / secret | Optional. Podcast searches then cover Podcast Index as well as Apple's directory. Both are free from [api.podcastindex.org](https://api.podcastindex.org/). |
+| fanart.tv key | Optional. More pictures for a Zune HD's artists ([docs/zune.md](docs/zune.md)). A personal key is free from [fanart.tv](https://fanart.tv/). |
+| Keep secrets in | Where tokens, keys and passwords are saved: `file` (the default), `keychain` or `1password`. See below. |
 | Sync: likes | Run the likes step during **Sync library**. On by default. |
+| Sync: missing artist pictures (Zune HD) | Download pictures for artists the library has none for, by MusicBrainz id. On by default. |
 | Sync: Navidrome playlists (iPod) | Pull Navidrome playlists during sync. On by default. |
 | Sync: AudioMuse mixes (iPod) | Pull AudioMuse mixes during sync. Off by default. |
 | Sync: ListenBrainz play counts (iPod) | Show ListenBrainz play counts on the iPod. On by default. |
 
-Tokens show only their first four characters. Type `-` in a prompt to clear a value. A switch that cannot run says why (*not an iPod*, *Navidrome not set up*, …). The switches are saved in `sync.json` as `sync_steps` once one is changed.
+**Where secrets are kept.** Type `file`, `keychain` or `1password` at **Keep secrets in**. Saved secrets are written to the new place, read back and compared before the old copy goes, and if any step fails they stay where they were. Addresses and user names stay in the credentials file. A secret is read when a task first needs it, and stays in memory until you close the app. If you refuse, the steps that need it are skipped and the log says so; the music still syncs.
+
+- `keychain` is macOS Keychain, Windows Credential Manager, or the Linux Secret Service (needs `secret-tool`, from `libsecret-tools` or `libsecret`). macOS asks for permission again after each update of Media Ferry, because the app is not signed.
+- `1password` needs [1Password's command-line tool](https://www.1password.dev/cli/) and, in the 1Password app, Settings ▸ Developer ▸ **Integrate with 1Password CLI**. On macOS 27, also allow the terminal you start Media Ferry from: System Settings ▸ Privacy & Security ▸ Files & Folders ▸ your terminal ▸ **Data shared by 1Password**, then quit and reopen the terminal. Media Ferry makes an item called *Media Ferry*. To choose the vault, and the account if you have several, type `1password Vault@my.1password.com`. To use an item you already have, copy a field's secret reference in 1Password and paste it (`op://…`) as the token, key or password. Media Ferry never changes those items.
+
+These protect backups and copied files. They give less protection from a harmful program running as you.
+
+Secrets show only as *saved*. A server whose address starts with `http://` is marked *not encrypted* when a secret is sent to it. If the credentials file is damaged, Settings says so and nothing is saved over it until you fix or delete it. The same goes for `sync.json`, and nothing is synced until then. A library or playlist folder must exist and not be on the player; one on a network share or removable drive can be saved while it is not connected. Type `-` in a prompt to clear a value. A switch that cannot run says why (*not an iPod*, *Navidrome not set up*, …). The switches are saved in `sync.json` as `sync_steps` once one is changed.
 
 <img src="assets/screens/settings.png" width="840" alt="Settings">
 
@@ -239,7 +275,7 @@ Press `d` to see every player, plugged in or saved:
 
 <img src="assets/screens/devices.png" width="840" alt="Devices: two players plugged in, one saved, each shown with a picture of the player">
 
-Terminals that show pictures draw each player's own artwork: iTerm2 and WezTerm (inline images), kitty and Ghostty (the kitty graphics protocol). Other terminals, and tmux or screen, get the same players as pixel sprites made of text. Set `MEDIA_FERRY_IMAGES` to `iterm`, `kitty` or `off` to choose by hand.
+Terminals that show pictures draw each player's own artwork: iTerm2 and WezTerm (inline images), kitty and Ghostty (the kitty graphics protocol). Other terminals, and tmux or screen, get the same players as pixel sprites made of text. Podcast covers work the same way. Set `MEDIA_FERRY_IMAGES` to `iterm`, `kitty` or `off` to choose by hand.
 
 `←→` move, `⏎` makes a player active, `r` looks again, `c` copies another player's chosen music to the active one, `esc` goes back. The active player has a green ●. A rescan keeps the active player while it is plugged in, otherwise it picks the first one found. An SD card is paired with its player only through the card serial saved in that player's profile.
 
@@ -248,14 +284,24 @@ Terminals that show pictures draw each player's own artwork: iTerm2 and WezTerm 
 <details>
 <summary>Files</summary>
 
+`sync.json`, `.env` and the dot folders are in the program's folder or the nearest folder above it that holds a `sync.json`. Set `SONY_SYNC_ROOT` to use another. The folder you start the app from is never used, as these files choose servers and programs to run.
+
 | What | Where |
 |---|---|
 | Settings and per-player profiles | `sync.json` (a `devices` map keyed by volume serial) |
-| File catalog | `.sony-sync/catalog.sqlite` |
-| Likes state | `.likesync/state.json` |
+| File catalog: names, tags and sizes of your music | `.sony-sync/catalog.sqlite` |
+| Likes state: liked songs and the last likes sync | `.likesync/state.json` |
 | Pulled playlists (offline copy) | `.sony-sync/remote_playlists.json` |
+| Task logs, with file names (newest 30) | `.sony-sync/logs/` |
+| Zune plays waiting for ListenBrainz | `.sony-sync/zune/` |
+| Converted music, artist pictures, podcast episodes | `.sony-sync/zune-convert/`, `artist-pictures/` and `podcasts/` beside it |
+| Accounts, and podcast subscriptions | `credentials.json` and `podcasts.json`; see [Accounts and settings](#accounts-and-settings) |
 | On the player | `.walkman-sync/` (playlist plan, iPod tag cache) |
 | Downloaded ADB tools | `%LOCALAPPDATA%\Media Ferry\platform-tools` or `~/Library/Application Support/Media Ferry/platform-tools` |
+
+On macOS and Linux, only your user can open these files; the app sees to that each time it starts. On Windows they have the rights of the folder they are in. Nothing here is encrypted (secrets moved to a keychain or 1Password are not here), so an unencrypted backup of these folders can be read.
+
+To delete it all, quit the app, then delete `sync.json`, `likesync.json`, `.env`, `.sony-sync/`, `.likesync/` and the folder that holds `credentials.json`. Before that, set **Keep secrets in** to `file` if you moved them, so no copy stays in the keychain. Upload waiting plays first: deleting `.sony-sync/` loses them. Your music and what is on the players stay. To let go of an account, also revoke its token or key on that service's site.
 
 </details>
 
@@ -264,10 +310,13 @@ Terminals that show pictures draw each player's own artwork: iTerm2 and WezTerm 
 
 | Variable | Effect |
 |---|---|
+| `SONY_SYNC_ROOT` | Folder for `sync.json`, `.env`, the catalog and likes state |
 | `SONY_SYNC_CREDENTIALS` | Path to `credentials.json` |
 | `SONY_SYNC_ADB` | Path to `adb` (a `platform-tools` folder next to the exe is also used) |
 | `SONY_SYNC_NO_ADB_FETCH=1` | Do not download platform-tools. Google's Android SDK license applies to the download. |
-| `LISTENBRAINZ_TOKEN`, `LISTENBRAINZ_URL`, `AUDIOMUSE_URL`, `AUDIOMUSE_TOKEN`, `NAVIDROME_URL`, `NAVIDROME_API_KEY`, `NAVIDROME_USER`, `NAVIDROME_PASSWORD` | Used when the matching Settings row is empty (environment or `.env`) |
+| `LISTENBRAINZ_TOKEN`, `LISTENBRAINZ_URL`, `AUDIOMUSE_URL`, `AUDIOMUSE_TOKEN`, `NAVIDROME_URL`, `NAVIDROME_API_KEY`, `NAVIDROME_USER`, `NAVIDROME_PASSWORD`, `PODCASTINDEX_KEY`, `PODCASTINDEX_SECRET`, `FANART_KEY` | Used when the matching Settings row is empty (environment or `.env`). A server's address is not used when its token, key or password is saved in Settings. |
+
+`.env` sets only the account variables in the last row.
 
 </details>
 
@@ -275,7 +324,7 @@ On a Mac, a Windows library path like `\\server\share` is tried as `/Volumes/<sh
 
 ## Upgrading
 
-From the Python app (Walkman Sync): `sync.json`, the catalog and likes state use the same format, so your library is not re-hashed. An old `credentials.json` and downloaded platform-tools are picked up automatically, and `.walkman-sync/` on each player keeps its name.
+From the Python app (Walkman Sync): `sync.json`, the catalog and likes state use the same format, so your library is not re-hashed. An old `credentials.json` is moved to the new folder, and deleted once the new file holds everything in it; if the two differ, Settings offers to delete it. Downloaded platform-tools are picked up automatically, and `.walkman-sync/` on each player keeps its name.
 
 From the Last.fm version: likes and scrobbles now go to ListenBrainz.
 
@@ -299,4 +348,4 @@ Screenshots and animations are drawn from the real screens and widgets with a ma
 
 Media Ferry is free software under the **GNU General Public License v3.0 or later**. See [`COPYING`](COPYING).
 
-Code written before the switch (up to commit `6aba6d2`) was MIT-licensed; that notice is kept in [`LICENSES/MIT.txt`](LICENSES/MIT.txt). The iPod database support (`src/ipod/`) is ported from [morgenman/RepriseOS-Sync-Tool](https://github.com/morgenman/RepriseOS-Sync-Tool) (GPL-3.0); see [`docs/ipod-rockbox-plan.md`](docs/ipod-rockbox-plan.md).
+Code written before the switch (up to commit `6aba6d2`) was MIT-licensed; that notice is kept in [`LICENSES/MIT.txt`](LICENSES/MIT.txt). The iPod database support (`src/ipod/`) is ported from [morgenman/RepriseOS-Sync-Tool](https://github.com/morgenman/RepriseOS-Sync-Tool) (GPL-3.0), at commit `477c54f`. The WMA Lossless encoder and its file writer (`src/zune/wmal.rs`, `src/zune/asf.rs`) are ported from [an ffmpeg fork](https://github.com/magicisinthehole/FFmpeg-with-WMA-Lossless-Enc) by Andrew Moe and from FFmpeg (LGPL-2.1 or later), and are distributed here under the GPL.

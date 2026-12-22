@@ -196,7 +196,9 @@ fn unescape_mount(field: &str) -> String {
         if bytes[i] == b'\\' && i + 4 <= bytes.len() {
             let oct = &bytes[i + 1..i + 4];
             if oct.iter().all(|b| (b'0'..=b'7').contains(b)) {
-                let n = oct.iter().fold(0u32, |acc, b| acc * 8 + u32::from(b - b'0'));
+                let n = oct
+                    .iter()
+                    .fold(0u32, |acc, b| acc * 8 + u32::from(b - b'0'));
                 if let Ok(n) = u8::try_from(n) {
                     out.push(n);
                     i += 4;
@@ -240,8 +242,19 @@ pub fn find_mount<'a>(mounts: &'a [MountEntry], path: &str) -> Option<&'a MountE
 /// Never unmount the system's own file systems.
 pub fn linux_mount_is_safe(entry: &MountEntry) -> bool {
     const SYSTEM: &[&str] = &[
-        "/", "/boot", "/boot/efi", "/efi", "/home", "/usr", "/var", "/opt", "/srv", "/root",
-        "/tmp", "/nix", "/snap",
+        "/",
+        "/boot",
+        "/boot/efi",
+        "/efi",
+        "/home",
+        "/usr",
+        "/var",
+        "/opt",
+        "/srv",
+        "/root",
+        "/tmp",
+        "/nix",
+        "/snap",
     ];
     let mp = entry.mount.trim_end_matches('/');
     let mp = if mp.is_empty() { "/" } else { mp };
@@ -441,8 +454,8 @@ mod tests {
         })
         .unwrap();
         assert_eq!(got.len(), 1);
-        let got = pick_volumes("/Volumes/WALKMAN/MUSIC", "/Volumes/WALKMAN/MUSIC", |_| true)
-            .unwrap();
+        let got =
+            pick_volumes("/Volumes/WALKMAN/MUSIC", "/Volumes/WALKMAN/MUSIC", |_| true).unwrap();
         assert_eq!(got.len(), 1);
     }
 
@@ -498,7 +511,10 @@ mod tests {
     #[test]
     fn macos_commands_eject_then_unmount() {
         let cmds = macos_commands("/Volumes/WALKMAN");
-        assert_eq!(cmds[0], ("diskutil", vec!["eject".into(), "/Volumes/WALKMAN".into()]));
+        assert_eq!(
+            cmds[0],
+            ("diskutil", vec!["eject".into(), "/Volumes/WALKMAN".into()])
+        );
         assert_eq!(cmds[1].1[0], "unmount");
         assert!(macos_mount_is_safe("/Volumes/WALKMAN"));
         assert!(!macos_mount_is_safe("/"));

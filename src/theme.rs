@@ -31,17 +31,29 @@ pub const YELLOW: Color = Color::Rgb(255, 207, 115);
 
 /// Fill `area` with the ink background and soft text.
 pub fn paint(frame: &mut Frame, area: Rect) {
-    frame.render_widget(Block::default().style(Style::default().bg(INK).fg(TEXT)), area);
+    frame.render_widget(
+        Block::default().style(Style::default().bg(INK).fg(TEXT)),
+        area,
+    );
 }
 
 /// A key drawn as a keycap: amber on a dark cap.
 pub fn keycap(key: &str) -> Span<'static> {
-    Span::styled(format!(" {key} "), Style::default().fg(AMBER).bg(CAP).add_modifier(Modifier::BOLD))
+    Span::styled(
+        format!(" {key} "),
+        Style::default()
+            .fg(AMBER)
+            .bg(CAP)
+            .add_modifier(Modifier::BOLD),
+    )
 }
 
 /// A keycap and its muted label.
 pub fn hint(key: &str, label: &str) -> Vec<Span<'static>> {
-    vec![keycap(key), Span::styled(format!(" {label}   "), Style::default().fg(MUTED))]
+    vec![
+        keycap(key),
+        Span::styled(format!(" {label}   "), Style::default().fg(MUTED)),
+    ]
 }
 
 /// A panel: a thin border (gray, or `accent` for the one that needs the
@@ -54,7 +66,10 @@ pub fn panel(title: &str, accent: Color) -> Block<'static> {
     if title.is_empty() {
         block
     } else {
-        block.title(Span::styled(format!(" {title} "), Style::default().fg(MUTED)))
+        block.title(Span::styled(
+            format!(" {title} "),
+            Style::default().fg(MUTED),
+        ))
     }
 }
 
@@ -65,7 +80,10 @@ pub fn popup(title: &str, accent: Color) -> Block<'static> {
         .border_style(Style::default().fg(accent))
         .style(Style::default().bg(CAP).fg(TEXT))
         .padding(Padding::horizontal(1))
-        .title(Span::styled(format!(" {title} "), Style::default().fg(accent).add_modifier(Modifier::BOLD)))
+        .title(Span::styled(
+            format!(" {title} "),
+            Style::default().fg(accent).add_modifier(Modifier::BOLD),
+        ))
 }
 
 /// The title of a screen past the menu: `esc ‹ Menu   MEDIA FERRY › NAME   detail`.
@@ -74,12 +92,21 @@ pub fn page_title(name: &str, detail: &str) -> Line<'static> {
         Span::raw(" "),
         keycap("esc"),
         Span::styled(" ‹ Menu   ", Style::default().fg(TEXT)),
-        Span::styled("MEDIA FERRY", Style::default().fg(AMBER).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            "MEDIA FERRY",
+            Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+        ),
         Span::styled(" › ", Style::default().fg(SEP)),
-        Span::styled(name.to_uppercase(), Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled(
+            name.to_uppercase(),
+            Style::default().add_modifier(Modifier::BOLD),
+        ),
     ];
     if !detail.is_empty() {
-        spans.push(Span::styled(format!("   {detail}"), Style::default().fg(MUTED)));
+        spans.push(Span::styled(
+            format!("   {detail}"),
+            Style::default().fg(MUTED),
+        ));
     }
     Line::from(spans)
 }
@@ -96,7 +123,13 @@ pub fn footer(frame: &mut Frame, area: Rect, keys: &[(&str, &str)], note: &str) 
     }
     let keys = Line::from(spans);
     let lines = if area.height >= 2 {
-        vec![Line::from(Span::styled("─".repeat(area.width as usize), Style::default().fg(RULE))), keys]
+        vec![
+            Line::from(Span::styled(
+                "─".repeat(area.width as usize),
+                Style::default().fg(RULE),
+            )),
+            keys,
+        ]
     } else {
         vec![keys]
     };

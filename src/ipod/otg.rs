@@ -34,7 +34,11 @@ fn parse(data: &[u8]) -> Option<(usize, usize, Vec<u32>)> {
     if hlen < 16 || elen < 4 || hlen + count.checked_mul(elen)? > data.len() {
         return None;
     }
-    Some((hlen, elen, (0..count).map(|i| u32_at(data, hlen + i * elen)).collect()))
+    Some((
+        hlen,
+        elen,
+        (0..count).map(|i| u32_at(data, hlen + i * elen)).collect(),
+    ))
 }
 
 fn is_otg_name(name: &str) -> bool {
@@ -48,15 +52,24 @@ fn is_otg_name(name: &str) -> bool {
 /// The On-The-Go files in `itunes`, read against the track ids of the iTunesDB
 /// now on the iPod, in track-list order.
 pub fn read(itunes: &Path, track_ids: &[u32]) -> Vec<OtgFile> {
-    let Ok(dir) = fs::read_dir(itunes) else { return Vec::new() };
+    let Ok(dir) = fs::read_dir(itunes) else {
+        return Vec::new();
+    };
     let mut out: Vec<OtgFile> = dir
         .flatten()
         .filter(|e| is_otg_name(&e.file_name().to_string_lossy()))
         .filter_map(|e| {
             let data = fs::read(e.path()).ok()?;
             let (_, _, idx) = parse(&data)?;
-            let entries = idx.iter().map(|&i| track_ids.get(i as usize).copied()).collect();
-            Some(OtgFile { path: e.path(), data, entries })
+            let entries = idx
+                .iter()
+                .map(|&i| track_ids.get(i as usize).copied())
+                .collect();
+            Some(OtgFile {
+                path: e.path(),
+                data,
+                entries,
+            })
         })
         .collect();
     out.sort_by(|a, b| a.path.cmp(&b.path));
@@ -73,12 +86,17 @@ impl OtgFile {
     /// indices pointing at the same tracks; tracks no longer listed are dropped.
     pub fn remapped(&self, new_ids: &[u32]) -> Vec<u8> {
         let (hlen, elen, _) = parse(&self.data).expect("parsed when read");
-        let pos: std::collections::HashMap<u32, u32> =
-            new_ids.iter().enumerate().map(|(i, &id)| (id, i as u32)).collect();
+        let pos: std::collections::HashMap<u32, u32> = new_ids
+            .iter()
+            .enumerate()
+            .map(|(i, &id)| (id, i as u32))
+            .collect();
         let mut out = self.data[..hlen].to_vec();
         let mut kept = 0u32;
         for (n, id) in self.entries.iter().enumerate() {
-            let Some(&new) = id.and_then(|id| pos.get(&id)) else { continue };
+            let Some(&new) = id.and_then(|id| pos.get(&id)) else {
+                continue;
+            };
             out.extend(new.to_le_bytes());
             out.extend(&self.data[hlen + n * elen + 4..hlen + (n + 1) * elen]);
             kept += 1;
@@ -117,14 +135,22 @@ pub(crate) mod tests {
         fs::write(dir.path().join("iTunesDB"), b"not otg").unwrap();
         let files = read(dir.path(), &[100, 101, 102]);
         assert_eq!(files.len(), 2);
-        assert_eq!(files[0].ids().collect::<Vec<_>>(), vec![102, 100], "index 9 is past the list");
+        assert_eq!(
+            files[0].ids().collect::<Vec<_>>(),
+            vec![102, 100],
+            "index 9 is past the list"
+        );
         assert_eq!(files[1].ids().collect::<Vec<_>>(), vec![101]);
 
         // 100 moved to the end, 102 removed
         let out = files[0].remapped(&[101, 100]);
         let (hlen, elen, idx) = parse(&out).unwrap();
         assert_eq!((hlen, elen, idx), (0x14, 8, vec![1]));
-        assert_eq!(u32_at(&out, hlen + 4), 0xA1, "entry tail kept with its track");
+        assert_eq!(
+            u32_at(&out, hlen + 4),
+            0xA1,
+            "entry tail kept with its track"
+        );
     }
 
     #[test]

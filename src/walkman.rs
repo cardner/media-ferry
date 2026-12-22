@@ -21,6 +21,13 @@ pub const KIND_ANDROID: &str = "android-walkman";
 pub const KIND_STOCK: &str = "stock";
 /// An iPod (Rockbox dual-boot) whose Apple side reads an iTunesDB.
 pub const KIND_IPOD: &str = "ipod";
+/// A Microsoft Zune (HD or classic), reached over USB as `zune://<serial>`.
+pub const KIND_ZUNE: &str = "zune";
+
+/// Kinds with one volume and no card slot: music always goes to the player.
+pub fn single_volume(kind: &str) -> bool {
+    kind == KIND_IPOD || kind == KIND_ZUNE
+}
 pub const PENDING_DEVICE_ID: &str = "pending";
 pub const APP_TITLE: &str = "Media Ferry";
 /// The app's name before it carried more than Walkmans: its folders are still read.
@@ -115,6 +122,15 @@ pub struct DeviceProfile {
         skip_serializing_if = "crate::selection::Selection::is_default"
     )]
     pub selection: crate::selection::Selection,
+    /// Which podcast episodes go on this player. See `podcast/rules.rs`.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::podcast::rules::PodcastSelection::is_default"
+    )]
+    pub podcasts: crate::podcast::rules::PodcastSelection,
+    /// Zune: lossless music goes on as WMA Lossless instead of AAC 256k.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub zune_lossless: bool,
 }
 
 fn is_true(v: &bool) -> bool {
@@ -160,6 +176,8 @@ impl Default for DeviceProfile {
             sample_seed: 0,
             keep_existing: false,
             selection: crate::selection::Selection::default(),
+            podcasts: Default::default(),
+            zune_lossless: false,
         }
     }
 }
@@ -190,9 +208,10 @@ impl DeviceProfile {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SyncSettings {
-    #[serde(default = "default_source")]
+    /// Empty until it is set in Settings.
+    #[serde(default)]
     pub source_dir: String,
-    #[serde(default = "default_source")]
+    #[serde(default)]
     pub playlist_dir: String,
     #[serde(default)]
     pub excluded_albums: String,
@@ -208,6 +227,17 @@ pub struct SyncSettings {
     /// service. A service that is not set up is skipped either way.
     #[serde(default, skip_serializing_if = "SyncSteps::is_default")]
     pub sync_steps: SyncSteps,
+    /// MTPZ key file for Zunes; empty = `~/.mtpz-data`. See `zune::keys`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub zune_key_file: String,
+    /// ffmpeg for converting music for a Zune; empty = find one. See
+    /// `zune::convert`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub zune_ffmpeg: String,
+    /// Why (part of) the saved file could not be read; empty when it could.
+    /// Nothing is synced, or saved over it, until it is fixed.
+    #[serde(skip)]
+    pub problem: String,
 }
 
 /// Sync's per-service switches (Settings ▸ Sync: …).
@@ -222,6 +252,12 @@ pub struct SyncSteps {
     /// iPod: pull AudioMuse mixes (off by default: Playlists pulls them).
     #[serde(default)]
     pub audiomuse: bool,
+    /// Zune HD: download pictures for artists the library has none for.
+    #[serde(default = "default_true")]
+    pub artist_pictures: bool,
+    /// Podcasts: check the feeds of the podcasts on the player first.
+    #[serde(default = "default_true")]
+    pub podcast_feeds: bool,
 }
 
 impl Default for SyncSteps {
@@ -230,6 +266,8 @@ impl Default for SyncSteps {
             likes: true,
             navidrome: true,
             audiomuse: false,
+            artist_pictures: true,
+            podcast_feeds: true,
         }
     }
 }
@@ -240,9 +278,6 @@ impl SyncSteps {
     }
 }
 
-fn default_source() -> String {
-    r"\\WillineauVault\Music".into()
-}
 fn default_workers() -> u32 {
     1
 }
@@ -253,16 +288,132 @@ fn default_true() -> bool {
 impl Default for SyncSettings {
     fn default() -> Self {
         Self {
-            source_dir: default_source(),
-            playlist_dir: default_source(),
+            source_dir: String::new(),
+            playlist_dir: String::new(),
             excluded_albums: String::new(),
             copy_workers: 1,
             auto_detect_drives: true,
             active_device: String::new(),
             devices: BTreeMap::new(),
             sync_steps: SyncSteps::default(),
+            zune_key_file: String::new(),
+            zune_ffmpeg: String::new(),
+            problem: String::new(),
         }
     }
+}
+
+/// `sync.json` as saved, or what can be read of it and why the rest cannot.
+/// A missing file is an empty one.
+fn read_settings(path: &Path) -> Result<serde_json::Value, (serde_json::Value, String)> {
+    let empty = || serde_json::json!({});
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(empty()),
+        Err(e) => return Err((empty(), format!("{}: {e}", path.display()))),
+    };
+    // Notepad may start a file with a byte order mark
+    let data: serde_json::Value = match serde_json::from_str(text.trim_start_matches('\u{feff}')) {
+        Ok(data) => data,
+        Err(e) => {
+            let why = format!(
+                "{} is damaged (line {}): fix or delete it",
+                path.display(),
+                e.line()
+            );
+            return Err((empty(), why));
+        }
+    };
+    let bad = |what: &str| format!("{}: cannot read {what}. Fix it by hand", path.display());
+    let problem = if !data.is_object() {
+        Some(bad("the settings"))
+    } else if let Some(key) = [
+        "source_dir",
+        "playlist_dir",
+        "excluded_albums",
+        "active_device",
+    ]
+    .into_iter()
+    .find(|k| data.get(*k).is_some_and(|v| !v.is_string()))
+    {
+        Some(bad(key))
+    } else if data
+        .get("sync_steps")
+        .is_some_and(|v| serde_json::from_value::<SyncSteps>(v.clone()).is_err())
+    {
+        Some(bad("sync_steps"))
+    } else {
+        match data.get("devices") {
+            None => None,
+            Some(serde_json::Value::Object(map)) => map
+                .iter()
+                .find(|(_, v)| serde_json::from_value::<DeviceProfile>((*v).clone()).is_err())
+                .map(|(key, _)| bad(&format!("the player {key}"))),
+            Some(_) => Some(bad("devices")),
+        }
+    };
+    match problem {
+        Some(problem) => Err((data, problem)),
+        None => Ok(data),
+    }
+}
+
+/// A library or playlist folder as typed: the path to save, and whether it is
+/// there now. A network or removable drive may be away; anything else must
+/// exist. Never a folder on the player (`players`: its music folders), nor one
+/// that holds it: a sync would read what it writes.
+pub fn check_folder(typed: &str, players: &[String]) -> Result<(String, bool), String> {
+    let typed = typed.trim();
+    let typed = ['"', '\'']
+        .iter()
+        .find_map(|q| typed.strip_prefix(*q)?.strip_suffix(*q))
+        .unwrap_or(typed);
+    let path = match typed
+        .strip_prefix("~/")
+        .and_then(|r| Some((r, dirs::home_dir()?)))
+    {
+        Some((rest, home)) => home.join(rest).to_string_lossy().into_owned(),
+        None => typed.to_string(),
+    };
+    let share = path.starts_with("\\\\");
+    if !share && !Path::new(&path).is_absolute() {
+        return Err("type the whole path of the folder".into());
+    }
+    let found = resolve_library_path(&path);
+    let real = |p: &str| fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
+    let folder = real(&found);
+    for music in players
+        .iter()
+        .filter(|m| !m.is_empty() && !storage::is_remote(m))
+    {
+        let volume = volume_root(music);
+        let on_player = folder.starts_with(real(music))
+            || (volume != "/" && !volume.is_empty() && folder.starts_with(real(&volume)));
+        if on_player || real(music).starts_with(&folder) {
+            return Err(
+                "that folder is on the player, or holds it: choose the one on your computer".into(),
+            );
+        }
+    }
+    match fs::metadata(&found) {
+        Ok(m) if !m.is_dir() => Err("that is a file, not a folder".into()),
+        Ok(_) => match fs::read_dir(&found) {
+            Ok(_) => Ok((path, true)),
+            Err(e) => Err(format!("that folder cannot be read: {e}")),
+        },
+        Err(_) if share || may_be_away(Path::new(&path)) => Ok((path, false)),
+        Err(_) => Err(format!("there is no folder {path}")),
+    }
+}
+
+/// On a drive that is not mounted now?
+fn may_be_away(path: &Path) -> bool {
+    if cfg!(windows) {
+        return path.ancestors().last().is_some_and(|root| !root.exists());
+    }
+    ["/Volumes", "/media", "/mnt", "/run/media"]
+        .iter()
+        .any(|at| path.starts_with(at) && path != Path::new(at))
 }
 
 impl SyncSettings {
@@ -271,9 +422,11 @@ impl SyncSettings {
     }
 
     pub fn load_from(path: &Path) -> Self {
-        let text = fs::read_to_string(path).unwrap_or_default();
-        let data: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::json!({}));
         let mut settings = SyncSettings::default();
+        let data = read_settings(path).unwrap_or_else(|(data, problem)| {
+            settings.problem = problem;
+            data
+        });
         if let Some(s) = data.get("source_dir").and_then(|v| v.as_str()) {
             settings.source_dir = s.to_string();
         }
@@ -291,6 +444,18 @@ impl SyncSettings {
         }
         if let Some(s) = data.get("active_device").and_then(|v| v.as_str()) {
             settings.active_device = s.to_string();
+        }
+        if let Some(s) = data.get("zune_key_file").and_then(|v| v.as_str()) {
+            settings.zune_key_file = s.to_string();
+        }
+        if let Some(s) = data.get("zune_ffmpeg").and_then(|v| v.as_str()) {
+            settings.zune_ffmpeg = s.to_string();
+        }
+        // A missing switch keeps its default, so an older file still loads.
+        if let Some(steps) = data.get("sync_steps").filter(|v| v.is_object()) {
+            if let Ok(steps) = serde_json::from_value::<SyncSteps>(steps.clone()) {
+                settings.sync_steps = steps;
+            }
         }
         if let Some(map) = data.get("devices").and_then(|v| v.as_object()) {
             if !map.is_empty() {
@@ -378,8 +543,12 @@ impl SyncSettings {
     }
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        let text = serde_json::to_string_pretty(self).unwrap_or_else(|_| "{}".into());
-        fs::write(path, text + "\n")
+        // what cannot be read would be lost
+        if let Err((_, problem)) = read_settings(path) {
+            return Err(std::io::Error::other(problem));
+        }
+        let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        crate::private_file::write(path, (text + "\n").as_bytes())
     }
 
     pub fn active_profile(&self) -> Option<&DeviceProfile> {
@@ -414,23 +583,23 @@ impl SyncSettings {
             None => String::new(),
         }
     }
-    /// Empty on an iPod: it has no card slot, so a second volume is never its SD.
+    /// Empty on an iPod or Zune: no card slot, so a second volume is never its SD.
     pub fn sd_drive(&self) -> String {
         self.active_profile()
-            .filter(|p| p.device_kind != KIND_IPOD)
+            .filter(|p| !single_volume(&p.device_kind))
             .map(|p| p.sd_drive.clone())
             .unwrap_or_default()
     }
-    /// Always internal on an iPod (no SD card).
+    /// Always internal on an iPod or Zune (no SD card).
     pub fn dest(&self) -> String {
         match self.active_profile() {
-            Some(p) if p.device_kind == KIND_IPOD => DEST_INTERNAL.into(),
+            Some(p) if single_volume(&p.device_kind) => DEST_INTERNAL.into(),
             Some(p) => p.dest.clone(),
             None => DEST_AUTO.into(),
         }
     }
     pub fn has_sd_slot(&self) -> bool {
-        self.device_kind() != KIND_IPOD
+        !single_volume(&self.device_kind())
     }
     /// iPod only: the firmware the active iPod runs, from `ipod_firmware`
     /// or, when that is empty/"auto", from its files. None for other players.
@@ -525,6 +694,9 @@ pub fn boot_serial_from_sector(sector: &[u8]) -> Option<u32> {
 pub fn get_volume_serial(path: &str) -> String {
     if path.is_empty() {
         return String::new();
+    }
+    if crate::zune::device::is_zune_path(path) {
+        return storage::serial(path);
     }
     if let Some(marker) = serial_marker(path) {
         return marker;
@@ -986,6 +1158,7 @@ pub fn canonical_device_kind(raw: &str) -> Option<&'static str> {
         "android" | "android-walkman" | "zx500" | "a100" => Some(KIND_ANDROID),
         "stock" | "wm1a" => Some(KIND_STOCK),
         "ipod" | "ipod-classic" => Some(KIND_IPOD),
+        "zune" | "zune-hd" | "zune-classic" | "zune-30" | "zune-80" | "zune-120" => Some(KIND_ZUNE),
         _ if canonical_ipod_firmware(&folded).is_some() => Some(KIND_IPOD),
         _ => None,
     }
@@ -1020,6 +1193,7 @@ fn kind_for_new_profile(inferred: &str) -> String {
         KIND_ANDROID => KIND_ANDROID.into(),
         KIND_STOCK => KIND_STOCK.into(),
         KIND_IPOD => KIND_IPOD.into(),
+        KIND_ZUNE => KIND_ZUNE.into(),
         _ => KIND_CINDER.into(),
     }
 }
@@ -1051,6 +1225,10 @@ fn volume_present(path: &str) -> bool {
 /// Kind from files on a mounted volume. The volume label and the path
 /// (`D:\`, `adb://`, `mtp://`) are not evidence.
 pub fn evident_device_kind(internal_root: &str, sd_root: &str) -> Option<&'static str> {
+    // A Zune is known by its USB id, which `zune://` paths come from.
+    if crate::zune::device::is_zune_path(internal_root) {
+        return crate::zune::device::present(internal_root).then_some(KIND_ZUNE);
+    }
     let mounted: Vec<&str> = [internal_root, sd_root]
         .into_iter()
         .filter(|path| volume_present(path))
@@ -1261,6 +1439,12 @@ pub fn normalize_model(raw: &str) -> String {
 pub fn device_model(internal: &str, sd: &str) -> String {
     for path in [internal, sd] {
         if path.is_empty() {
+            continue;
+        }
+        if crate::zune::device::is_zune_path(path) {
+            if let Some(m) = crate::zune::device::model(path) {
+                return m.name().to_string();
+            }
             continue;
         }
         if let Some(rest) = path.strip_prefix("adb://") {
@@ -1705,6 +1889,10 @@ pub fn default_device_name(internal_drive: &str, sd_drive: &str, existing: &[Str
         if path.is_empty() {
             continue;
         }
+        if crate::zune::device::is_zune_path(path) {
+            label = storage::label(path);
+            break;
+        }
         if let Some(rest) = path.strip_prefix("mtp://") {
             if let Some(id) = rest.split('/').next() {
                 if !id.is_empty() {
@@ -1768,8 +1956,9 @@ pub fn merged_kind(saved: &str, evident: Option<&str>) -> String {
     match evident {
         Some(KIND_CINDER) => KIND_CINDER.into(),
         Some(KIND_IPOD) => KIND_IPOD.into(),
+        Some(KIND_ZUNE) => KIND_ZUNE.into(),
         Some(KIND_STOCK) if saved != KIND_CINDER => KIND_STOCK.into(),
-        Some(KIND_ANDROID) if ![KIND_STOCK, KIND_CINDER, KIND_IPOD].contains(&saved) => {
+        Some(KIND_ANDROID) if ![KIND_STOCK, KIND_CINDER, KIND_IPOD, KIND_ZUNE].contains(&saved) => {
             KIND_ANDROID.into()
         }
         _ => saved.to_string(),
@@ -1910,7 +2099,14 @@ pub fn live_budget_bytes(path: &str, held: u64) -> u64 {
     let Some((_, free)) = storage::disk_usage(path) else {
         return 0;
     };
-    (free + held).saturating_sub(HEADROOM_BYTES)
+    budget_from_free(free, held)
+}
+
+/// The room a sync may fill: free space and what the plan replaces, less
+/// headroom. A budget of 0 means "unknown, no limit", so a player too full to
+/// take anything gets 1 byte: nothing fits.
+fn budget_from_free(free: u64, held: u64) -> u64 {
+    (free + held).saturating_sub(HEADROOM_BYTES).max(1)
 }
 
 pub fn live_total_bytes(path: &str) -> u64 {
@@ -1921,6 +2117,9 @@ pub fn pick_dest(dest: &str, internal_drive: &str, sd_drive: &str) -> String {
     match dest {
         DEST_SD => sd_drive.to_string(),
         DEST_INTERNAL => internal_drive.to_string(),
+        // one drive (a Zune, an iPod, a Walkman without a card): nothing to
+        // compare, so no capacity read (which on a Zune opens the device)
+        _ if sd_drive.is_empty() => internal_drive.to_string(),
         _ => {
             let sd_total = live_total_bytes(sd_drive);
             let internal_total = live_total_bytes(internal_drive);
@@ -2154,6 +2353,126 @@ mod kind_tests {
         fs::write(root.join("default-capability.xml"), "<c/>").unwrap();
         let music = root.join("MUSIC").to_string_lossy().into_owned();
         assert_eq!(evident_device_kind(&music, ""), Some(KIND_ANDROID));
+    }
+
+    #[test]
+    fn damaged_settings_are_never_saved_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sync.json");
+        for text in [
+            "",
+            "{\"source_dir\": \"/m\",}",
+            "[]",
+            r#"{"source_dir": 5}"#,
+            r#"{"sync_steps": {"likes": "no"}}"#,
+            r#"{"devices": []}"#,
+            r#"{"active_device": "a", "devices": {"a": {"name": "A"}, "b": {"selection": 7}}}"#,
+        ] {
+            fs::write(&path, text).unwrap();
+            let settings = SyncSettings::load_from(&path);
+            assert!(!settings.problem.is_empty(), "{text}");
+            assert!(settings.save_to(&path).is_err(), "{text}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        }
+        // what can be read is still there to look at
+        assert_eq!(SyncSettings::load_from(&path).devices["a"].name, "A");
+
+        for text in ["{}", "\u{feff}{\"source_dir\": \"/m\", \"later\": 1}"] {
+            fs::write(&path, text).unwrap();
+            let settings = SyncSettings::load_from(&path);
+            assert_eq!(settings.problem, "", "{text}");
+            settings.save_to(&path).unwrap();
+        }
+        assert_eq!(SyncSettings::load_from(&path).source_dir, "/m");
+        assert_eq!(
+            SyncSettings::load_from(&dir.path().join("none")).problem,
+            ""
+        );
+        assert_eq!(SyncSettings::default().source_dir, "", "no one's own share");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_settings_file_stays_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (real, link) = (dir.path().join("synced.json"), dir.path().join("sync.json"));
+        fs::write(&real, "{}").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let settings = SyncSettings {
+            source_dir: "/m".into(),
+            ..SyncSettings::default()
+        };
+        settings.save_to(&link).unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(SyncSettings::load_from(&real).source_dir, "/m");
+    }
+
+    #[test]
+    fn only_a_usable_folder_is_taken_as_the_library() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |p: &str| tmp.path().join(p).to_string_lossy().into_owned();
+        fs::create_dir_all(at("lib/A")).unwrap();
+        fs::create_dir_all(at("player/MUSIC/A")).unwrap();
+        fs::write(at("song.flac"), "x").unwrap();
+        let players = [at("player/MUSIC"), String::new(), "zune://1".into()];
+        let check = |p: &str| check_folder(p, &players);
+
+        assert_eq!(check(&at("lib")), Ok((at("lib"), true)));
+        assert_eq!(check(&format!(" '{}' ", at("lib"))), Ok((at("lib"), true)));
+        for bad in [
+            at("none"),
+            at("song.flac"),
+            at("player"),
+            at("player/MUSIC"),
+            at("player/MUSIC/A"),
+            at(""),
+            "Music".into(),
+            "smb://server/Music".into(),
+        ] {
+            assert!(check(&bad).is_err(), "{bad}");
+        }
+        // a share or drive that is away now is kept, and said to be
+        let share = r"\\no-such-server\no such share";
+        assert_eq!(check_folder(share, &[]), Ok((share.into(), false)));
+        if cfg!(target_os = "macos") {
+            let drive = "/Volumes/no such drive/Music";
+            assert_eq!(check(drive), Ok((drive.into(), false)));
+        }
+    }
+
+    #[test]
+    fn sync_switches_survive_a_save_and_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sync.json");
+        let mut settings = SyncSettings::default();
+        settings.sync_steps = SyncSteps {
+            likes: false,
+            navidrome: false,
+            audiomuse: true,
+            artist_pictures: false,
+            podcast_feeds: true,
+        };
+        settings.save_to(&path).unwrap();
+        assert_eq!(
+            SyncSettings::load_from(&path).sync_steps,
+            settings.sync_steps
+        );
+
+        // Defaults are not written, and a file with only some switches keeps the rest.
+        SyncSettings::default().save_to(&path).unwrap();
+        assert_eq!(
+            SyncSettings::load_from(&path).sync_steps,
+            SyncSteps::default()
+        );
+        fs::write(&path, r#"{"sync_steps": {"likes": false}}"#).unwrap();
+        let loaded = SyncSettings::load_from(&path).sync_steps;
+        assert_eq!(
+            loaded,
+            SyncSteps {
+                likes: false,
+                ..SyncSteps::default()
+            }
+        );
     }
 
     #[test]
@@ -2693,5 +3012,14 @@ mod eta_tests {
     fn formats_rate() {
         assert_eq!(human_rate(800.0), "800 B/s");
         assert_eq!(human_rate(12.5 * 1024.0 * 1024.0), "12.5 MB/s");
+    }
+
+    #[test]
+    fn a_full_player_has_room_for_nothing_not_everything() {
+        let gb = 1024 * 1024 * 1024;
+        assert_eq!(crate::walkman::budget_from_free(10 * gb, 0), 10 * gb - crate::walkman::HEADROOM_BYTES);
+        assert_eq!(crate::walkman::budget_from_free(gb / 10, 0), 1, "0.1 GB free is under the headroom");
+        assert_eq!(crate::walkman::budget_from_free(0, 0), 1);
+        assert_eq!(crate::walkman::budget_from_free(gb / 10, 2 * gb), 2 * gb + gb / 10 - crate::walkman::HEADROOM_BYTES);
     }
 }

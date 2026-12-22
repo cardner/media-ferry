@@ -14,12 +14,7 @@ const EMBEDDED_ART_MAX: usize = 2 * 1024 * 1024;
 
 const HALF_BLOCK: char = '▀';
 const MATTE: (u8, u8, u8) = (16, 16, 16);
-const BAYER4: [[i16; 4]; 4] = [
-    [0, 8, 2, 10],
-    [12, 4, 14, 6],
-    [3, 11, 1, 9],
-    [15, 7, 13, 5],
-];
+const BAYER4: [[i16; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
 
 const SIDECAR_NAMES: &[&str] = &[
     "cover.jpg",
@@ -55,7 +50,8 @@ impl ArtRaster {
         if x >= self.width || y >= self.height {
             return None;
         }
-        self.cells.get((y as usize) * (self.width as usize) + x as usize)
+        self.cells
+            .get((y as usize) * (self.width as usize) + x as usize)
     }
 }
 
@@ -194,10 +190,7 @@ fn dither_chan(value: u8, bayer: i16, step: i16) -> u8 {
 }
 
 fn embedded_picture(path: &Path) -> Option<Vec<u8>> {
-    let name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
     if !storage::is_audio(name) {
         return None;
     }
@@ -438,13 +431,15 @@ mod tests {
         solid(12, 34, 56, 4, 4)
             .save(album.join("Cover.JPG"))
             .unwrap();
-        solid(1, 2, 3, 4, 4)
-            .save(album.join("folder.png"))
-            .unwrap();
+        solid(1, 2, 3, 4, 4).save(album.join("folder.png")).unwrap();
         fs::write(album.join("01.flac"), b"fLaC").unwrap();
         let found = find_sidecar(&album).unwrap();
         assert_eq!(
-            found.file_name().unwrap().to_string_lossy().to_ascii_lowercase(),
+            found
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .to_ascii_lowercase(),
             "cover.jpg"
         );
         let img = load_album_art(&album.join("01.flac")).expect("sidecar art");

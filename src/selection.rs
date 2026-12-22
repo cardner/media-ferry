@@ -143,6 +143,13 @@ impl Selection {
         self.includes_playlist(origin, name, id)
     }
 
+    /// Is a playlist from the library's own folder chosen?
+    pub fn needs_library_playlists(&self) -> bool {
+        self.include.iter().any(
+            |r| matches!(r, Rule::Playlist { playlist, .. } if origin_key(playlist) == "library"),
+        )
+    }
+
     /// Is the playlist named by an include rule?
     pub fn includes_playlist(&self, origin: &str, name: &str, id: &str) -> bool {
         !self.names_playlist(&self.exclude, origin, name, id)
@@ -321,6 +328,7 @@ impl Resolver {
     /// `library` is every library file the player may hold (the library-wide
     /// exclusions already applied); `playlists` are the library playlists.
     pub fn new(library: Vec<FileEntry>, playlists: &[LibraryPlaylist]) -> Self {
+        let _span = crate::trace::span("selection.resolver_new");
         let folded: Vec<String> = library
             .iter()
             .map(|e| storage::fold_rel(&e.rel_path))
@@ -560,6 +568,7 @@ impl Resolver {
 /// file the player may hold (the library-wide exclusions already applied);
 /// `playlists` are the library playlists.
 pub fn resolve(sel: &Selection, library: &[FileEntry], playlists: &[LibraryPlaylist]) -> Resolved {
+    let _span = crate::trace::span("selection.resolve");
     Resolver::new(library.to_vec(), playlists).resolve(sel)
 }
 

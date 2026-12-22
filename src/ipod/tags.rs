@@ -230,9 +230,97 @@ fn first_string(tags: &[&Tag], key: &ItemKey) -> String {
         .to_string()
 }
 
+/// Opens a file for its tags and properties. lofty rejects a whole WAV over
+/// one bad RIFF INFO entry, so a WAV it can't read is read again without its
+/// INFO lists (its ID3 tags usually say the same and more).
+pub fn open_tagged(path: &Path) -> Result<lofty::file::TaggedFile> {
+    match lofty::read_from_path(path) {
+        Ok(f) => Ok(f),
+        Err(e) if ext_of(&path.to_string_lossy()) == ".wav" => {
+            let bytes = wav_without_info(path).ok_or_else(|| anyhow!("{e}"))?;
+            lofty::probe::Probe::new(std::io::Cursor::new(bytes))
+                .set_file_type(lofty::file::FileType::Wav)
+                .read()
+                .map_err(|_| anyhow!("{e}"))
+        }
+        Err(e) => Err(anyhow!("{e}")),
+    }
+}
+
+/// A WAV cut down to what tags and length need: its format chunk, its ID3
+/// chunk and the data chunk's header (last, saying the true size, so the length
+/// still comes out right), without the audio or anything else (INFO lists,
+/// junk, the odd misaligned chunk). None if it isn't a RIFF WAVE file.
+fn wav_without_info(path: &Path) -> Option<Vec<u8>> {
+    let mut f = File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let mut head = [0u8; 12];
+    f.read_exact(&mut head).ok()?;
+    if &head[0..4] != b"RIFF" || &head[8..12] != b"WAVE" {
+        return None;
+    }
+    let (mut kept, mut data_header) = (Vec::new(), None);
+    let mut at = 12u64;
+    while at + 8 <= len {
+        let mut h = [0u8; 8];
+        f.seek(SeekFrom::Start(at)).ok()?;
+        f.read_exact(&mut h).ok()?;
+        let size = u32::from_le_bytes([h[4], h[5], h[6], h[7]]) as u64;
+        let padded = size + (size & 1);
+        match &h[0..4] {
+            b"data" => data_header = Some(h),
+            b"fmt " | b"id3 " | b"ID3 " if size <= 64 << 20 && at + 8 + size <= len => {
+                let mut body = vec![0u8; padded.min(len - at - 8) as usize];
+                f.read_exact(&mut body).ok()?;
+                kept.extend_from_slice(&h);
+                kept.extend_from_slice(&body);
+            }
+            _ => {}
+        }
+        at += 8 + padded;
+    }
+    let data = data_header?;
+    let data_size = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
+    let mut out = b"RIFF".to_vec();
+    out.extend(
+        (4 + kept.len() as u32 + 8)
+            .saturating_add(data_size)
+            .to_le_bytes(),
+    );
+    out.extend(b"WAVE");
+    out.extend(kept);
+    out.extend(data);
+    Some(out)
+}
+
+/// The MusicBrainz ids of a file's album artist and artist, lowercase. None
+/// when there is no id or several: then it can't be told whose is whose.
+pub fn artist_ids(path: &Path) -> (Option<String>, Option<String>) {
+    let Ok(tagged) = open_tagged(path) else {
+        return (None, None);
+    };
+    let one = |key: &ItemKey| {
+        let mut ids: Vec<String> = tagged
+            .tags()
+            .iter()
+            .flat_map(|t| t.get_strings(key))
+            .flat_map(|s| s.split(['/', ';', ',', ' ', '\0']))
+            .map(str::to_ascii_lowercase)
+            .filter(|s| !s.is_empty())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids.pop().filter(|_| ids.is_empty())
+    };
+    (
+        one(&ItemKey::MusicBrainzReleaseArtistId),
+        one(&ItemKey::MusicBrainzArtistId),
+    )
+}
+
 pub fn read(path: &Path) -> Result<TagInfo> {
     let ext = ext_of(&path.to_string_lossy());
-    let tagged = lofty::read_from_path(path).map_err(|e| anyhow!("{e}"))?;
+    let tagged = open_tagged(path)?;
     let mut tags: Vec<&Tag> = Vec::new();
     if let Some(t) = tagged.primary_tag() {
         tags.push(t);
@@ -382,6 +470,53 @@ fn mp3_is_vbr(path: &Path) -> std::io::Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_wav_with_a_bad_info_list_still_gives_its_id3_tags() {
+        use lofty::config::WriteOptions;
+        use lofty::tag::{Tag, TagExt, TagType};
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("t.wav");
+        // one second of 8 kHz 16-bit mono silence
+        let data = vec![0u8; 16_000];
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + data.len() as u32).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(8_000u32.to_le_bytes());
+        wav.extend(16_000u32.to_le_bytes());
+        wav.extend(2u16.to_le_bytes());
+        wav.extend(16u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend((data.len() as u32).to_le_bytes());
+        wav.extend(&data);
+        std::fs::write(&p, &wav).unwrap();
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.set_title("Wonderwall".into());
+        tag.set_album("Morning Glory?".into());
+        tag.set_track(3);
+        tag.save_to_path(&p, WriteOptions::default()).unwrap();
+        // a LIST INFO chunk whose key lofty refuses
+        let mut bytes = std::fs::read(&p).unwrap();
+        let mut list = b"LIST".to_vec();
+        list.extend(16u32.to_le_bytes());
+        list.extend(b"INFO\x01\x02\x03\x04");
+        list.extend(4u32.to_le_bytes());
+        list.extend(b"abc\0");
+        bytes.extend(&list);
+        let riff = bytes.len() as u32 - 8;
+        bytes[4..8].copy_from_slice(&riff.to_le_bytes());
+        std::fs::write(&p, &bytes).unwrap();
+        assert!(lofty::read_from_path(&p).is_err(), "lofty alone refuses it");
+        let t = read(&p).unwrap();
+        assert_eq!(
+            (t.title.as_str(), t.album.as_str(), t.track),
+            ("Wonderwall", "Morning Glory?", 3)
+        );
+        assert_eq!((t.samplerate, t.length_ms), (8_000, 1_000));
+    }
+
     use super::*;
 
     #[test]

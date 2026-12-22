@@ -3,8 +3,19 @@
 //!
 //! Ported from morgenman/RepriseOS-Sync-Tool `ipodsync/artwork.py` @ 477c54f
 //! (GPL-3.0): `render`, `ArtCache`, `Ithmb`, `artwork_db`, `_collect_garbage` and
-//! `build`. Not ported: video posters and Genius Mix covers. See
-//! docs/ipod-artwork-plan.md §4 and §6 for the rules this follows.
+//! `build`. Not ported: video posters and Genius Mix covers.
+//!
+//! Rules it follows, from iTunes' own files and known failures
+//! (TheRealSavi/iOpenPod issue 178):
+//!
+//! * F1061 is 55×55 in a 56-pixel stride (6,160 bytes), never 56×56;
+//! * 1068 is for video only: it is not written for songs;
+//! * mhii 0x30 and mhit 0x80 hold the original image's real byte count;
+//! * every slot of a format is the same size, and a file rolls over at 500 MiB:
+//!   many small ones broke a 7G;
+//! * one image per album, ids from 0x64, with its first track's dbid;
+//! * `.ithmb` sizes are checked against the cache before each sync, as a
+//!   truncated file shows garbage.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -86,7 +97,12 @@ pub fn render(data: &[u8], fids: &[u32]) -> Option<Vec<Rendered>> {
                 px[i..i + 2].copy_from_slice(&v.to_le_bytes());
             }
         }
-        out.push(Rendered { format: fid, pixels: px, width: w, height: h });
+        out.push(Rendered {
+            format: fid,
+            pixels: px,
+            width: w,
+            height: h,
+        });
     }
     Some(out)
 }
@@ -103,7 +119,15 @@ CREATE TABLE IF NOT EXISTS art_images (
 /// Where one thumbnail lives. Stored as a JSON array, as upstream does:
 /// [format, file index, offset, width, height, hpad, vpad].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Placed(pub u32, pub u32, pub u64, pub u32, pub u32, pub u32, pub u32);
+pub struct Placed(
+    pub u32,
+    pub u32,
+    pub u64,
+    pub u32,
+    pub u32,
+    pub u32,
+    pub u32,
+);
 
 impl Placed {
     fn format(&self) -> u32 {
@@ -155,7 +179,14 @@ impl<'a> ArtCache<'a> {
     fn put_source(&self, dir: &str, s: &Source) -> Result<()> {
         self.db.execute(
             "INSERT OR REPLACE INTO art_sources VALUES (?,?,?,?,?,?)",
-            params![dir, s.source, s.size as i64, s.mtime, s.hash, s.bytes as i64],
+            params![
+                dir,
+                s.source,
+                s.size as i64,
+                s.mtime,
+                s.hash,
+                s.bytes as i64
+            ],
         )?;
         Ok(())
     }
@@ -163,7 +194,9 @@ impl<'a> ArtCache<'a> {
     fn image(&self, hash: &str) -> Option<Vec<Placed>> {
         let t: String = self
             .db
-            .query_row("SELECT thumbs FROM art_images WHERE hash=?", [hash], |r| r.get(0))
+            .query_row("SELECT thumbs FROM art_images WHERE hash=?", [hash], |r| {
+                r.get(0)
+            })
             .optional()
             .ok()
             .flatten()?;
@@ -179,9 +212,15 @@ impl<'a> ArtCache<'a> {
     }
 
     fn all_images(&self) -> Result<Vec<(String, u64, Vec<Placed>)>> {
-        let mut stmt = self.db.prepare("SELECT hash,bytes,thumbs FROM art_images")?;
+        let mut stmt = self
+            .db
+            .prepare("SELECT hash,bytes,thumbs FROM art_images")?;
         let rows = stmt.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64, r.get::<_, String>(2)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)? as u64,
+                r.get::<_, String>(2)?,
+            ))
         })?;
         let mut out = Vec::new();
         for row in rows {
@@ -198,7 +237,9 @@ impl<'a> ArtCache<'a> {
 
     fn meta(&self, key: &str) -> Option<serde_json::Value> {
         self.db
-            .query_row("SELECT value FROM meta WHERE key=?", [key], |r| r.get::<_, String>(0))
+            .query_row("SELECT value FROM meta WHERE key=?", [key], |r| {
+                r.get::<_, String>(0)
+            })
             .optional()
             .ok()
             .flatten()
@@ -206,8 +247,10 @@ impl<'a> ArtCache<'a> {
     }
 
     fn set_meta(&self, key: &str, v: serde_json::Value) -> Result<()> {
-        self.db
-            .execute("INSERT OR REPLACE INTO meta VALUES (?,?)", params![key, v.to_string()])?;
+        self.db.execute(
+            "INSERT OR REPLACE INTO meta VALUES (?,?)",
+            params![key, v.to_string()],
+        )?;
         Ok(())
     }
 }
@@ -227,7 +270,10 @@ struct Ithmb {
 impl Ithmb {
     fn new(dir: &Path) -> Result<Self> {
         fs::create_dir_all(dir)?;
-        Ok(Self { dir: dir.to_path_buf(), open: HashMap::new() })
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            open: HashMap::new(),
+        })
     }
 
     fn last_index(&self, fid: u32) -> u32 {
@@ -374,7 +420,11 @@ pub struct Image {
 }
 
 fn mhii(img: &Image) -> Vec<u8> {
-    let mut kids: Vec<u8> = img.thumbs.iter().flat_map(|p| mhod_container(&mhni(p), 2)).collect();
+    let mut kids: Vec<u8> = img
+        .thumbs
+        .iter()
+        .flat_map(|p| mhod_container(&mhni(p), 2))
+        .collect();
     kids.extend(mhod_container(&empty_mhaf(), 6));
     let mut h = hdr(b"mhii", 0x98);
     put32(&mut h, 8, (0x98 + kids.len()) as u32);
@@ -420,7 +470,11 @@ pub fn artwork_db(images: &[Image]) -> Vec<u8> {
     body.extend(mhsd(2, &mhla));
     body.extend(mhsd(3, &mhlf));
     let mut h = hdr(b"mhfd", 0x84);
-    let next_id = images.iter().map(|i| i.id).max().unwrap_or(FIRST_IMAGE_ID - 1);
+    let next_id = images
+        .iter()
+        .map(|i| i.id)
+        .max()
+        .unwrap_or(FIRST_IMAGE_ID - 1);
     put32(&mut h, 8, (0x84 + body.len()) as u32);
     put32(&mut h, 0x10, 6); // as iTunes
     put32(&mut h, 0x14, 3); // three mhsd
@@ -449,7 +503,13 @@ pub struct ArtTrack {
 impl ArtTrack {
     /// A track whose album is its folder.
     pub fn new(id: u32, dbid: u64, path: &str) -> Self {
-        Self { id, dbid, path: path.into(), group: dir_of(path).into(), cover_dir: None }
+        Self {
+            id,
+            dbid,
+            path: path.into(),
+            group: dir_of(path).into(),
+            cover_dir: None,
+        }
     }
 }
 
@@ -491,8 +551,14 @@ fn sha1_hex(data: &[u8]) -> String {
 }
 
 fn missing(placed: Option<&Vec<Placed>>) -> Vec<u32> {
-    let have: HashSet<u32> = placed.map(|p| p.iter().map(Placed::format).collect()).unwrap_or_default();
-    ALBUM_FORMATS.iter().copied().filter(|f| !have.contains(f)).collect()
+    let have: HashSet<u32> = placed
+        .map(|p| p.iter().map(Placed::format).collect())
+        .unwrap_or_default();
+    ALBUM_FORMATS
+        .iter()
+        .copied()
+        .filter(|f| !have.contains(f))
+        .collect()
 }
 
 /// Make sure every album's cover is in the `.ithmb` files and build the ArtworkDB.
@@ -512,13 +578,18 @@ pub fn build(
     if write {
         fs::create_dir_all(&art_dir)?;
         // images rendered by an older render() are redone
-        let version = cache.meta("art_render_version").and_then(|v| v.as_u64()).unwrap_or(1);
+        let version = cache
+            .meta("art_render_version")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(1);
         if version != RENDER_VERSION as u64 {
             if !cache.all_images()?.is_empty() {
-                res.logs.push("  artwork: image style changed, re-rendering everything".into());
+                res.logs
+                    .push("  artwork: image style changed, re-rendering everything".into());
             } else if !ithmb_sizes(&art_dir).is_empty() {
                 res.logs.push(
-                    "  artwork: starting fresh (removing .ithmb files this app did not write)".into(),
+                    "  artwork: starting fresh (removing .ithmb files this app did not write)"
+                        .into(),
                 );
             }
             cache.forget_images()?;
@@ -540,8 +611,12 @@ pub fn build(
                 "  artwork: starting fresh (removing .ithmb files this app did not write)".into(),
             );
             wipe_ithmb(&art_dir);
-        } else if need.iter().any(|(n, s)| have.get(n).copied().unwrap_or(0) < *s) {
-            res.logs.push("  artwork files are missing or truncated: rebuilding all artwork".into());
+        } else if need
+            .iter()
+            .any(|(n, s)| have.get(n).copied().unwrap_or(0) < *s)
+        {
+            res.logs
+                .push("  artwork files are missing or truncated: rebuilding all artwork".into());
             cache.forget_images()?;
             wipe_ithmb(&art_dir);
         }
@@ -561,10 +636,17 @@ pub fn build(
     let total_dirs = by_dir.len() as u64;
     for (n, (dir, members)) in by_dir.iter().enumerate() {
         progress("iPod: finding album art", n as u64, total_dirs);
-        let cover_dir = members[0].cover_dir.clone().unwrap_or_else(|| root.join(dir_of(&members[0].path)));
+        let cover_dir = members[0]
+            .cover_dir
+            .clone()
+            .unwrap_or_else(|| root.join(dir_of(&members[0].path)));
         let src = match folder_image(&cover_dir) {
             Some(img) => {
-                let rel = img.strip_prefix(root).unwrap_or(&img).to_string_lossy().replace('\\', "/");
+                let rel = img
+                    .strip_prefix(root)
+                    .unwrap_or(&img)
+                    .to_string_lossy()
+                    .replace('\\', "/");
                 format!("file:{rel}")
             }
             None => {
@@ -586,7 +668,16 @@ pub fn build(
                 let data = source_bytes(root, &src);
                 let hash = data.as_deref().map(sha1_hex);
                 let bytes = data.as_ref().map(|d| d.len() as u64).unwrap_or(0);
-                cache.put_source(dir, &Source { source: src.clone(), size, mtime, hash: hash.clone(), bytes })?;
+                cache.put_source(
+                    dir,
+                    &Source {
+                        source: src.clone(),
+                        size,
+                        mtime,
+                        hash: hash.clone(),
+                        bytes,
+                    },
+                )?;
                 if let (Some(h), Some(d)) = (&hash, data) {
                     if !missing(cache.image(h).as_ref()).is_empty() {
                         todo.insert(h.clone(), d);
@@ -654,7 +745,8 @@ pub fn build(
             .collect();
         dirs.sort();
         for d in dirs {
-            res.logs.push(format!("  artwork: cover won't decode, skipped: {d}"));
+            res.logs
+                .push(format!("  artwork: cover won't decode, skipped: {d}"));
             res.without_art.push(d.to_string());
         }
     }
@@ -669,14 +761,23 @@ pub fn build(
     let mut ids: HashMap<String, u32> = HashMap::new();
     let mut images = Vec::new();
     for (dir, members) in &by_dir {
-        let Some((h, bytes)) = dir_hash.get(dir) else { continue };
-        let Some(placed) = cache.image(h).filter(|p| missing(Some(p)).is_empty()) else { continue };
+        let Some((h, bytes)) = dir_hash.get(dir) else {
+            continue;
+        };
+        let Some(placed) = cache.image(h).filter(|p| missing(Some(p)).is_empty()) else {
+            continue;
+        };
         let bytes = (*bytes).min(u32::MAX as u64) as u32;
         let id = *ids.entry(h.clone()).or_insert_with(|| {
             let id = FIRST_IMAGE_ID + images.len() as u32;
             let mut placed = placed.clone();
             placed.sort_by_key(|p| ALBUM_FORMATS.iter().position(|f| *f == p.0));
-            images.push(Image { id, song_dbid: members[0].dbid, source_bytes: bytes, thumbs: placed });
+            images.push(Image {
+                id,
+                song_dbid: members[0].dbid,
+                source_bytes: bytes,
+                thumbs: placed,
+            });
             id
         });
         for m in members {
@@ -687,7 +788,11 @@ pub fn build(
     res.without_art.dedup();
     if write {
         res.artwork_db = Some(artwork_db(&images));
-        res.logs.push(format!("  artwork: {} images linked to {} tracks", images.len(), res.links.len()));
+        res.logs.push(format!(
+            "  artwork: {} images linked to {} tracks",
+            images.len(),
+            res.links.len()
+        ));
     } else {
         res.logs.push(format!(
             "  artwork (dry run): {} albums already rendered, {} would be rendered",
@@ -701,13 +806,25 @@ pub fn build(
 /// Drop cache rows for images outside `live`; when the `.ithmb` files hold
 /// enough dead space, copy the live thumbnails into fresh files (no
 /// re-rendering) and point the cache at their new places.
-fn collect_garbage(art_dir: &Path, cache: &ArtCache, live: &HashSet<String>, logs: &mut Vec<String>) -> Result<()> {
+fn collect_garbage(
+    art_dir: &Path,
+    cache: &ArtCache,
+    live: &HashSet<String>,
+    logs: &mut Vec<String>,
+) -> Result<()> {
     let rows = cache.all_images()?;
     for (h, _, _) in rows.iter().filter(|(h, _, _)| !live.contains(h)) {
-        cache.db.execute("DELETE FROM art_images WHERE hash=?", [h])?;
+        cache
+            .db
+            .execute("DELETE FROM art_images WHERE hash=?", [h])?;
     }
-    let keep: Vec<&(String, u64, Vec<Placed>)> = rows.iter().filter(|(h, _, _)| live.contains(h)).collect();
-    let used: u64 = keep.iter().flat_map(|(_, _, p)| p).map(|p| slot_bytes(p.0) as u64).sum();
+    let keep: Vec<&(String, u64, Vec<Placed>)> =
+        rows.iter().filter(|(h, _, _)| live.contains(h)).collect();
+    let used: u64 = keep
+        .iter()
+        .flat_map(|(_, _, p)| p)
+        .map(|p| slot_bytes(p.0) as u64)
+        .sum();
     let total: u64 = ithmb_sizes(art_dir).values().sum();
     let waste = total.saturating_sub(used);
     if waste < COMPACT_MIN_BYTES || (waste as f64) < COMPACT_SHARE * total as f64 {
@@ -793,7 +910,11 @@ mod tests {
         }
         let f1061 = &r[0];
         assert_eq!((f1061.width, f1061.height), (55, 55));
-        assert_eq!(u16::from_le_bytes([f1061.pixels[0], f1061.pixels[1]]), 0xF800, "pure red");
+        assert_eq!(
+            u16::from_le_bytes([f1061.pixels[0], f1061.pixels[1]]),
+            0xF800,
+            "pure red"
+        );
         // column 55 of each row is padding
         assert_eq!(&f1061.pixels[110..112], &[0, 0]);
         assert!(render(b"not an image", &ALBUM_FORMATS).is_none());
@@ -812,27 +933,46 @@ mod tests {
                     Placed(1060, 1, 204_800, 320, 320, 0, 0),
                 ],
             },
-            Image { id: FIRST_IMAGE_ID + 1, song_dbid: 7, source_bytes: 1, thumbs: vec![Placed(1061, 2, 6160, 55, 55, 0, 0)] },
+            Image {
+                id: FIRST_IMAGE_ID + 1,
+                song_dbid: 7,
+                source_bytes: 1,
+                thumbs: vec![Placed(1061, 2, 6160, 55, 55, 0, 0)],
+            },
         ];
         let db = artwork_db(&images);
         let (s, _) = dump_artwork_db(&db).unwrap();
-        assert_eq!(u32::from_le_bytes(db[8..12].try_into().unwrap()) as usize, db.len());
+        assert_eq!(
+            u32::from_le_bytes(db[8..12].try_into().unwrap()) as usize,
+            db.len()
+        );
         assert_eq!(s.mhfd_header.len(), 0x84);
-        assert_eq!(s.formats.iter().map(|f| f.0).collect::<Vec<_>>(), [1061, 1055, 1060, 1068, 1069]);
+        assert_eq!(
+            s.formats.iter().map(|f| f.0).collect::<Vec<_>>(),
+            [1061, 1055, 1060, 1068, 1069]
+        );
         assert_eq!(s.images.len(), 2);
         let (id, dbid, src, thumbs) = &s.images[0];
         assert_eq!((*id, *dbid, *src), (0x64, 0x1122334455667788, 12345));
         assert_eq!(thumbs.len(), 3);
         assert_eq!(thumbs[2].file, ":F1060_1.ithmb");
-        assert_eq!((thumbs[2].offset, thumbs[2].size, thumbs[2].width), (204_800, 204_800, 320));
+        assert_eq!(
+            (thumbs[2].offset, thumbs[2].size, thumbs[2].width),
+            (204_800, 204_800, 320)
+        );
         assert_eq!(s.images[1].3[0].file, ":F1061_2.ithmb");
-        assert_eq!(u32::from_le_bytes(db[0x1C..0x20].try_into().unwrap()), 0x65, "next id");
+        assert_eq!(
+            u32::from_le_bytes(db[0x1C..0x20].try_into().unwrap()),
+            0x65,
+            "next id"
+        );
     }
 
     fn setup() -> (tempfile::TempDir, Connection) {
         let dir = tempfile::tempdir().unwrap();
         let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);").unwrap();
+        db.execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);")
+            .unwrap();
         (dir, db)
     }
 
@@ -844,9 +984,17 @@ mod tests {
     fn build_renders_once_and_shares_identical_covers() {
         let (dir, db) = setup();
         let root = dir.path();
-        for (album, colour) in [("A/One", [255, 0, 0]), ("A/Two", [255, 0, 0]), ("B/Three", [0, 0, 255])] {
+        for (album, colour) in [
+            ("A/One", [255, 0, 0]),
+            ("A/Two", [255, 0, 0]),
+            ("B/Three", [0, 0, 255]),
+        ] {
             fs::create_dir_all(root.join("Music").join(album)).unwrap();
-            fs::write(root.join("Music").join(album).join("cover.jpg"), png(400, 400, colour)).unwrap();
+            fs::write(
+                root.join("Music").join(album).join("cover.jpg"),
+                png(400, 400, colour),
+            )
+            .unwrap();
         }
         fs::create_dir_all(root.join("Music/C/None")).unwrap();
         let tracks = vec![
@@ -867,19 +1015,39 @@ mod tests {
         assert_eq!(s.images.len(), 2);
         assert_eq!(s.images[0].1, 10, "song dbid is the album's first track");
         let art = root.join(ARTWORK_DIR);
-        assert_eq!(fs::metadata(art.join("F1060_1.ithmb")).unwrap().len(), 2 * 204_800);
-        assert_eq!(fs::metadata(art.join("F1061_1.ithmb")).unwrap().len(), 2 * 6_160);
+        assert_eq!(
+            fs::metadata(art.join("F1060_1.ithmb")).unwrap().len(),
+            2 * 204_800
+        );
+        assert_eq!(
+            fs::metadata(art.join("F1061_1.ithmb")).unwrap().len(),
+            2 * 6_160
+        );
 
         // a second run reads nothing and renders nothing
         let r2 = build(root, &tracks, &db, true, &mut noop).unwrap();
-        assert!(r2.logs[0].contains("0 sources read, 0 images to render"), "{:?}", r2.logs);
-        assert_eq!(fs::metadata(art.join("F1060_1.ithmb")).unwrap().len(), 2 * 204_800);
+        assert!(
+            r2.logs[0].contains("0 sources read, 0 images to render"),
+            "{:?}",
+            r2.logs
+        );
+        assert_eq!(
+            fs::metadata(art.join("F1060_1.ithmb")).unwrap().len(),
+            2 * 204_800
+        );
 
         // a truncated .ithmb is noticed and everything is redone
         fs::write(art.join("F1060_1.ithmb"), b"").unwrap();
         let r3 = build(root, &tracks, &db, true, &mut noop).unwrap();
-        assert!(r3.logs.iter().any(|l| l.contains("truncated")), "{:?}", r3.logs);
-        assert_eq!(fs::metadata(art.join("F1060_1.ithmb")).unwrap().len(), 2 * 204_800);
+        assert!(
+            r3.logs.iter().any(|l| l.contains("truncated")),
+            "{:?}",
+            r3.logs
+        );
+        assert_eq!(
+            fs::metadata(art.join("F1060_1.ithmb")).unwrap().len(),
+            2 * 204_800
+        );
     }
 
     #[test]
@@ -906,7 +1074,10 @@ mod tests {
         let mut noop = |_: &str, _: u64, _: u64| {};
         let r = build(root, &[track(1, "Music/A/01.mp3")], &db, true, &mut noop).unwrap();
         assert!(r.logs.iter().any(|l| l.contains("starting fresh")));
-        assert_eq!(fs::metadata(art.join("F1060_1.ithmb")).unwrap().len(), 204_800);
+        assert_eq!(
+            fs::metadata(art.join("F1060_1.ithmb")).unwrap().len(),
+            204_800
+        );
         assert_eq!(r.links[&1].0, FIRST_IMAGE_ID);
     }
 }
@@ -938,11 +1109,16 @@ mod library_sample {
             .map(|(i, p)| ArtTrack::new(1000 + i as u32, 1 + i as u64, p))
             .collect();
         let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);").unwrap();
+        db.execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);")
+            .unwrap();
         let t0 = std::time::Instant::now();
         let mut noop = |_: &str, _: u64, _: u64| {};
         let r = build(root, &tracks, &db, true, &mut noop).unwrap();
-        println!("{} tracks, {:.1} s", tracks.len(), t0.elapsed().as_secs_f64());
+        println!(
+            "{} tracks, {:.1} s",
+            tracks.len(),
+            t0.elapsed().as_secs_f64()
+        );
         for l in &r.logs {
             println!("{l}");
         }
@@ -959,9 +1135,14 @@ mod library_sample {
                 let img = image::RgbImage::from_fn(w, h, |x, y| {
                     let i = ((y * row + x) * 2) as usize;
                     let v = u16::from_le_bytes([slot[i], slot[i + 1]]);
-                    image::Rgb([((v >> 11) << 3) as u8, (((v >> 5) & 63) << 2) as u8, ((v & 31) << 3) as u8])
+                    image::Rgb([
+                        ((v >> 11) << 3) as u8,
+                        (((v >> 5) & 63) << 2) as u8,
+                        ((v & 31) << 3) as u8,
+                    ])
                 });
-                img.save(out_dir.join(format!("{id:x}-F{}.png", t.format))).unwrap();
+                img.save(out_dir.join(format!("{id:x}-F{}.png", t.format)))
+                    .unwrap();
             }
         }
         println!("previews in {}", out_dir.display());

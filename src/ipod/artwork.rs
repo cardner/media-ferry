@@ -1,7 +1,7 @@
 //! Album artwork for the iPod Classic: `iPod_Control/Artwork/ArtworkDB` + `F<fmt>_<n>.ithmb`.
 //!
 //! Being ported from morgenman/RepriseOS-Sync-Tool `ipodsync/artwork.py` @ 477c54f
-//! (GPL-3.0); see docs/ipod-artwork-plan.md. This file: picking each album's cover
+//! (GPL-3.0). This file: picking each album's cover
 //! source, and read-only tools (an art-source inventory and an ArtworkDB dump).
 //! Writing is in `artwork_write`.
 
@@ -16,7 +16,14 @@ use lofty::picture::PictureType;
 use super::chunk::u32_at;
 
 pub const ARTWORK_DIR: &str = "iPod_Control/Artwork";
-pub const COVER_NAMES: [&str; 6] = ["cover", "folder", "front", "album", "albumart", "albumartlarge"];
+pub const COVER_NAMES: [&str; 6] = [
+    "cover",
+    "folder",
+    "front",
+    "album",
+    "albumart",
+    "albumartlarge",
+];
 pub const IMAGE_EXTS: [&str; 3] = [".jpg", ".jpeg", ".png"];
 
 /// The best cover image in a folder: by name (`COVER_NAMES` order, exact or as a
@@ -58,7 +65,7 @@ pub struct Embedded {
 }
 
 pub fn embedded_image(path: &Path) -> Option<Embedded> {
-    let file = lofty::read_from_path(path).ok()?;
+    let file = crate::ipod::tags::open_tagged(path).ok()?;
     let mut first: Option<Embedded> = None;
     for tag in file.tags() {
         for p in tag.pictures() {
@@ -91,7 +98,13 @@ pub struct ImageKind {
 
 pub fn image_kind(b: &[u8]) -> ImageKind {
     let decodes = image::load_from_memory(b).is_ok();
-    let mut k = ImageKind { format: "unknown", width: 0, height: 0, components: 0, decodes };
+    let mut k = ImageKind {
+        format: "unknown",
+        width: 0,
+        height: 0,
+        components: 0,
+        decodes,
+    };
     if b.starts_with(&[0xFF, 0xD8]) {
         k.format = "jpeg";
         let mut i = 2;
@@ -149,7 +162,10 @@ pub struct AlbumArt {
 impl AlbumArt {
     /// The source upstream would use: the folder image, else the embedded art.
     pub fn source(&self) -> Option<&ImageKind> {
-        self.folder.as_ref().map(|f| &f.2).or(self.embedded.as_ref().map(|e| &e.3))
+        self.folder
+            .as_ref()
+            .map(|f| &f.2)
+            .or(self.embedded.as_ref().map(|e| &e.3))
     }
 }
 
@@ -162,21 +178,43 @@ pub fn inventory(root: &Path) -> Vec<AlbumArt> {
             continue;
         }
         if super::tags::is_media(&name) {
-            by_dir.entry(e.path().parent().unwrap().to_path_buf()).or_default().push(e.path().to_path_buf());
+            by_dir
+                .entry(e.path().parent().unwrap().to_path_buf())
+                .or_default()
+                .push(e.path().to_path_buf());
         }
     }
     by_dir
         .into_iter()
         .map(|(dir, mut tracks)| {
             tracks.sort();
-            let rel = dir.strip_prefix(root).unwrap_or(&dir).to_string_lossy().replace('\\', "/");
+            let rel = dir
+                .strip_prefix(root)
+                .unwrap_or(&dir)
+                .to_string_lossy()
+                .replace('\\', "/");
             let folder = folder_image(&dir).and_then(|p| {
                 let b = std::fs::read(&p).ok()?;
-                Some((p.file_name()?.to_string_lossy().into_owned(), b.len() as u64, image_kind(&b)))
+                Some((
+                    p.file_name()?.to_string_lossy().into_owned(),
+                    b.len() as u64,
+                    image_kind(&b),
+                ))
             });
-            let embedded = embedded_image(&tracks[0])
-                .map(|e| (e.front, e.mime.clone(), e.data.len() as u64, image_kind(&e.data)));
-            AlbumArt { dir: rel, tracks: tracks.len(), folder, embedded }
+            let embedded = embedded_image(&tracks[0]).map(|e| {
+                (
+                    e.front,
+                    e.mime.clone(),
+                    e.data.len() as u64,
+                    image_kind(&e.data),
+                )
+            });
+            AlbumArt {
+                dir: rel,
+                tracks: tracks.len(),
+                folder,
+                embedded,
+            }
         })
         .collect()
 }
@@ -184,19 +222,35 @@ pub fn inventory(root: &Path) -> Vec<AlbumArt> {
 pub fn inventory_report(albums: &[AlbumArt]) -> Vec<String> {
     let mut out = Vec::new();
     let with_folder = albums.iter().filter(|a| a.folder.is_some()).count();
-    let embedded_only = albums.iter().filter(|a| a.folder.is_none() && a.embedded.is_some()).count();
+    let embedded_only = albums
+        .iter()
+        .filter(|a| a.folder.is_none() && a.embedded.is_some())
+        .count();
     let none: Vec<&AlbumArt> = albums.iter().filter(|a| a.source().is_none()).collect();
-    let undecodable: Vec<&AlbumArt> =
-        albums.iter().filter(|a| a.source().map(|k| !k.decodes).unwrap_or(false)).collect();
+    let undecodable: Vec<&AlbumArt> = albums
+        .iter()
+        .filter(|a| a.source().map(|k| !k.decodes).unwrap_or(false))
+        .collect();
     let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
     for k in albums.iter().filter_map(|a| a.source()) {
         let cmyk = if k.components == 4 { " cmyk" } else { "" };
         *kinds.entry(format!("{}{cmyk}", k.format)).or_default() += 1;
     }
-    let small = albums.iter().filter(|a| a.source().map(|k| k.width > 0 && k.width.min(k.height) < 320).unwrap_or(false)).count();
+    let small = albums
+        .iter()
+        .filter(|a| {
+            a.source()
+                .map(|k| k.width > 0 && k.width.min(k.height) < 320)
+                .unwrap_or(false)
+        })
+        .count();
     let not_square = albums
         .iter()
-        .filter(|a| a.source().map(|k| k.height > 0 && (k.width as f64 / k.height as f64 - 1.0).abs() > 0.05).unwrap_or(false))
+        .filter(|a| {
+            a.source()
+                .map(|k| k.height > 0 && (k.width as f64 / k.height as f64 - 1.0).abs() > 0.05)
+                .unwrap_or(false)
+        })
         .count();
     out.push(format!(
         "{} album folders, {} tracks: {} with a folder image, {} with embedded art only, {} with none",
@@ -208,7 +262,11 @@ pub fn inventory_report(albums: &[AlbumArt]) -> Vec<String> {
     ));
     out.push(format!(
         "  source kinds: {}",
-        kinds.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", ")
+        kinds
+            .iter()
+            .map(|(k, n)| format!("{n} {k}"))
+            .collect::<Vec<_>>()
+            .join(", ")
     ));
     out.push(format!(
         "  {} won't decode, {} smaller than 320 px (Cover Flow), {} not square (will be cropped)",
@@ -221,18 +279,25 @@ pub fn inventory_report(albums: &[AlbumArt]) -> Vec<String> {
     }
     for a in &undecodable {
         let k = a.source().unwrap();
-        out.push(format!("  won't decode ({}, {} components): {}", k.format, k.components, a.dir));
+        out.push(format!(
+            "  won't decode ({}, {} components): {}",
+            k.format, k.components, a.dir
+        ));
     }
-    let folder_names: BTreeMap<String, usize> = albums.iter().filter_map(|a| a.folder.as_ref()).fold(
-        BTreeMap::new(),
-        |mut m, f| {
+    let folder_names: BTreeMap<String, usize> = albums
+        .iter()
+        .filter_map(|a| a.folder.as_ref())
+        .fold(BTreeMap::new(), |mut m, f| {
             *m.entry(f.0.to_ascii_lowercase()).or_default() += 1;
             m
-        },
-    );
+        });
     out.push(format!(
         "  folder image names: {}",
-        folder_names.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", ")
+        folder_names
+            .iter()
+            .map(|(k, n)| format!("{n} {k}"))
+            .collect::<Vec<_>>()
+            .join(", ")
     ));
     out
 }
@@ -268,7 +333,14 @@ pub struct ArtworkDbSummary {
     pub albums: usize,
 }
 
-fn walk(b: &[u8], o: usize, end: usize, depth: usize, s: &mut ArtworkDbSummary, out: &mut Vec<String>) -> Result<usize> {
+fn walk(
+    b: &[u8],
+    o: usize,
+    end: usize,
+    depth: usize,
+    s: &mut ArtworkDbSummary,
+    out: &mut Vec<String>,
+) -> Result<usize> {
     if o + 12 > end {
         bail!("truncated record at {o:#x}");
     }
@@ -300,16 +372,24 @@ fn walk(b: &[u8], o: usize, end: usize, depth: usize, s: &mut ArtworkDbSummary, 
     match &tag {
         b"mhfd" => {
             s.mhfd_header = b[o..o + hlen].to_vec();
-            out.push(format!("{pad}mhfd header {hlen:#x}: {}", hex::encode(&b[o + 12..o + hlen])));
+            out.push(format!(
+                "{pad}mhfd header {hlen:#x}: {}",
+                hex::encode(&b[o + 12..o + hlen])
+            ));
         }
-        b"mhsd" => out.push(format!("{pad}mhsd type {}", u16::from_le_bytes([b[o + 12], b[o + 13]]))),
+        b"mhsd" => out.push(format!(
+            "{pad}mhsd type {}",
+            u16::from_le_bytes([b[o + 12], b[o + 13]])
+        )),
         b"mhii" => {
             let id = u32_at(b, o + 0x10);
             let dbid = u64::from_le_bytes(b[o + 0x14..o + 0x1C].try_into().unwrap());
             let src = u32_at(b, o + 0x30);
             s.images.push((id, dbid, src, Vec::new()));
             if s.images.len() <= 3 {
-                out.push(format!("{pad}mhii id {id:#x} song dbid {dbid:#x} source {src} bytes"));
+                out.push(format!(
+                    "{pad}mhii id {id:#x} song dbid {dbid:#x} source {src} bytes"
+                ));
             }
         }
         b"mhif" => {
@@ -335,13 +415,23 @@ fn walk(b: &[u8], o: usize, end: usize, depth: usize, s: &mut ArtworkDbSummary, 
                 let enc = b[c + 0x1C];
                 let data = &b[c + 0x24..(c + 0x24 + len).min(rec_end)];
                 file = if enc == 2 {
-                    let units: Vec<u16> = data.chunks(2).map(|p| u16::from_le_bytes([p[0], *p.get(1).unwrap_or(&0)])).collect();
+                    let units: Vec<u16> = data
+                        .chunks(2)
+                        .map(|p| u16::from_le_bytes([p[0], *p.get(1).unwrap_or(&0)]))
+                        .collect();
                     String::from_utf16_lossy(&units)
                 } else {
                     String::from_utf8_lossy(data).into_owned()
                 };
             }
-            let t = Thumb { format, file, offset, size, width, height };
+            let t = Thumb {
+                format,
+                file,
+                offset,
+                size,
+                width,
+                height,
+            };
             if s.images.len() <= 3 {
                 out.push(format!("{pad}mhni {t:?}"));
             }
@@ -390,7 +480,12 @@ pub fn device_report(root: &Path) -> Vec<String> {
             let mut files: Vec<(String, u64)> = entries
                 .flatten()
                 .filter(|e| !e.file_name().to_string_lossy().starts_with("._"))
-                .map(|e| (e.file_name().to_string_lossy().into_owned(), e.metadata().map(|m| m.len()).unwrap_or(0)))
+                .map(|e| {
+                    (
+                        e.file_name().to_string_lossy().into_owned(),
+                        e.metadata().map(|m| m.len()).unwrap_or(0),
+                    )
+                })
                 .collect();
             files.sort();
             out.push(format!("{ARTWORK_DIR}: {} files", files.len()));
@@ -423,14 +518,24 @@ pub fn device_report(root: &Path) -> Vec<String> {
                         e.0 += 1;
                         e.1.insert((t.width, t.height, t.size));
                         let name = t.file.trim_start_matches(':').to_string();
-                        if ithmb.get(&name).map(|len| (t.offset as u64 + t.size as u64) > *len).unwrap_or(true) {
+                        if ithmb
+                            .get(&name)
+                            .map(|len| (t.offset as u64 + t.size as u64) > *len)
+                            .unwrap_or(true)
+                        {
                             bad += 1;
                         }
                     }
                 }
                 for (f, (n, shapes)) in &per_format {
-                    let shapes: Vec<String> = shapes.iter().map(|(w, h, sz)| format!("{w}x{h}/{sz}B")).collect();
-                    out.push(format!("  format {f}: {n} thumbnails, {}", shapes.join(" ")));
+                    let shapes: Vec<String> = shapes
+                        .iter()
+                        .map(|(w, h, sz)| format!("{w}x{h}/{sz}B"))
+                        .collect();
+                    out.push(format!(
+                        "  format {f}: {n} thumbnails, {}",
+                        shapes.join(" ")
+                    ));
                 }
                 out.push(format!("  thumbnails outside their .ithmb file: {bad}"));
                 out.push("  outline (first images):".into());
@@ -442,7 +547,11 @@ pub fn device_report(root: &Path) -> Vec<String> {
         if let Ok(db) = super::chunk::ITunesDb::from_bytes(&b) {
             let tracks = db.tracks();
             let linked = tracks.iter().filter(|m| m.get_u32(0x160) != 0).count();
-            let ids: std::collections::BTreeSet<u32> = tracks.iter().map(|m| m.get_u32(0x160)).filter(|&i| i != 0).collect();
+            let ids: std::collections::BTreeSet<u32> = tracks
+                .iter()
+                .map(|m| m.get_u32(0x160))
+                .filter(|&i| i != 0)
+                .collect();
             out.push(format!(
                 "iTunesDB: {} tracks, {} linked to artwork ({} distinct image ids)",
                 tracks.len(),
@@ -471,14 +580,16 @@ mod tests {
     fn png(w: u32, h: u32) -> Vec<u8> {
         let img = image::RgbImage::from_pixel(w, h, image::Rgb([200, 30, 30]));
         let mut out = std::io::Cursor::new(Vec::new());
-        img.write_to(&mut out, image::ImageOutputFormat::Png).unwrap();
+        img.write_to(&mut out, image::ImageOutputFormat::Png)
+            .unwrap();
         out.into_inner()
     }
 
     fn jpeg(w: u32, h: u32) -> Vec<u8> {
         let img = image::RgbImage::from_pixel(w, h, image::Rgb([20, 200, 30]));
         let mut out = std::io::Cursor::new(Vec::new());
-        img.write_to(&mut out, image::ImageOutputFormat::Jpeg(85)).unwrap();
+        img.write_to(&mut out, image::ImageOutputFormat::Jpeg(85))
+            .unwrap();
         out.into_inner()
     }
 
@@ -489,20 +600,33 @@ mod tests {
         fs::write(d.join("back.jpg"), vec![0u8; 900]).unwrap();
         fs::write(d.join("._cover.jpg"), vec![0u8; 10]).unwrap();
         fs::write(d.join("scan.png"), vec![0u8; 1000]).unwrap();
-        assert_eq!(folder_image(d).unwrap().file_name().unwrap(), "scan.png", "largest when none is named");
+        assert_eq!(
+            folder_image(d).unwrap().file_name().unwrap(),
+            "scan.png",
+            "largest when none is named"
+        );
         fs::write(d.join("Folder.JPG"), vec![0u8; 10]).unwrap();
         assert_eq!(folder_image(d).unwrap().file_name().unwrap(), "Folder.JPG");
         fs::write(d.join("cover (front).jpg"), vec![0u8; 5]).unwrap();
-        assert_eq!(folder_image(d).unwrap().file_name().unwrap(), "cover (front).jpg");
+        assert_eq!(
+            folder_image(d).unwrap().file_name().unwrap(),
+            "cover (front).jpg"
+        );
         assert!(folder_image(&d.join("missing")).is_none());
     }
 
     #[test]
     fn image_kinds() {
         let k = image_kind(&jpeg(40, 30));
-        assert_eq!((k.format, k.width, k.height, k.components, k.decodes), ("jpeg", 40, 30, 3, true));
+        assert_eq!(
+            (k.format, k.width, k.height, k.components, k.decodes),
+            ("jpeg", 40, 30, 3, true)
+        );
         let k = image_kind(&png(12, 20));
-        assert_eq!((k.format, k.width, k.height, k.decodes), ("png", 12, 20, true));
+        assert_eq!(
+            (k.format, k.width, k.height, k.decodes),
+            ("png", 12, 20, true)
+        );
         let k = image_kind(b"RIFF\0\0\0\0WEBPVP8 ");
         assert_eq!((k.format, k.decodes), ("webp", false));
     }
@@ -528,7 +652,10 @@ mod tests {
         assert_eq!(albums[1].folder.as_ref().unwrap().0, "cover.jpg");
         let report = inventory_report(&albums);
         assert!(report[0].contains("2 album folders, 3 tracks: 1 with a folder image, 0 with embedded art only, 1 with none"), "{report:?}");
-        assert!(report.iter().any(|l| l == "  no art: Artist/No Art"), "{report:?}");
+        assert!(
+            report.iter().any(|l| l == "  no art: Artist/No Art"),
+            "{report:?}"
+        );
     }
 
     /// A small ArtworkDB shaped like upstream's writer output: one image, two formats.
@@ -543,7 +670,10 @@ mod tests {
             h[o..o + 4].copy_from_slice(&v.to_le_bytes());
         }
         fn mhni(fid: u32, off: u32, size: u32, w: u16, hgt: u16) -> Vec<u8> {
-            let name: Vec<u8> = format!(":F{fid}_1.ithmb").encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+            let name: Vec<u8> = format!(":F{fid}_1.ithmb")
+                .encode_utf16()
+                .flat_map(|u| u.to_le_bytes())
+                .collect();
             let mut s = hdr(b"mhod", 0x24);
             s[4..8].copy_from_slice(&0x18u32.to_le_bytes());
             set(&mut s, 8, (0x24 + name.len()) as u32);
@@ -565,7 +695,11 @@ mod tests {
             c.extend(h);
             c
         }
-        let kids = [mhni(1061, 0, 6160, 55, 55), mhni(1055, 32768, 32768, 128, 128)].concat();
+        let kids = [
+            mhni(1061, 0, 6160, 55, 55),
+            mhni(1055, 32768, 32768, 128, 128),
+        ]
+        .concat();
         let mut ii = hdr(b"mhii", 0x98);
         set(&mut ii, 8, (0x98 + kids.len()) as u32);
         set(&mut ii, 0x0C, 2);
@@ -608,11 +742,21 @@ mod tests {
         assert_eq!((*id, *dbid, *src), (0x64, 0x1234, 4417));
         assert_eq!(
             thumbs[0],
-            Thumb { format: 1061, file: ":F1061_1.ithmb".into(), offset: 0, size: 6160, width: 55, height: 55 }
+            Thumb {
+                format: 1061,
+                file: ":F1061_1.ithmb".into(),
+                offset: 0,
+                size: 6160,
+                width: 55,
+                height: 55
+            }
         );
         assert_eq!(thumbs[1].format, 1055);
         assert_eq!(s.mhfd_header[0x10], 6);
-        assert!(outline.iter().any(|l| l.contains("mhsd type 3")), "{outline:?}");
+        assert!(
+            outline.iter().any(|l| l.contains("mhsd type 3")),
+            "{outline:?}"
+        );
         assert!(dump_artwork_db(b"mhbd").is_err());
     }
 
@@ -625,8 +769,16 @@ mod tests {
         fs::write(art.join("F1061_1.ithmb"), vec![0u8; 6160]).unwrap();
         fs::write(art.join("F1055_1.ithmb"), vec![0u8; 100]).unwrap(); // truncated
         let r = device_report(dir.path());
-        assert!(r.iter().any(|l| l == "  thumbnails outside their .ithmb file: 1"), "{r:?}");
-        assert!(r.iter().any(|l| l.contains("format 1061: 1 thumbnails, 55x55/6160B")), "{r:?}");
+        assert!(
+            r.iter()
+                .any(|l| l == "  thumbnails outside their .ithmb file: 1"),
+            "{r:?}"
+        );
+        assert!(
+            r.iter()
+                .any(|l| l.contains("format 1061: 1 thumbnails, 55x55/6160B")),
+            "{r:?}"
+        );
     }
 
     /// Phase A on a real iPod:
@@ -638,10 +790,16 @@ mod tests {
         if let Ok(root) = std::env::var("MEDIA_FERRY_IPOD_ROOT") {
             let root = Path::new(&root);
             eprintln!("== device\n{}", print(&device_report(root)));
-            eprintln!("== Music/\n{}", print(&inventory_report(&inventory(&root.join("Music")))));
+            eprintln!(
+                "== Music/\n{}",
+                print(&inventory_report(&inventory(&root.join("Music"))))
+            );
         }
         if let Ok(dir) = std::env::var("MEDIA_FERRY_ART_DIR") {
-            eprintln!("== {dir}\n{}", print(&inventory_report(&inventory(Path::new(&dir)))));
+            eprintln!(
+                "== {dir}\n{}",
+                print(&inventory_report(&inventory(Path::new(&dir))))
+            );
         }
     }
 }

@@ -25,22 +25,23 @@ use ratatui::{Frame, Terminal};
 
 use crate::art::{self, ArtRaster};
 use crate::audiomuse;
-use crate::catalog;
-use crate::credentials::Credentials;
-use crate::eject;
 use crate::badge;
+use crate::catalog;
+use crate::credentials::{Credentials, Moved};
+use crate::eject;
 use crate::ferry;
-use crate::night;
 use crate::likes;
 use crate::listenbrainz::ListenBrainz;
 use crate::navidrome;
+use crate::night;
 use crate::rain;
+use crate::secrets::{self, Place, Store};
 use crate::sprites;
 use crate::storage;
 use crate::sync::{self, AppConfig, ScanReport};
 use crate::theme::{self, keycap};
 use crate::walkman::{self, DetectedDevice};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 const AMBER: Color = Color::Rgb(255, 176, 32);
 // The palette every screen shares (`theme.rs`, from the design mockup).
@@ -63,6 +64,8 @@ enum Screen {
     Devices,
     /// Choose music for this player (`picker.rs`).
     Picker,
+    /// Podcasts for this player (`podcast/screen.rs`).
+    Podcasts,
     /// What a sync would change, grouped by why (`PreviewPage`).
     Preview,
     Prompt,
@@ -95,12 +98,21 @@ struct App {
     confirm_q: String,
     confirm_buf: String,
     confirm_action: ConfirmAction,
+    /// The removals the last sync or cleanup preview showed (folded paths).
+    confirmed: Arc<HashSet<String>>,
+    /// Where secrets were kept before they were moved, to be asked about.
+    old_copy: Option<Place>,
     likes: Option<likes::Session>,
     likes_plan: Option<likes::Plan>,
     /// A previewed iPod playlist plan waiting for its confirm.
     pending_playlists: Option<crate::playlists::IpodPlan>,
     /// The Choose music screen, while it is open.
     picker: Option<crate::picker::Picker>,
+    /// The Podcasts screen, while it is open.
+    podcasts: Option<Box<crate::podcast::screen::PodcastScreen>>,
+    /// This player's podcasts for the dashboard and the Preview; None when
+    /// none are followed.
+    podcast_note: Option<PodcastNote>,
     /// Devices screen: the player whose chosen music `c` copies.
     copy_from: Option<String>,
     likes_idx: usize,
@@ -112,7 +124,23 @@ struct App {
     scrobble_note: String,
     scrobble_pending: usize,
     copy_jobs: usize,
+    /// Bumped whenever `report` is replaced, so cached views of it go stale.
+    report_gen: u64,
+    /// The dashboard's plan diff, computed once per report (and per the
+    /// config fields it reads), not on every frame.
+    diff_cache: Mutex<Option<(DiffKey, Arc<sync::PlanDiff>)>>,
     art: Mutex<ArtCache>,
+}
+
+/// What a cached `PlanDiff` was built from: the report, plus the config
+/// fields `build_copy_jobs` and `classify_plan_diff` read.
+#[derive(Clone, PartialEq, Eq)]
+struct DiffKey {
+    report_gen: u64,
+    dest: String,
+    other: String,
+    source: String,
+    keep_existing: bool,
 }
 
 #[derive(Default)]
@@ -190,6 +218,20 @@ enum TaskResult {
         key: String,
         result: Result<String, navidrome::KeyProblem>,
     },
+    /// A saved Podcast Index key and secret were tried (see `check_index`).
+    PodcastIndexChecked(Result<(bool, String), String>),
+    /// A Zune was opened and its MTPZ handshake tried (Settings ▸ Zune connection).
+    ZuneChecked(Result<String, String>),
+    /// The store with the Podcast Index key was opened, or why not.
+    PodcastsReady(Option<String>),
+    /// Accounts saved in another store, and what to say then.
+    AccountsSaved(Result<Credentials, String>, String),
+    /// The secrets were moved to this store.
+    SecretsMoved(Store, Result<Moved, String>),
+    /// The old copy in 1Password was archived.
+    OldCopyArchived(Result<(), String>),
+    /// Songs counted in a new library folder, and whether that was all of them.
+    LibraryCounted(usize, bool),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -206,6 +248,10 @@ enum ConfirmAction {
     LikesApply,
     IpodDb,
     Eject,
+    /// Delete the credentials file from before the app was renamed.
+    DeleteOldCredentials,
+    /// Archive the app's 1Password item (`old_copy`), its secrets moved.
+    ArchiveOldCopy,
     /// Copy another player's chosen music (`copy_from`) to the active one.
     CopySelection,
 }
@@ -258,6 +304,7 @@ const ACTIONS: &[(&str, &str, &str, &str)] = &[
     ("1", "Sync library to the player", "sync", "Sync"),
     ("2", "Preview (added / modified / removed)", "plan", "Sync"),
     ("4", "Choose music for this player", "choose", "Sync"),
+    ("7", "Podcasts for this player", "podcasts", "Sync"),
     ("r", "Refresh the preview", "refresh", "Sync"),
     ("3", "Playlists (view and pull)", "playlists", "Playlists"),
     ("5", "Likes", "likes", "Likes & plays"),
@@ -287,13 +334,18 @@ const ACTIONS: &[(&str, &str, &str, &str)] = &[
 impl App {
     fn new() -> Self {
         let config = AppConfig::load_without_detect();
+        let toast = [&config.settings.problem, &config.credentials.problem]
+            .into_iter()
+            .find(|p| !p.is_empty())
+            .cloned()
+            .unwrap_or_default();
         Self {
             config,
             report: None,
             plan_shown: false,
             preview: None,
             confirm_note: String::new(),
-            toast: String::new(),
+            toast,
             screen: Screen::Dashboard,
             menu: 0,
             scroll: 0,
@@ -308,10 +360,14 @@ impl App {
             confirm_q: String::new(),
             confirm_buf: String::new(),
             confirm_action: ConfirmAction::None,
+            confirmed: Arc::default(),
+            old_copy: None,
             likes: None,
             likes_plan: None,
             pending_playlists: None,
             picker: None,
+            podcasts: None,
+            podcast_note: None,
             copy_from: None,
             likes_idx: 0,
             devices_idx: 0,
@@ -322,6 +378,8 @@ impl App {
             scrobble_note: "open Scrobbles (6) or rescan".into(),
             scrobble_pending: 0,
             copy_jobs: 0,
+            report_gen: 0,
+            diff_cache: Mutex::new(None),
             art: Mutex::new(ArtCache::default()),
         }
     }
@@ -443,9 +501,13 @@ impl App {
         if self.busy {
             return;
         }
+        // whoever said no to the last task may say yes to this one
+        secrets::forget_trouble();
         self.begin(title);
         let progress = Arc::clone(&self.progress);
+        crate::trace::mark(&format!("task.start {title}"));
         self.task = Some(thread::spawn(move || {
+            let _span = crate::trace::span("task");
             // Sleep suspends USB and drops a disk-mode player mid-copy.
             let _awake = crate::keepawake::KeepAwake::new();
             let mut cb = |msg: &str, done: u64, total: u64| note(&progress, msg, done, total);
@@ -483,9 +545,16 @@ impl App {
             }
             Ok(TaskResult::Logs {
                 title,
-                logs,
+                mut logs,
                 rescan,
             }) => {
+                // kept on disk, so the log can be read after this screen closes
+                match crate::tasklog::save(&title, &logs) {
+                    Ok(path) => {
+                        logs.push(format!("Log saved: {}", crate::zune::keys::shown(&path)))
+                    }
+                    Err(e) => logs.push(format!("Log not saved: {e}")),
+                }
                 self.show_text(&title, logs);
                 if rescan {
                     self.rescan();
@@ -503,8 +572,13 @@ impl App {
                     .map(|s| s.files.len())
                     .unwrap_or(0);
                 let removing = report.stale_files.len();
+                let planned = report.plan.is_some();
+                self.confirmed = shown_removals(&report);
                 self.apply_dest_report(config, report);
                 self.show_text("Sync preview — nothing written yet", logs);
+                if !planned {
+                    return;
+                }
                 match large_removal(removing, held) {
                     Some(pct) => {
                         // the shrink confirm sits over the preview by reason
@@ -525,7 +599,13 @@ impl App {
                 config,
                 report,
             }) => {
+                let blocked = report.plan.is_none().then(|| report.blocked.clone());
+                self.confirmed = shown_removals(&report);
                 self.apply_dest_report(config, report);
+                if let Some(why) = blocked {
+                    self.show_text("Cleanup preview", vec![why, "Nothing was changed.".into()]);
+                    return;
+                }
                 self.show_text("Cleanup preview", logs);
                 self.ask(
                     "Delete the stale files listed above?",
@@ -614,11 +694,55 @@ impl App {
                 self.screen = Screen::Devices;
             }
             Ok(TaskResult::TokenChecked { token, result }) => {
-                self.finish_token_check(token, result);
                 self.screen = Screen::Settings;
+                self.finish_token_check(token, result);
             }
             Ok(TaskResult::NavidromeKeyChecked { key, result }) => {
+                self.screen = Screen::Settings;
                 self.finish_navidrome_key(key, result);
+            }
+            Ok(TaskResult::PodcastIndexChecked(result)) => {
+                self.toast = match result {
+                    Ok((true, _)) => "Podcast Index: the key and secret work".into(),
+                    Ok((false, why)) => format!("saved, not verified: {why}"),
+                    Err(why) => why,
+                };
+                self.screen = Screen::Settings;
+            }
+            Ok(TaskResult::ZuneChecked(result)) => {
+                self.toast = match result {
+                    Ok(summary) => summary,
+                    Err(why) => format!("Zune: {why}"),
+                };
+                self.screen = Screen::Settings;
+            }
+            Ok(TaskResult::PodcastsReady(trouble)) => {
+                self.open_podcasts();
+                if let (Some(why), Some(screen)) = (trouble, self.podcasts.as_mut()) {
+                    screen.note = Err(format!("searching Apple only: {why}"));
+                }
+            }
+            Ok(TaskResult::AccountsSaved(result, done)) => {
+                self.screen = Screen::Settings;
+                self.finish_accounts(result, done);
+            }
+            Ok(TaskResult::SecretsMoved(to, result)) => {
+                self.screen = Screen::Settings;
+                self.finish_move(to, result);
+            }
+            Ok(TaskResult::OldCopyArchived(result)) => {
+                self.screen = Screen::Settings;
+                self.toast = match result {
+                    Ok(()) => "the item is in 1Password's archive".into(),
+                    Err(why) => format!("the item is still in 1Password: {why}"),
+                };
+            }
+            Ok(TaskResult::LibraryCounted(songs, all)) => {
+                self.toast = match (songs, all) {
+                    (0, true) => "saved, but there are no songs in that folder".into(),
+                    (n, true) => format!("saved: {n} song(s) found"),
+                    (n, false) => format!("saved: more than {n} song(s) found"),
+                };
                 self.screen = Screen::Settings;
             }
             Err(_) => self.toast = "background task failed".into(),
@@ -627,12 +751,8 @@ impl App {
 
     fn apply_scan(&mut self, config: AppConfig, report: ScanReport) {
         self.config = config;
-        self.copy_jobs = report
-            .plan
-            .as_ref()
-            .map(|p| sync::build_copy_jobs(&self.config, p, &report.device_scans).len())
-            .unwrap_or(0);
-        self.report = Some(report);
+        self.set_report(Some(report));
+        self.refresh_podcast_note();
         self.rebuild_preview();
         self.refresh_scrobble_cache();
         if !self.config.new_walkman.is_empty() {
@@ -659,15 +779,21 @@ impl App {
         self.spawn("Scanning", move |p| {
             p("Detecting Walkman...", 0, 0);
             let _ = config.refresh_drives();
+            crate::podcast::sync::read_player(&config);
             let report = sync::build_scan_report(&config, sync::ScanOpts::CATALOG, p);
             TaskResult::Scan { config, report }
         });
     }
 
     fn dispatch(&mut self, action: &str) {
+        crate::trace::mark(&format!("action {action}"));
         if !action_enabled(&self.config, action) {
-            self.toast = if action == "eject" {
+            self.toast = if action == "eject" && self.config.is_zune() {
+                "nothing to eject — unplug the Zune when no task is running".into()
+            } else if action == "eject" {
                 "nothing to eject — players over ADB/MTP can just be unplugged".into()
+            } else if self.config.is_zune() {
+                crate::zune::NOT_YET.into()
             } else {
                 "not available on this Walkman".into()
             };
@@ -678,6 +804,7 @@ impl App {
             "sync" => self.do_sync(),
             "plan" => self.do_plan(),
             "choose" => self.open_picker(),
+            "podcasts" => self.open_podcasts(),
             "refresh" => self.refresh_plan(),
             "playlists" => self.do_playlists(),
             "likes" => self.start_likes_refresh(),
@@ -801,14 +928,66 @@ impl App {
     }
 
     fn apply_dest_report(&mut self, config: AppConfig, report: ScanReport) {
-        self.copy_jobs = report
-            .plan
-            .as_ref()
-            .map(|p| sync::build_copy_jobs(&config, p, &report.device_scans).len())
-            .unwrap_or(0);
         self.config = config;
-        self.report = Some(report);
+        self.set_report(Some(report));
         self.rebuild_preview();
+    }
+
+    /// Replace the scan report. Builds the copy jobs once, for both the job
+    /// count and the dashboard's plan diff, and drops anything cached from
+    /// the old report.
+    fn set_report(&mut self, report: Option<ScanReport>) {
+        self.report_gen = self.report_gen.wrapping_add(1);
+        let mut cache = None;
+        self.copy_jobs = 0;
+        if let Some(report) = &report {
+            if let Some(plan) = &report.plan {
+                let jobs = sync::build_copy_jobs(&self.config, plan, &report.device_scans);
+                self.copy_jobs = jobs.len();
+                let diff = sync::plan_diff_from_jobs(&self.config, report, &jobs);
+                cache = Some((self.diff_key(), Arc::new(diff)));
+            }
+        }
+        *self.diff_cache.lock().unwrap() = cache;
+        self.report = report;
+    }
+
+    fn diff_key(&self) -> DiffKey {
+        DiffKey {
+            report_gen: self.report_gen,
+            dest: self.config.dest_drive(),
+            other: self.config.other_drive(),
+            source: self.config.source_dir(),
+            keep_existing: self.config.keep_existing(),
+        }
+    }
+
+    /// The plan diff for the current report and config, rebuilt only when
+    /// either changed since it was last computed.
+    fn plan_diff(&self) -> Option<Arc<sync::PlanDiff>> {
+        let report = self.report.as_ref()?;
+        let key = self.diff_key();
+        let mut cache = self.diff_cache.lock().unwrap();
+        if let Some((k, diff)) = cache.as_ref() {
+            if *k == key {
+                return Some(Arc::clone(diff));
+            }
+        }
+        crate::trace::mark("tui.plan_diff_cache_miss");
+        let diff = Arc::new(sync::plan_diff(&self.config, report));
+        *cache = Some((key, Arc::clone(&diff)));
+        Some(diff)
+    }
+
+    fn preview_page(&self) -> Option<PreviewPage> {
+        let report = self.report.as_ref()?;
+        let diff = self.plan_diff()?;
+        let no_why = HashMap::new();
+        let why = report.plan.as_ref().map(|p| &p.why).unwrap_or(&no_why);
+        let mut page = preview_from(&diff, why, &self.config.selection());
+        page.groups
+            .extend(self.podcast_note.as_ref().and_then(PodcastNote::group));
+        Some(page)
     }
 
     fn do_sync(&mut self) {
@@ -817,9 +996,13 @@ impl App {
             return;
         }
         let mut config = self.config.clone();
+        let held = self.music_held();
         self.spawn("Sync preview", move |p| {
+            let _ = config.refresh_drives();
+            let podcasts = crate::podcast::sync::preview(&config, held, p);
             let report = dest_scan_report(&mut config, p);
             let mut preview = sync::sync_library(&config, &report, true, p);
+            preview.logs.splice(0..0, podcasts);
             if config.is_ipod() {
                 preview.logs.insert(
                     0,
@@ -883,7 +1066,7 @@ impl App {
                             self.screen = Screen::Dashboard;
                         }
                         // the preview and This sync follow the new choice
-                        self.refresh_plan();
+                        self.replan();
                     }
                     Err(e) => self.toast = format!("could not save sync.json: {e}"),
                 }
@@ -904,6 +1087,121 @@ impl App {
         }
     }
 
+    /// Bytes of music on the player when last scanned.
+    fn music_held(&self) -> u64 {
+        self.report
+            .as_ref()
+            .and_then(|r| r.device_scans.get(&self.config.dest_drive()))
+            .map_or(0, |s| s.total_size())
+    }
+
+    fn podcast_player(&self) -> crate::podcast::screen::Player {
+        let report = self.report.as_ref();
+        let music = report
+            .and_then(|r| r.plan.as_ref())
+            .map_or(0, source_planned_bytes);
+        let budget = self.config.dest_budget_bytes(self.music_held());
+        let space = crate::podcast::sync::space(&self.config, budget);
+        crate::podcast::screen::Player::of(&self.config, space, music)
+    }
+
+    fn open_podcasts(&mut self) {
+        // its searches use the Podcast Index key, which may be in a store that
+        // has not been opened yet; without it they use Apple's directory only
+        let creds = &self.config.credentials;
+        let fields = ["podcastindex_key", "podcastindex_secret"];
+        if fields.iter().all(|f| creds.has(f))
+            && creds.podcastindex().is_none()
+            && secrets::state(&creds.place).is_none()
+        {
+            let creds = creds.clone();
+            self.spawn("Opening podcasts", move |_| {
+                TaskResult::PodcastsReady(creds.secret(fields[0]).err())
+            });
+            return;
+        }
+        match crate::podcast::screen::PodcastScreen::open(self.podcast_player()) {
+            Ok(screen) => {
+                self.toast.clear();
+                self.podcasts = Some(Box::new(screen));
+                self.screen = Screen::Podcasts;
+            }
+            Err(e) => self.toast = format!("could not open your podcasts: {e}"),
+        }
+    }
+
+    fn handle_podcasts(&mut self, key: KeyEvent) {
+        match self.podcasts.as_mut() {
+            Some(screen) => {
+                let outcome = screen.key(key);
+                self.podcast_outcome(outcome);
+            }
+            None => self.screen = Screen::Dashboard,
+        }
+    }
+
+    /// What the Podcasts screen's feed checks and searches have done.
+    fn poll_podcasts(&mut self) {
+        if let Some(screen) = self.podcasts.as_mut() {
+            let outcome = screen.poll();
+            self.podcast_outcome(outcome);
+        }
+    }
+
+    fn podcast_outcome(&mut self, outcome: crate::podcast::screen::Outcome) {
+        use crate::podcast::screen::Outcome;
+        let leave = match outcome {
+            Outcome::Stay => false,
+            Outcome::Leave => true,
+            Outcome::Save { rules, leave } => {
+                self.config.settings.active_profile_mut().podcasts = rules.clone();
+                let saved = self.config.persist();
+                if let Some(screen) = self.podcasts.as_mut() {
+                    match &saved {
+                        Ok(_) => screen.saved(rules),
+                        Err(e) => screen.note = Err(format!("could not save sync.json: {e}")),
+                    }
+                }
+                leave && saved.is_ok()
+            }
+        };
+        if leave {
+            self.podcasts = None;
+            self.screen = Screen::Dashboard;
+            self.refresh_podcast_note();
+            self.rebuild_preview();
+        }
+    }
+
+    /// Reads this player's podcasts again for the dashboard and the Preview.
+    fn refresh_podcast_note(&mut self) {
+        use crate::podcast::{screen::PodcastScreen, store::Store};
+        self.podcast_note = None;
+        if !action_enabled(&self.config, "podcasts") {
+            return;
+        }
+        let followed = Store::load().is_ok_and(|s| !s.podcasts.is_empty());
+        if followed {
+            self.podcast_note = PodcastScreen::open(self.podcast_player())
+                .ok()
+                .map(|s| PodcastNote::of(&s));
+        }
+    }
+
+    /// A new plan for a changed choice of music. Only the selection changed,
+    /// so the library and player are read from the catalog, not walked again
+    /// (a library walk is tens of seconds on a large or network library).
+    /// Sync still walks both before it copies.
+    fn replan(&mut self) {
+        self.plan_shown = true;
+        let config = self.config.clone();
+        self.spawn("Updating plan", move |p| {
+            let report = sync::build_scan_report(&config, sync::ScanOpts::CATALOG, p);
+            TaskResult::Scan { config, report }
+        });
+    }
+
+    /// `r`: walk the library and player again, then plan.
     fn refresh_plan(&mut self) {
         self.plan_shown = true;
         let mut config = self.config.clone();
@@ -915,20 +1213,18 @@ impl App {
 
     fn do_plan(&mut self) {
         self.plan_shown = true;
-        let Some(report) = &self.report else {
+        if self.report.is_none() {
             self.toast = "no scan data — press r".into();
             return;
-        };
-        self.preview = Some(preview_page(&self.config, report));
+        }
+        self.preview = self.preview_page();
         self.scroll = 0;
         self.screen = Screen::Preview;
     }
 
     fn rebuild_preview(&mut self) {
-        if self.preview.is_some() {
-            if let Some(report) = &self.report {
-                self.preview = Some(preview_page(&self.config, report));
-            }
+        if self.preview.is_some() && self.report.is_some() {
+            self.preview = self.preview_page();
         }
     }
 
@@ -1077,15 +1373,39 @@ impl App {
                 self.likes = None;
                 self.likes_plan = None;
                 let progress = Arc::clone(&self.progress);
+                let confirmed = Arc::clone(&self.confirmed);
+                let held = self.music_held();
                 self.spawn("Syncing", move |p| {
                     // iPod playlists first (library, plus Navidrome / AudioMuse when
                     // switched on in Settings), so their tracks join the plan
                     let _ = config.refresh_drives();
+                    if let Some(why) = sync::library_problem(&config) {
+                        return TaskResult::Logs {
+                            title: "Sync stopped".into(),
+                            logs: vec![why, "Nothing was changed.".into()],
+                            rescan: true,
+                        };
+                    }
                     let navidrome_logs = {
                         let mut status = |msg: &str| p(msg, 0, 0);
                         crate::playlists::sync_step(&config, &mut status)
                     };
+                    // episodes first: the music is planned around their size
+                    let mut podcast_logs = Vec::new();
+                    crate::podcast::sync::prepare(&config, held, &mut podcast_logs, p);
                     let report = dest_scan_report(&mut config, p);
+                    let extra = sync::unconfirmed_removals(&report, &confirmed);
+                    if !extra.is_empty() {
+                        let mut logs = removals_changed(&extra);
+                        logs.extend(navidrome_logs);
+                        logs.extend(podcast_logs);
+                        logs.extend(sync::sync_library(&config, &report, true, p).logs);
+                        return TaskResult::SyncPreview {
+                            logs,
+                            config,
+                            report,
+                        };
+                    }
                     if let Some(plan) = &report.plan {
                         let jobs = sync::build_copy_jobs(&config, plan, &report.device_scans);
                         progress.lock().unwrap().copy_plan =
@@ -1108,6 +1428,7 @@ impl App {
                     let result =
                         sync::sync_library_with(&config, &report, false, &mut likes_step, p);
                     let mut logs = navidrome_logs;
+                    logs.extend(podcast_logs);
                     logs.extend(result.logs);
                     TaskResult::Logs {
                         title: "Sync complete".into(),
@@ -1118,8 +1439,19 @@ impl App {
             }
             ConfirmAction::Cleanup => {
                 let mut config = self.config.clone();
+                let confirmed = Arc::clone(&self.confirmed);
                 self.spawn("Cleanup", move |p| {
                     let report = dest_scan_report(&mut config, p);
+                    let extra = sync::unconfirmed_removals(&report, &confirmed);
+                    if !extra.is_empty() {
+                        let mut logs = removals_changed(&extra);
+                        logs.extend(sync::cleanup_stale(&config, &report, true, p).logs);
+                        return TaskResult::CleanupPreview {
+                            logs,
+                            config,
+                            report,
+                        };
+                    }
                     let result = sync::cleanup_stale(&config, &report, false, p);
                     TaskResult::Logs {
                         title: "Cleanup complete".into(),
@@ -1224,6 +1556,23 @@ impl App {
                     }
                 });
             }
+            ConfirmAction::DeleteOldCredentials => {
+                self.toast = match crate::credentials::delete_old_file() {
+                    Ok(()) => "old credentials file deleted".into(),
+                    Err(e) => format!("could not delete it: {e}"),
+                };
+                self.screen = self.overlay_back();
+            }
+            ConfirmAction::ArchiveOldCopy => {
+                self.screen = self.overlay_back();
+                if let Some(old) = self.old_copy.take() {
+                    self.spawn("Archiving the old copy", move |p| {
+                        p("Asking 1Password...", 0, 0);
+                        let done = secrets::discard(&old).map_err(|t| t.to_string());
+                        TaskResult::OldCopyArchived(done)
+                    });
+                }
+            }
             ConfirmAction::CopySelection => {
                 self.screen = self.overlay_back();
                 self.copy_selection();
@@ -1282,8 +1631,11 @@ impl App {
             return;
         }
         match kind.as_str() {
-            "source_dir" => self.config.settings.source_dir = answer,
-            "playlist_dir" => self.config.settings.playlist_dir = answer,
+            "source_dir" | "playlist_dir" => {
+                self.screen = back;
+                self.set_folder(&kind, &answer);
+                return;
+            }
             "name" => self.config.set_device_name(&answer),
             "dest" => {
                 let v = answer.to_ascii_lowercase();
@@ -1296,7 +1648,7 @@ impl App {
             }
             "kind" => {
                 let Some(v) = walkman::canonical_device_kind(&answer) else {
-                    self.toast = "use cinder, android-walkman, stock, ipod, or an iPod firmware (rockwheel, rockbox, repriseos, ipod-stock)".into();
+                    self.toast = "use cinder, android-walkman, stock, ipod, zune, or an iPod firmware (rockwheel, rockbox, repriseos, ipod-stock)".into();
                     self.screen = Screen::Settings;
                     return;
                 };
@@ -1335,22 +1687,57 @@ impl App {
                     self.config.set_sd_max_gb(n);
                 }
             }
+            "zune_ffmpeg" => {
+                let v = if answer.trim() == "-" {
+                    String::new()
+                } else {
+                    answer.trim().to_string()
+                };
+                self.config.settings.zune_ffmpeg = v;
+                self.toast = crate::zune::convert::status(&self.config.settings.zune_ffmpeg);
+            }
+            "zune_keys" => {
+                let v = if answer.trim() == "-" {
+                    String::new()
+                } else {
+                    answer.trim().to_string()
+                };
+                self.config.settings.zune_key_file = v;
+                self.toast = crate::zune::keys::status(&self.config.settings.zune_key_file);
+            }
             "workers" => {
                 if let Ok(n) = answer.parse::<u32>() {
                     self.config.settings.copy_workers = n.max(1);
                 }
             }
+            "podcast_max" => match answer.parse::<f64>() {
+                Ok(n) if n.is_finite() && n >= 0.0 => {
+                    self.config.settings.active_profile_mut().podcasts.max_gb = n;
+                    self.refresh_podcast_note();
+                    self.rebuild_preview();
+                }
+                _ => {
+                    self.toast = "use a number of GB, or 0 for no limit".into();
+                    self.screen = back;
+                    return;
+                }
+            },
             "excluded" => self.config.settings.excluded_albums = answer,
             "lb_token" => {
                 if self.busy {
                     return;
                 }
-                if answer == CLEAR {
-                    self.store_credential("listenbrainz_token", "");
-                    self.store_credential("listenbrainz_user", "");
-                    self.reload_likes_credentials();
-                    self.toast = "ListenBrainz token cleared".into();
+                if answer == CLEAR || is_reference(&answer) {
                     self.screen = back;
+                    let (value, done) = if answer == CLEAR {
+                        ("", "ListenBrainz token cleared")
+                    } else {
+                        (answer.as_str(), "saved — ⏎ on ListenBrainz user checks it")
+                    };
+                    self.save_accounts(
+                        &[("listenbrainz_token", value), ("listenbrainz_user", "")],
+                        done.into(),
+                    );
                     return;
                 }
                 self.check_token(answer);
@@ -1360,36 +1747,126 @@ impl App {
                 if self.busy {
                     return;
                 }
-                if answer == CLEAR {
-                    self.store_credential("navidrome_api_key", "");
-                    self.toast = "Navidrome API key cleared".into();
+                if answer == CLEAR || is_reference(&answer) {
                     self.screen = back;
+                    let (value, done) = if answer == CLEAR {
+                        ("", "Navidrome API key cleared")
+                    } else {
+                        (answer.as_str(), "saved")
+                    };
+                    self.save_accounts(&[("navidrome_api_key", value)], done.into());
                     return;
                 }
                 self.check_navidrome_key(answer);
                 return;
             }
-            "lb_url" | "am_url" | "am_token" | "nd_url" | "nd_user" | "nd_password" => {
+            "pi_key" | "pi_secret" => {
+                if self.busy {
+                    return;
+                }
+                let value = if answer == CLEAR { "" } else { answer.as_str() };
+                self.screen = back;
+                let done = if value.is_empty() { "cleared" } else { "saved" };
+                self.save_accounts(&[(credential_field(&kind), value)], done.into());
+                // in another store it is still being saved
+                if self.busy || value.is_empty() || self.toast != done {
+                    return;
+                }
+                let creds = &self.config.credentials;
+                self.toast = match creds.podcastindex() {
+                    Some((key, secret)) => {
+                        self.spawn("Checking Podcast Index", move |p| {
+                            p("Contacting Podcast Index...", 0, 0);
+                            TaskResult::PodcastIndexChecked(crate::podcast::search::check_index(
+                                key, secret,
+                            ))
+                        });
+                        return;
+                    }
+                    None if !creds.has("podcastindex_key") => {
+                        "saved — it needs the Podcast Index key too".into()
+                    }
+                    None => "saved — it needs the Podcast Index secret too".into(),
+                };
+                return;
+            }
+            "lb_url" | "am_url" | "am_token" | "nd_url" | "nd_user" | "nd_password"
+            | "fanart_key" => {
                 let field = credential_field(&kind);
                 let value = if answer == CLEAR { "" } else { answer.as_str() };
-                if self.store_credential(field, value) {
-                    self.reload_likes_credentials();
-                    self.toast = if value.is_empty() {
-                        "cleared".into()
-                    } else {
-                        "saved".into()
-                    };
-                }
+                let done = if value.is_empty() { "cleared" } else { "saved" };
                 self.screen = back;
+                self.save_accounts(&[(field, value)], done.into());
+                return;
+            }
+            "secret_store" => {
+                self.screen = back;
+                self.move_secrets(&answer);
                 return;
             }
             _ => {}
         }
-        let _ = self.config.persist();
-        if self.toast.is_empty() {
+        if self.save_settings() && self.toast.is_empty() {
             self.toast = "saved".into();
         }
         self.screen = back;
+    }
+
+    /// Writes `sync.json`. False (with a toast) when that fails.
+    fn save_settings(&mut self) -> bool {
+        match self.config.persist() {
+            Ok(()) => true,
+            Err(e) => {
+                self.toast = format!("could not save sync.json: {e}");
+                false
+            }
+        }
+    }
+
+    /// Saves the library or playlist folder once it is one that can be used,
+    /// then counts the library's songs, so a wrong folder shows at once.
+    fn set_folder(&mut self, kind: &str, typed: &str) {
+        if self.busy {
+            self.toast = "wait for the current task to finish".into();
+            return;
+        }
+        let players = [self.config.internal_drive(), self.config.sd_drive()];
+        let (path, there) = match walkman::check_folder(typed, &players) {
+            Ok(found) => found,
+            Err(why) => {
+                self.toast = format!("not saved: {why}");
+                return;
+            }
+        };
+        let settings = &mut self.config.settings;
+        let field = if kind == "source_dir" {
+            &mut settings.source_dir
+        } else {
+            &mut settings.playlist_dir
+        };
+        let before = std::mem::replace(field, path);
+        if !self.save_settings() {
+            let settings = &mut self.config.settings;
+            if kind == "source_dir" {
+                settings.source_dir = before;
+            } else {
+                settings.playlist_dir = before;
+            }
+            return;
+        }
+        if !there {
+            self.toast = "saved, but not connected now".into();
+        } else if kind == "source_dir" {
+            let library = self.config.source_dir();
+            self.spawn("Checking the library folder", move |p| {
+                p("Counting songs...", 0, 0);
+                let time = std::time::Duration::from_secs(5);
+                let (songs, all) = storage::count_audio(&library, 10_000, time);
+                TaskResult::LibraryCounted(songs, all)
+            });
+        } else {
+            self.toast = "saved".into();
+        }
     }
 
     fn handle_key(&mut self, key: KeyEvent) {
@@ -1407,6 +1884,7 @@ impl App {
             Screen::Likes => self.handle_likes(key.code),
             Screen::Devices => self.handle_devices(key.code),
             Screen::Picker => self.handle_picker(key),
+            Screen::Podcasts => self.handle_podcasts(key),
             Screen::Prompt => self.handle_prompt(key),
             Screen::Confirm => self.handle_confirm(key),
             Screen::Loading => {}
@@ -1462,8 +1940,10 @@ impl App {
                     "detect" => {
                         self.config.settings.auto_detect_drives = true;
                         let changed = self.config.refresh_drives();
-                        let _ = self.config.persist();
-                        self.toast = if self.config.internal_drive().is_empty()
+                        let saved = self.save_settings();
+                        self.toast = if !saved {
+                            std::mem::take(&mut self.toast)
+                        } else if self.config.internal_drive().is_empty()
                             && self.config.sd_drive().is_empty()
                         {
                             "Walkman not found — plug it in and press Enter again".into()
@@ -1478,22 +1958,42 @@ impl App {
                     }
                     "known" => self.open_devices(),
                     "selection" => self.open_picker(),
-                    "step_likes" | "step_navidrome" | "step_audiomuse" | "step_lb_plays" => {
+                    "podcasts" => self.dispatch("podcasts"),
+                    "step_likes"
+                    | "step_navidrome"
+                    | "step_audiomuse"
+                    | "step_lb_plays"
+                    | "step_artist_pictures"
+                    | "step_podcast_feeds" => {
                         let on = toggle_sync_step(&mut self.config, kind);
-                        let _ = self.config.persist();
-                        self.toast = format!("{label}: {}", if on { "on" } else { "off" });
+                        if self.save_settings() {
+                            self.toast = format!("{label}: {}", if on { "on" } else { "off" });
+                        }
                     }
                     "creds_file" => {}
+                    "old_creds" => {
+                        self.ask(
+                            "Delete the old credentials file? This cannot be undone.",
+                            ConfirmAction::DeleteOldCredentials,
+                        );
+                        self.confirm_note =
+                            "It holds accounts that differ from the ones saved now.".into();
+                    }
+                    "zune_check" => self.check_zune(),
+                    "zune_lossless" => self.toast = toggle_zune_lossless(&mut self.config),
                     "sd" | "sd_max" | "dest" if !self.config.settings.has_sd_slot() => {
-                        self.toast =
-                            "an iPod has no SD card — music always goes to the iPod".into();
+                        self.toast = if self.config.is_zune() {
+                            "a Zune has no SD card — music always goes to the Zune".into()
+                        } else {
+                            "an iPod has no SD card — music always goes to the iPod".into()
+                        };
                     }
                     "lb_user" => {
-                        let token = self.config.credentials.listenbrainz_token.clone();
-                        if token.is_empty() {
-                            self.toast = "set the ListenBrainz token first".into();
+                        if self.config.credentials.listenbrainz_ready() {
+                            // the saved one, wherever it is
+                            self.check_token(String::new());
                         } else {
-                            self.check_token(token);
+                            self.toast = "set the ListenBrainz token first".into();
                         }
                     }
                     _ => self.prompt(label, kind),
@@ -1640,7 +2140,7 @@ impl App {
             Ok(_) => {
                 self.toast = format!("music on this player: {summary}");
                 if self.config.dest_is_connected() {
-                    self.refresh_plan();
+                    self.replan();
                 }
             }
             Err(e) => self.toast = format!("could not save sync.json: {e}"),
@@ -1664,7 +2164,7 @@ impl App {
             });
         } else if let Some(key) = entry.key {
             if self.config.select_saved(&key) {
-                self.report = None;
+                self.set_report(None);
                 self.plan_shown = false;
                 self.likes = None;
                 self.likes_plan = None;
@@ -1674,15 +2174,85 @@ impl App {
         }
     }
 
-    /// Save one credential to the per-user credentials file. False (with a toast)
-    /// if it could not be written.
-    fn store_credential(&mut self, field: &str, value: &str) -> bool {
-        match self.config.credentials.store(field, value) {
-            Ok(()) => true,
-            Err(err) => {
-                self.toast = format!("could not save credentials: {err}");
-                false
+    /// Saves accounts, then says `done`. A secret kept in another store is
+    /// saved by a task, as that store may ask the user.
+    fn save_accounts(&mut self, pairs: &[(&'static str, &str)], done: String) {
+        let mut creds = self.config.credentials.clone();
+        let elsewhere =
+            !creds.place.is_file() && pairs.iter().any(|(field, _)| Credentials::is_secret(field));
+        let name = creds.place.store.name();
+        let pairs: Vec<(&str, String)> = pairs.iter().map(|(f, v)| (*f, v.to_string())).collect();
+        let save = move || {
+            for (field, value) in &pairs {
+                creds.store(field, value).map_err(|e| e.to_string())?;
             }
+            Ok(creds)
+        };
+        if elsewhere {
+            self.spawn("Saving the account", move |p| {
+                p(&format!("Saving to {name}..."), 0, 0);
+                TaskResult::AccountsSaved(save(), done)
+            });
+        } else {
+            self.finish_accounts(save(), done);
+        }
+    }
+
+    fn finish_accounts(&mut self, result: Result<Credentials, String>, done: String) {
+        match result {
+            Ok(creds) => {
+                self.config.credentials = creds;
+                self.toast = done;
+            }
+            Err(err) => {
+                // the first of two may have been saved
+                self.config.credentials = Credentials::load();
+                self.toast = format!("could not save credentials: {err}");
+            }
+        }
+        self.reload_likes_credentials();
+    }
+
+    /// Settings ▸ Keep secrets in.
+    fn move_secrets(&mut self, answer: &str) {
+        let Some((to, vault, account)) = parse_store(answer) else {
+            self.toast = "type file, keychain or 1password (or: 1password Vault@account)".into();
+            return;
+        };
+        if to == self.config.credentials.place.store {
+            self.toast = format!("secrets are in {} already", to.name());
+            return;
+        }
+        self.spawn("Moving secrets", move |p| {
+            p(&format!("Moving secrets to {}...", to.name()), 0, 0);
+            TaskResult::SecretsMoved(to, Credentials::move_secrets(to, &vault, &account))
+        });
+    }
+
+    fn finish_move(&mut self, to: Store, result: Result<Moved, String>) {
+        self.config.credentials = Credentials::load();
+        self.reload_likes_credentials();
+        let moved = match result {
+            Ok(moved) => moved,
+            Err(why) => {
+                self.toast = format!("nothing was moved: {why}");
+                return;
+            }
+        };
+        self.toast = match moved.count {
+            0 => format!("secrets will be kept in {}", to.name()),
+            n => format!("{n} secret(s) moved to {}", to.name()),
+        };
+        if !moved.note.is_empty() {
+            self.toast = format!("{}, but {}", self.toast, moved.note);
+        }
+        if moved.left.is_some() {
+            self.old_copy = moved.left;
+            self.ask(
+                "Archive the Media Ferry item in 1Password?",
+                ConfirmAction::ArchiveOldCopy,
+            );
+            self.confirm_note = "It still holds a copy of the secrets just moved.".into();
         }
     }
 
@@ -1693,9 +2263,33 @@ impl App {
         self.likes_plan = None;
     }
 
+    /// Settings ▸ Zune connection: the active Zune, else the first one plugged in.
+    fn check_zune(&mut self) {
+        let active = self.config.internal_drive();
+        let path = if crate::zune::device::is_zune_path(&active) {
+            Some(active)
+        } else {
+            crate::zune::device::first_plugged()
+        };
+        let Some(path) = path else {
+            self.toast = "no Zune plugged in — plug it in and press Enter again".into();
+            return;
+        };
+        let key_setting = self.config.settings.zune_key_file.clone();
+        self.spawn("Checking the Zune", move |p| {
+            p("Opening the Zune...", 0, 0);
+            let result = crate::zune::device::check(&path, &key_setting)
+                .map(|r| r.summary())
+                .map_err(|e| e.to_string());
+            TaskResult::ZuneChecked(result)
+        });
+    }
+
     fn check_token(&mut self, token: String) {
         let mut creds = self.config.credentials.clone();
-        creds.listenbrainz_token = token.clone();
+        if !token.is_empty() {
+            creds.listenbrainz_token = token.clone();
+        }
         creds.listenbrainz_user.clear();
         self.spawn("Checking ListenBrainz token", move |p| {
             p("Contacting ListenBrainz...", 0, 0);
@@ -1724,15 +2318,15 @@ impl App {
         use navidrome::KeyProblem;
         match result {
             Ok(user) => {
-                if self.store_credential("navidrome_api_key", &key)
-                    && self.store_credential("navidrome_user", &user)
-                {
-                    self.toast = if self.config.credentials.navidrome_password.is_empty() {
-                        format!("Navidrome: key for {user}")
-                    } else {
-                        format!("Navidrome: key for {user} — the saved password is no longer used; - clears it")
-                    };
-                }
+                let done = if self.config.credentials.has("navidrome_password") {
+                    format!("Navidrome: key for {user} — the saved password is no longer used; - clears it")
+                } else {
+                    format!("Navidrome: key for {user}")
+                };
+                self.save_accounts(
+                    &[("navidrome_api_key", &key), ("navidrome_user", &user)],
+                    done,
+                );
             }
             Err(KeyProblem::Rejected(err)) => self.toast = format!("{err} — not saved"),
             Err(KeyProblem::Unsupported(err)) => {
@@ -1740,9 +2334,10 @@ impl App {
             }
             // Offline: keep the key, it is checked again on the next pull.
             Err(KeyProblem::Unreachable(err)) => {
-                if self.store_credential("navidrome_api_key", &key) {
-                    self.toast = format!("saved, not verified: {err}");
-                }
+                self.save_accounts(
+                    &[("navidrome_api_key", &key)],
+                    format!("saved, not verified: {err}"),
+                );
             }
         }
     }
@@ -1750,24 +2345,28 @@ impl App {
     fn finish_token_check(&mut self, token: String, result: Result<String, String>) {
         match result {
             Ok(name) => {
-                if self.store_credential("listenbrainz_token", &token)
-                    && self.store_credential("listenbrainz_user", &name)
-                {
-                    self.toast = format!("ListenBrainz: signed in as {name}");
-                }
+                let done = format!("ListenBrainz: signed in as {name}");
+                let mut pairs = vec![
+                    ("listenbrainz_token", &*token),
+                    ("listenbrainz_user", &name),
+                ];
+                pairs.retain(|(field, value)| *field != "listenbrainz_token" || !value.is_empty());
+                self.save_accounts(&pairs, done);
             }
+            // the saved token was checked: nothing to save
+            Err(err) if token.is_empty() => self.toast = err,
             // The server answered and refused the token: do not keep it.
             Err(err) if err.contains(crate::listenbrainz::TOKEN_REJECTED) => {
                 self.toast = format!("{err} — not saved");
             }
             // Offline or server trouble: keep the token, check again later.
             Err(err) => {
-                if self.store_credential("listenbrainz_token", &token) {
-                    self.toast = format!("saved, not verified: {err}");
-                }
+                self.save_accounts(
+                    &[("listenbrainz_token", &token)],
+                    format!("saved, not verified: {err}"),
+                );
             }
         }
-        self.reload_likes_credentials();
     }
 
     fn handle_prompt(&mut self, key: KeyEvent) {
@@ -1878,10 +2477,15 @@ fn delete_at(buf: &str, cursor: usize) -> (String, usize) {
 fn prompt_seed(app: &App, kind: &str) -> String {
     match kind {
         // Secrets start empty: paste a new one, or type - to clear.
-        "lb_token" | "am_token" | "nd_password" | "nd_key" => String::new(),
+        kind if is_secret_prompt(kind) => String::new(),
         "lb_url" => app.config.credentials.listenbrainz_url.clone(),
         "nd_url" => app.config.credentials.navidrome_url.clone(),
         "nd_user" => app.config.credentials.navidrome_user.clone(),
+        "secret_store" => match app.config.credentials.place.store {
+            Store::File => "file".into(),
+            Store::Keychain => "keychain".into(),
+            Store::OnePassword => "1password".into(),
+        },
         "am_url" => app.config.credentials.audiomuse_url.clone(),
         "internal" => app.config.internal_drive(),
         "sd" => app.config.sd_drive(),
@@ -2167,7 +2771,7 @@ fn dest_scan_report(
 
 fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
     let _ = config;
-    vec![
+    let mut fields = vec![
         ("index_library", "Index library"),
         ("index_library_full", "Re-index whole library"),
         ("index_walkman", "Index Walkman"),
@@ -2176,7 +2780,10 @@ fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
         ("name", "Walkman name"),
         ("known", "Other players (⏎ choose)"),
         ("dest", "Destination (internal/sd/auto)"),
-        ("kind", "Device (cinder / android-walkman / stock / ipod)"),
+        (
+            "kind",
+            "Device (cinder / android-walkman / stock / ipod / zune)",
+        ),
         (
             "ipod_firmware",
             "iPod firmware (auto / stock / repriseos / rockbox / rockwheel)",
@@ -2189,6 +2796,8 @@ fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
         ("workers", "Copy workers"),
         ("excluded", "Excluded albums"),
         ("selection", "Music on this player (⏎ choose)"),
+        ("podcasts", "Podcasts (⏎ choose)"),
+        ("podcast_max", "Podcast limit GB (0=none)"),
         ("lb_token", "ListenBrainz token (- clears)"),
         ("lb_user", "ListenBrainz user"),
         ("lb_url", "ListenBrainz API (blank=public)"),
@@ -2201,12 +2810,41 @@ fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
             "nd_password",
             "Navidrome password, servers < 0.65 (- clears)",
         ),
+        ("pi_key", "Podcast Index key (- clears)"),
+        ("pi_secret", "Podcast Index secret (- clears)"),
+        (
+            "fanart_key",
+            "fanart.tv key, for artist pictures (- clears)",
+        ),
         ("step_likes", "Sync: likes"),
         ("step_navidrome", "Sync: Navidrome playlists (iPod)"),
         ("step_audiomuse", "Sync: AudioMuse mixes (iPod)"),
         ("step_lb_plays", "Sync: ListenBrainz play counts (iPod)"),
+        (
+            "step_artist_pictures",
+            "Sync: missing artist pictures (Zune HD)",
+        ),
+        ("step_podcast_feeds", "Sync: check podcast feeds (iPod, Zune)"),
+        ("zune_keys", "Zune key file (- = ~/.mtpz-data)"),
+        ("zune_check", "Zune connection"),
+        ("zune_lossless", "Zune: lossless music as"),
+        ("zune_ffmpeg", "Zune ffmpeg, for converting (- = find one)"),
+        ("secret_store", "Keep secrets in (file/keychain/1password)"),
         ("creds_file", "Credentials saved in"),
-    ]
+    ];
+    if crate::credentials::old_file().is_some() {
+        fields.push(("old_creds", "Old credentials file (⏎ delete)"));
+    }
+    fields
+}
+
+/// A server's address, saying so when its secret is sent unencrypted.
+fn server_value(creds: &Credentials, field: &str, shown: String) -> String {
+    if creds.sent_in_the_clear(field) {
+        format!("{shown} · http: not encrypted")
+    } else {
+        shown
+    }
 }
 
 /// Is a Sync switch on? (`step_lb_plays` lives on the player's profile.)
@@ -2216,6 +2854,8 @@ fn sync_step_on(config: &AppConfig, kind: &str) -> bool {
         "step_likes" => steps.likes,
         "step_navidrome" => steps.navidrome,
         "step_audiomuse" => steps.audiomuse,
+        "step_artist_pictures" => steps.artist_pictures,
+        "step_podcast_feeds" => steps.podcast_feeds,
         "step_lb_plays" => config
             .settings
             .active_profile()
@@ -2232,6 +2872,8 @@ fn toggle_sync_step(config: &mut AppConfig, kind: &str) -> bool {
         "step_likes" => steps.likes = on,
         "step_navidrome" => steps.navidrome = on,
         "step_audiomuse" => steps.audiomuse = on,
+        "step_artist_pictures" => steps.artist_pictures = on,
+        "step_podcast_feeds" => steps.podcast_feeds = on,
         "step_lb_plays" => config.settings.active_profile_mut().ipod_listenbrainz_plays = on,
         _ => {}
     }
@@ -2244,9 +2886,12 @@ fn sync_step_value(config: &AppConfig, kind: &str) -> String {
         return "off — ⏎ turn on".into();
     }
     let idle = match kind {
-        "step_navidrome" | "step_audiomuse" | "step_lb_plays" if !config.is_ipod() => {
+        "step_navidrome" | "step_audiomuse" | "step_lb_plays" | "step_podcast_feeds"
+            if !config.is_ipod() =>
+        {
             Some("not an iPod")
         }
+        "step_artist_pictures" if !config.is_zune() => Some("not a Zune"),
         "step_navidrome" if !crate::navidrome::configured(config) => Some("Navidrome not set up"),
         "step_audiomuse" if !audiomuse::configured(config) => Some("AudioMuse not set up"),
         "step_lb_plays" if !config.credentials.listenbrainz_ready() => {
@@ -2257,6 +2902,34 @@ fn sync_step_value(config: &AppConfig, kind: &str) -> String {
     match idle {
         Some(why) => format!("on ({why}) — ⏎ turn off"),
         None => "on — ⏎ turn off".into(),
+    }
+}
+
+fn zune_lossless_value(config: &AppConfig) -> String {
+    if !config.is_zune() {
+        "(not a Zune)".into()
+    } else if config.zune_lossless() {
+        "WMA Lossless — ⏎ use AAC 256k (about a quarter the size)".into()
+    } else {
+        "AAC 256k — ⏎ use WMA Lossless".into()
+    }
+}
+
+/// Switches this Zune between AAC and WMA Lossless; returns what to say.
+fn toggle_zune_lossless(config: &mut AppConfig) -> String {
+    if !config.is_zune() {
+        return "only for a Zune".into();
+    }
+    let on = !config.zune_lossless();
+    config.settings.active_profile_mut().zune_lossless = on;
+    if let Err(e) = config.persist() {
+        return format!("could not save sync.json: {e}");
+    }
+    if on {
+        "lossless music goes on as WMA Lossless; copies already on it are sent again while they fit"
+            .into()
+    } else {
+        "lossless music goes on as AAC 256k; lossless copies are sent again as AAC".into()
     }
 }
 
@@ -2273,12 +2946,27 @@ fn credential_field(kind: &str) -> &'static str {
         "nd_user" => "navidrome_user",
         "nd_password" => "navidrome_password",
         "nd_key" => "navidrome_api_key",
+        "pi_key" => "podcastindex_key",
+        "pi_secret" => "podcastindex_secret",
+        "fanart_key" => "fanart_key",
         _ => "",
     }
 }
 
 fn is_secret_prompt(kind: &str) -> bool {
-    matches!(kind, "lb_token" | "am_token" | "nd_password" | "nd_key")
+    matches!(
+        kind,
+        "lb_token" | "am_token" | "nd_password" | "nd_key" | "pi_key" | "pi_secret" | "fanart_key"
+    )
+}
+
+/// "iPod" or "Zune": the player kinds with no card slot.
+fn single_volume_name(config: &AppConfig) -> &'static str {
+    if config.is_zune() {
+        "Zune"
+    } else {
+        "iPod"
+    }
 }
 
 fn settings_value(app: &App, kind: &str) -> String {
@@ -2295,16 +2983,24 @@ fn settings_value(app: &App, kind: &str) -> String {
                 others.join(", ")
             }
         }
-        "dest" if !app.config.settings.has_sd_slot() => "internal (iPod has no SD card)".into(),
+        "dest" if !app.config.settings.has_sd_slot() => {
+            format!(
+                "internal ({} has no SD card)",
+                single_volume_name(&app.config)
+            )
+        }
         "sd" | "sd_max" if !app.config.settings.has_sd_slot() => {
-            "none — iPod has no SD card".into()
+            format!("none — {} has no SD card", single_volume_name(&app.config))
         }
         "dest" => app.config.dest_choice(),
         "kind" => app.config.settings.device_kind(),
         "ipod_firmware" => ipod_firmware_value(&app.config),
-        "step_likes" | "step_navidrome" | "step_audiomuse" | "step_lb_plays" => {
-            sync_step_value(&app.config, kind)
-        }
+        "step_likes"
+        | "step_navidrome"
+        | "step_audiomuse"
+        | "step_lb_plays"
+        | "step_artist_pictures"
+        | "step_podcast_feeds" => sync_step_value(&app.config, kind),
         "detect" => {
             if app.config.settings.auto_detect_drives {
                 "auto — ⏎ refresh".into()
@@ -2329,7 +3025,20 @@ fn settings_value(app: &App, kind: &str) -> String {
         "workers" => app.config.settings.copy_workers.to_string(),
         "excluded" => app.config.settings.excluded_albums.clone(),
         "selection" => app.config.selection().summary(),
-        "lb_token" => mask(&app.config.credentials.listenbrainz_token),
+        "podcasts" if !action_enabled(&app.config, "podcasts") => "not on this player".into(),
+        "podcasts" => match &app.podcast_note {
+            Some(n) => format!("{} of {} followed", n.on, n.followed),
+            None => "none".into(),
+        },
+        "podcast_max" => app
+            .config
+            .settings
+            .active_profile()
+            .map_or(0.0, |p| p.podcasts.max_gb)
+            .to_string(),
+        "lb_token" | "am_token" | "nd_key" | "pi_key" | "pi_secret" | "fanart_key" => {
+            secret_value(&app.config.credentials, credential_field(kind))
+        }
         "lb_user" => {
             let creds = &app.config.credentials;
             if !creds.listenbrainz_user.is_empty() {
@@ -2340,16 +3049,18 @@ fn settings_value(app: &App, kind: &str) -> String {
                 "not signed in".into()
             }
         }
-        "lb_url" => app.config.credentials.listenbrainz_api(),
+        "lb_url" => {
+            let creds = &app.config.credentials;
+            server_value(creds, "listenbrainz_url", creds.listenbrainz_api())
+        }
         "am_url" => {
             let url = &app.config.credentials.audiomuse_url;
             if url.is_empty() {
                 "(empty)".into()
             } else {
-                url.clone()
+                server_value(&app.config.credentials, "audiomuse_url", url.clone())
             }
         }
-        "am_token" => mask(&app.config.credentials.audiomuse_token),
         "nd_url" | "nd_user" => {
             let creds = &app.config.credentials;
             let value = if kind == "nd_url" {
@@ -2360,19 +3071,37 @@ fn settings_value(app: &App, kind: &str) -> String {
             if value.is_empty() {
                 "(empty)".into()
             } else {
-                value.clone()
+                match kind {
+                    "nd_url" => server_value(creds, "navidrome_url", value.clone()),
+                    _ => value.clone(),
+                }
             }
         }
-        "nd_key" => mask(&app.config.credentials.navidrome_api_key),
         "nd_password" => {
             let creds = &app.config.credentials;
-            if creds.navidrome_uses_key() && !creds.navidrome_password.is_empty() {
+            if creds.navidrome_uses_key() && creds.has("navidrome_password") {
                 "not used (API key saved) — - clears".into()
             } else {
-                mask(&creds.navidrome_password)
+                secret_value(creds, "navidrome_password")
             }
         }
-        "creds_file" => Credentials::path().display().to_string(),
+        "secret_store" => store_value(&app.config.credentials.place),
+        "creds_file" => {
+            let problem = &app.config.credentials.problem;
+            if problem.is_empty() {
+                Credentials::path().display().to_string()
+            } else {
+                problem.clone()
+            }
+        }
+        "old_creds" => match crate::credentials::old_file() {
+            Some(old) => format!("{} · differs from the one above", old.display()),
+            None => "deleted".into(),
+        },
+        "zune_keys" => crate::zune::keys::status(&app.config.settings.zune_key_file),
+        "zune_lossless" => zune_lossless_value(&app.config),
+        "zune_ffmpeg" => crate::zune::convert::status(&app.config.settings.zune_ffmpeg),
+        "zune_check" => "⏎ open the Zune and try the MTPZ handshake (writes nothing)".into(),
         _ => String::new(),
     }
 }
@@ -2420,6 +3149,8 @@ fn likes_rows(plan: &likes::Plan) -> Vec<String> {
 }
 
 fn draw(frame: &mut Frame, app: &App) {
+    // every frame: logged only when slow enough to notice
+    let _span = crate::trace::span_over("tui.draw", 4.0);
     let area = frame.area();
     // the ink background under every screen but Devices, whose sprites and
     // pictures are drawn on the terminal's own background
@@ -2441,6 +3172,7 @@ fn draw(frame: &mut Frame, app: &App) {
         Screen::Likes => draw_likes(frame, area, app),
         Screen::Devices => draw_devices(frame, area, app),
         Screen::Picker => draw_picker(frame, area, app),
+        Screen::Podcasts => draw_podcasts(frame, area, app),
         Screen::Prompt => {
             draw_parent(frame, area, app);
             draw_prompt(frame, area, app);
@@ -2461,6 +3193,7 @@ fn draw_parent(frame: &mut Frame, area: Rect, app: &App) {
         Screen::Likes => draw_likes(frame, area, app),
         Screen::Devices => draw_devices(frame, area, app),
         Screen::Picker => draw_picker(frame, area, app),
+        Screen::Podcasts => draw_podcasts(frame, area, app),
         _ => draw_dashboard(frame, area, app),
     }
 }
@@ -2513,8 +3246,7 @@ fn header<'a>(app: &'a App) -> Line<'a> {
 fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     let mut row = Rect { height: 1, ..area };
     let status = header(app);
-    let with_badge = area.height >= badge::ROWS
-        && area.width >= badge::WIDTH + 1 + 14;
+    let with_badge = area.height >= badge::ROWS && area.width >= badge::WIDTH + 1 + 14;
     if with_badge {
         frame.render_widget(badge::Badge { ms: clock_ms() }, area);
         // The title sits level with the ferry's hull.
@@ -3032,7 +3764,145 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     draw_dashboard_footer(frame, rows[3], app);
 }
 
+/// This player's podcasts in numbers, read when the plan or the choice
+/// changes, not on every frame.
+struct PodcastNote {
+    followed: usize,
+    /// Followed podcasts with a rule for this player.
+    on: usize,
+    /// Episodes new since their podcast was last opened.
+    fresh: usize,
+    /// Episodes chosen: on the player after a sync.
+    chosen: usize,
+    add: Vec<PreviewRow>,
+    remove: Vec<PreviewRow>,
+    add_bytes: u64,
+    /// Whether a sync puts podcasts on this player.
+    synced: bool,
+}
+
+impl PodcastNote {
+    fn of(s: &crate::podcast::screen::PodcastScreen) -> Self {
+        use crate::podcast::rules::Action;
+        let mut note = Self {
+            followed: s.store.podcasts.len(),
+            on: s
+                .store
+                .podcasts
+                .iter()
+                .filter(|p| s.rule_of(&p.id).is_some())
+                .count(),
+            fresh: s.episodes.iter().filter(|e| s.is_fresh(e)).count(),
+            chosen: 0,
+            add: Vec::new(),
+            remove: Vec::new(),
+            add_bytes: s.changes(None).0,
+            synced: s.player.not_synced.is_empty(),
+        };
+        for (e, d) in s.episodes.iter().zip(&s.decided) {
+            let Some(d) = d else { continue };
+            if matches!(d.action, Action::Add | Action::Keep) {
+                note.chosen += 1;
+            }
+            let (sign, rows) = match d.action {
+                Action::Add => ("+", &mut note.add),
+                Action::Remove => ("−", &mut note.remove),
+                _ => continue,
+            };
+            rows.push(PreviewRow {
+                sign,
+                name: format!("{} · {}", e.title, s.title_of(&e.show)),
+                count: walkman::human_size(d.bytes),
+                why: d.why.text().into(),
+            });
+        }
+        note
+    }
+
+    fn line(&self) -> Line<'static> {
+        let mut spans = vec![Span::raw("Podcasts  ")];
+        if self.synced {
+            spans.extend([
+                Span::styled(
+                    format!("+{}", self.add.len()),
+                    Style::default().fg(UI_GREEN),
+                ),
+                Span::raw(" add   "),
+                Span::styled(
+                    format!("−{}", self.remove.len()),
+                    Style::default().fg(UI_RED),
+                ),
+                Span::raw(" remove"),
+            ]);
+        } else {
+            spans.push(Span::raw(format!(
+                "{} episode{} chosen",
+                self.chosen,
+                if self.chosen == 1 { "" } else { "s" }
+            )));
+            spans.push(Span::styled(
+                " · not synced yet",
+                Style::default().fg(UI_YELLOW),
+            ));
+        }
+        if self.fresh > 0 {
+            spans.push(Span::styled(
+                format!(" · {} new", self.fresh),
+                Style::default().fg(UI_GREEN),
+            ));
+        }
+        Line::from(spans)
+    }
+
+    /// The Preview's group; podcasts are not in its album or file counts.
+    fn group(&self) -> Option<PreviewGroup> {
+        if self.add.is_empty() && self.remove.is_empty() {
+            return None;
+        }
+        // as many of each as fit, so a long list going on can't hide the
+        // episodes coming off
+        let half = PREVIEW_ROWS / 2;
+        let removed = self
+            .remove
+            .len()
+            .min(half.max(PREVIEW_ROWS.saturating_sub(self.add.len())));
+        let added = self.add.len().min(PREVIEW_ROWS - removed);
+        let mut rows = self.add[..added].to_vec();
+        rows.extend_from_slice(&self.remove[..removed]);
+        let more = self.add.len() + self.remove.len() - rows.len();
+        if more > 0 {
+            rows.push(PreviewRow {
+                sign: "…",
+                name: format!("{more} more episodes"),
+                count: String::new(),
+                why: String::new(),
+            });
+        }
+        Some(PreviewGroup {
+            title: format!(
+                "Podcasts{}  +{} · −{} · {}",
+                if self.synced { "" } else { " (not synced yet)" },
+                self.add.len(),
+                self.remove.len(),
+                walkman::human_size(self.add_bytes)
+            ),
+            color: theme::AMBER,
+            rows,
+        })
+    }
+}
+
 fn sync_change_lines(app: &App) -> Vec<Line<'static>> {
+    let mut lines = music_change_lines(app);
+    if let Some(note) = &app.podcast_note {
+        // under the music, which comes first or second
+        let at = lines.len().min(2);
+        lines.insert(at, note.line());
+    }
+    lines
+}
+
+fn music_change_lines(app: &App) -> Vec<Line<'static>> {
     if !app.plan_shown {
         return vec![
             Line::from(Span::styled(
@@ -3060,13 +3930,19 @@ fn sync_change_lines(app: &App) -> Vec<Line<'static>> {
     let Some(plan) = &report.plan else {
         return vec![
             Line::from(Span::styled(
-                "no plan — press r",
+                if report.blocked.is_empty() {
+                    "no plan — press r".to_string()
+                } else {
+                    report.blocked.clone()
+                },
                 Style::default().fg(UI_MUTED),
             )),
             music_line(app),
         ];
     };
-    let diff = sync::plan_diff(&app.config, report);
+    let Some(diff) = app.plan_diff() else {
+        return Vec::new();
+    };
     let additions = diff.added.len();
     let modified = diff.modified.len();
     let deletions = diff.removed.len();
@@ -3287,6 +4163,17 @@ fn draw_settings(frame: &mut Frame, area: Rect, app: &App) {
         chunks[2],
         &mut state,
     );
+    // a message too long for beside the keys gets the row above the list
+    let fits = Line::raw(app.toast.as_str()).width() + 74 <= area.width as usize;
+    if !fits {
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                format!("  {}", app.toast),
+                Style::default().fg(theme::AMBER),
+            )),
+            chunks[1],
+        );
+    }
     theme::footer(
         frame,
         chunks[3],
@@ -3295,7 +4182,7 @@ fn draw_settings(frame: &mut Frame, area: Rect, app: &App) {
             ("⏎", "edit / refresh mounts"),
             ("esc", "back to the menu"),
         ],
-        &app.toast,
+        if fits { &app.toast } else { "" },
     );
 }
 
@@ -3380,13 +4267,6 @@ fn removal_reason(sel: &crate::selection::Selection, album: &str, chosen: bool) 
 
 /// Group a plan's changes by why they happen: newly chosen, pulled in by
 /// playlists, changed, no longer chosen, and what is kept or not copied.
-fn preview_page(config: &AppConfig, report: &ScanReport) -> PreviewPage {
-    let diff = sync::plan_diff(config, report);
-    let no_why = HashMap::new();
-    let why = report.plan.as_ref().map(|p| &p.why).unwrap_or(&no_why);
-    preview_from(&diff, why, &config.selection())
-}
-
 fn preview_from(
     diff: &sync::PlanDiff,
     why: &HashMap<String, String>,
@@ -3809,13 +4689,32 @@ fn draw_text(frame: &mut Frame, area: Rect, app: &App) {
     );
 }
 
+fn draw_podcasts(frame: &mut Frame, area: Rect, app: &App) {
+    if let Some(screen) = &app.podcasts {
+        let mut covers =
+            crate::podcast::draw::CoverSpots::new(IMAGE_PROTOCOL.get().map(|_| CELL_ASPECT.get()));
+        crate::podcast::draw::draw(frame, area, screen, &mut covers);
+        COVERS.set(covers.placed);
+        // a popup can reach the first row of a low terminal
+        let popup = !matches!(screen.overlay, crate::podcast::screen::Overlay::None);
+        if !popup || area.height >= 32 {
+            draw_status(frame, area, app);
+        }
+    }
+}
+
 fn draw_picker(frame: &mut Frame, area: Rect, app: &App) {
     if let Some(picker) = &app.picker {
         crate::picker::draw(frame, area, picker);
     }
+    draw_status(frame, area, app);
+}
+
+/// The player's status on the right of a screen's title row.
+fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
     let status = header(app);
     let row = Rect { height: 1, ..area };
-    // the status gives way to the picker's own title on a narrow screen
+    // the status gives way to the screen's own title on a narrow screen
     if status.width() as u16 + 64 <= area.width {
         frame.render_widget(Paragraph::new(status).alignment(Alignment::Right), row);
     }
@@ -4000,6 +4899,9 @@ thread_local! {
     /// Player pictures the last frame wants on screen, with their kind and
     /// whether the player is plugged in.
     static PLACEMENTS: std::cell::RefCell<Vec<(crate::termimg::Placement, String, bool)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// Podcast covers the last frame wants on screen, with their PNGs.
+    static COVERS: std::cell::RefCell<Vec<(crate::termimg::Placement, Arc<Vec<u8>>)>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -4347,13 +5249,61 @@ fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
     }
 }
 
-fn mask(value: &str) -> String {
-    if value.is_empty() {
+/// Whether a secret is set and where, and nothing of what it is.
+fn secret_value(creds: &Credentials, field: &str) -> String {
+    if !creds.has(field) {
         "(empty)".into()
-    } else if value.len() <= 4 {
-        "****".into()
+    } else if let Some(reference) = creds.place.points_to(field) {
+        format!("from {reference}")
+    } else if creds.place.held.contains_key(field) {
+        format!("saved in {}", creds.place.store.name())
     } else {
-        format!("{}…", &value[..4])
+        "saved".into()
+    }
+}
+
+/// Settings ▸ Keep secrets in: the store, and how it went last time.
+fn store_value(place: &Place) -> String {
+    let name = place.store.name();
+    match secrets::state(place) {
+        _ if place.is_file() => format!("{name}, readable only by you"),
+        Some(Err(trouble)) => format!("{name} · {trouble}"),
+        Some(Ok(())) => format!("{name} · open until Media Ferry closes"),
+        None => format!("{name} · opened when a task needs it"),
+    }
+}
+
+/// `file`, `keychain`, or `1password`, which may name a vault and an account
+/// (`1password Work@team.1password.com`).
+fn parse_store(answer: &str) -> Option<(Store, String, String)> {
+    let answer = answer.trim();
+    let (word, rest) = answer
+        .split_once(char::is_whitespace)
+        .unwrap_or((answer, ""));
+    let (vault, account) = rest.rsplit_once('@').unwrap_or((rest, ""));
+    let store = match word.to_lowercase().as_str() {
+        "file" => Store::File,
+        "keychain" | "keyring" => Store::Keychain,
+        "1password" => Store::OnePassword,
+        _ => return None,
+    };
+    if store != Store::OnePassword && !rest.trim().is_empty() {
+        return None;
+    }
+    Some((store, vault.trim().into(), account.trim().into()))
+}
+
+/// Typed for a secret: where 1Password has it, not the secret itself.
+fn is_reference(typed: &str) -> bool {
+    secrets::reference(typed).is_some()
+}
+
+/// What a task is doing. A store that is being opened may be asking the user
+/// something, perhaps in a window behind this one.
+fn doing(p: &Progress) -> String {
+    match secrets::asking() {
+        Some(store) => format!("Waiting for {}: approve it there if it asks", store.name()),
+        None => p.message.clone(),
     }
 }
 
@@ -4625,10 +5575,9 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         gauge_idx = 2;
     }
     if p.total == 0 {
-        let msg = if p.message.is_empty() {
-            "please wait".to_string()
-        } else {
-            p.message.clone()
+        let msg = match doing(&p) {
+            none if none.is_empty() => "please wait".to_string(),
+            message => message,
         };
         let loader = Line::from(vec![
             Span::styled(
@@ -4655,7 +5604,7 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         let gauge_title = if p.message.is_empty() {
             Line::from("")
         } else {
-            tagged_line(&p.message)
+            tagged_line(&doing(&p))
         };
         frame.render_widget(
             Gauge::default()
@@ -4705,7 +5654,11 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
             .borders(Borders::ALL)
             .border_style(Style::default().fg(Color::DarkGray));
         // Album art while files go by; night music for anything else.
-        let block = if path.is_some() { block.title(" art ") } else { block };
+        let block = if path.is_some() {
+            block.title(" art ")
+        } else {
+            block
+        };
         let inner = block.inner(art_area);
         frame.render_widget(block, art_area);
         if let Some(path) = path {
@@ -4727,7 +5680,12 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
                 inner,
             );
         } else {
-            frame.render_widget(night::NightMusic { scene: night_scene(&p) }, inner);
+            frame.render_widget(
+                night::NightMusic {
+                    scene: night_scene(&p),
+                },
+                inner,
+            );
         }
     }
 }
@@ -4935,12 +5893,38 @@ fn cinder_only(action: &str) -> bool {
 
 /// Removing more than 10 % of the files on the player (and more than a few)
 /// asks for a typed "yes": the share removed, in percent.
+/// The removals a preview showed, to hold the real run to.
+fn shown_removals(report: &ScanReport) -> Arc<HashSet<String>> {
+    Arc::new(
+        report
+            .stale_files
+            .iter()
+            .map(|rel| storage::fold_rel(rel))
+            .collect(),
+    )
+}
+
+fn removals_changed(extra: &[String]) -> Vec<String> {
+    vec![
+        format!(
+            "Stopped: {} file(s) you were not shown would be removed too, such as {}.",
+            extra.len(),
+            extra[0]
+        ),
+        "The library, playlists or player changed since the preview. No music was changed; this is the new preview:".into(),
+        String::new(),
+    ]
+}
+
 fn large_removal(removing: usize, held: usize) -> Option<usize> {
     (held > 0 && removing > 20 && removing * 10 > held).then(|| (removing * 100).div_ceil(held))
 }
 
 fn action_enabled(config: &AppConfig, action: &str) -> bool {
-    if action == "ipod_db" || action == "navidrome" {
+    if config.is_zune() {
+        return zune_action(action);
+    }
+    if action == "ipod_db" || action == "navidrome" || action == "podcasts" {
         return config.is_ipod();
     }
     if action == "eject" {
@@ -4950,6 +5934,31 @@ fn action_enabled(config: &AppConfig, action: &str) -> bool {
     }
     // Rockbox writes `.scrobbler.log`; AudioMuse mixes become iPod playlists.
     !(cinder_only(action) && config.is_android())
+}
+
+/// What a Zune can do: everything but the iPod's database, AudioMuse mixes
+/// and Navidrome playlists (both written as files on the player), and eject
+/// (it isn't a mounted volume).
+fn zune_action(action: &str) -> bool {
+    matches!(
+        action,
+        "choose"
+            | "podcasts"
+            | "sync"
+            | "plan"
+            | "refresh"
+            | "playlists"
+            | "likes"
+            | "scrobbles"
+            | "cleanup"
+            | "index_walkman"
+            | "devices"
+            | "index_library"
+            | "index_library_full"
+            | "settings"
+            | "accounts"
+            | "quit"
+    )
 }
 
 fn menu_item_style(selected: bool, enabled: bool) -> Style {
@@ -5028,7 +6037,9 @@ pub fn run() -> Result<()> {
     app.rescan();
     let result = loop {
         app.poll_task();
+        app.poll_podcasts();
         PLACEMENTS.with_borrow_mut(Vec::clear);
+        COVERS.with_borrow_mut(Vec::clear);
         terminal.draw(|f| draw(f, &app))?;
         if let Some(images) = images.as_mut() {
             show_pictures(&mut terminal, images, &app)?;
@@ -5078,25 +6089,34 @@ fn measure_cells() {
     }
 }
 
-/// Put the player PNGs the last frame asked for on screen.
+/// Put the pictures the last frame asked for on screen: players or covers.
 fn show_pictures(
     terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
     images: &mut crate::termimg::Images,
     app: &App,
 ) -> Result<()> {
     let wanted = PLACEMENTS.take();
-    let places: Vec<crate::termimg::Placement> = wanted.iter().map(|w| w.0.clone()).collect();
+    let covers = COVERS.take();
+    let places: Vec<crate::termimg::Placement> = wanted
+        .iter()
+        .map(|w| w.0.clone())
+        .chain(covers.iter().map(|c| c.0.clone()))
+        .collect();
     if !images.changed(&places) {
         return Ok(());
     }
-    if images.protocol() == crate::termimg::Protocol::Iterm {
+    if images.protocol() == crate::termimg::Protocol::Iterm && !images.same_spots(&places) {
         // iTerm2 pictures live in the text grid: repaint every cell to wipe
         // the old ones out before placing the new.
         terminal.clear()?;
         terminal.draw(|f| draw(f, app))?;
         PLACEMENTS.with_borrow_mut(Vec::clear);
+        COVERS.with_borrow_mut(Vec::clear);
     }
     let png = |id: u32| {
+        if let Some((_, png)) = covers.iter().find(|c| c.0.image == id) {
+            return Arc::clone(png);
+        }
         wanted
             .iter()
             .find(|w| w.0.image == id)
@@ -5580,6 +6600,30 @@ mod dest_bar_tests {
     }
 
     #[test]
+    fn plan_diff_is_cached_per_report_and_config() {
+        use std::sync::Arc;
+        let mut app = super::App::new();
+        assert!(app.plan_diff().is_none());
+        let report = || crate::sync::ScanReport {
+            plan: Some(crate::sync::LibraryPlan::default()),
+            ..Default::default()
+        };
+        app.set_report(Some(report()));
+        let a = app.plan_diff().unwrap();
+        // drawing again reuses it
+        assert!(Arc::ptr_eq(&a, &app.plan_diff().unwrap()));
+        // a new report rebuilds it
+        app.set_report(Some(report()));
+        let b = app.plan_diff().unwrap();
+        assert!(!Arc::ptr_eq(&a, &b));
+        // so does a config change it depends on
+        app.config.settings.source_dir = "/elsewhere".into();
+        assert!(!Arc::ptr_eq(&b, &app.plan_diff().unwrap()));
+        app.set_report(None);
+        assert!(app.plan_diff().is_none());
+    }
+
+    #[test]
     fn this_sync_waits_for_a_preview_or_a_music_change() {
         let mut app = super::App::new();
         let text = |app: &super::App| {
@@ -5623,17 +6667,39 @@ mod dest_bar_tests {
             listenbrainz_user: "walkfan".into(),
             audiomuse_url: "http://audiomuse.local:8000".into(),
             audiomuse_token: "am-secret-token".into(),
+            podcastindex_key: "PIKEY-visible-start".into(),
+            podcastindex_secret: "pisecret-tail".into(),
             ..Default::default()
         };
         app.screen = super::Screen::Settings;
+        for kind in ["pi_key", "pi_secret"] {
+            assert!(super::is_secret_prompt(kind));
+            assert_eq!(super::prompt_seed(&app, kind), "");
+            assert_eq!(super::settings_value(&app, kind), "saved");
+        }
         let body = render(&app, 120, 40);
         assert!(body.contains("ListenBrainz token"), "{body}");
-        assert!(body.contains("abcd…"), "{body}");
-        assert!(!body.contains("secret"), "{body}");
+        for hidden in ["abcd", "am-s", "PIKE", "pise"] {
+            assert!(!body.contains(hidden), "{body}");
+        }
         assert!(body.contains("walkfan"), "{body}");
         assert!(body.contains("https://api.listenbrainz.org"), "{body}");
         assert!(body.contains("http://audiomuse.local:8000"), "{body}");
+        assert!(body.contains("http: not encrypted"), "{body}");
         assert!(body.contains("listenbrainz walkfan"), "{body}");
+        // accents once crashed it, and a short password must not show either
+        for secret in ["abcé", "pässwörd", "x"] {
+            app.config.credentials.navidrome_password = secret.into();
+            assert_eq!(super::settings_value(&app, "nd_password"), "saved");
+        }
+
+        // a long result is not cut off beside the keys
+        app.toast = "Podcast Index refused the key or secret: check both in Settings".into();
+        for width in [80, 110, 160] {
+            let body = render(&app, width, 40);
+            assert!(body.contains(&app.toast), "{body}");
+        }
+        app.toast.clear();
 
         app.screen = super::Screen::Prompt;
         app.overlay_parent = super::Screen::Settings;
@@ -6096,7 +7162,11 @@ mod dest_bar_tests {
             let mut terminal = ratatui::Terminal::new(backend).unwrap();
             terminal.draw(|f| super::draw(f, &app)).unwrap();
             let buf = terminal.backend().buffer().clone();
-            let row = |y: u16| (0..120).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>();
+            let row = |y: u16| {
+                (0..120)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            };
             (0..2).map(row).collect::<Vec<_>>()
         };
         let tall = shot(30);
@@ -6117,6 +7187,120 @@ mod dest_bar_tests {
         assert_eq!(r.width, crate::ferry::MAX_WIDTH + 2);
         assert!(super::ferry_panel_rect(ratatui::layout::Rect::new(0, 0, 70, 20)).is_none());
         assert!(super::ferry_panel_rect(ratatui::layout::Rect::new(0, 0, 120, 13)).is_none());
+    }
+
+    #[test]
+    fn settings_say_where_secrets_are() {
+        use crate::secrets::Store;
+        let mut app = super::App::new();
+        app.config.credentials = Default::default();
+        let value = |app: &super::App, kind| super::settings_value(app, kind);
+        assert!(value(&app, "secret_store").contains("only by you"));
+        assert_eq!(value(&app, "lb_token"), "(empty)");
+        let place = &mut app.config.credentials.place;
+        place.store = Store::OnePassword;
+        place
+            .held
+            .insert("listenbrainz_token".into(), "op://Private/LB/token".into());
+        assert_eq!(value(&app, "lb_token"), "from op://Private/LB/token");
+        assert!(value(&app, "secret_store").contains("1Password"));
+        assert_eq!(super::prompt_seed(&app, "secret_store"), "1password");
+
+        let parse = |s: &str| super::parse_store(s);
+        let none = String::new;
+        assert_eq!(parse(" File "), Some((Store::File, none(), none())));
+        assert_eq!(parse("keychain"), Some((Store::Keychain, none(), none())));
+        assert_eq!(
+            parse("1Password My Vault@my.1password.com"),
+            Some((
+                Store::OnePassword,
+                "My Vault".into(),
+                "my.1password.com".into()
+            ))
+        );
+        assert_eq!(
+            parse("1password"),
+            Some((Store::OnePassword, none(), none()))
+        );
+        assert_eq!(
+            (parse("dropbox"), parse(""), parse("file x")),
+            (None, None, None)
+        );
+    }
+
+    #[test]
+    fn the_old_copy_is_asked_about_and_failures_say_so() {
+        use crate::credentials::Moved;
+        use crate::secrets::{Place, Store};
+        let mut app = super::App::new();
+        app.screen = super::Screen::Settings;
+        app.finish_move(Store::Keychain, Err("1Password was not unlocked".into()));
+        assert_eq!(app.toast, "nothing was moved: 1Password was not unlocked");
+        assert!(app.screen == super::Screen::Settings);
+        let left = Place {
+            store: Store::OnePassword,
+            item: "i".into(),
+            ..Place::default()
+        };
+        app.finish_move(
+            Store::File,
+            Ok(Moved {
+                count: 2,
+                left: Some(left),
+                note: String::new(),
+            }),
+        );
+        assert!(app.screen == super::Screen::Confirm);
+        assert!(render(&app, 120, 34).contains("Archive the Media Ferry item"));
+    }
+
+    #[test]
+    fn nothing_is_offered_without_a_library() {
+        let poll = |result: super::TaskResult| {
+            let mut app = super::App::new();
+            app.task = Some(std::thread::spawn(move || result));
+            while app.task.is_some() {
+                app.poll_task();
+            }
+            app
+        };
+        let report = || crate::sync::ScanReport {
+            blocked: "The library folder is not there".into(),
+            ..Default::default()
+        };
+        let config = super::App::new().config;
+        for result in [
+            super::TaskResult::SyncPreview {
+                logs: vec!["The library folder is not there".into()],
+                config: config.clone(),
+                report: report(),
+            },
+            super::TaskResult::CleanupPreview {
+                logs: Vec::new(),
+                config: config.clone(),
+                report: report(),
+            },
+        ] {
+            let app = poll(result);
+            assert!(app.screen != super::Screen::Confirm);
+            let body = render(&app, 120, 34);
+            assert!(body.contains("The library folder is not there"), "{body}");
+        }
+
+        // with a plan, what was shown is remembered for the real run
+        let app = poll(super::TaskResult::CleanupPreview {
+            logs: Vec::new(),
+            config,
+            report: crate::sync::ScanReport {
+                plan: Some(Default::default()),
+                stale_files: vec!["A/Gone.flac".into()],
+                ..Default::default()
+            },
+        });
+        assert!(app.screen == super::Screen::Confirm);
+        assert!(app
+            .confirmed
+            .contains(&crate::storage::fold_rel("A/Gone.flac")));
     }
 
     #[test]
@@ -6146,7 +7330,88 @@ mod dest_bar_tests {
         let fields = super::settings_fields(&super::App::new().config);
         assert!(fields.iter().any(|(k, _)| *k == "selection"));
     }
+
+    #[test]
+    fn podcasts_are_on_key_7_for_players_that_take_them() {
+        assert!(super::ACTIONS
+            .iter()
+            .any(|(k, _, a, g)| *k == "7" && *a == "podcasts" && *g == "Sync"));
+        let mut config = super::App::new().config;
+        for (kind, on) in [("ipod", true), ("zune", true), ("cinder", false)] {
+            config.set_device_kind(kind);
+            assert_eq!(super::action_enabled(&config, "podcasts"), on, "{kind}");
+        }
+    }
+
+    #[test]
+    fn dashboard_and_preview_name_the_podcasts() {
+        let row = |sign, i: usize| super::PreviewRow {
+            sign,
+            name: format!("Episode {i} · The Tide"),
+            count: "1.0 MB".into(),
+            why: "rule".into(),
+        };
+        let mut note = super::PodcastNote {
+            followed: 2,
+            on: 1,
+            fresh: 3,
+            chosen: 12,
+            add: (0..12).map(|i| row("+", i)).collect(),
+            remove: vec![row("−", 90), row("−", 91)],
+            add_bytes: 12 << 20,
+            synced: false,
+        };
+        let group = note.group().unwrap();
+        assert_eq!(group.rows.len(), super::PREVIEW_ROWS + 1);
+        assert_eq!(group.rows.iter().filter(|r| r.sign == "−").count(), 2);
+        assert_eq!(group.rows.last().unwrap().name, "6 more episodes");
+        let mut app = super::App::new();
+        note.add.truncate(1);
+        assert_eq!(note.group().unwrap().rows.len(), 3);
+        app.podcast_note = Some(note);
+        let body = render(&app, 126, 42);
+        assert!(body.contains("12 episodes chosen"), "{body}");
+        assert!(body.contains("3 new"), "{body}");
+        assert!(body.contains("not synced yet"), "{body}");
+        app.podcast_note.as_mut().unwrap().synced = true;
+        let body = render(&app, 126, 42);
+        assert!(!body.contains("not synced yet"), "{body}");
+        assert!(body.contains("−2 remove"), "{body}");
+        app.podcast_note.as_mut().unwrap().add.clear();
+        app.podcast_note.as_mut().unwrap().remove.clear();
+        assert!(app.podcast_note.as_ref().unwrap().group().is_none());
+    }
 }
 
 #[cfg(test)]
 mod readme_shots;
+
+#[cfg(test)]
+mod zune_tests {
+    use super::zune_action;
+
+    #[test]
+    fn a_zune_offers_only_what_this_build_can_do() {
+        for on in [
+            "choose",
+            "sync",
+            "plan",
+            "refresh",
+            "index_walkman",
+            "devices",
+            "index_library",
+            "settings",
+            "accounts",
+            "quit",
+            "playlists",
+            "likes",
+            "scrobbles",
+            "cleanup",
+        ] {
+            assert!(zune_action(on), "{on}");
+        }
+        for off in ["eject", "ipod_db", "audiomuse", "navidrome"] {
+            assert!(!zune_action(off), "{off}");
+        }
+    }
+}

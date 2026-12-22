@@ -31,12 +31,20 @@ pub const DEFAULT_MEDIA_PLAYER: &str = "Sony Walkman";
 /// In every error where the server refused the token.
 pub const TOKEN_REJECTED: &str = "token rejected";
 
+/// The error when ListenBrainz knows no recording for an artist and title.
+pub const NO_MATCH: &str = "no MusicBrainz match on ListenBrainz";
+
 #[derive(Debug, Clone)]
 pub struct LbError(pub String);
 
 impl LbError {
     pub fn token_rejected(&self) -> bool {
         self.0.contains(TOKEN_REJECTED)
+    }
+
+    /// ListenBrainz answered, but has no recording to love.
+    pub fn no_match(&self) -> bool {
+        self.0 == NO_MATCH
     }
 }
 
@@ -86,6 +94,8 @@ pub struct ListenBrainz {
     pub username: String,
     ids: HashMap<String, RecordingId>,
     last_call: Instant,
+    /// Opens the token's store at the first request, if it is in one.
+    creds: Credentials,
 }
 
 impl ListenBrainz {
@@ -100,6 +110,7 @@ impl ListenBrainz {
             username: creds.listenbrainz_user.trim().to_string(),
             ids: HashMap::new(),
             last_call: Instant::now() - Duration::from_secs(1),
+            creds: creds.clone(),
         })
     }
 
@@ -118,6 +129,11 @@ impl ListenBrainz {
         query: &[(&str, String)],
         body: Option<&Value>,
     ) -> Result<Value, LbError> {
+        if self.token.is_empty() {
+            let token = self.creds.secret("listenbrainz_token");
+            let token = token.map_err(|e| LbError(format!("ListenBrainz token: {e}")))?;
+            self.token = token.trim().to_string();
+        }
         let url = format!("{}{path}", self.api);
         let mut last_err = LbError("ListenBrainz request failed".into());
         for attempt in 0..5u32 {
@@ -196,7 +212,10 @@ impl ListenBrainz {
     /// Tracks the user loved (feedback score 1), keyed like the other sources.
     pub fn loved_tracks(&mut self) -> Result<BTreeMap<String, TrackMeta>, LbError> {
         self.ensure_username()?;
-        let path = format!("/1/feedback/user/{}/get-feedback", path_segment(&self.username));
+        let path = format!(
+            "/1/feedback/user/{}/get-feedback",
+            path_segment(&self.username)
+        );
         let mut loved = BTreeMap::new();
         let mut offset = 0usize;
         loop {
@@ -235,7 +254,11 @@ impl ListenBrainz {
     }
 
     /// MusicBrainz recording id for an artist + title, if ListenBrainz can match it.
-    pub fn lookup_recording(&mut self, artist: &str, title: &str) -> Result<Option<String>, LbError> {
+    pub fn lookup_recording(
+        &mut self,
+        artist: &str,
+        title: &str,
+    ) -> Result<Option<String>, LbError> {
         let value = self.request(
             "/1/metadata/lookup/",
             &[
@@ -263,7 +286,7 @@ impl ListenBrainz {
     pub fn love(&mut self, artist: &str, title: &str) -> Result<(), LbError> {
         let mbid = self
             .lookup_recording(artist, title)?
-            .ok_or_else(|| LbError("no MusicBrainz match on ListenBrainz".into()))?;
+            .ok_or_else(|| LbError(NO_MATCH.into()))?;
         let id = RecordingId::Mbid(mbid);
         self.send_feedback(&id, 1)?;
         self.ids.insert(track_key(artist, title), id);
@@ -277,7 +300,7 @@ impl ListenBrainz {
             Some(id) => id,
             None => RecordingId::Mbid(
                 self.lookup_recording(artist, title)?
-                    .ok_or_else(|| LbError("no MusicBrainz match on ListenBrainz".into()))?,
+                    .ok_or_else(|| LbError(NO_MATCH.into()))?,
             ),
         };
         self.send_feedback(&id, 0)?;
@@ -315,7 +338,11 @@ impl ListenBrainz {
     /// Listens newer than `since` (Unix seconds), newest first, reading back at
     /// most `max_pages` pages of 1000. ListenBrainz asks clients not to page
     /// through a whole history, so the cap stays small.
-    pub fn listens_since(&mut self, since: i64, max_pages: usize) -> Result<Vec<RecordingPlays>, LbError> {
+    pub fn listens_since(
+        &mut self,
+        since: i64,
+        max_pages: usize,
+    ) -> Result<Vec<RecordingPlays>, LbError> {
         self.ensure_username()?;
         let path = format!("/1/user/{}/listens", path_segment(&self.username));
         let mut out: Vec<RecordingPlays> = Vec::new();
@@ -327,7 +354,9 @@ impl ListenBrainz {
             }
             let value = self.request(&path, &query, None)?;
             let page = parse_listens(&value);
-            let Some(oldest) = page.iter().map(|l| l.last_played).min() else { break };
+            let Some(oldest) = page.iter().map(|l| l.last_played).min() else {
+                break;
+            };
             out.extend(page.into_iter().filter(|l| l.last_played > since));
             if oldest <= since {
                 break;
@@ -361,7 +390,11 @@ fn listen_json(listen: &Listen) -> Value {
         json!(env!("CARGO_PKG_VERSION")),
     );
     let player = listen.media_player.trim();
-    let player = if player.is_empty() { DEFAULT_MEDIA_PLAYER } else { player };
+    let player = if player.is_empty() {
+        DEFAULT_MEDIA_PLAYER
+    } else {
+        player
+    };
     info.insert("media_player".into(), json!(player));
     if !listen.track_number.trim().is_empty() {
         info.insert("tracknumber".into(), json!(listen.track_number.trim()));
@@ -389,7 +422,13 @@ fn listen_json(listen: &Listen) -> Value {
 /// (`Null` when the stats are not computed yet, HTTP 204).
 fn parse_recording_stats(value: &Value) -> (Vec<RecordingPlays>, usize) {
     let payload = value.get("payload");
-    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let text = |v: &Value, k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
     let rows: Vec<RecordingPlays> = payload
         .and_then(|p| p.get("recordings"))
         .and_then(Value::as_array)
@@ -416,7 +455,13 @@ fn parse_recording_stats(value: &Value) -> (Vec<RecordingPlays>, usize) {
 }
 
 fn parse_listens(value: &Value) -> Vec<RecordingPlays> {
-    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let text = |v: &Value, k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
     value
         .get("payload")
         .and_then(|p| p.get("listens"))
@@ -594,7 +639,10 @@ mod tests {
             listened_at: 1_700_000_000,
             ..Listen::default()
         };
-        assert_eq!(listen_json(&listen)["track_metadata"]["additional_info"]["media_player"], "Sony Walkman");
+        assert_eq!(
+            listen_json(&listen)["track_metadata"]["additional_info"]["media_player"],
+            "Sony Walkman"
+        );
         listen.media_player = "iPod (RepriseOS)".into();
         assert_eq!(
             listen_json(&listen)["track_metadata"]["additional_info"]["media_player"],
@@ -641,7 +689,10 @@ mod tests {
             "recording_msid": "ffffffff-0000-1111-2222-333344445555",
             "track_metadata": {"artist_name": "X", "track_name": "Y"}
         });
-        assert!(matches!(parse_feedback(&msid_only).unwrap().2, RecordingId::Msid(_)));
+        assert!(matches!(
+            parse_feedback(&msid_only).unwrap().2,
+            RecordingId::Msid(_)
+        ));
 
         let no_meta = json!({"recording_mbid": "a1b2c3d4-0000-1111-2222-333344445555"});
         assert!(parse_feedback(&no_meta).is_none());
@@ -657,7 +708,10 @@ mod tests {
 
     #[test]
     fn unauthorized_is_marked_as_token_rejected() {
-        let err = LbError(status_error(401, r#"{"code":401,"error":"Invalid authorization token."}"#));
+        let err = LbError(status_error(
+            401,
+            r#"{"code":401,"error":"Invalid authorization token."}"#,
+        ));
         assert!(err.token_rejected());
         let other = LbError(status_error(400, r#"{"code":400,"error":"bad listen"}"#));
         assert!(!other.token_rejected());

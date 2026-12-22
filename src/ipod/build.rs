@@ -3,10 +3,11 @@
 //! Ported from morgenman/RepriseOS-Sync-Tool `ipodsync/build.py` @ 477c54f (GPL-3.0).
 //! Field layouts follow libgpod's writer (itdb_itunesdb.c: mk_mhit, mk_mhod,
 //! mk_mhia, mk_mhip, mhod 53). Everything we don't set stays zero, as libgpod
-//! writes it. Podcasts, videos and Genius from the original are not ported yet;
+//! writes it. Videos and Genius from the original are not ported yet;
 //! existing Genius Mix playlists are kept (pruned to tracks that still exist).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 
 use anyhow::{bail, Result};
 use sha1::{Digest, Sha1};
@@ -25,6 +26,7 @@ pub const GENRE: u32 = 5;
 pub const FILETYPE: u32 = 6;
 pub const COMPOSER: u32 = 12;
 pub const GROUPING: u32 = 13;
+pub const DESCRIPTION: u32 = 14;
 pub const ALBUM_ARTIST: u32 = 22;
 pub const ALBUM_ALBUM: u32 = 200;
 pub const ALBUM_ARTIST_MHIA: u32 = 201;
@@ -79,6 +81,11 @@ pub struct Track {
     pub stream_rate: u32,
     /// ... (0 = played natively)
     pub stream_channels: u32,
+    /// An episode: listed under Podcasts, not among the songs.
+    pub podcast: bool,
+    /// When an episode came out, unix seconds.
+    pub released: i64,
+    pub description: String,
     // assigned at build time
     pub id: u32,
     pub dbid: u64,
@@ -93,7 +100,9 @@ impl Track {
     pub fn ipod_path(&self) -> String {
         let path = self.location.trim_matches('/');
         let path = match path.rsplit_once('.') {
-            Some((stem, ext)) if !ext.contains('/') => format!("{stem}.{}", ext.to_ascii_lowercase()),
+            Some((stem, ext)) if !ext.contains('/') => {
+                format!("{stem}.{}", ext.to_ascii_lowercase())
+            }
             _ => path.to_string(),
         };
         format!(":{}", path.replace('/', ":"))
@@ -113,7 +122,11 @@ pub fn track_from_tags(location: &str, t: &TagInfo, size: u64, mtime: i64) -> Tr
     let stem = stem.rsplit_once('.').map(|(s, _)| s).unwrap_or(stem);
     Track {
         location: location.to_string(),
-        title: if t.title.is_empty() { stem.to_string() } else { t.title.clone() },
+        title: if t.title.is_empty() {
+            stem.to_string()
+        } else {
+            t.title.clone()
+        },
         artist: t.artist.clone(),
         album: t.album.clone(),
         album_artist: t.album_artist.clone(),
@@ -187,7 +200,12 @@ pub fn string_mhod(typ: u32, s: &str) -> Chunk {
         body.extend(v.to_le_bytes());
     }
     body.extend(&data);
-    Chunk::new(b"mhod", mhod_header(24 + 16 + data.len(), typ), Vec::new(), body)
+    Chunk::new(
+        b"mhod",
+        mhod_header(24 + 16 + data.len(), typ),
+        Vec::new(),
+        body,
+    )
 }
 
 pub fn mhit(t: &Track, id_0x24: &[u8]) -> Chunk {
@@ -205,7 +223,8 @@ pub fn mhit(t: &Track, id_0x24: &[u8]) -> Chunk {
     h[0x1F] = t.rating.min(100) as u8;
     // Apple's player sizes its read-ahead from these, so a decoded file must
     // describe the PCM it actually receives.
-    let (mut size, mut bitrate, mut rate) = (t.size.min(u32::MAX as u64) as u32, t.bitrate, t.samplerate);
+    let (mut size, mut bitrate, mut rate) =
+        (t.size.min(u32::MAX as u64) as u32, t.bitrate, t.samplerate);
     if t.stream_rate != 0 {
         rate = t.stream_rate;
         bitrate = rate * t.stream_channels * 16 / 1000;
@@ -225,7 +244,11 @@ pub fn mhit(t: &Track, id_0x24: &[u8]) -> Chunk {
     put_u32(&mut h, 0x58, mac(t.last_played));
     put_u32(&mut h, 0x5C, t.disc_nr);
     put_u32(&mut h, 0x60, t.discs);
-    put_u32(&mut h, 0x68, mac(if t.added != 0 { t.added } else { t.mtime })); // date added
+    put_u32(
+        &mut h,
+        0x68,
+        mac(if t.added != 0 { t.added } else { t.mtime }),
+    ); // date added
     put_u32(&mut h, 0x6C, t.bookmark_ms);
     put_u64(&mut h, 0x70, t.dbid);
     // 0x78 'checked': libgpod stores 0 = checkmark on, so leave it zero
@@ -237,7 +260,15 @@ pub fn mhit(t: &Track, id_0x24: &[u8]) -> Chunk {
     put_u32(&mut h, 0x9C, t.skipcount);
     put_u32(&mut h, 0xA0, mac(t.last_skipped));
     put_u64(&mut h, 0xA8, t.dbid); // dbid2
-    put_u32(&mut h, 0xD0, 1); // media type: audio
+    put_u32(&mut h, MEDIA_TYPE, 1); // audio
+    if t.podcast {
+        put_u32(&mut h, MEDIA_TYPE, PODCAST);
+        put_u32(&mut h, RELEASED, mac(t.released));
+        h[0xA5] = 1; // skipped when shuffling
+        h[0xA6] = 1; // remembers its place
+        h[0xA7] = 1; // Now Playing shows the podcast
+        h[0xB2] = if t.playcount > 0 { 1 } else { 2 }; // 2 = the unplayed dot
+    }
     put_u32(&mut h, 0x120, t.album_id);
     h[0x124..0x12C].copy_from_slice(&id_0x24[..8]);
     put_u32(&mut h, 0x12C, size);
@@ -256,6 +287,7 @@ pub fn mhit(t: &Track, id_0x24: &[u8]) -> Chunk {
         (COMPOSER, &t.composer),
         (GROUPING, &t.grouping),
         (ALBUM_ARTIST, &t.album_artist),
+        (DESCRIPTION, &t.description),
     ] {
         if !val.is_empty() {
             kids.push(string_mhod(typ, val));
@@ -366,7 +398,13 @@ fn sort_key(sort_type: u32, t: &Track) -> Vec<Part> {
     // artist do not.
     let disc = Part::N(t.disc_nr.max(1));
     let album: Vec<Part> = if matches!(sort_type, 0x04 | 0x23) {
-        vec![txt(&t.album), txt(&t.album_artist), disc, Part::N(t.track_nr), txt(&t.title)]
+        vec![
+            txt(&t.album),
+            txt(&t.album_artist),
+            disc,
+            Part::N(t.track_nr),
+            txt(&t.title),
+        ]
     } else {
         vec![txt(&t.album), disc, Part::N(t.track_nr), txt(&t.title)]
     };
@@ -377,7 +415,11 @@ fn sort_key(sort_type: u32, t: &Track) -> Vec<Part> {
         0x07 => vec![txt(&t.genre), txt(&t.artist)],
         0x12 => vec![txt(&t.composer)],
         0x23 => vec![txt(&t.album_artist)],
-        0x24 => vec![txt(if t.album_artist.is_empty() { &t.artist } else { &t.album_artist })],
+        0x24 => vec![txt(if t.album_artist.is_empty() {
+            &t.artist
+        } else {
+            &t.album_artist
+        })],
         _ => Vec::new(), // 0x04: album first
     };
     if !matches!(sort_type, 0x03 | 0x1D | 0x1E | 0x1F) {
@@ -388,8 +430,11 @@ fn sort_key(sort_type: u32, t: &Track) -> Vec<Part> {
 
 /// Track positions (indexes into `tracks`) in this sort's order.
 fn sort_order(sort_type: u32, tracks: &[Track]) -> Vec<u32> {
-    let mut keyed: Vec<(Vec<Part>, u32)> =
-        tracks.iter().enumerate().map(|(i, t)| (sort_key(sort_type, t), i as u32)).collect();
+    let mut keyed: Vec<(Vec<Part>, u32)> = tracks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (sort_key(sort_type, t), i as u32))
+        .collect();
     keyed.sort();
     keyed.into_iter().map(|(_, i)| i).collect()
 }
@@ -403,7 +448,12 @@ fn index_mhod(sort_type: u32, tracks: &[Track]) -> Chunk {
     for i in &order {
         body.extend(i.to_le_bytes());
     }
-    Chunk::new(b"mhod", mhod_header(24 + body.len(), LIB_INDEX), Vec::new(), body)
+    Chunk::new(
+        b"mhod",
+        mhod_header(24 + body.len(), LIB_INDEX),
+        Vec::new(),
+        body,
+    )
 }
 
 // Jump tables (mhod 53): the scroll letter comes from them. Without one the
@@ -481,6 +531,225 @@ fn rebuild_master(pl: &mut Chunk, tracks: &[Track]) {
 fn is_master(pl: &Chunk) -> bool {
     pl.header.len() > 0x14 && pl.header[0x14] == 1
 }
+const MEDIA_TYPE: usize = 0xD0;
+const RELEASED: usize = 0x8C;
+/// Set for a podcast, and with the video bit for a video podcast.
+const PODCAST: u32 = 4;
+
+fn text_of(c: &Chunk, typ: u32) -> String {
+    let Some(m) = c.find(b"mhod").find(|m| m.get_u32(12) == typ) else {
+        return String::new();
+    };
+    let len = m.body.get(4..8).map_or(0, |_| u32_at(&m.body, 4) as usize);
+    let end = (16 + len).min(m.body.len());
+    let units: Vec<u16> = m
+        .body
+        .get(16..end)
+        .unwrap_or_default()
+        .chunks_exact(2)
+        .map(|p| u16::from_le_bytes([p[0], p[1]]))
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
+/// A track's file, relative to the iPod root and '/'-separated.
+pub fn location_of(mhit: &Chunk) -> String {
+    text_of(mhit, LOCATION)
+        .trim_start_matches(':')
+        .replace(':', "/")
+}
+
+/// An episode this app put on the iPod, for its iTunesDB.
+#[derive(Clone, Debug, Default)]
+pub struct Episode {
+    /// Relative to the iPod root, '/'-separated.
+    pub path: String,
+    pub title: String,
+    pub show: String,
+    pub author: String,
+    pub description: String,
+    /// Unix seconds; 0 = unknown.
+    pub published: i64,
+    /// Folder with the podcast's `cover.jpg`.
+    pub cover_dir: Option<PathBuf>,
+}
+
+impl Episode {
+    /// What the feed says goes before what the file's tags say.
+    pub fn track(&self, t: &TagInfo, size: u64, mtime: i64) -> Track {
+        let mut track = track_from_tags(&self.path, t, size, mtime);
+        track.podcast = true;
+        track.released = self.published;
+        for (to, from) in [
+            (&mut track.title, &self.title),
+            (&mut track.album, &self.show),
+            (&mut track.artist, &self.author),
+        ] {
+            if !from.is_empty() {
+                to.clone_from(from);
+            }
+        }
+        // the podcast is one album, whoever an episode's tags credit
+        track.album_artist.clear();
+        track.compilation = false;
+        track.genre = "Podcast".into();
+        track.description = self.description.chars().take(2000).collect();
+        track
+    }
+}
+
+/// The podcasts in the iTunesDB, Finder's and this app's. Those there already
+/// are carried over as they are, with their plays and places.
+#[derive(Default)]
+pub struct Podcasts {
+    pub mhits: Vec<Chunk>,
+    /// Their ids in the old database -> in the new one.
+    ids: HashMap<u32, u32>,
+    /// Their ids in the new database.
+    live: HashSet<u32>,
+}
+
+impl Podcasts {
+    pub fn of(db: &ITunesDb) -> Self {
+        let podcast = |m: &&&Chunk| m.header.len() >= 0x164 && m.get_u32(MEDIA_TYPE) & PODCAST != 0;
+        Self {
+            mhits: db
+                .tracks()
+                .iter()
+                .filter(podcast)
+                .map(|m| (*m).clone())
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    /// Adds an episode the database does not have yet. `number_from` gives it
+    /// its id.
+    pub fn add(&mut self, track: &Track, id_0x24: &[u8]) {
+        self.mhits.push(mhit(track, id_0x24));
+    }
+
+    /// Plays and place (ms) of each, by lowercase path.
+    pub fn places(&self) -> HashMap<String, (u32, u64)> {
+        let place = |m: &Chunk| (m.get_u32(0x50), u64::from(m.get_u32(0x6C)));
+        self.mhits
+            .iter()
+            .map(|m| (location_of(m).to_lowercase(), place(m)))
+            .collect()
+    }
+
+    /// Adds what was played on the iPod since the database was written.
+    pub fn played(&mut self, id: u32, pc: &super::playcounts::PlayCount) -> bool {
+        let Some(m) = self.mhits.iter_mut().find(|m| m.get_u32(0x10) == id) else {
+            return false;
+        };
+        if pc.plays > 0 {
+            let plays = m.get_u32(0x50) + pc.plays;
+            m.set_u32(0x50, plays);
+            m.set_u32(0x54, plays);
+            m.header[0xB2] = 1; // no longer new
+        }
+        if pc.last_played > 0 {
+            m.set_u32(0x58, mac(pc.last_played));
+        }
+        if pc.bookmark_ms != 0 || pc.plays > 0 {
+            m.set_u32(0x6C, pc.bookmark_ms);
+        }
+        if let Some(r) = pc.rating {
+            m.header[0x1F] = r.min(100) as u8;
+        }
+        true
+    }
+
+    /// Numbers them after the songs. Finder and this app each number tracks
+    /// their own way, so their old ids may be a song's.
+    pub fn number_from(&mut self, first: u32) {
+        for (id, m) in (first..).zip(&mut self.mhits) {
+            let old = m.get_u32(0x10);
+            if old != 0 {
+                self.ids.insert(old, id);
+            }
+            self.live.insert(id);
+            m.set_u32(0x10, id);
+        }
+    }
+
+    pub fn show_of(mhit: &Chunk) -> String {
+        text_of(mhit, ALBUM)
+    }
+
+    /// Points one at its picture in the ArtworkDB, which is written anew.
+    pub fn set_art(mhit: &mut Chunk, link: Option<(u32, u32)>) {
+        let (id, size) = link.unwrap_or_default();
+        put_u16(&mut mhit.header, 0x7C, (id != 0) as u16);
+        put_u32(&mut mhit.header, 0x80, size);
+        mhit.header[0xA4] = if id != 0 { 1 } else { 2 };
+        put_u32(&mut mhit.header, 0x160, id);
+    }
+}
+
+/// The Podcasts playlist as iTunes writes it: in section 2 a flat list, in
+/// section 3, which the Podcasts menu reads, each podcast has a heading its
+/// episodes point at, newest first. `old` is the one it replaces.
+fn podcasts_playlist(master: &Chunk, old: Option<&Chunk>, mhits: &[Chunk], grouped: bool) -> Chunk {
+    let mut pl = match old {
+        Some(old) => old.clone(),
+        None => {
+            let mut pl = playlist(master, "Podcasts", &[]);
+            put_u16(&mut pl.header, 0x2A, 1);
+            pl
+        }
+    };
+    pl.children.retain(|c| !c.is(b"mhip"));
+    let mut shows: BTreeMap<String, Vec<&Chunk>> = BTreeMap::new();
+    for m in mhits {
+        shows
+            .entry(Podcasts::show_of(m).to_lowercase())
+            .or_default()
+            .push(m);
+    }
+    // headings and entries are numbered after the tracks
+    let mut next = mhits.iter().map(|m| m.get_u32(0x10)).max().unwrap_or(0) + 1;
+    let mut number = || {
+        next += 1;
+        next - 1
+    };
+    let mut pos = 0;
+    for episodes in shows.values_mut() {
+        episodes.sort_by_key(|m| (std::cmp::Reverse(m.get_u32(RELEASED)), m.get_u32(0x10)));
+        let mut group = 0;
+        if grouped {
+            group = number();
+            let mut heading = mhip(0, 0);
+            heading.set_u32(0x10, 0x100);
+            heading.set_u32(0x14, group);
+            heading.children = vec![string_mhod(TITLE, &Podcasts::show_of(episodes[0]))];
+            pl.children.push(heading);
+        }
+        for m in episodes {
+            let mut item = mhip(m.get_u32(0x10), pos);
+            if grouped {
+                item.set_u32(0x14, number());
+                item.set_u32(0x20, group);
+            }
+            pl.children.push(item);
+            pos += 1;
+        }
+    }
+    pl
+}
+
+/// Removes a podcast's heading once none of its episodes are left.
+fn drop_empty_groups(pl: &mut Chunk) {
+    let used: HashSet<u32> = pl
+        .find(b"mhip")
+        .filter(|c| c.get_u32(0x10) == 0)
+        .map(|c| c.get_u32(0x20))
+        .collect();
+    pl.children
+        .retain(|c| !c.is(b"mhip") || c.get_u32(0x10) == 0 || used.contains(&c.get_u32(0x14)));
+}
+
 fn is_podcasts(pl: &Chunk) -> bool {
     pl.header.len() > 0x2C && u32_at(&pl.header, 0x28) >> 16 == 1
 }
@@ -556,6 +825,7 @@ pub fn apply_tracks(
     mut tracks: Vec<Track>,
     rng: &mut Rng,
     playlists: Option<&[(String, Vec<u32>)]>,
+    podcasts: &Podcasts,
 ) -> Result<Vec<Track>> {
     if db.root.header.len() < 0x2C {
         bail!("mhbd header too short");
@@ -579,23 +849,47 @@ pub fn apply_tracks(
     }
     let mut albums: BTreeMap<(String, String), u32> = BTreeMap::new();
     let mut album_order: Vec<(String, String)> = Vec::new();
+    let mut album_id = |key: (String, String)| {
+        let n = albums.len() as u32 + 1;
+        *albums.entry(key.clone()).or_insert_with(|| {
+            album_order.push(key);
+            n
+        })
+    };
     for t in &mut tracks {
         let key = (
             t.album.clone(),
-            if t.album_artist.is_empty() { t.artist.clone() } else { t.album_artist.clone() },
+            if t.album_artist.is_empty() {
+                t.artist.clone()
+            } else {
+                t.album_artist.clone()
+            },
         );
-        let n = albums.len() as u32 + 1;
-        t.album_id = *albums.entry(key.clone()).or_insert_with(|| {
-            album_order.push(key);
-            n
-        });
+        t.album_id = album_id(key);
+    }
+    let mut kept_mhits = podcasts.mhits.clone();
+    for m in &mut kept_mhits {
+        let mut artist = text_of(m, ALBUM_ARTIST);
+        if artist.is_empty() {
+            artist = text_of(m, ARTIST);
+        }
+        let id = album_id((text_of(m, ALBUM), artist));
+        m.set_u32(0x120, id);
     }
 
     let secs = db.sections();
     let Some(&tracks_sec) = secs.get(&1) else {
         bail!("the iTunesDB has no tracks section");
     };
-    let mhits: Vec<Chunk> = tracks.iter().map(|t| mhit(t, &id_0x24)).collect();
+    // podcasts last: the sort indexes count from the first song
+    let mut mhits: Vec<Chunk> = tracks.iter().map(|t| mhit(t, &id_0x24)).collect();
+    mhits.extend(kept_mhits);
+    if mhits
+        .windows(2)
+        .any(|w| w[0].get_u32(0x10) >= w[1].get_u32(0x10))
+    {
+        bail!("track IDs out of order");
+    }
     match db.root.children[tracks_sec].children.first_mut() {
         Some(list) if list.is(b"mhlt") => list.children = mhits,
         _ => bail!("the tracks section has no track list"),
@@ -608,22 +902,59 @@ pub fn apply_tracks(
                 .collect();
         }
     }
-    let ids: HashSet<u32> = tracks.iter().map(|t| t.id).collect();
+    let mut ids: HashSet<u32> = tracks.iter().map(|t| t.id).collect();
+    ids.extend(&podcasts.live);
     for st in [2u32, 3] {
         let Some(&i) = secs.get(&st) else { continue };
-        let Some(list) = db.root.children[i].children.first_mut() else { continue };
+        let Some(list) = db.root.children[i].children.first_mut() else {
+            continue;
+        };
         let Some(mi) = list.children.iter().position(is_master) else {
             bail!("playlist section {st} has no master playlist");
         };
+        for pl in list.children.iter_mut().filter(|p| is_podcasts(p)) {
+            // a removed episode's old id may be another one's new id
+            pl.children.retain(|c| {
+                !c.is(b"mhip")
+                    || c.get_u32(0x10) != 0
+                    || podcasts.ids.contains_key(&c.get_u32(0x18))
+            });
+            drop_empty_groups(pl);
+        }
+        for item in list
+            .children
+            .iter_mut()
+            .flat_map(|p| &mut p.children)
+            .filter(|c| c.is(b"mhip"))
+        {
+            if let Some(&id) = podcasts.ids.get(&item.get_u32(0x18)) {
+                item.set_u32(0x18, id);
+            }
+        }
+        // a podcast is not a song: only its own list has it
         rebuild_master(&mut list.children[mi], &tracks);
         let master = list.children[mi].clone();
-        let mut mixes: Vec<Chunk> = list.children.iter().filter(|p| is_genius_mix(p)).cloned().collect();
+        let mut mixes: Vec<Chunk> = list
+            .children
+            .iter()
+            .filter(|p| is_genius_mix(p))
+            .cloned()
+            .collect();
+        let mut shows: Vec<Chunk> = list
+            .children
+            .iter()
+            .filter(|p| is_podcasts(p) && !podcasts.mhits.is_empty())
+            .cloned()
+            .collect();
         let mut kept: Vec<Chunk> = match playlists {
             // the playlists given replace all others, in both lists: the iPod
             // Classic firmware's Playlists menu reads section 3 (iTunes writes
             // the same playlists there, with podcasts grouped)
-            Some(pls) => pls.iter().map(|(name, ids)| playlist(&master, name, ids)).collect(),
-            // keep user playlists; podcasts are not built yet, so drop that list
+            Some(pls) => pls
+                .iter()
+                .map(|(name, ids)| playlist(&master, name, ids))
+                .collect(),
+            // keep user playlists
             None => list
                 .children
                 .iter()
@@ -632,14 +963,26 @@ pub fn apply_tracks(
                 .map(|(_, p)| p.clone())
                 .collect(),
         };
-        for pl in kept.iter_mut().chain(mixes.iter_mut()) {
+        for pl in kept.iter_mut().chain(&mut mixes) {
             pl.children.retain(|c| {
                 !c.is(b"mhip") || ids.contains(&c.get_u32(0x18)) || c.get_u32(0x10) != 0
             });
         }
+        // episodes in no list yet: written anew, with all of them
+        let listed: HashSet<u32> = shows
+            .iter()
+            .flat_map(|p| p.find(b"mhip"))
+            .map(|c| c.get_u32(0x18))
+            .collect();
+        if !podcasts.live.is_subset(&listed) {
+            let mhits = &podcasts.mhits;
+            shows = vec![podcasts_playlist(&master, shows.first(), mhits, st == 3)];
+        }
         let mut children = vec![master];
         children.extend(kept);
         children.extend(mixes);
+        // last, as tried on a real iPod
+        children.extend(shows);
         list.children = children;
     }
     Ok(tracks)
@@ -679,7 +1022,10 @@ mod tests {
 
     #[test]
     fn location_lowercases_only_the_extension() {
-        let t = |loc: &str| Track { location: loc.into(), ..Default::default() };
+        let t = |loc: &str| Track {
+            location: loc.into(),
+            ..Default::default()
+        };
         assert_eq!(t("Music/ZZ/TEST1.M4A").ipod_path(), ":Music:ZZ:TEST1.m4a");
         assert_eq!(t("Music/A.B/Song.Mp3").ipod_path(), ":Music:A.B:Song.mp3");
         assert_eq!(t("Music/Dir.X/noext").ipod_path(), ":Music:Dir.X:noext");
@@ -690,9 +1036,23 @@ mod tests {
         let mut db = ITunesDb::from_bytes(&template()).unwrap();
         let mut b = track("Music/B/X/02.mp3", "Two", "B", "X");
         b.id = 1005;
-        let tracks = vec![b, track("Music/A/Y/01.mp3", "One", "A", "Y"), track("Music/A/Y/02.mp3", "Uno", "A", "Y")];
-        let out = apply_tracks(&mut db, tracks, &mut Rng::seeded(1), None).unwrap();
-        assert_eq!(out.iter().map(|t| t.id).collect::<Vec<_>>(), vec![1005, 1006, 1007]);
+        let tracks = vec![
+            b,
+            track("Music/A/Y/01.mp3", "One", "A", "Y"),
+            track("Music/A/Y/02.mp3", "Uno", "A", "Y"),
+        ];
+        let out = apply_tracks(
+            &mut db,
+            tracks,
+            &mut Rng::seeded(1),
+            None,
+            &Podcasts::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            out.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![1005, 1006, 1007]
+        );
         let bytes = db.to_bytes();
         let db = ITunesDb::from_bytes(&bytes).unwrap();
         let mhits = db.tracks();
@@ -709,7 +1069,10 @@ mod tests {
         for st in [2, 3] {
             let master = &db.root.children[secs[&st]].children[0].children[0];
             assert_eq!(strings(master, TITLE), vec!["iPod"]);
-            let indexes: Vec<&Chunk> = master.find(b"mhod").filter(|m| m.get_u32(12) == LIB_INDEX).collect();
+            let indexes: Vec<&Chunk> = master
+                .find(b"mhod")
+                .filter(|m| m.get_u32(12) == LIB_INDEX)
+                .collect();
             assert_eq!(indexes.len(), 10);
             // Titles "Two", "One", "Uno" sort to positions 1, 0, 2.
             let title = indexes.iter().find(|m| u32_at(&m.body, 0) == 0x03).unwrap();
@@ -717,7 +1080,13 @@ mod tests {
             assert_eq!(u32_at(&title.header, 8) as usize, 72 + 4 * 3);
             let order: Vec<u32> = (0..3).map(|i| u32_at(&title.body, 48 + 4 * i)).collect();
             assert_eq!(order, vec![1, 0, 2]);
-            assert_eq!(master.find(b"mhod").filter(|m| m.get_u32(12) == LIB_JUMPTABLE).count(), 6);
+            assert_eq!(
+                master
+                    .find(b"mhod")
+                    .filter(|m| m.get_u32(12) == LIB_JUMPTABLE)
+                    .count(),
+                6
+            );
             assert_eq!(master.find(b"mhip").count(), 3);
             assert_eq!(master.get_u32(16), 3);
         }
@@ -728,7 +1097,14 @@ mod tests {
         let mut db = ITunesDb::from_bytes(&template()).unwrap();
         let tracks = vec![track("Music/A/Y/01.mp3", "One", "A", "Y")];
         let pls = vec![("Mix".to_string(), vec![1000, 1000])];
-        apply_tracks(&mut db, tracks.clone(), &mut Rng::seeded(2), Some(&pls)).unwrap();
+        apply_tracks(
+            &mut db,
+            tracks.clone(),
+            &mut Rng::seeded(2),
+            Some(&pls),
+            &Podcasts::default(),
+        )
+        .unwrap();
         let bytes = db.to_bytes();
         let mut db = ITunesDb::from_bytes(&bytes).unwrap();
         let secs = db.sections();
@@ -744,7 +1120,14 @@ mod tests {
         // Next sync without a playlist folder: playlist kept, removed track pruned.
         let mut other = track("Music/B/Z/01.mp3", "Other", "B", "Z");
         other.id = 2000;
-        apply_tracks(&mut db, vec![other], &mut Rng::seeded(3), None).unwrap();
+        apply_tracks(
+            &mut db,
+            vec![other],
+            &mut Rng::seeded(3),
+            None,
+            &Podcasts::default(),
+        )
+        .unwrap();
         let list = &db.root.children[secs[&2]].children[0];
         assert_eq!(list.children.len(), 2);
         assert_eq!(list.children[1].find(b"mhip").count(), 0);
@@ -757,7 +1140,14 @@ mod tests {
         let mut b = track("Music/b.mp3", "b", "", "");
         a.id = 1000;
         b.id = 1000;
-        assert!(apply_tracks(&mut db, vec![a, b], &mut Rng::seeded(4), None).is_err());
+        assert!(apply_tracks(
+            &mut db,
+            vec![a, b],
+            &mut Rng::seeded(4),
+            None,
+            &Podcasts::default()
+        )
+        .is_err());
     }
 
     #[test]
@@ -776,7 +1166,11 @@ mod tests {
         assert_eq!(n, 5);
         let entry = |i: usize| {
             let o = 16 + 12 * i;
-            (u16::from_le_bytes([m.body[o], m.body[o + 1]]), u32_at(&m.body, o + 4), u32_at(&m.body, o + 8))
+            (
+                u16::from_le_bytes([m.body[o], m.body[o + 1]]),
+                u32_at(&m.body, o + 4),
+                u32_at(&m.body, o + 8),
+            )
         };
         assert_eq!(entry(0), (b'A' as u16, 0, 2));
         assert_eq!(entry(1), (b'B' as u16, 2, 1));
@@ -789,7 +1183,12 @@ mod tests {
 
     #[test]
     fn decoded_stream_rates() {
-        let t = |rate, ch, bits| TagInfo { samplerate: rate, channels: ch, bits, ..Default::default() };
+        let t = |rate, ch, bits| TagInfo {
+            samplerate: rate,
+            channels: ch,
+            bits,
+            ..Default::default()
+        };
         assert_eq!(decoded_stream(".mp3", &t(44_100, 2, 0)), (0, 0));
         assert_eq!(decoded_stream(".wav", &t(44_100, 2, 16)), (0, 0));
         assert_eq!(decoded_stream(".wav", &t(96_000, 2, 24)), (48_000, 2));

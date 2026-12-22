@@ -2,7 +2,7 @@
 name = "media-ferry"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.74"
+rust-version = "1.85"
 description = "Media Ferry — carries your music library, playlists, likes and scrobbles to and from Walkmans, iPods and Android players"
 license = "GPL-3.0-or-later"
 
@@ -19,6 +19,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = { version = "0.10", features = ["std"] }
+sha2 = "0.10"
 thiserror = "1"
 unicode-normalization = "0.1"
 ureq = { version = "2", default-features = false, features = ["tls", "json"] }
@@ -27,6 +28,21 @@ ratatui = "0.29"
 zip = { version = "0.6", default-features = false, features = ["deflate"] }
 lofty = "0.22.2"
 md5 = "0.7"
+# Zune MTP + MTPZ over USB (MIT). Keys are never built in: see src/zune/keys.rs.
+squirt-mtp = { git = "https://github.com/abbyfluoroethane/squirt", rev = "0e8d8e29cb28619d68652fcf35ecc2da083b3903" }
+# The USB library squirt-mtp uses (same version): to reset a Zune that has
+# stopped answering, as unplugging it would.
+nusb = "0.2.9"
+# Podcasts: feeds and OPML lists, and web addresses (`url` is ureq's too).
+quick-xml = "0.38"
+url = "2"
+# Columns of episode titles, which can hold emoji and CJK (ratatui's own).
+unicode-width = "0.2"
+
+# Accounts in macOS Keychain or Windows Credential Manager. Linux uses the
+# system's `secret-tool` (see src/secrets.rs), which saves some 60 packages.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+keyring = { version = "3.6", default-features = false, features = ["apple-native", "windows-native"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
@@ -37,7 +53,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Power",
 ] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]

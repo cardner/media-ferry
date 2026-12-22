@@ -39,7 +39,7 @@ Everything is keyed on `artist + title`, normalised: case, curly punctuation, `f
 | `<device>\MUSIC\Liked Songs.m3u8` | always, per player drive, listing only that drive's tracks |
 | `<device>\cinder_liked_import.tsv` | when `device_import` is on (internal volume only) |
 | `<playlists>\Liked Songs.m3u8` | when `musicbee_export_playlist` is on |
-| ListenBrainz | `recording-feedback` score 1 / 0, one call per change. A love needs a MusicBrainz match (`metadata/lookup`); unmatched tracks are reported and retried next run. |
+| ListenBrainz | `recording-feedback` score 1 / 0, one call per change. A love needs a MusicBrainz match (`metadata/lookup`); a track with no match is remembered in the likes state and tried again after 30 days, not every run (each try is a lookup). |
 
 Other players differ:
 

@@ -383,6 +383,7 @@ impl Tree {
 
     /// The active player's library, from the catalog; `held` is [`Tree::held`].
     pub fn load(config: &AppConfig, held: &HashSet<String>) -> Self {
+        let _span = crate::trace::span("picker.tree_load");
         let src = config.source_dir();
         let excluded: Vec<String> = config
             .excluded_albums()
@@ -682,7 +683,7 @@ impl Picker {
             .unwrap_or(0);
         (
             Tree::held(config, report),
-            config.dest_budget_bytes(held_bytes),
+            crate::podcast::sync::music_budget(config, config.dest_budget_bytes(held_bytes)),
         )
     }
 
