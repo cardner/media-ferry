@@ -124,6 +124,20 @@ J+gTJBVNTxQrwu24afLBIA
     }
 
     #[test]
+    fn the_release_keys_can_be_read() {
+        let text = include_str!("release-keys.pub");
+        let mut found = keys(text);
+        for key in &found {
+            let mut key = &key[..];
+            assert_eq!(string(&mut key), Some(KIND));
+            assert_eq!(string(&mut key).map(<[u8]>::len), Some(32));
+            assert!(key.is_empty());
+        }
+        found.dedup();
+        assert_eq!(found.len(), 2, "the signing key and its backup");
+    }
+
+    #[test]
     fn a_changed_or_cut_signature_is_refused() {
         let trusted = keys(KEY);
         let lines: Vec<&str> = GOOD.trim().lines().collect();
