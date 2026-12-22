@@ -1497,7 +1497,7 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
             .map(|db| db.tracks().iter().map(|m| m.get_u32(0x10)).collect())
             .unwrap_or_default();
         for f in &otg_files {
-            if let Err(e) = write_atomic(&f.path, &f.remapped(&new_ids)) {
+            if let Err(e) = write_atomic(&f.path, &f.remapped(&new_ids, |id| podcasts.id_now(id))) {
                 out.log(format!(
                     "On-The-Go: could not update {}: {e}",
                     f.path.display()
@@ -1927,6 +1927,10 @@ pub(crate) mod tests {
         fs::write(&path, bytes).unwrap();
     }
 
+    fn location_at(root: &Path, n: usize) -> String {
+        db_track_ids(root).swap_remove(n).1
+    }
+
     fn two_songs(root: &Path) -> Options {
         let music = root.join("iPod_Control/Music/F00");
         fs::create_dir_all(&music).unwrap();
@@ -1978,8 +1982,20 @@ pub(crate) mod tests {
                 )
                 .unwrap();
             }
+            // On-The-Go holds the episode that stays, and the one that is gone
+            let otg = if round == 0 {
+                vec![2, 3, 0]
+            } else {
+                vec![2, 0]
+            };
+            let otg_path = root.join("iPod_Control/iTunes/OTGPlaylistInfo");
+            fs::write(&otg_path, otg::tests::otg_file(&otg)).unwrap();
+            let old = location_at(root, 2);
             let out = sync_db(root, &opts, &mut |_, _, _| {});
             assert!(out.ok, "{:?}", out.logs);
+            assert_eq!(location_at(root, 2), old);
+            let order: Vec<u32> = db_track_ids(root).into_iter().map(|(id, _)| id).collect();
+            assert_eq!(otg_ids(root), [order[2], order[0]], "round {round}");
             let mut db = ITunesDb::from_bytes(&fs::read(&path).unwrap()).unwrap();
             let ids: Vec<u32> = db.tracks().iter().map(|m| m.get_u32(0x10)).collect();
             assert_eq!(ids.len(), 3, "the one whose file is gone is not");

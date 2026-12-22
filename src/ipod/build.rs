@@ -791,6 +791,16 @@ impl Podcasts {
         }
     }
 
+    /// The new id of a track of the old database; None for an episode that is
+    /// gone. Only episodes change theirs.
+    pub fn id_now(&self, id: u32) -> Option<u32> {
+        if self.old.contains(&id) {
+            self.ids.get(&id).copied()
+        } else {
+            Some(id)
+        }
+    }
+
     pub fn show_of(mhit: &Chunk) -> String {
         text_of(mhit, ALBUM)
     }

@@ -20,9 +20,9 @@ Not done yet: iPod Video 5G (no hash) and FAT 8.3 short names.
 ## The iTunesDB
 
 - After the copy, Media Ferry rebuilds `iPod_Control/iTunes/iTunesDB` and signs it (hash58) for this iPod, so the Apple firmware lists every track under Artists / Albums / Songs, with scroll letters.
-- iPods of the 1st to 3rd generation (known by the model number in `SysInfo`) need no signature or GUID, and get no pictures. This was checked on a copy of a 3rd-generation iPod's library, not yet on the iPod.
+- iPods of the 1st to 3rd generation (known by the model number in `SysInfo`) need no signature or GUID, and get no pictures. Tested on a 3rd-generation iPod with software 2.3.
 - Podcasts iTunes or Finder put on the iPod stay where they are: in the Podcasts menu, in Songs and Artists if they were there, and in playlists that hold them.
-- On those early iPods, which have no Podcasts menu, each podcast this app copied gets a playlist and stands as the composer of its episodes. `"ipod_podcasts_by_show": true` on the device in `sync.json` (or the row in Settings) does the same for podcasts iTunes put there. It only changes the iTunesDB, and turning it off takes both away at the next sync.
+- On those early iPods, which have no Podcasts menu, each podcast this app copied gets a playlist and stands as the composer of its episodes. `"ipod_podcasts_by_show": true` on the device in `sync.json` (or the row in Settings) does the same for podcasts iTunes put there. It only changes the iTunesDB, and turning it off takes both away at the next sync. An episode stopped partway left no `Play Counts` file on the iPod tested, so its place stays on the iPod and is not known here.
 - If the iTunesDB can't be written, because it isn't signed for this iPod, the sync stops before it copies or removes anything, and Preview says so.
 - The same song stored twice (say, copied once by another tool under another name) is listed once in the Apple menus. Playlists naming either copy get it.
 - Plays, skips and ratings made on the Apple side (`Play Counts`) are merged and kept.

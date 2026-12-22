@@ -84,7 +84,8 @@ impl OtgFile {
 
     /// The file rewritten for a new track list: same header and entry tails,
     /// indices pointing at the same tracks; tracks no longer listed are dropped.
-    pub fn remapped(&self, new_ids: &[u32]) -> Vec<u8> {
+    /// `id_now` gives a track's id in that list.
+    pub fn remapped(&self, new_ids: &[u32], id_now: impl Fn(u32) -> Option<u32>) -> Vec<u8> {
         let (hlen, elen, _) = parse(&self.data).expect("parsed when read");
         let pos: std::collections::HashMap<u32, u32> = new_ids
             .iter()
@@ -94,7 +95,7 @@ impl OtgFile {
         let mut out = self.data[..hlen].to_vec();
         let mut kept = 0u32;
         for (n, id) in self.entries.iter().enumerate() {
-            let Some(&new) = id.and_then(|id| pos.get(&id)) else {
+            let Some(&new) = id.and_then(&id_now).and_then(|id| pos.get(&id)) else {
                 continue;
             };
             out.extend(new.to_le_bytes());
@@ -143,7 +144,7 @@ pub(crate) mod tests {
         assert_eq!(files[1].ids().collect::<Vec<_>>(), vec![101]);
 
         // 100 moved to the end, 102 removed
-        let out = files[0].remapped(&[101, 100]);
+        let out = files[0].remapped(&[101, 100], Some);
         let (hlen, elen, idx) = parse(&out).unwrap();
         assert_eq!((hlen, elen, idx), (0x14, 8, vec![1]));
         assert_eq!(
