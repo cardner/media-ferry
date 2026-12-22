@@ -2,9 +2,10 @@
 //! installed program.
 //!
 //! Only the copy the install script made (`paths::program_dir`) updates
-//! itself. A new version is downloaded beside it, checked against the
-//! release's checksums and run once before anything is replaced, so whatever
-//! fails leaves the old one working.
+//! itself. The release's list of checksums must be signed by a key built into
+//! this program. A new version is downloaded beside it, checked against that
+//! list and run once before anything is replaced, so whatever fails leaves the
+//! old one working.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -18,11 +19,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::paths;
+use crate::{paths, signature};
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const REPO: &str = "cardner/media-ferry";
 const SUMS: &str = "SHA256SUMS.txt";
+/// The signature of `SUMS`, by one of `KEYS`.
+const SIGNED: &str = "SHA256SUMS.txt.sig";
+const KEYS: &str = include_str!("release-keys.pub");
+/// What the keys sign, so nothing else they signed can pass for a release.
+const PURPOSE: &str = "media-ferry";
 const OLD: &str = "media-ferry.old";
 const WORK: &str = ".update-";
 /// The install scripts copy these beside the program too.
@@ -69,28 +75,36 @@ pub struct Source {
     latest: String,
     downloads: String,
     https_only: bool,
+    /// Public keys, as in `release-keys.pub`.
+    keys: String,
 }
 
 impl Source {
-    /// This app's releases. A build made with `MEDIA_FERRY_TEST_RELEASES` set
-    /// asks a server on this computer instead; nothing at run time can.
+    /// This app's releases. A build made with `MEDIA_FERRY_TEST_RELEASES` (a
+    /// port) and `MEDIA_FERRY_TEST_KEY` set asks a server on this computer
+    /// instead; nothing at run time can.
     pub fn of_this_app() -> Source {
         match option_env!("MEDIA_FERRY_TEST_RELEASES") {
-            Some(port) => Source::on_this_computer(&format!("http://127.0.0.1:{port}")),
+            Some(port) => Source::on_this_computer(
+                &format!("http://127.0.0.1:{port}"),
+                option_env!("MEDIA_FERRY_TEST_KEY").unwrap_or(""),
+            ),
             None => Source {
                 latest: format!("https://api.github.com/repos/{REPO}/releases/latest"),
                 downloads: format!("https://github.com/{REPO}/releases/download"),
                 https_only: true,
+                keys: KEYS.into(),
             },
         }
     }
 
     /// A test server: `<base>/latest`, and files in `<base>/v<version>/`.
-    pub fn on_this_computer(base: &str) -> Source {
+    pub fn on_this_computer(base: &str, keys: &str) -> Source {
         Source {
             latest: format!("{base}/latest"),
             downloads: base.to_string(),
             https_only: false,
+            keys: keys.into(),
         }
     }
 
@@ -175,7 +189,9 @@ fn release_in(data: &serde_json::Value, file: &str) -> Option<Release> {
     numbers(version)?;
     let assets = data["assets"].as_array()?;
     let named = |name: &str| assets.iter().find(|a| a["name"] == name);
+    // one that is not signed yet cannot be installed
     named(SUMS)?;
+    named(SIGNED)?;
     Some(Release {
         version: version.to_string(),
         size: named(file)?["size"].as_u64().unwrap_or(0),
@@ -351,6 +367,22 @@ impl Drop for Work {
     }
 }
 
+/// Whether `sums` is `version`'s list and one of our keys signed it. The
+/// version is in it so that an older release cannot be passed off as new.
+fn check_signed(sums: &str, signed: &str, version: &str, keys: &str) -> Result<(), String> {
+    let keys = signature::keys(keys);
+    if keys.is_empty() {
+        return Err("this copy was built without the keys to check updates with".into());
+    }
+    if !signature::is_good(sums.as_bytes(), signed, PURPOSE, &keys) {
+        return Err("it is not signed by Media Ferry's maker, so it was not opened".into());
+    }
+    if sums.lines().next() != Some(&*format!("# Media Ferry {version}")) {
+        return Err("its signature is for another version".into());
+    }
+    Ok(())
+}
+
 /// Downloads `release`, checks it, and puts it in `program` in place of the
 /// one there, which stays as `media-ferry.old`. An error leaves that as it was.
 pub fn install(
@@ -370,12 +402,15 @@ pub fn install(
     let agent = source.agent().build();
     let get = |name: &str| agent.get(&format!("{from}/{name}")).call().map_err(trouble);
     progress("Downloading Media Ferry (esc cancels)...", 0, 0);
-    let mut sums = String::new();
-    get(SUMS)?
-        .into_reader()
-        .take(1 << 16)
-        .read_to_string(&mut sums)
-        .map_err(|_| "the connection dropped or timed out")?;
+    let text = |name: &str| -> Result<String, String> {
+        let mut text = String::new();
+        let mut from = get(name)?.into_reader().take(1 << 16);
+        from.read_to_string(&mut text)
+            .map_err(|_| "the connection dropped or timed out")?;
+        Ok(text)
+    };
+    let sums = text(SUMS)?;
+    check_signed(&sums, &text(SIGNED)?, &release.version, &source.keys)?;
     let want = crate::zune::convert::checksum_for(&sums, file)
         .ok_or_else(|| format!("{SUMS} does not list {file}"))?;
 
@@ -602,15 +637,16 @@ mod tests {
 
     #[test]
     fn a_release_needs_its_files_and_loses_its_install_text() {
-        let release = release_in(&github("v0.3.0", &["a.zip", SUMS]), "a.zip").unwrap();
+        let release = release_in(&github("v0.3.0", &["a.zip", SUMS, SIGNED]), "a.zip").unwrap();
         assert_eq!((&*release.version, release.size), ("0.3.0", 6_400_000));
         assert_eq!(release.headline(), "A [31mnew thing");
         assert!(!release.notes.contains("curl") && !release.notes.contains('\u{1b}'));
         for (tag, files) in [
-            ("v0.3.0", vec!["a.zip"]),
-            ("v0.3.0", vec![SUMS]),
-            ("v0.3.0-beta", vec!["a.zip", SUMS]),
-            ("v../../x", vec!["a.zip", SUMS]),
+            ("v0.3.0", vec!["a.zip", SIGNED]),
+            ("v0.3.0", vec![SUMS, SIGNED]),
+            ("v0.3.0", vec!["a.zip", SUMS]),
+            ("v0.3.0-beta", vec!["a.zip", SUMS, SIGNED]),
+            ("v../../x", vec!["a.zip", SUMS, SIGNED]),
         ] {
             assert_eq!(release_in(&github(tag, &files), "a.zip"), None, "{tag}");
         }
@@ -661,25 +697,25 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         };
         let (base, seen) = serve(|_, _| {
-            let body = github("v999.0.0", &[archive().unwrap(), SUMS]).to_string();
+            let body = github("v999.0.0", &[archive().unwrap(), SUMS, SIGNED]).to_string();
             response("200 OK", &[], body.as_bytes())
         });
         let mut updates = Updates::default();
-        updates.start(Source::on_this_computer(&base), false);
+        updates.start(Source::on_this_computer(&base, ""), false);
         assert_eq!(wait(&mut updates), "");
         assert!(updates.available().is_some() && updates.checked_at() > 0);
         // it is remembered
         assert!(Updates::load().available().is_some());
-        updates.start(Source::on_this_computer(&base), true);
+        updates.start(Source::on_this_computer(&base, ""), true);
         assert_eq!(wait(&mut updates), "Media Ferry 999.0.0 is ready");
         let asked = seen.lock().unwrap().join("");
         assert!(asked.contains(&format!("user-agent: {USER_AGENT}\r\n")), "{asked}");
 
         // nothing published yet; and a failure keeps what was known
         let (none, _) = serve(|_, _| response("404 Not Found", &[], b""));
-        assert_eq!(latest(&Source::on_this_computer(&none)), Ok(None));
+        assert_eq!(latest(&Source::on_this_computer(&none, "")), Ok(None));
         let (down, _) = serve(|_, _| response("500 Oops", &[], b""));
-        updates.start(Source::on_this_computer(&down), true);
+        updates.start(Source::on_this_computer(&down, ""), true);
         assert!(wait(&mut updates).starts_with("could not check: "));
         assert!(updates.available().is_some());
         let _ = fs::remove_file(saved_path());

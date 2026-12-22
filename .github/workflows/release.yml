@@ -1,8 +1,9 @@
 name: release
 
 # A v* tag builds, tests the installers and leaves a draft release, to be
-# published by hand: that is what makes `releases/latest` move. A pull request
-# that changes any of this does the same without the release.
+# signed (scripts/sign-release.sh) and published by hand: that is what makes
+# `releases/latest` move. A pull request that changes any of this does the same
+# without the release.
 on:
   push:
     tags: ["v*"]
@@ -42,6 +43,11 @@ jobs:
           version=$(cargo metadata --format-version 1 --no-deps --locked | jq -r '.packages[0].version')
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "::error::the tag is $GITHUB_REF_NAME, but Cargo.toml says $version"
+            exit 1
+          fi
+          # without them, this version could not check its updates
+          if [ "$(grep -c '^ssh-ed25519 ' src/release-keys.pub)" -lt 2 ]; then
+            echo "::error::src/release-keys.pub needs the signing key and its backup"
             exit 1
           fi
       # no build cache: a release is built from its source alone
@@ -87,8 +93,10 @@ jobs:
           merge-multiple: true
       - run: |
           cp scripts/install.sh scripts/install.ps1 dist/
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           cd dist
-          sha256sum -- * > ../SHA256SUMS.txt
+          # signed with the version in it, so an old list can't pass for a new one
+          { echo "# Media Ferry $version"; sha256sum -- *; } > ../SHA256SUMS.txt
           mv ../SHA256SUMS.txt .
           cat SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
