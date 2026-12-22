@@ -3261,9 +3261,9 @@ mod unmatched_tests {
 #[cfg(test)]
 mod real_state {
     /// Reads your likes state (`paths::likes_state_path`) and says what loading
-    /// it drops; saves nothing.
+    /// it drops; saves nothing. Set SONY_SYNC_ROOT to your data folder.
     #[test]
-    #[ignore = "reads your likes state"]
+    #[ignore = "reads your likes state in SONY_SYNC_ROOT"]
     fn loading_your_state_drops_the_numbered_twins() {
         let path = crate::paths::likes_state_path();
         let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();

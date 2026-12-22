@@ -15,10 +15,30 @@ pub fn data_root() -> PathBuf {
             return path;
         }
     }
+    default_root()
+}
+
+#[cfg(not(test))]
+fn default_root() -> PathBuf {
     env::current_exe()
         .ok()
         .and_then(|exe| checkout_of(&exe))
         .unwrap_or_else(user_data_dir)
+}
+
+/// Unit tests run from the repo's `target`, where the repo's own data would be
+/// found. They get an empty folder instead, one for each run.
+#[cfg(test)]
+fn default_root() -> PathBuf {
+    static ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        tempfile::Builder::new()
+            .prefix("media-ferry-tests-")
+            .tempdir()
+            .expect("a data folder for the tests")
+    })
+    .path()
+    .to_path_buf()
 }
 
 /// The repo a program was built in, while it is in that repo's `target`.
@@ -121,6 +141,13 @@ fn parse_dotenv(text: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unit_tests_leave_the_repo_data_alone() {
+        if env::var_os("SONY_SYNC_ROOT").is_none() {
+            assert!(!data_root().starts_with(env!("CARGO_MANIFEST_DIR")));
+        }
+    }
 
     #[cfg(unix)]
     #[test]

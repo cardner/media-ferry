@@ -4498,16 +4498,6 @@ mod tests {
     #[test]
     fn sync_deletes_before_replace_before_add() {
         let tmp = tempfile::tempdir().unwrap();
-        let catalog = tmp.path().join("catalog.sqlite");
-        std::env::set_var("SONY_SYNC_CATALOG", catalog.to_str().unwrap());
-        struct Clear;
-        impl Drop for Clear {
-            fn drop(&mut self) {
-                std::env::remove_var("SONY_SYNC_CATALOG");
-            }
-        }
-        let _clear = Clear;
-
         let src = tmp.path().join("lib");
         let dest = tmp.path().join("MUSIC");
         fs::create_dir_all(src.join("Keep")).unwrap();
