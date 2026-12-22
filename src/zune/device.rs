@@ -22,6 +22,8 @@ use super::keys;
 pub const URI_PREFIX: &str = "zune://";
 pub const SERIAL_PREFIX: &str = "zune-";
 const DISABLE_TRUSTED_FILES_OPERATIONS: u16 = 0x9215;
+/// Restarts a Zune HD.
+const RESTART: u16 = 0x9204;
 const USAGE_TTL: Duration = Duration::from_secs(30);
 
 /// Which Zune it is, from its USB product id. A classic Zune (30, 4/8/16,
@@ -130,6 +132,23 @@ pub fn usb_reset(serial: &str) -> bool {
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
     false
+}
+
+/// Waits for a restarting Zune HD to be on USB again, at most 90 s.
+pub(super) fn wait_until_back(serial: &str) -> Result<(), ZuneError> {
+    let second = Duration::from_secs(1);
+    let start = Instant::now();
+    // it shows up for a moment while starting, then drops off again
+    let mut steady = 0;
+    while steady < 8 {
+        if start.elapsed() > 90 * second {
+            return Err(ZuneError::NotPlugged);
+        }
+        std::thread::sleep(second);
+        let on = bus().iter().any(|z| serial_for(z) == serial);
+        steady = if on { steady + 1 } else { 0 };
+    }
+    Ok(())
 }
 
 /// Every Zune plugged in now. Reads only USB descriptors: it never opens one.
@@ -258,6 +277,8 @@ pub struct Session {
     /// Names this USB connection: it changes when the Zune is plugged in again
     /// (on Windows it may not, but there the unplugging is noticed).
     pub(super) connection: String,
+    /// It was told to restart: there is no session left to close.
+    gone: bool,
     t: Transport,
 }
 
@@ -310,8 +331,15 @@ impl Session {
                 Err(e) => return Err(ZuneError::Open(describe(&e))),
             }
         };
-        let data = t
-            .transact(op::GET_DEVICE_INFO, &[], None)
+        // a reply the last session left behind can come first: ask again
+        let mut stale = 0;
+        let reply = loop {
+            match t.transact(op::GET_DEVICE_INFO, &[], None) {
+                Err(TransportError::TransactionMismatch { .. }) if stale < 3 => stale += 1,
+                other => break other,
+            }
+        };
+        let data = reply
             .map_err(|e| ZuneError::Protocol(format!("GetDeviceInfo: {}", describe(&e))))?
             .data
             .ok_or_else(|| ZuneError::Protocol("GetDeviceInfo sent no data".into()))?;
@@ -325,6 +353,7 @@ impl Session {
             storages: Vec::new(),
             trusted: false,
             connection: format!("{:?}", z.info.id()),
+            gone: false,
             t,
         };
         // Storage is listed before the handshake, as the reference flow does.
@@ -437,6 +466,26 @@ impl Session {
         Ok((r.params, r.data.unwrap_or_default()))
     }
 
+    /// Restarts a Zune HD (0x9204) and waits until it is back, about 35 s.
+    pub(super) fn restart(mut self) -> Result<(), ZuneError> {
+        let _span = crate::trace::span("zune.restart");
+        let serial = self.found.serial.clone();
+        // it may go before it answers
+        let _ = self.t.transact(RESTART, &[], None);
+        self.gone = true;
+        drop(self);
+        let on = || bus().iter().any(|z| serial_for(z) == serial);
+        let second = Duration::from_secs(1);
+        let start = Instant::now();
+        while on() {
+            if start.elapsed() > 30 * second {
+                return Err(ZuneError::Protocol("it did not restart".into()));
+            }
+            std::thread::sleep(second);
+        }
+        wait_until_back(&serial)
+    }
+
     pub(super) fn u32_array(&mut self, code: u16, params: &[u32]) -> Result<Vec<u32>, ZuneError> {
         let d = self
             .t
@@ -459,6 +508,9 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        if self.gone {
+            return;
+        }
         if self.trusted {
             let _ = self.t.transact(DISABLE_TRUSTED_FILES_OPERATIONS, &[], None);
             let _ = self.t.transact(op::END_TRUSTED_APP_SESSION, &[], None);

@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_LISTENBRAINZ_API: &str = "https://api.listenbrainz.org";
 
 /// `(field, env var, listen_sources.conf key)`.
-const FIELDS: [(&str, &str, &str); 9] = [
+const FIELDS: [(&str, &str, &str); 10] = [
     (
         "listenbrainz_token",
         "LISTENBRAINZ_TOKEN",
@@ -50,6 +50,7 @@ const FIELDS: [(&str, &str, &str); 9] = [
         "NAVIDROME_PASSWORD",
         "navidrome_password",
     ),
+    ("fanart_key", "FANART_KEY", "fanart_key"),
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +80,9 @@ pub struct Credentials {
     /// Older servers: sent only as a salted MD5 token (Subsonic token auth).
     #[serde(default)]
     pub navidrome_password: String,
+    /// fanart.tv: more artist pictures for a Zune HD (`zune::artist_find`).
+    #[serde(default)]
+    pub fanart_key: String,
 }
 
 impl Credentials {
@@ -162,6 +166,7 @@ impl Credentials {
             "navidrome_api_key" => &self.navidrome_api_key,
             "navidrome_user" => &self.navidrome_user,
             "navidrome_password" => &self.navidrome_password,
+            "fanart_key" => &self.fanart_key,
             _ => "",
         }
     }
@@ -178,6 +183,7 @@ impl Credentials {
             "navidrome_api_key" => self.navidrome_api_key = value,
             "navidrome_user" => self.navidrome_user = value,
             "navidrome_password" => self.navidrome_password = value,
+            "fanart_key" => self.fanart_key = value,
             _ => {}
         }
     }

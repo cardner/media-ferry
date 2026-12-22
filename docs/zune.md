@@ -75,22 +75,29 @@ With the whole library chosen for the Zune, matched tracks stay and the rest of 
 
 ## Playlists
 
-Each library playlist in the plan goes on the Zune as a playlist, holding the tracks of it that are on the Zune, in order. A sync keeps them up to date, makes one again if you delete it on the Zune, and removes the ones no longer planned. Playlists made on the Zune, or by other software, are left alone.
+Each library playlist in the plan, and each Navidrome playlist you choose for the Zune, goes on it as a playlist, holding the tracks of it that are on the Zune, in order. A sync keeps them up to date, makes one again if you delete it on the Zune, and removes the ones no longer planned. Playlists made on the Zune, or by other software, are left alone. Emoji are left out of the names.
 
 With music chosen for the player, a playlist goes on only if you choose it too (the Playlists view in `4`).
 
 ## Artist pictures (Zune HD)
 
-The Zune HD can show a picture behind an artist. Media Ferry sends one for each artist whose library folder has:
+The Zune HD can show a picture behind an artist. Media Ferry uses, in this order:
 
-- an `artist.nfo` with the artist's MusicBrainz id (Jellyfin, Kodi and Lidarr write these), and
-- a `backdrop.jpg` or `fanart.jpg` (numbered ones count too).
+1. The artist's library folder, when it has an `artist.nfo` with the artist's MusicBrainz id (Jellyfin, Kodi and Lidarr write these) and a `backdrop.jpg` or `fanart.jpg` (numbered ones count too).
+2. A download by MusicBrainz id, from fanart.tv and then TheAudioDB. The id comes from `artist.nfo` or from the tags of the artist's songs. An artist with neither is skipped, and so is a song tagged with several artists' ids.
 
-The HD asks for the pictures itself, only on the first sync after it has been off or restarted, and only for a few artists (up to 5) each time. So a new library fills in over several syncs; the log says how many are still to come. Nothing is fetched from the internet.
+Downloads happen during a sync, only for artists on the HD. They are kept in `.sony-sync/artist-pictures/`; your music folder is not changed. An artist neither site has is looked up again after 30 days.
+
+- fanart.tv needs a free personal API key: create one on its site and put it in Settings ▸ **fanart.tv key**. Without it only TheAudioDB is asked. Add it before a sync if you can: the HD keeps the first picture it takes.
+- Only artist ids are sent to the two sites. Settings ▸ **Sync: missing artist pictures** turns the downloads off.
+
+The HD fetches the pictures itself: after each restart it goes on to its next 5 artists in the alphabet, whether or not they need one. So at the very end of a sync, once music, playlists and likes are done, Media Ferry restarts the HD until it has every picture. A restart and its pictures take about a minute; a Zune with 70 artists needs at most 15. Later syncs restart it only when an artist without a picture is new.
+
+You can unplug it during this: what was sent is kept, and the next sync goes on from there. Artists the HD never asks for are left alone until another one is new.
 
 ## Not on a Zune
 
-The iPod database (`b`), AudioMuse mixes and Navidrome playlists (both written as files on the player), and eject (unplug the Zune when no task is running).
+The iPod database (`b`), AudioMuse mixes (written as files on the player), and eject (unplug the Zune when no task is running).
 
 ## Troubleshooting
 

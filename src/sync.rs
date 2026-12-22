@@ -1787,6 +1787,20 @@ fn add_remote_playlists(
     plan.remote_playlists = Some(out);
 }
 
+impl LibraryPlan {
+    /// The playlists for a Zune, file name → tracks: the library's and the
+    /// Navidrome ones chosen for it. And whether that is every one chosen:
+    /// false when a source could not be read, so the ones on it stay.
+    pub fn zune_playlists(&self) -> (HashMap<String, Vec<String>>, bool) {
+        let mut all = self.playlist.clone();
+        for r in self.remote_playlists.iter().flatten() {
+            all.insert(r.file_name.clone(), r.tracks.clone());
+        }
+        let read = self.library_playlists_read && self.remote_playlists.is_some();
+        (all, read)
+    }
+}
+
 fn fnv64(seed: u64, bytes: &[u8]) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64 ^ seed;
     for b in bytes {
@@ -3404,10 +3418,12 @@ pub fn sync_library_with(
         let mut result = sync_zune(config, report, &jobs, progress);
         progress("Zune: writing playlists", 0, 0);
         if let Ok(mut cat) = Catalog::open(None) {
+            let (playlists, all) = plan.zune_playlists();
             crate::zune::playlists::sync(
                 &config.dest_drive(),
                 &config.settings.zune_key_file,
-                &plan.playlist,
+                &playlists,
+                all,
                 &mut cat,
                 &mut result,
             );
@@ -3416,16 +3432,23 @@ pub fn sync_library_with(
         progress("Zune: syncing likes", 0, 0);
         before_ipod_db(&mut result);
         if let Ok(mut cat) = Catalog::open(None) {
+            let finder = config
+                .settings
+                .sync_steps
+                .artist_pictures
+                .then(|| crate::zune::artist_find::Finder::new(&config.credentials.fanart_key));
             let sent = crate::zune::artists::sync(
                 &config.dest_drive(),
                 &config.settings.zune_key_file,
                 Path::new(&config.source_dir()),
+                finder.as_ref(),
                 &mut cat,
                 progress,
             );
             match sent {
                 Ok(report) => {
-                    if let Some(line) = report.summary() {
+                    let lines = [report.download_summary(), report.summary()];
+                    for line in lines.into_iter().flatten() {
                         result.log(line);
                     }
                 }
@@ -5056,6 +5079,10 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["Late Night.m3u8"]
         );
+
+        let (zune, all) = plan.zune_playlists();
+        assert!(!all, "no library playlist folder here: remove none");
+        assert_eq!(zune["Late Night.m3u8"], ["B/Two/2.flac"], "a Zune gets it too");
 
         write_playlist_files(&config, &plan);
         assert_eq!(

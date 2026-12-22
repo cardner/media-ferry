@@ -1,7 +1,7 @@
-//! Library playlists on a Zune.
+//! Playlists on a Zune: the library's and the Navidrome ones chosen for it.
 //!
 //! A Zune playlist is an object (format 0xBA05) in the Playlists folder whose
-//! references are its tracks, in order. A sync makes one for each library
+//! references are its tracks, in order. A sync makes one for each
 //! playlist in the plan, holding the tracks of it that are on the Zune, and
 //! keeps it up to date. It deletes the ones it made that are no longer in the
 //! plan. Playlists made on the Zune or by other software are left alone. The
@@ -90,11 +90,13 @@ pub fn apply<L: Link>(
     now
 }
 
-/// The sync step: the plan's library playlists onto the Zune behind `root`.
+/// The sync step: the plan's playlists onto the Zune behind `root`. Unless
+/// `all` of the chosen ones are in `plan`, none is removed.
 pub fn sync(
     root: &str,
     key_setting: &str,
     plan: &HashMap<String, Vec<String>>,
+    all: bool,
     cat: &mut Catalog,
     result: &mut SyncResult,
 ) {
@@ -107,7 +109,13 @@ pub fn sync(
         .map(|o| (storage::fold_rel(&o.rel), o.handle))
         .collect();
     let wanted = wanted(plan, &on_zune);
-    let made = cat.zune_playlists(&serial);
+    let mut made = cat.zune_playlists(&serial);
+    let mut kept = HashMap::new();
+    if !all {
+        (made, kept) = made
+            .into_iter()
+            .partition(|(title, _)| wanted.contains_key(title));
+    }
     if wanted.is_empty() && made.is_empty() {
         return;
     }
@@ -133,12 +141,13 @@ pub fn sync(
         return;
     };
     let _span = crate::trace::span("zune.write_playlists");
-    let now = apply(
+    let mut now = apply(
         &mut Writer::new(&mut session, storage_id),
         &wanted,
         &made,
         result,
     );
+    now.extend(kept);
     if let Err(e) = cat.set_zune_playlists(&serial, &now) {
         result.log(format!("Zune: playlists not saved in the catalog: {e}"));
     }

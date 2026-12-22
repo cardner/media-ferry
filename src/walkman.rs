@@ -247,6 +247,9 @@ pub struct SyncSteps {
     /// iPod: pull AudioMuse mixes (off by default: Playlists pulls them).
     #[serde(default)]
     pub audiomuse: bool,
+    /// Zune HD: download pictures for artists the library has none for.
+    #[serde(default = "default_true")]
+    pub artist_pictures: bool,
 }
 
 impl Default for SyncSteps {
@@ -255,6 +258,7 @@ impl Default for SyncSteps {
             likes: true,
             navidrome: true,
             audiomuse: false,
+            artist_pictures: true,
         }
     }
 }
@@ -2234,6 +2238,7 @@ mod kind_tests {
             likes: false,
             navidrome: false,
             audiomuse: true,
+            artist_pictures: false,
         };
         settings.save_to(&path).unwrap();
         assert_eq!(

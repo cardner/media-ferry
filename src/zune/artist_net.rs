@@ -168,6 +168,38 @@ fn dns(q: &[u8]) -> Option<Vec<u8>> {
     Some(r)
 }
 
+/// The answer to a DHCP question: the address it has, and this computer for
+/// the rest.
+fn dhcp(q: &[u8]) -> Option<Vec<u8>> {
+    let mut at = 240;
+    let kind = loop {
+        match *q.get(at)? {
+            0 => at += 1,
+            53 => break *q.get(at + 2)?,
+            255 => return None,
+            _ => at += 2 + *q.get(at + 1)? as usize,
+        }
+    };
+    let mut r = q.get(..240)?.to_vec();
+    r[0] = 2;
+    if kind != 8 {
+        r[16..20].copy_from_slice(&DEVICE);
+    }
+    r[20..24].copy_from_slice(&HOST);
+    r.extend([53, 1, if kind == 1 { 2 } else { 5 }]);
+    r.extend([54, 4]);
+    r.extend(HOST);
+    if kind != 8 {
+        r.extend([51, 4, 0, 1, 0x51, 0x80]);
+    }
+    r.extend([1, 4, 255, 255, 255, 0, 3, 4]);
+    r.extend(HOST);
+    r.extend([6, 4]);
+    r.extend(HOST);
+    r.push(255);
+    Some(r)
+}
+
 #[derive(Default)]
 struct Conn {
     next_in: u32,
@@ -343,6 +375,15 @@ impl Net {
 
     fn on_udp(&mut self, src: [u8; 4], dst: [u8; 4], b: &[u8]) -> Option<Vec<u8>> {
         let port = u16::from_be_bytes([b[2], b[3]]);
+        if port == 67 {
+            // it waits some 6 s for this before the first lookup
+            let r = dhcp(b.get(8..)?)?;
+            let mut u = vec![0, 67, 0, 68];
+            u.extend((r.len() as u16 + 8).to_be_bytes());
+            u.extend([0, 0]);
+            u.extend(r);
+            return Some(ip(17, HOST, DEVICE, &u));
+        }
         if port != 53 {
             return None;
         }
@@ -382,8 +423,8 @@ impl Net {
             return Vec::new();
         }
         if flags & 2 != 0 {
-            if dport == 443 {
-                // no TLS here: refuse, so the Zune moves on
+            if dport != 80 {
+                // only plain pages here (443 is TLS): refuse, so the Zune moves on
                 return vec![reply(0x14, 0, seq.wrapping_add(1), &[], &[])];
             }
             let c = Conn {
@@ -476,6 +517,26 @@ mod tests {
         assert_eq!(unframe(&mut f.clone()), [(LCP, control(1, 1, &ours))]);
         let ack = frame(LCP, &control(2, 0, &ours));
         assert_eq!(ack[ack.len() - 3..], [0xE3, 0xB2, 0x7E]);
+    }
+
+    /// What the HD broadcasts once the link is up: a DHCP INFORM.
+    #[test]
+    fn a_dhcp_question_is_answered() {
+        let mut q = vec![0u8; 240];
+        q[0] = 1;
+        q[4..8].copy_from_slice(&[9, 8, 7, 6]);
+        q.extend([53, 1, 8, 55, 1, 15, 255]);
+        let mut udp = vec![0, 68, 0, 67, 0, 0, 0, 0];
+        udp.extend(&q);
+        let r = Net::default()
+            .on_udp(DEVICE, [255; 4], &udp)
+            .expect("an answer");
+        assert_eq!((&r[12..16], &r[16..20]), (&HOST[..], &DEVICE[..]));
+        assert_eq!(r[20..24], [0, 67, 0, 68]);
+        let d = &r[28..];
+        assert_eq!((d[0], &d[4..8]), (2, &[9u8, 8, 7, 6][..]));
+        assert_eq!(d[240..243], [53, 1, 5], "ACK");
+        assert!(dhcp(&q[..240]).is_none(), "cut short");
     }
 
     #[test]

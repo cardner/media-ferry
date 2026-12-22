@@ -293,6 +293,31 @@ fn wav_without_info(path: &Path) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The MusicBrainz ids of a file's album artist and artist, lowercase. None
+/// when there is no id or several: then it can't be told whose is whose.
+pub fn artist_ids(path: &Path) -> (Option<String>, Option<String>) {
+    let Ok(tagged) = open_tagged(path) else {
+        return (None, None);
+    };
+    let one = |key: &ItemKey| {
+        let mut ids: Vec<String> = tagged
+            .tags()
+            .iter()
+            .flat_map(|t| t.get_strings(key))
+            .flat_map(|s| s.split(['/', ';', ',', ' ', '\0']))
+            .map(str::to_ascii_lowercase)
+            .filter(|s| !s.is_empty())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids.pop().filter(|_| ids.is_empty())
+    };
+    (
+        one(&ItemKey::MusicBrainzReleaseArtistId),
+        one(&ItemKey::MusicBrainzArtistId),
+    )
+}
+
 pub fn read(path: &Path) -> Result<TagInfo> {
     let ext = ext_of(&path.to_string_lossy());
     let tagged = open_tagged(path)?;

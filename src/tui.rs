@@ -1591,7 +1591,8 @@ impl App {
                 self.check_navidrome_key(answer);
                 return;
             }
-            "lb_url" | "am_url" | "am_token" | "nd_url" | "nd_user" | "nd_password" => {
+            "lb_url" | "am_url" | "am_token" | "nd_url" | "nd_user" | "nd_password"
+            | "fanart_key" => {
                 let field = credential_field(&kind);
                 let value = if answer == CLEAR { "" } else { answer.as_str() };
                 if self.store_credential(field, value) {
@@ -1702,7 +1703,11 @@ impl App {
                     "known" => self.open_devices(),
                     "selection" => self.open_picker(),
                     "podcasts" => self.dispatch("podcasts"),
-                    "step_likes" | "step_navidrome" | "step_audiomuse" | "step_lb_plays" => {
+                    "step_likes"
+                    | "step_navidrome"
+                    | "step_audiomuse"
+                    | "step_lb_plays"
+                    | "step_artist_pictures" => {
                         let on = toggle_sync_step(&mut self.config, kind);
                         let _ = self.config.persist();
                         self.toast = format!("{label}: {}", if on { "on" } else { "off" });
@@ -2129,7 +2134,7 @@ fn delete_at(buf: &str, cursor: usize) -> (String, usize) {
 fn prompt_seed(app: &App, kind: &str) -> String {
     match kind {
         // Secrets start empty: paste a new one, or type - to clear.
-        "lb_token" | "am_token" | "nd_password" | "nd_key" => String::new(),
+        kind if is_secret_prompt(kind) => String::new(),
         "lb_url" => app.config.credentials.listenbrainz_url.clone(),
         "nd_url" => app.config.credentials.navidrome_url.clone(),
         "nd_user" => app.config.credentials.navidrome_user.clone(),
@@ -2457,10 +2462,18 @@ fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
             "nd_password",
             "Navidrome password, servers < 0.65 (- clears)",
         ),
+        (
+            "fanart_key",
+            "fanart.tv key, for artist pictures (- clears)",
+        ),
         ("step_likes", "Sync: likes"),
         ("step_navidrome", "Sync: Navidrome playlists (iPod)"),
         ("step_audiomuse", "Sync: AudioMuse mixes (iPod)"),
         ("step_lb_plays", "Sync: ListenBrainz play counts (iPod)"),
+        (
+            "step_artist_pictures",
+            "Sync: missing artist pictures (Zune HD)",
+        ),
         ("zune_keys", "Zune key file (- = ~/.mtpz-data)"),
         ("zune_check", "Zune connection"),
         ("zune_lossless", "Zune: lossless music as"),
@@ -2476,6 +2489,7 @@ fn sync_step_on(config: &AppConfig, kind: &str) -> bool {
         "step_likes" => steps.likes,
         "step_navidrome" => steps.navidrome,
         "step_audiomuse" => steps.audiomuse,
+        "step_artist_pictures" => steps.artist_pictures,
         "step_lb_plays" => config
             .settings
             .active_profile()
@@ -2492,6 +2506,7 @@ fn toggle_sync_step(config: &mut AppConfig, kind: &str) -> bool {
         "step_likes" => steps.likes = on,
         "step_navidrome" => steps.navidrome = on,
         "step_audiomuse" => steps.audiomuse = on,
+        "step_artist_pictures" => steps.artist_pictures = on,
         "step_lb_plays" => config.settings.active_profile_mut().ipod_listenbrainz_plays = on,
         _ => {}
     }
@@ -2507,6 +2522,7 @@ fn sync_step_value(config: &AppConfig, kind: &str) -> String {
         "step_navidrome" | "step_audiomuse" | "step_lb_plays" if !config.is_ipod() => {
             Some("not an iPod")
         }
+        "step_artist_pictures" if !config.is_zune() => Some("not a Zune"),
         "step_navidrome" if !crate::navidrome::configured(config) => Some("Navidrome not set up"),
         "step_audiomuse" if !audiomuse::configured(config) => Some("AudioMuse not set up"),
         "step_lb_plays" if !config.credentials.listenbrainz_ready() => {
@@ -2559,12 +2575,16 @@ fn credential_field(kind: &str) -> &'static str {
         "nd_user" => "navidrome_user",
         "nd_password" => "navidrome_password",
         "nd_key" => "navidrome_api_key",
+        "fanart_key" => "fanart_key",
         _ => "",
     }
 }
 
 fn is_secret_prompt(kind: &str) -> bool {
-    matches!(kind, "lb_token" | "am_token" | "nd_password" | "nd_key")
+    matches!(
+        kind,
+        "lb_token" | "am_token" | "nd_password" | "nd_key" | "fanart_key"
+    )
 }
 
 /// "iPod" or "Zune": the player kinds with no card slot.
@@ -2602,9 +2622,11 @@ fn settings_value(app: &App, kind: &str) -> String {
         "dest" => app.config.dest_choice(),
         "kind" => app.config.settings.device_kind(),
         "ipod_firmware" => ipod_firmware_value(&app.config),
-        "step_likes" | "step_navidrome" | "step_audiomuse" | "step_lb_plays" => {
-            sync_step_value(&app.config, kind)
-        }
+        "step_likes"
+        | "step_navidrome"
+        | "step_audiomuse"
+        | "step_lb_plays"
+        | "step_artist_pictures" => sync_step_value(&app.config, kind),
         "detect" => {
             if app.config.settings.auto_detect_drives {
                 "auto — ⏎ refresh".into()
@@ -2675,6 +2697,7 @@ fn settings_value(app: &App, kind: &str) -> String {
             }
         }
         "nd_key" => mask(&app.config.credentials.navidrome_api_key),
+        "fanart_key" => mask(&app.config.credentials.fanart_key),
         "nd_password" => {
             let creds = &app.config.credentials;
             if creds.navidrome_uses_key() && !creds.navidrome_password.is_empty() {

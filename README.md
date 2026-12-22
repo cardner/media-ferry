@@ -218,7 +218,9 @@ ListenBrainz, AudioMuse and Navidrome are set up once in **Settings** (press `l`
 | Navidrome URL | Your Navidrome (or other OpenSubsonic) server, for iPod playlists. |
 | Navidrome API key | Navidrome 0.65+: create a key in Navidrome and paste it. No password is stored. |
 | Navidrome user / password | Only for servers without API keys. Sent only as a salted token. |
+| fanart.tv key | Optional. More pictures for a Zune HD's artists ([docs/zune.md](docs/zune.md)). A personal key is free from [fanart.tv](https://fanart.tv/). |
 | Sync: likes | Run the likes step during **Sync library**. On by default. |
+| Sync: missing artist pictures (Zune HD) | Download pictures for artists the library has none for, by MusicBrainz id. On by default. |
 | Sync: Navidrome playlists (iPod) | Pull Navidrome playlists during sync. On by default. |
 | Sync: AudioMuse mixes (iPod) | Pull AudioMuse mixes during sync. Off by default. |
 | Sync: ListenBrainz play counts (iPod) | Show ListenBrainz play counts on the iPod. On by default. |
@@ -277,7 +279,7 @@ Terminals that show pictures draw each player's own artwork: iTerm2 and WezTerm 
 | `SONY_SYNC_CREDENTIALS` | Path to `credentials.json` |
 | `SONY_SYNC_ADB` | Path to `adb` (a `platform-tools` folder next to the exe is also used) |
 | `SONY_SYNC_NO_ADB_FETCH=1` | Do not download platform-tools. Google's Android SDK license applies to the download. |
-| `LISTENBRAINZ_TOKEN`, `LISTENBRAINZ_URL`, `AUDIOMUSE_URL`, `AUDIOMUSE_TOKEN`, `NAVIDROME_URL`, `NAVIDROME_API_KEY`, `NAVIDROME_USER`, `NAVIDROME_PASSWORD` | Used when the matching Settings row is empty (environment or `.env`) |
+| `LISTENBRAINZ_TOKEN`, `LISTENBRAINZ_URL`, `AUDIOMUSE_URL`, `AUDIOMUSE_TOKEN`, `NAVIDROME_URL`, `NAVIDROME_API_KEY`, `NAVIDROME_USER`, `NAVIDROME_PASSWORD`, `FANART_KEY` | Used when the matching Settings row is empty (environment or `.env`) |
 
 </details>
 

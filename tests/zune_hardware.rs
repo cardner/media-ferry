@@ -1756,11 +1756,67 @@ fn send_artist_pictures() {
     let root = device::first_plugged().expect("no Zune on USB");
     let dir = tempfile::tempdir().unwrap();
     let own = dir.path().join("c.sqlite");
+    let key = AppConfig::load_without_detect().credentials.fanart_key;
+    let finder = std::env::var_os("ZUNE_DOWNLOAD")
+        .map(|_| media_ferry::zune::artist_find::Finder::new(&key));
     let app = std::env::var("ZUNE_APP_CATALOG").is_ok();
     let mut cat = media_ferry::catalog::Catalog::open((!app).then_some(own.as_path())).unwrap();
     let started = std::time::Instant::now();
-    let report = media_ferry::zune::artists::sync(&root, "", &library, &mut cat, &mut |_, _, _| {})
-        .expect("artist pictures");
+    let report = media_ferry::zune::artists::sync(&root, "", &library, finder.as_ref(), &mut cat, &mut |l, _, _| {
+        println!("{:6.1}s {l}", started.elapsed().as_secs_f64())
+    })
+    .expect("artist pictures");
     println!("{report:?} in {:.1}s", started.elapsed().as_secs_f64());
     println!("{:?}", report.summary());
+}
+
+/// The playlists the active Zune would get, with how many of their tracks are
+/// on it. WRITES THEM TO THE ZUNE with PLAYLISTS_WRITE set, as a sync does.
+/// Uses the real settings and catalog.
+#[test]
+#[ignore = "needs a Zune on USB and the library"]
+fn planned_playlists() {
+    use media_ferry::sync::{self, ScanOpts};
+    let mut config = AppConfig::load_without_detect();
+    let zune = device::list().into_iter().next().expect("no Zune on USB");
+    config.settings.active_device = format!("{}{}", device::SERIAL_PREFIX, zune.serial);
+    let opts = ScanOpts {
+        library: false,
+        dest: true,
+    };
+    let report = sync::build_scan_report(&config, opts, &mut |_, _, _| {});
+    let plan = report.plan.as_ref().expect("a plan");
+    let (playlists, all) = plan.zune_playlists();
+    let mut cat = media_ferry::catalog::Catalog::open(None).unwrap();
+    let on: std::collections::HashSet<String> = cat
+        .zune_objects(&zune.serial)
+        .into_values()
+        .map(|o| media_ferry::storage::fold_rel(&o.rel))
+        .collect();
+    for (name, tracks) in &playlists {
+        let missing: Vec<_> = tracks
+            .iter()
+            .filter(|t| !on.contains(&media_ferry::storage::fold_rel(t)))
+            .collect();
+        println!(
+            "{name}: {} track(s), {} not on the Zune {:?}",
+            tracks.len(),
+            missing.len(),
+            &missing[..missing.len().min(3)]
+        );
+    }
+    println!("every source read: {all}");
+    if std::env::var_os("PLAYLISTS_WRITE").is_some() {
+        let mut result = sync::SyncResult::default();
+        let keys = config.settings.zune_key_file.clone();
+        media_ferry::zune::playlists::sync(
+            &zune.uri(),
+            &keys,
+            &playlists,
+            all,
+            &mut cat,
+            &mut result,
+        );
+        println!("{:#?}", result.logs);
+    }
 }

@@ -295,6 +295,19 @@ pub fn zune_text(s: &str) -> String {
         .collect()
 }
 
+/// A playlist's name on the Zune: without emoji, which it has no letters for
+/// ("🟠 New Music" → "New Music").
+fn playlist_name(s: &str) -> String {
+    let plain: String = zune_text(s)
+        .chars()
+        .filter(|&c| c <= '\u{FFFF}' && c != '\u{FE0F}')
+        .collect();
+    match plain.trim() {
+        "" => zune_text(s),
+        name => name.to_string(),
+    }
+}
+
 /// A string made safe as a device file name.
 pub fn safe_name(s: &str) -> String {
     let cleaned: String = zune_text(s)
@@ -411,7 +424,7 @@ impl<'a, L: Link> Writer<'a, L> {
             Some(h) => h,
             None => {
                 let dir = self.folder(ROOT, "Playlists")?;
-                let shown = zune_text(name);
+                let shown = playlist_name(name);
                 let file = format!("{}.pla", safe_name(&shown));
                 self.make(
                     dir,
@@ -909,6 +922,13 @@ pub mod fake {
 mod tests {
     use super::fake::Fake;
     use super::*;
+
+    #[test]
+    fn playlist_names_lose_their_emoji() {
+        assert_eq!(playlist_name("🟠 New Music"), "New Music");
+        assert_eq!(playlist_name("❤️ Björk 2024"), "❤ Björk 2024");
+        assert_eq!(playlist_name("🟠"), "🟠");
+    }
 
     pub fn track(title: &str, no: u16) -> Track {
         Track {

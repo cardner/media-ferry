@@ -16,6 +16,7 @@
 //! The iPod database, AudioMuse mixes, Navidrome playlists and eject are
 //! greyed out for a Zune.
 
+pub mod artist_find;
 mod artist_net;
 pub mod artists;
 pub mod asf;
