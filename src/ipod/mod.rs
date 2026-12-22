@@ -79,6 +79,9 @@ pub struct Options {
     pub otg_likes: bool,
     /// The podcast episodes this app put on the iPod.
     pub episodes: Vec<build::Episode>,
+    /// On an iPod without a Podcasts menu, list the podcasts iTunes put there
+    /// by show too, as this app's are.
+    pub all_podcasts_by_show: bool,
     /// List artists by album artist: a track with an album artist shows under
     /// it, and its own artist credit moves into the title ('feat. X').
     pub album_artists: bool,
@@ -99,6 +102,7 @@ impl Default for Options {
             plays_source: None,
             otg_likes: false,
             episodes: Vec::new(),
+            all_podcasts_by_show: false,
             album_artists: true,
         }
     }
@@ -1291,6 +1295,10 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
     }
 
     let last_id = tracks.iter().map(|t| t.id).max().unwrap_or(0);
+    if early {
+        let mine = opts.episodes.iter().map(|e| e.path.to_lowercase());
+        podcasts.by_show(&mine.collect(), opts.all_podcasts_by_show);
+    }
     podcasts.number_from(last_id.max(999) + 1);
 
     // album art: .ithmb data is appended (and synced) here; the ArtworkDB is
@@ -2040,6 +2048,49 @@ pub(crate) mod tests {
             assert_eq!(written[0x58..0x6C], [7; 20]);
         }
         assert!(!root.join("iPod_Control/Artwork").exists(), "no pictures");
+    }
+
+    #[test]
+    fn itunes_podcasts_are_listed_by_show_when_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let fwid = fixture_ipod(root, "000A27001234ABCD");
+        let mut opts = two_songs(root);
+        assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
+        add_finder_podcast(root, &fwid);
+        as_itunes_12(root, None);
+        let sysinfo = root.join("iPod_Control/Device/SysInfo");
+        fs::write(&sysinfo, "ModelNumStr: M9460\n").unwrap();
+        let path = root.join("iPod_Control/iTunes/iTunesDB");
+        // (playlists of the app's, composers, playlists in all), by section
+        let look = || {
+            let mut db = ITunesDb::from_bytes(&fs::read(&path).unwrap()).unwrap();
+            let has = |m: &chunk::Chunk| {
+                m.find(b"mhod")
+                    .filter(|c| c.get_u32(12) == build::COMPOSER)
+                    .count()
+            };
+            let composers: usize = db.tracks().iter().map(|m| has(m)).sum();
+            [2, 3].map(|section| {
+                let list = db.section_list(section).unwrap();
+                let mine = list.children.iter().filter(|p| build::is_show_playlist(p));
+                (mine.count(), composers, list.children.len())
+            })
+        };
+        assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
+        let before = look();
+        assert!(before.iter().all(|b| (b.0, b.1) == (0, 0)), "{before:?}");
+        for _ in 0..2 {
+            opts.all_podcasts_by_show = true;
+            assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
+            let on = look();
+            for (on, before) in on.iter().zip(&before) {
+                assert_eq!(*on, (1, 1, before.2 + 1));
+            }
+        }
+        opts.all_podcasts_by_show = false;
+        assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
+        assert_eq!(look(), before);
     }
 
     #[test]

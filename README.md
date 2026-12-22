@@ -109,7 +109,7 @@ The panel beside the log is never empty while a task runs. Everything is drawn i
 | `4` | Choose music for this player |
 | `5` | Likes |
 | `6` | Upload scrobbles |
-| `7` | Podcasts for this player (iPods with RockWheel or RepriseOS, and Zunes) |
+| `7` | Podcasts for this player (iPods with RockWheel or RepriseOS, 1st to 3rd generation iPods, and Zunes) |
 | `9` | Clean up stale files |
 | `b` | Rebuild the iPod database (iPod only) |
 | `d` | Choose player |
@@ -209,11 +209,13 @@ The choice is saved in `sync.json` and can be edited by hand; see [`docs/selecti
 
 ## Podcasts
 
-On an iPod with RockWheel or RepriseOS, or a Zune, press `7` to follow podcasts and choose what goes on it. `+` finds one by name or by its feed's address, and `o` brings in another app's OPML list. Each podcast has a rule for this player, such as "3 newest unplayed", and you can pick or leave out single episodes. Press `s` to save; nothing is copied until you sync.
+On an iPod with RockWheel or RepriseOS, a 1st to 3rd generation iPod, or a Zune, press `7` to follow podcasts and choose what goes on it. `+` finds one by name or by its feed's address, and `o` brings in another app's OPML list. Each podcast has a rule for this player, such as "3 newest unplayed", and you can pick or leave out single episodes. Press `s` to save; nothing is copied until you sync.
 
 A sync then checks the feeds, downloads what is missing and copies it to the player, which lists it under **Podcasts** with its cover. On RockWheel the files go to `/Podcasts/<podcast>/`; on RepriseOS they go among the music in `iPod_Control/Music/` and the iTunesDB says they are podcasts. Podcasts take their space before music does. Episodes you finished, or deleted on the iPod (RockWheel only), come off at the next sync and do not return. Only episodes Media Ferry copied are ever removed.
 
-On a Zune, episodes other software put there are used if your rules choose them, and are never removed. On other iPod firmware you can follow podcasts, but they are not copied yet. Podcasts Finder put on an iPod stay in its Podcasts menu.
+1st to 3rd generation iPods have no Podcasts menu. There each podcast gets a playlist (`Podcast: <name>`, newest episode first) and is listed under **Composers**; its episodes are also in Songs, Artists and Albums. Podcasts iTunes put there can be listed the same way: turn on **iPod: iTunes podcasts listed by show** in **Settings**. This was tested on a copy of a 3rd generation iPod's library, not yet on the iPod.
+
+On a Zune, episodes other software put there are used if your rules choose them, and are never removed. On other iPod firmware you can follow podcasts, but they are not copied yet. Podcasts Finder put on an iPod stay where they are.
 
 ## Accounts and settings
 

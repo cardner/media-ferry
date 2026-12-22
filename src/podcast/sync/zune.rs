@@ -441,6 +441,7 @@ mod tests {
             root: PathBuf::new(),
             zune: None,
             fnn: None,
+            apple: false,
             serial: "zune-x".into(),
             rules,
             store,
@@ -630,5 +631,18 @@ mod tests {
     fn dates_are_as_the_zune_writes_them() {
         assert_eq!(published(1_700_000_000), "20231114T221320.0");
         assert_eq!(published(0), "");
+    }
+
+    #[test]
+    fn apples_software_gets_only_what_it_plays() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("episode.opus");
+        std::fs::write(&file, b"x").unwrap();
+        let mut ipod = job(dir.path());
+        assert_eq!(ipod.unplayable(&file, "opus"), "");
+        ipod.apple = true;
+        assert!(ipod.unplayable(&file, "opus").contains(".opus"));
+        assert_eq!(ipod.unplayable(&file, "mp3"), "");
+        assert_eq!(ipod.unplayable(&file, "m4a"), "");
     }
 }

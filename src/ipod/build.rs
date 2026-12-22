@@ -624,6 +624,10 @@ pub struct Podcasts {
     in_master: HashSet<u32>,
     /// How many of `mhits`, from the first, the master playlist lists.
     listed: usize,
+    /// The iPod has no Podcasts menu (`by_show`).
+    no_menu: bool,
+    /// Lowercase paths of those with a playlist per show.
+    by_show: HashSet<String>,
 }
 
 impl Podcasts {
@@ -681,6 +685,53 @@ impl Podcasts {
         self.mhits[..self.listed].iter().map(track).collect()
     }
 
+    /// For an iPod without a Podcasts menu: episodes are found among the
+    /// songs, in a playlist per show, and under Composers, where the show
+    /// stands. `mine` are the lowercase paths of this app's episodes; with
+    /// `all`, those iTunes put there are listed so too. Call it before
+    /// `number_from`.
+    pub fn by_show(&mut self, mine: &HashSet<String>, all: bool) {
+        self.no_menu = true;
+        for m in &mut self.mhits {
+            let path = location_of(m).to_lowercase();
+            let show = Self::show_of(m);
+            let composer = text_of(m, COMPOSER);
+            let is_mine = mine.contains(&path);
+            if show.is_empty() {
+                // nothing to list it under
+            } else if is_mine || (all && composer.is_empty()) {
+                set_text(m, COMPOSER, &show);
+            } else if !all && composer == show {
+                set_text(m, COMPOSER, ""); // from when they were listed too
+            }
+            if is_mine || all {
+                self.by_show.insert(path);
+            }
+        }
+    }
+
+    /// The playlist of each show, newest episode first.
+    fn show_playlists(&self, master: &Chunk) -> Vec<Chunk> {
+        let mut shows: BTreeMap<String, Vec<&Chunk>> = BTreeMap::new();
+        for m in &self.mhits {
+            let show = Self::show_of(m);
+            if !show.is_empty() && self.by_show.contains(&location_of(m).to_lowercase()) {
+                shows.entry(show.to_lowercase()).or_default().push(m);
+            }
+        }
+        shows
+            .into_values()
+            .map(|mut episodes| {
+                episodes.sort_by_key(|m| newest_first(m));
+                let name = format!("Podcast: {}", Self::show_of(episodes[0]));
+                let ids: Vec<u32> = episodes.iter().map(|m| m.get_u32(0x10)).collect();
+                let mut pl = playlist(master, &name, &ids);
+                put_u64(&mut pl.header, 0x1C, show_pid(&name));
+                pl
+            })
+            .collect()
+    }
+
     /// Adds an episode the database does not have yet. `number_from` gives it
     /// its id.
     pub fn add(&mut self, track: &Track, id_0x24: &[u8]) {
@@ -724,14 +775,12 @@ impl Podcasts {
     pub fn number_from(&mut self, first: u32) {
         // the master playlist's come first, right after the songs: its sort
         // indexes count positions in the track list
-        let in_master = &self.in_master;
-        self.mhits
-            .sort_by_key(|m| !in_master.contains(&m.get_u32(0x10)));
-        self.listed = self
-            .mhits
-            .iter()
-            .filter(|m| in_master.contains(&m.get_u32(0x10)))
-            .count();
+        let (in_master, by_show) = (&self.in_master, &self.by_show);
+        let listed = |m: &Chunk| {
+            in_master.contains(&m.get_u32(0x10)) || by_show.contains(&location_of(m).to_lowercase())
+        };
+        self.mhits.sort_by_cached_key(|m| !listed(m));
+        self.listed = self.mhits.iter().filter(|m| listed(m)).count();
         for (id, m) in (first..).zip(&mut self.mhits) {
             let old = m.get_u32(0x10);
             if old != 0 {
@@ -753,6 +802,21 @@ impl Podcasts {
         put_u32(&mut mhit.header, 0x80, size);
         mhit.header[0xA4] = if id != 0 { 1 } else { 2 };
         put_u32(&mut mhit.header, 0x160, id);
+    }
+}
+
+fn newest_first(m: &Chunk) -> (std::cmp::Reverse<u32>, u32) {
+    (std::cmp::Reverse(m.get_u32(RELEASED)), m.get_u32(0x10))
+}
+
+/// Replaces one of a track's texts; an empty one is left out.
+fn set_text(m: &mut Chunk, typ: u32, text: &str) {
+    let of_type = |c: &Chunk| c.is(b"mhod") && c.get_u32(12) == typ;
+    let at = m.children.iter().position(of_type);
+    m.children.retain(|c| !of_type(c));
+    if !text.is_empty() {
+        let at = at.unwrap_or(m.children.len());
+        m.children.insert(at, string_mhod(typ, text));
     }
 }
 
@@ -784,7 +848,7 @@ fn podcasts_playlist(master: &Chunk, old: Option<&Chunk>, mhits: &[Chunk], group
     };
     let mut pos = 0;
     for episodes in shows.values_mut() {
-        episodes.sort_by_key(|m| (std::cmp::Reverse(m.get_u32(RELEASED)), m.get_u32(0x10)));
+        episodes.sort_by_key(|m| newest_first(m));
         let mut group = 0;
         if grouped {
             group = number();
@@ -829,6 +893,16 @@ fn is_genius_mix(pl: &Chunk) -> bool {
 fn playlist_pid(name: &str) -> u64 {
     let d = Sha1::digest(name.as_bytes());
     u64::from_le_bytes(d[..8].try_into().unwrap())
+}
+
+/// The id of a show's playlist. It tells that one from any other playlist of
+/// the same name.
+fn show_pid(name: &str) -> u64 {
+    playlist_pid(&format!("podcast show\n{name}"))
+}
+
+pub(crate) fn is_show_playlist(pl: &Chunk) -> bool {
+    pl.header.len() >= 0x24 && pl.header[0x1C..0x24] == show_pid(&text_of(pl, TITLE)).to_le_bytes()
 }
 
 /// A plain (non-smart) playlist, shaped like the master playlist.
@@ -982,14 +1056,22 @@ pub fn apply_tracks(
             .and_then(|&i| db.root.children[i].children.first())
             .is_some_and(|list| list.children.iter().any(is_podcasts))
     };
-    let only_grouped = listed_in(3) && !listed_in(2) && podcasts.ids.len() == podcasts.mhits.len();
+    // or always so where no menu reads it: Playlists would show it
+    let none_new = listed_in(3) && podcasts.ids.len() == podcasts.mhits.len();
+    let only_grouped = !listed_in(2) && (podcasts.no_menu || none_new);
     for st in [2u32, 3] {
         let Some(&i) = secs.get(&st) else { continue };
         let Some(list) = db.root.children[i].children.first_mut() else {
             continue;
         };
-        let Some(mi) = list.children.iter().position(is_master) else {
+        if !list.children.iter().any(is_master) {
             bail!("playlist section {st} has no master playlist");
+        }
+        // written anew below
+        list.children
+            .retain(|p| is_master(p) || !is_show_playlist(p));
+        let Some(mi) = list.children.iter().position(is_master) else {
+            continue;
         };
         for pl in list.children.iter_mut().filter(|p| is_podcasts(p)) {
             // a removed episode's old id may be another one's new id
@@ -1042,8 +1124,8 @@ pub fn apply_tracks(
                     let mut items = p.find(b"mhip");
                     items.any(|c| podcasts.live.contains(&c.get_u32(0x18)))
                 };
-                // the app writes no playlists of podcasts, so it can't write
-                // these again
+                // not in the library's playlists, so these can't be written
+                // again
                 let others = list.children.iter().enumerate().filter(|(j, p)| {
                     *j != mi && !is_podcasts(p) && !is_genius_mix(p) && has_podcasts(p)
                 });
@@ -1076,8 +1158,10 @@ pub fn apply_tracks(
             let mhits = &podcasts.mhits;
             shows = vec![podcasts_playlist(&master, shows.first(), mhits, st == 3)];
         }
+        let by_show = podcasts.show_playlists(&master);
         let mut children = vec![master];
         children.extend(kept);
+        children.extend(by_show);
         children.extend(mixes);
         // last, as tried on a real iPod
         children.extend(shows);

@@ -3866,6 +3866,7 @@ pub fn write_ipod_database(
         artwork: profile.map(|p| p.ipod_artwork).unwrap_or(true),
         cover_dirs,
         episodes,
+        all_podcasts_by_show: profile.is_some_and(|p| p.ipod_podcasts_by_show),
         remote_plays,
         plays_source: if remote_plays {
             listenbrainz_plays_source(config)

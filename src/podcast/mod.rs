@@ -10,7 +10,7 @@
 //! * `screen`, `draw` — the Podcasts screen;
 //! * `art` — its covers.
 //!
-//! * `sync` — puts episodes on an iPod with RockWheel or RepriseOS and reads what was
+//! * `sync` — puts episodes on an iPod or a Zune and reads what was
 //!   played there. No other player gets podcasts yet.
 
 pub mod art;

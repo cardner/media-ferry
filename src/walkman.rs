@@ -104,6 +104,10 @@ pub struct DeviceProfile {
     /// under X with '(feat. Y)' in the title. Set `false` to list track artists.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub ipod_album_artists: bool,
+    /// iPod only, 1st to 3rd generation: list the podcasts iTunes put there by
+    /// show too, as playlists and under Composers.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ipod_podcasts_by_show: bool,
     /// Sync a random sample of albums totalling this many GB instead of the
     /// whole library (0 = whole library).
     #[serde(default, skip_serializing_if = "is_zero_f64")]
@@ -177,6 +181,7 @@ impl Default for DeviceProfile {
             keep_existing: false,
             selection: crate::selection::Selection::default(),
             podcasts: Default::default(),
+            ipod_podcasts_by_show: false,
             zune_lossless: false,
         }
     }
@@ -1072,6 +1077,16 @@ pub fn ipod_firmware_known(saved: &str, setting: &str) -> Option<crate::ipod::Fi
     let root = ipod_volume_of(saved);
     root.is_dir()
         .then(|| crate::ipod::device::detect_firmware(&root))
+}
+
+/// Whether the iPod saved at `saved` is of the 1st to 3rd generation, whose
+/// software has no Podcasts menu; None while it isn't mounted.
+pub fn ipod_is_early(saved: &str) -> Option<bool> {
+    if saved.trim().is_empty() || storage::is_remote(saved) {
+        return None;
+    }
+    let root = ipod_volume_of(saved);
+    root.is_dir().then(|| crate::ipod::device::is_early(&root))
 }
 
 /// `ipod_firmware_known`, taking Apple's firmware when nothing tells.
