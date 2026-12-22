@@ -231,6 +231,8 @@ enum ConfirmAction {
     LikesApply,
     IpodDb,
     Eject,
+    /// Delete the credentials file from before the app was renamed.
+    DeleteOldCredentials,
     /// Copy another player's chosen music (`copy_from`) to the active one.
     CopySelection,
 }
@@ -313,13 +315,14 @@ const ACTIONS: &[(&str, &str, &str, &str)] = &[
 impl App {
     fn new() -> Self {
         let config = AppConfig::load_without_detect();
+        let toast = config.credentials.problem.clone();
         Self {
             config,
             report: None,
             plan_shown: false,
             preview: None,
             confirm_note: String::new(),
-            toast: String::new(),
+            toast,
             screen: Screen::Dashboard,
             menu: 0,
             scroll: 0,
@@ -1416,6 +1419,13 @@ impl App {
                     }
                 });
             }
+            ConfirmAction::DeleteOldCredentials => {
+                self.toast = match crate::credentials::delete_old_file() {
+                    Ok(()) => "old credentials file deleted".into(),
+                    Err(e) => format!("could not delete it: {e}"),
+                };
+                self.screen = self.overlay_back();
+            }
             ConfirmAction::CopySelection => {
                 self.screen = self.overlay_back();
                 self.copy_selection();
@@ -1568,10 +1578,12 @@ impl App {
                     return;
                 }
                 if answer == CLEAR {
-                    self.store_credential("listenbrainz_token", "");
-                    self.store_credential("listenbrainz_user", "");
+                    if self.store_credential("listenbrainz_token", "")
+                        && self.store_credential("listenbrainz_user", "")
+                    {
+                        self.toast = "ListenBrainz token cleared".into();
+                    }
                     self.reload_likes_credentials();
-                    self.toast = "ListenBrainz token cleared".into();
                     self.screen = back;
                     return;
                 }
@@ -1583,8 +1595,9 @@ impl App {
                     return;
                 }
                 if answer == CLEAR {
-                    self.store_credential("navidrome_api_key", "");
-                    self.toast = "Navidrome API key cleared".into();
+                    if self.store_credential("navidrome_api_key", "") {
+                        self.toast = "Navidrome API key cleared".into();
+                    }
                     self.screen = back;
                     return;
                 }
@@ -1713,6 +1726,14 @@ impl App {
                         self.toast = format!("{label}: {}", if on { "on" } else { "off" });
                     }
                     "creds_file" => {}
+                    "old_creds" => {
+                        self.ask(
+                            "Delete the old credentials file? This cannot be undone.",
+                            ConfirmAction::DeleteOldCredentials,
+                        );
+                        self.confirm_note =
+                            "It holds accounts that differ from the ones saved now.".into();
+                    }
                     "zune_check" => self.check_zune(),
                     "zune_lossless" => self.toast = toggle_zune_lossless(&mut self.config),
                     "sd" | "sd_max" | "dest" if !self.config.settings.has_sd_slot() => {
@@ -2423,7 +2444,7 @@ fn dest_scan_report(
 
 fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
     let _ = config;
-    vec![
+    let mut fields = vec![
         ("index_library", "Index library"),
         ("index_library_full", "Re-index whole library"),
         ("index_walkman", "Index Walkman"),
@@ -2479,7 +2500,20 @@ fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
         ("zune_lossless", "Zune: lossless music as"),
         ("zune_ffmpeg", "Zune ffmpeg, for converting (- = find one)"),
         ("creds_file", "Credentials saved in"),
-    ]
+    ];
+    if crate::credentials::old_file().is_some() {
+        fields.push(("old_creds", "Old credentials file (⏎ delete)"));
+    }
+    fields
+}
+
+/// A server's address, saying so when its secret is sent unencrypted.
+fn server_value(creds: &Credentials, field: &str, shown: String) -> String {
+    if creds.sent_in_the_clear(field) {
+        format!("{shown} · http: not encrypted")
+    } else {
+        shown
+    }
 }
 
 /// Is a Sync switch on? (`step_lb_plays` lives on the player's profile.)
@@ -2673,13 +2707,16 @@ fn settings_value(app: &App, kind: &str) -> String {
                 "not signed in".into()
             }
         }
-        "lb_url" => app.config.credentials.listenbrainz_api(),
+        "lb_url" => {
+            let creds = &app.config.credentials;
+            server_value(creds, "listenbrainz_url", creds.listenbrainz_api())
+        }
         "am_url" => {
             let url = &app.config.credentials.audiomuse_url;
             if url.is_empty() {
                 "(empty)".into()
             } else {
-                url.clone()
+                server_value(&app.config.credentials, "audiomuse_url", url.clone())
             }
         }
         "am_token" => mask(&app.config.credentials.audiomuse_token),
@@ -2693,7 +2730,10 @@ fn settings_value(app: &App, kind: &str) -> String {
             if value.is_empty() {
                 "(empty)".into()
             } else {
-                value.clone()
+                match kind {
+                    "nd_url" => server_value(creds, "navidrome_url", value.clone()),
+                    _ => value.clone(),
+                }
             }
         }
         "nd_key" => mask(&app.config.credentials.navidrome_api_key),
@@ -2706,7 +2746,18 @@ fn settings_value(app: &App, kind: &str) -> String {
                 mask(&creds.navidrome_password)
             }
         }
-        "creds_file" => Credentials::path().display().to_string(),
+        "creds_file" => {
+            let problem = &app.config.credentials.problem;
+            if problem.is_empty() {
+                Credentials::path().display().to_string()
+            } else {
+                problem.clone()
+            }
+        }
+        "old_creds" => match crate::credentials::old_file() {
+            Some(old) => format!("{} · differs from the one above", old.display()),
+            None => "deleted".into(),
+        },
         "zune_keys" => crate::zune::keys::status(&app.config.settings.zune_key_file),
         "zune_lossless" => zune_lossless_value(&app.config),
         "zune_ffmpeg" => crate::zune::convert::status(&app.config.settings.zune_ffmpeg),
@@ -4838,14 +4889,9 @@ fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
     }
 }
 
+/// Whether a secret is set, and nothing of what it is.
 fn mask(value: &str) -> String {
-    if value.is_empty() {
-        "(empty)".into()
-    } else if value.len() <= 4 {
-        "****".into()
-    } else {
-        format!("{}…", &value[..4])
-    }
+    if value.is_empty() { "(empty)" } else { "saved" }.into()
 }
 
 const ART_MIN_LOGS: u16 = 42;
@@ -6181,12 +6227,19 @@ mod dest_bar_tests {
         app.screen = super::Screen::Settings;
         let body = render(&app, 120, 40);
         assert!(body.contains("ListenBrainz token"), "{body}");
-        assert!(body.contains("abcd…"), "{body}");
-        assert!(!body.contains("secret"), "{body}");
+        for hidden in ["abcd", "am-s"] {
+            assert!(!body.contains(hidden), "{body}");
+        }
         assert!(body.contains("walkfan"), "{body}");
         assert!(body.contains("https://api.listenbrainz.org"), "{body}");
         assert!(body.contains("http://audiomuse.local:8000"), "{body}");
+        assert!(body.contains("http: not encrypted"), "{body}");
         assert!(body.contains("listenbrainz walkfan"), "{body}");
+        // accents once crashed it, and a short password must not show either
+        for secret in ["abcé", "pässwörd", "x"] {
+            app.config.credentials.navidrome_password = secret.into();
+            assert_eq!(super::settings_value(&app, "nd_password"), "saved");
+        }
 
         app.screen = super::Screen::Prompt;
         app.overlay_parent = super::Screen::Settings;

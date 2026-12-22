@@ -225,7 +225,7 @@ ListenBrainz, AudioMuse and Navidrome are set up once in **Settings** (press `l`
 | Sync: AudioMuse mixes (iPod) | Pull AudioMuse mixes during sync. Off by default. |
 | Sync: ListenBrainz play counts (iPod) | Show ListenBrainz play counts on the iPod. On by default. |
 
-Tokens show only their first four characters. Type `-` in a prompt to clear a value. A switch that cannot run says why (*not an iPod*, *Navidrome not set up*, …). The switches are saved in `sync.json` as `sync_steps` once one is changed.
+Secrets show only as *saved*. A server whose address starts with `http://` is marked *not encrypted* when a secret is sent to it. If the credentials file is damaged, Settings says so and nothing is saved over it until you fix or delete it. Type `-` in a prompt to clear a value. A switch that cannot run says why (*not an iPod*, *Navidrome not set up*, …). The switches are saved in `sync.json` as `sync_steps` once one is changed.
 
 <img src="assets/screens/settings.png" width="840" alt="Settings">
 
@@ -260,6 +260,8 @@ Terminals that show pictures draw each player's own artwork: iTerm2 and WezTerm 
 <details>
 <summary>Files</summary>
 
+`sync.json`, `.env` and the dot folders are in the program's folder or the nearest folder above it that holds a `sync.json`. Set `SONY_SYNC_ROOT` to use another. The folder you start the app from is never used, as these files choose servers and programs to run.
+
 | What | Where |
 |---|---|
 | Settings and per-player profiles | `sync.json` (a `devices` map keyed by volume serial) |
@@ -276,10 +278,13 @@ Terminals that show pictures draw each player's own artwork: iTerm2 and WezTerm 
 
 | Variable | Effect |
 |---|---|
+| `SONY_SYNC_ROOT` | Folder for `sync.json`, `.env`, the catalog and likes state |
 | `SONY_SYNC_CREDENTIALS` | Path to `credentials.json` |
 | `SONY_SYNC_ADB` | Path to `adb` (a `platform-tools` folder next to the exe is also used) |
 | `SONY_SYNC_NO_ADB_FETCH=1` | Do not download platform-tools. Google's Android SDK license applies to the download. |
-| `LISTENBRAINZ_TOKEN`, `LISTENBRAINZ_URL`, `AUDIOMUSE_URL`, `AUDIOMUSE_TOKEN`, `NAVIDROME_URL`, `NAVIDROME_API_KEY`, `NAVIDROME_USER`, `NAVIDROME_PASSWORD`, `FANART_KEY` | Used when the matching Settings row is empty (environment or `.env`) |
+| `LISTENBRAINZ_TOKEN`, `LISTENBRAINZ_URL`, `AUDIOMUSE_URL`, `AUDIOMUSE_TOKEN`, `NAVIDROME_URL`, `NAVIDROME_API_KEY`, `NAVIDROME_USER`, `NAVIDROME_PASSWORD`, `FANART_KEY` | Used when the matching Settings row is empty (environment or `.env`). A server's address is not used when its token, key or password is saved in Settings. |
+
+`.env` sets only the account variables in the last row.
 
 </details>
 
@@ -287,7 +292,7 @@ On a Mac, a Windows library path like `\\server\share` is tried as `/Volumes/<sh
 
 ## Upgrading
 
-From the Python app (Walkman Sync): `sync.json`, the catalog and likes state use the same format, so your library is not re-hashed. An old `credentials.json` and downloaded platform-tools are picked up automatically, and `.walkman-sync/` on each player keeps its name.
+From the Python app (Walkman Sync): `sync.json`, the catalog and likes state use the same format, so your library is not re-hashed. An old `credentials.json` is moved to the new folder, and deleted once the new file holds everything in it; if the two differ, Settings offers to delete it. Downloaded platform-tools are picked up automatically, and `.walkman-sync/` on each player keeps its name.
 
 From the Last.fm version: likes and scrobbles now go to ListenBrainz.
 

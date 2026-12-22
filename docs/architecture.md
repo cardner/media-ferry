@@ -51,7 +51,8 @@ All without live hardware or live servers:
 - nested `sync.json` migration;
 - `--install-shortcut` IconLocation and macOS `.command` paths (in temp dirs);
 - audio-only walks that skip cover art, nested playlists and AppleDouble files while marking leftover player sidecars stale;
-- the credentials file (round trip, `0600` on macOS/Linux, first-run import only);
+- the credentials file (round trip, `0600` on macOS/Linux, first-run import only, never saved over when damaged, a saved secret only sent to its saved server, the old file's removal);
+- `.env` setting account variables only;
 - ListenBrainz listen payloads and feedback parsing, and scrobble batching that keeps unsent rows;
 - the Devices screen (plugged vs saved players, sprite and list layouts) and the sprites themselves.
 

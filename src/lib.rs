@@ -22,6 +22,7 @@ pub mod paths;
 pub mod picker;
 pub mod playlists;
 pub mod podcast;
+mod private_file;
 pub mod rain;
 pub mod selection;
 pub mod sprites;
@@ -63,6 +64,7 @@ pub fn run(args: &[String]) -> i32 {
         );
         0
     } else {
+        credentials::retire_old_file();
         launch::refresh_shortcuts();
         match tui::run() {
             Ok(()) => 0,
