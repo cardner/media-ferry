@@ -13,3 +13,6 @@ sync.json
 .sony-sync/zune-convert/
 .sony-sync/podcasts/
 .sony-sync/trace.log
+# Plans and mockups are working notes, kept on this computer only
+/docs/*-plan.md
+/docs/mockups/

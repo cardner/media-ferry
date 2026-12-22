@@ -2,7 +2,7 @@
 
 Settings ▸ **Device** `ipod` (aliases `rockbox`, `ipod-classic`) is an iPod Classic 6G/6.5G/7G that dual-boots Rockbox and Apple firmware. A volume with an `iPod_Control/` folder is detected as one. There is no SD card: the dashboard and Settings say so, and music always goes to the iPod.
 
-Not done yet: iPod Video 5G (no hash) and FAT 8.3 short names. See [`ipod-rockbox-plan.md`](ipod-rockbox-plan.md).
+Not done yet: iPod Video 5G (no hash) and FAT 8.3 short names.
 
 ## Before the first sync
 

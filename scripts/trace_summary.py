@@ -3,7 +3,7 @@
 
 Groups spans under the user action or task that started them, and lists
 each span name with its call count, total and max milliseconds, and rows
-read. See docs/shared-context-plan.md, Phase 1.
+read.
 
     python3 scripts/trace_summary.py [trace.log] [--min-ms 5]
 """

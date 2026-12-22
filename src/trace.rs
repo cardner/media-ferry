@@ -1,5 +1,4 @@
-//! Timing spans for finding repeated work (docs/shared-context-plan.md,
-//! Phase 1). Off unless `MEDIA_FERRY_TRACE` is set (to anything but `0`);
+//! Timing spans for finding repeated work. Off unless `MEDIA_FERRY_TRACE` is set (to anything but `0`);
 //! then each span appends one tab-separated line to
 //! `<data>/.sony-sync/trace.log` (or the path in `MEDIA_FERRY_TRACE_FILE`):
 //!

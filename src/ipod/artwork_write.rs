@@ -3,8 +3,19 @@
 //!
 //! Ported from morgenman/RepriseOS-Sync-Tool `ipodsync/artwork.py` @ 477c54f
 //! (GPL-3.0): `render`, `ArtCache`, `Ithmb`, `artwork_db`, `_collect_garbage` and
-//! `build`. Not ported: video posters and Genius Mix covers. See
-//! docs/ipod-artwork-plan.md §4 and §6 for the rules this follows.
+//! `build`. Not ported: video posters and Genius Mix covers.
+//!
+//! Rules it follows, from iTunes' own files and known failures
+//! (TheRealSavi/iOpenPod issue 178):
+//!
+//! * F1061 is 55×55 in a 56-pixel stride (6,160 bytes), never 56×56;
+//! * 1068 is for video only: it is not written for songs;
+//! * mhii 0x30 and mhit 0x80 hold the original image's real byte count;
+//! * every slot of a format is the same size, and a file rolls over at 500 MiB:
+//!   many small ones broke a 7G;
+//! * one image per album, ids from 0x64, with its first track's dbid;
+//! * `.ithmb` sizes are checked against the cache before each sync, as a
+//!   truncated file shows garbage.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;

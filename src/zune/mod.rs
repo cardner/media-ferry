@@ -1,5 +1,5 @@
 //! Microsoft Zune players (Zune HD and the classic 30, 4/8/16, 80/120), over
-//! MTP with the MTPZ handshake. See docs/zune-plan.md.
+//! MTP with the MTPZ handshake.
 //!
 //! What a sync does, in order:
 //!

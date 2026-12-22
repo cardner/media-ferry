@@ -1,5 +1,5 @@
 //! Podcasts: subscriptions, feeds, downloads and which episodes go on which
-//! player. See `docs/podcast-plan.md`.
+//! player.
 //!
 //! * `store` — the podcasts followed (`podcasts.json`, beside the credentials);
 //! * `feed` — reads a feed and fetches it politely;

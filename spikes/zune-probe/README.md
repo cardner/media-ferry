@@ -16,7 +16,7 @@ cargo run -- [--keys PATH | --no-keys] [--write-test]
 cargo run --bin zune-link [-- [--track TITLE]... [--more | --picture UUID JPEG... | --ids | --reboot | --set-id ARTIST UUID | --make-artist NAME UUID]]
 ```
 
-Brings up a Zune HD's network link over USB, answers as the internet, and logs every name and page it asks for. Nothing reaches the internet. It never sends 0x9227 (writes Wi-Fi settings) or 0x9230(2) (may clear wireless pairing). Results: `docs/zune-plan.md` §8.
+Brings up a Zune HD's network link over USB, answers as the internet, and logs every name and page it asks for. Nothing reaches the internet. It never sends 0x9227 (writes Wi-Fi settings) or 0x9230(2) (may clear wireless pairing). Results: the HD asks for pictures only on the first link after a restart, for the next 5 artists in the alphabet (`src/zune/artists.rs`).
 
 - `--picture` gives a JPEG as an artist's background. The HD asks on the first link after a restart.
 - `--reboot` restarts the HD (about 35 s).

@@ -4,7 +4,12 @@
 //! artist's MusicBrainz id, over a network link the computer gives it
 //! (`artist_net`). So the library's id (`artist.nfo`) goes on the artist
 //! object, and its `backdrop.jpg` is handed over when the HD asks.
-//! See docs/zune-plan.md §8 for what makes it ask.
+//!
+//! It asks only on the first link after it was off or restarted: about every
+//! new id at once, then for the next 5 artist objects in the alphabet ("The"
+//! left out), going on from there at the next restart. Artists with no id or
+//! with a picture use up a place too, so a restart can bring no picture.
+//! An artist object with no songs is gone by the next session, id included.
 
 use super::artist_net::{Net, Pictures};
 use super::device::{self, parse_prop_list, AnyValue, Model, Session, ZuneError};

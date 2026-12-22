@@ -1,7 +1,7 @@
 //! Album artwork for the iPod Classic: `iPod_Control/Artwork/ArtworkDB` + `F<fmt>_<n>.ithmb`.
 //!
 //! Being ported from morgenman/RepriseOS-Sync-Tool `ipodsync/artwork.py` @ 477c54f
-//! (GPL-3.0); see docs/ipod-artwork-plan.md. This file: picking each album's cover
+//! (GPL-3.0). This file: picking each album's cover
 //! source, and read-only tools (an art-source inventory and an ArtworkDB dump).
 //! Writing is in `artwork_write`.
 
