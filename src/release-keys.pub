@@ -5,3 +5,6 @@
 #
 # A release needs both. To replace a key, first publish a version that has the
 # new one and is signed with an old one.
+
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHTDXzTsFbrDkC21ALLbquzRzOjAdzqbLlspqOXJtdUn Media Ferry releases
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIO6VxVupSk4BWUNWslfcotcJt9KV3JzX6PuwHTcHnMZX Media Ferry backup
