@@ -94,6 +94,44 @@ fn bus() -> Vec<FoundZune> {
     zunes
 }
 
+/// The Zune is on the bus but its USB link doesn't answer: what a reset fixes.
+fn not_answering(e: &ZuneError) -> bool {
+    match e {
+        ZuneError::Open(m) | ZuneError::Protocol(m) => {
+            m.contains("0xe00002ed") || m.contains("timeout waiting for read")
+        }
+        _ => false,
+    }
+}
+
+/// Resets the Zune with this serial on USB, as unplugging and plugging it in
+/// would (macOS: `USBDeviceReEnumerate`), then waits for it to come back.
+/// True when it is on the bus again.
+pub fn usb_reset(serial: &str) -> bool {
+    use nusb::MaybeFuture;
+    let _span = crate::trace::span("zune.usb_reset");
+    let Some(z) = bus().into_iter().find(|z| serial_for(z) == serial) else {
+        return false;
+    };
+    let reset = z.info.open().wait().and_then(|d| d.reset().wait());
+    // Windows (WinUSB) has no USB reset: only a replug helps there
+    if matches!(&reset, Err(e) if e.kind() == nusb::ErrorKind::Unsupported) {
+        return false;
+    }
+    if crate::trace::enabled() {
+        crate::trace::mark(&format!("zune.usb_reset {:?}", reset.as_ref().err()));
+    }
+    // the device leaves the bus and comes back under a new connection
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    for _ in 0..20 {
+        if bus().iter().any(|z| serial_for(z) == serial) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    false
+}
+
 /// Every Zune plugged in now. Reads only USB descriptors: it never opens one.
 pub fn list() -> Vec<Found> {
     bus()
@@ -123,8 +161,11 @@ pub fn model(path: &str) -> Option<Model> {
 #[derive(Debug)]
 pub enum ZuneError {
     NotPlugged,
-    /// The device could not be opened (another app has it, or no driver).
+    /// The device could not be opened (another app has it, or no access).
     Open(String),
+    /// Windows: the Zune is on a driver Media Ferry can't talk through. Holds
+    /// that driver's service name, empty when it has none.
+    Driver(String),
     /// It answered, but not the way MTP says it should.
     Protocol(String),
     NoKeys(keys::Problem),
@@ -137,6 +178,17 @@ impl std::fmt::Display for ZuneError {
         match self {
             ZuneError::NotPlugged => write!(f, "the Zune is not plugged in"),
             ZuneError::Open(e) => write!(f, "could not open the Zune ({e}). {}", open_hint()),
+            ZuneError::Driver(d) => {
+                let now = if d.is_empty() {
+                    "it has no driver now".to_string()
+                } else {
+                    format!("its driver now is {d}")
+                };
+                write!(
+                    f,
+                    "the Zune needs the WinUSB driver on Windows ({now}). Install it with Zadig: see docs/zune.md"
+                )
+            }
             ZuneError::Protocol(e) => match known_cause(e) {
                 Some(why) => write!(f, "{why} ({e})"),
                 None => write!(f, "the Zune did not answer as expected: {e}"),
@@ -158,6 +210,10 @@ fn known_cause(e: &str) -> Option<&'static str> {
         Some("the Zune is busy: wait for it, or unplug it and plug it back in")
     } else if e.contains("no such device") || e.contains("disconnected") {
         Some("the Zune was unplugged")
+    } else if e.contains("0xe00002ed") {
+        Some("the Zune stopped answering on USB, even after a reset: unplug it and plug it back in")
+    } else if e.contains("timeout waiting for read") {
+        Some("the Zune stopped answering on USB: unplug it and plug it back in")
     } else {
         None
     }
@@ -167,10 +223,22 @@ fn open_hint() -> &'static str {
     if cfg!(target_os = "macos") {
         "Quit Image Capture or Photos if either has it, then try again"
     } else if cfg!(windows) {
-        "On Windows the Zune needs the WinUSB driver: install it for the Zune with Zadig"
+        "Close anything else that uses the Zune, such as another Media Ferry window, then try again"
     } else {
         "Check that a udev rule gives you access to USB 045e:063e and 045e:0710"
     }
+}
+
+/// The driver problem that keeps a Zune from being opened on Windows, from the
+/// driver service bound to it. Zunes are single-interface devices, so Zadig
+/// binds the whole device; `usbccgp` (composite) is left for nusb to look into.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn driver_problem(driver: Option<&str>) -> Option<ZuneError> {
+    let d = driver.unwrap_or_default();
+    let usable = ["winusb", "usbccgp"]
+        .iter()
+        .any(|ok| d.eq_ignore_ascii_case(ok));
+    (!usable).then(|| ZuneError::Driver(d.to_string()))
 }
 
 fn describe(e: &TransportError) -> String {
@@ -204,8 +272,17 @@ pub struct Storage {
 
 impl Session {
     /// Opens the Zune with this serial. With `keys`, runs the MTPZ handshake
-    /// when the device asks for it.
+    /// when the device asks for it. A Zune HD left plugged in can stop
+    /// answering on USB (macOS: 0xe00002ed, "not responding") until it is
+    /// unplugged: then it is reset on USB, as a replug would, and opened again.
     pub fn open(serial: &str, keys: Option<&MtpzKeys>) -> Result<Self, ZuneError> {
+        match Self::open_once(serial, keys) {
+            Err(e) if not_answering(&e) && usb_reset(serial) => Self::open_once(serial, keys),
+            other => other,
+        }
+    }
+
+    fn open_once(serial: &str, keys: Option<&MtpzKeys>) -> Result<Self, ZuneError> {
         let _span = crate::trace::span("zune.session_open");
         let z = bus()
             .into_iter()
@@ -215,6 +292,11 @@ impl Session {
             serial: serial_for(&z),
             model: Model::from_squirt(z.model),
         };
+        // no use trying again with the wrong driver: say so at once
+        #[cfg(windows)]
+        if let Some(e) = driver_problem(z.info.driver()) {
+            return Err(e);
+        }
         // just after another session closes, macOS (or Image Capture) can hold
         // the interface for a moment: try again a few times before giving up
         let mut tries = 0;
@@ -670,6 +752,20 @@ mod tests {
     }
 
     #[test]
+    fn a_zune_on_another_windows_driver_is_told_to_use_winusb() {
+        assert!(driver_problem(Some("WinUSB")).is_none());
+        assert!(driver_problem(Some("WINUSB")).is_none());
+        assert!(driver_problem(Some("usbccgp")).is_none());
+        // the Zune software's driver, and none at all
+        let zune = driver_problem(Some("WUDFRd")).unwrap().to_string();
+        assert!(zune.contains("WUDFRd") && zune.contains("Zadig"), "{zune}");
+        let none = driver_problem(None).unwrap().to_string();
+        assert!(none.contains("no driver") && none.contains("Zadig"), "{none}");
+        // a reset can't fix a driver
+        assert!(!not_answering(&driver_problem(None).unwrap()));
+    }
+
+    #[test]
     fn errors_name_the_fix() {
         let e = ZuneError::NoKeys(keys::Problem::Missing("/x/.mtpz-data".into()));
         assert!(e.to_string().contains("no MTPZ key file"));
@@ -680,5 +776,21 @@ mod tests {
         assert!(full.starts_with("the Zune is full"), "{full}");
         let other = ZuneError::Protocol("SendObject: response 0x2002".into()).to_string();
         assert!(other.contains("did not answer as expected"), "{other}");
+    }
+}
+
+#[cfg(test)]
+mod reset_tests {
+    use super::*;
+
+    #[test]
+    fn a_zune_that_stopped_answering_is_reset_and_others_are_not() {
+        let p = |m: &str| ZuneError::Protocol(m.into());
+        assert!(not_answering(&p("GetDeviceInfo: io: unknown (error 0xe00002ed)")));
+        assert!(not_answering(&p("GetObjectPropList: io: timeout waiting for read")));
+        assert!(!not_answering(&p("SendObjectPropList: response 0x2002")));
+        assert!(!not_answering(&ZuneError::NotPlugged));
+        assert!(!not_answering(&ZuneError::Open("could not open device for exclusive access".into())));
+        assert!(p("GetDeviceInfo: io: unknown (error 0xe00002ed)").to_string().contains("unplug it and plug it back in"));
     }
 }

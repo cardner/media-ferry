@@ -890,6 +890,8 @@ dependencies = [
  "libc",
  "lofty",
  "md5",
+ "nusb",
+ "quick-xml",
  "ratatui",
  "rayon",
  "regex",
@@ -902,7 +904,9 @@ dependencies = [
  "tempfile",
  "thiserror 1.0.69",
  "unicode-normalization",
+ "unicode-width 0.2.0",
  "ureq",
+ "url",
  "walkdir",
  "windows-sys 0.59.0",
  "zip",
@@ -1093,6 +1097,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "quick-xml"
+version = "0.38.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b66c2058c55a409d601666cffe35f04333cf1013010882cec174a7467cd4e21c"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

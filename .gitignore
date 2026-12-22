@@ -11,4 +11,5 @@ sync.json
 .sony-sync/contentkeys.json
 .sony-sync/logs/
 .sony-sync/zune-convert/
+.sony-sync/podcasts/
 .sony-sync/trace.log

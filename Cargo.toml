@@ -30,6 +30,14 @@ lofty = "0.22.2"
 md5 = "0.7"
 # Zune MTP + MTPZ over USB (MIT). Keys are never built in: see src/zune/keys.rs.
 squirt-mtp = { git = "https://github.com/abbyfluoroethane/squirt", rev = "0e8d8e29cb28619d68652fcf35ecc2da083b3903" }
+# The USB library squirt-mtp uses (same version): to reset a Zune that has
+# stopped answering, as unplugging it would.
+nusb = "0.2.9"
+# Podcasts: feeds and OPML lists, and web addresses (`url` is ureq's too).
+quick-xml = "0.38"
+url = "2"
+# Columns of episode titles, which can hold emoji and CJK (ratatui's own).
+unicode-width = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

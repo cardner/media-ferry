@@ -7,15 +7,15 @@
 //!    change the catalog: the track on the device is the same;
 //! 2. **removals** delete tracks this computer put there, and tracks matched
 //!    to the library when music is chosen for the player;
-//! 3. **uploads** send MP3, WMA and AAC files as they are. Other formats need
-//!    converting first, which this build does not do yet: they are skipped and
-//!    counted.
+//! 3. **uploads** send MP3, WMA and AAC files as they are. Other formats are
+//!    converted first (`convert`), or skipped and counted without ffmpeg.
 //!
 //! Then the Zune is listed again, so the catalog shows what is really on it.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use super::convert::{Preset, Shape};
 use super::device::{self, Session, ZuneError};
 use super::objects::{format, Track, Writer};
 use super::{keys, library};
@@ -52,13 +52,19 @@ pub struct Work {
 pub enum Ready {
     /// Sent as it is.
     Track(Track),
-    /// Converted to AAC first (`track` describes the converted file). `what`
-    /// is the source format ("FLAC", "ALAC", …), `rate` its sample rate.
+    /// Converted first: `track` describes an AAC copy, unless [`as_preset`]
+    /// says otherwise. `what` is the source format ("FLAC", "ALAC", …).
     Convert {
         track: Track,
         what: String,
-        rate: u32,
+        shape: Shape,
     },
+}
+
+/// Describes `track` as a copy converted with `preset`.
+pub fn as_preset(track: &mut Track, preset: Preset) {
+    track.format = preset.format();
+    track.extension = preset.extension().into();
 }
 
 /// How lossless files are converted: ffmpeg, and where the results are kept.
@@ -66,6 +72,14 @@ pub enum Ready {
 pub struct Converter {
     pub ffmpeg: super::convert::Ffmpeg,
     pub cache: PathBuf,
+    /// Lossless files stay so (WMA Lossless) instead of going to AAC.
+    pub lossless: bool,
+}
+
+impl Converter {
+    fn preset(&self, src: &str) -> Preset {
+        Preset::for_ext(&tags::ext_of(src), self.lossless)
+    }
 }
 
 /// The Zune format for a file, from its extension (and codec for `.m4a`).
@@ -125,7 +139,13 @@ pub fn prepare(path: &Path, rel: &str, row: Option<&FileRow>) -> Ready {
     let ext = tags::ext_of(&path.to_string_lossy());
     let info = tags::read(path).ok();
     let codec = info.as_ref().map(|i| i.codec.as_str()).unwrap_or("");
-    let rate = info.as_ref().map(|i| i.samplerate).unwrap_or(0);
+    let shape = info
+        .as_ref()
+        .map(|i| Shape {
+            rate: i.samplerate,
+            channels: i.channels,
+        })
+        .unwrap_or_default();
     let (fmt, extension, convert) = match zune_format(&ext, codec) {
         Some((f, e)) => (f, e, None),
         None => {
@@ -186,7 +206,7 @@ pub fn prepare(path: &Path, rel: &str, row: Option<&FileRow>) -> Ready {
         Some(what) => Ready::Convert {
             track: t,
             what,
-            rate,
+            shape,
         },
     }
 }
@@ -225,6 +245,7 @@ pub fn run(
     root: &str,
     key_setting: &str,
     ffmpeg_setting: &str,
+    lossless: bool,
     cat: &mut Catalog,
     work: &Work,
     progress: &mut dyn FnMut(&str, u64, u64),
@@ -259,7 +280,7 @@ pub fn run(
     };
     progress("Zune: reading plays", 0, 0);
     super::stats::record_plays(&mut session, cat, &serial, &mut result);
-    let converter = converter_for(work, ffmpeg_setting, cat, &mut result, progress);
+    let converter = converter_for(work, ffmpeg_setting, lossless, cat, &mut result, progress);
     let mut table = cat.zune_objects(&serial);
     let mut w = Writer::new(&mut session, storage_id);
     apply(
@@ -294,6 +315,7 @@ pub fn run(
 fn converter_for(
     work: &Work,
     setting: &str,
+    lossless: bool,
     cat: &Catalog,
     result: &mut SyncResult,
     progress: &mut dyn FnMut(&str, u64, u64),
@@ -319,14 +341,14 @@ fn converter_for(
     match found {
         Ok(ffmpeg) => {
             result.log(format!(
-                "Zune: converting to AAC {} with {} ({})",
-                super::convert::BITRATE,
-                crate::zune::keys::shown(&ffmpeg.path),
-                ffmpeg.encoder
+                "Zune: converting to {} with {}",
+                Preset::for_ext("", lossless).label(),
+                super::convert::tool(&ffmpeg, lossless)
             ));
             Some(Converter {
                 ffmpeg,
                 cache: super::convert::cache_dir(),
+                lossless,
             })
         }
         Err(why) => {
@@ -419,7 +441,7 @@ pub fn apply<L: super::objects::Link>(
     let total: u64 = uploads.iter().map(|u| u.size).sum();
     let mut done = 0u64;
     let mut skipped: HashMap<String, usize> = HashMap::new();
-    let mut converted_n = 0usize;
+    let mut converted_n: [(Preset, usize); 2] = [(Preset::Lossless, 0), (Preset::Aac, 0)];
     let mut covers: HashMap<PathBuf, Option<Vec<u8>>> = HashMap::new();
     let lib: HashMap<String, FileRow> = cat
         .files_for(catalog::KIND_SOURCE, None)
@@ -467,7 +489,7 @@ pub fn apply<L: super::objects::Link>(
             files = to_convert
                 .par_iter()
                 .map(|&i| {
-                    let Ready::Convert { rate, .. } = &ready[i] else {
+                    let Ready::Convert { shape, .. } = &ready[i] else {
                         unreachable!()
                     };
                     let up = batch[i];
@@ -476,7 +498,8 @@ pub fn apply<L: super::objects::Link>(
                         &conv.cache,
                         Path::new(&up.src),
                         &up.content_key,
-                        *rate,
+                        *shape,
+                        conv.preset(&up.src),
                     );
                     (i, out)
                 })
@@ -488,10 +511,19 @@ pub fn apply<L: super::objects::Link>(
             let src = PathBuf::from(&up.src);
             let (track, file) = match ready {
                 Ready::Track(t) => (t, Ok(src.clone())),
-                Ready::Convert { track, what, .. } => match files.remove(&i) {
+                Ready::Convert {
+                    mut track, what, ..
+                } => match files.remove(&i) {
                     Some(f) => {
-                        if f.is_ok() {
-                            converted_n += 1;
+                        if let Some(conv) = converter {
+                            let preset = conv.preset(&up.src);
+                            as_preset(&mut track, preset);
+                            if f.is_ok() {
+                                converted_n
+                                    .iter_mut()
+                                    .filter(|(p, _)| *p == preset)
+                                    .for_each(|(_, n)| *n += 1);
+                            }
                         }
                         (track, f)
                     }
@@ -556,6 +588,7 @@ pub fn apply<L: super::objects::Link>(
                             adopted: false,
                             title: track.title.clone(),
                             track_no: track.device_track_no(),
+                            format: track.format,
                         },
                     );
                     result.copied += 1;
@@ -583,11 +616,8 @@ pub fn apply<L: super::objects::Link>(
         }
     }
     progress("Zune: sent", total, total.max(1));
-    if converted_n > 0 {
-        result.log(format!(
-            "Zune: {converted_n} file(s) converted to AAC {}",
-            super::convert::BITRATE
-        ));
+    for (preset, n) in converted_n.into_iter().filter(|(_, n)| *n > 0) {
+        result.log(format!("Zune: {n} file(s) converted to {}", preset.label()));
     }
     let mut what: Vec<_> = skipped.into_iter().collect();
     what.sort();
@@ -982,6 +1012,15 @@ mod tests {
     /// Runs the ffmpeg on this computer, if there is one.
     #[test]
     fn lossless_files_are_converted_and_sent_as_aac() {
+        sent_converted(Preset::Aac);
+    }
+
+    #[test]
+    fn a_player_set_to_lossless_gets_wma_lossless() {
+        sent_converted(Preset::Lossless);
+    }
+
+    fn sent_converted(preset: Preset) {
         let Ok(ffmpeg) = crate::zune::convert::find("") else {
             eprintln!("no ffmpeg here: skipped");
             return;
@@ -1012,6 +1051,7 @@ mod tests {
         let conv = Converter {
             ffmpeg,
             cache: tmp.path().join("cache"),
+            lossless: preset == Preset::Lossless,
         };
         let mut cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
         let mut dev = Fake::default();
@@ -1039,11 +1079,11 @@ mod tests {
             result.logs
         );
         let h = dev
-            .by_path("Music/Art/Alb/01 Tone.m4a")
-            .expect("sent as .m4a");
-        assert_eq!(dev.objects[&h].format, format::M4A);
+            .by_path(&format!("Music/Art/Alb/01 Tone.{}", preset.extension()))
+            .expect("sent with its new extension");
+        assert_eq!(dev.objects[&h].format, preset.format());
         let cached =
-            crate::zune::convert::cache_path(&conv.cache, &format!("key-{rel}"), Path::new(""));
+            crate::zune::convert::cache_path(&conv.cache, &format!("key-{rel}"), Path::new(""), preset);
         assert_eq!(
             std::fs::read(&cached).unwrap(),
             dev.objects[&h].data,
@@ -1051,15 +1091,15 @@ mod tests {
         );
         let o = table.values().next().unwrap();
         assert_eq!(
-            (o.rel.as_str(), o.size),
-            (rel, 3),
+            (o.rel.as_str(), o.size, o.format),
+            (rel, 3, preset.format()),
             "the catalog keeps the library file's size"
         );
         assert!(
             result
                 .logs
                 .iter()
-                .any(|l| l == "Zune: 1 file(s) converted to AAC 256k"),
+                .any(|l| *l == format!("Zune: 1 file(s) converted to {}", preset.label())),
             "{:?}",
             result.logs
         );

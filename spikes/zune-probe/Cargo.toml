@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 description = "Spike: does each plugged-in Zune ask for MTPZ, and does the handshake unlock it?"
 license = "GPL-3.0-or-later"
+default-run = "zune-probe"
 
 # Standalone: not part of the media-ferry build.
 [workspace]

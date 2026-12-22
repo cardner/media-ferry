@@ -1,5 +1,5 @@
-//! Converting files a Zune can't play (FLAC, ALAC, WAV, …) to AAC 256k, with
-//! ffmpeg.
+//! Converting files a Zune can't play (FLAC, ALAC, WAV, …) to AAC 256k with
+//! ffmpeg, or to WMA Lossless ([`Preset`]).
 //!
 //! - **ffmpeg** is the one set in Settings, else one fetched earlier, else one
 //!   on PATH (or in Homebrew's folders). On Windows and Linux, when there is
@@ -8,6 +8,9 @@
 //!   macOS: there the user installs one (`brew install ffmpeg`).
 //! - **Output** is AAC-LC at 256 kb/s in an iPod-style `.m4a`, stereo, at 44.1
 //!   or 48 kHz. Apple's encoder (`aac_at`) is used when ffmpeg has it.
+//! - **WMA Lossless**, for a player set to it: ffmpeg only reads the source,
+//!   and [`super::asf`] encodes (no ffmpeg release can). 16-bit stereo; a
+//!   16-bit source at 44.1 or 48 kHz comes out bit for bit.
 //! - **Cache:** `<data>/.sony-sync/zune-convert/<content key>-aac256.m4a`,
 //!   kept to [`CACHE_CAP`] (oldest out first), so a retried upload or a second
 //!   Zune needn't convert again. An unchanged file already on the Zune is never
@@ -17,13 +20,67 @@
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-/// The conversion preset, part of every cache file's name.
-pub const PRESET: &str = "aac256";
+/// What a file is converted to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Preset {
+    Aac,
+    Lossless,
+}
+
+impl Preset {
+    /// The preset for a library file: lossless only when the player is set to
+    /// it and the file isn't lossy already (a bare `.aac` would only grow).
+    pub fn for_ext(ext: &str, lossless: bool) -> Preset {
+        if lossless && ext != ".aac" {
+            Preset::Lossless
+        } else {
+            Preset::Aac
+        }
+    }
+
+    /// Part of every cache file's name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Preset::Aac => "aac256",
+            Preset::Lossless => "wmal16",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Preset::Aac => "m4a",
+            Preset::Lossless => "wma",
+        }
+    }
+
+    /// The Zune's code for the format.
+    pub fn format(self) -> u16 {
+        match self {
+            Preset::Aac => super::objects::format::M4A,
+            Preset::Lossless => super::objects::format::WMA,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Preset::Aac => "AAC 256k",
+            Preset::Lossless => "WMA Lossless",
+        }
+    }
+}
+
+/// What a source sounds like, 0 when unknown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Shape {
+    pub rate: u32,
+    pub channels: u32,
+}
+
 pub const BITRATE: &str = "256k";
 
 /// What a converted file is likely to weigh against its lossless source, for
@@ -40,6 +97,26 @@ pub const BYTES_PER_SEC: u64 = 32_250;
 pub fn estimated_size(length_ms: u32) -> u64 {
     length_ms as u64 * BYTES_PER_SEC / 1000 + 16 * 1024
 }
+
+/// The size of a track as WMA Lossless, on the safe side. CD-quality FLACs
+/// came out at 0.99–1.05 times their size, hi-res ones at half or less, and
+/// none can be bigger than plain 16-bit sound.
+pub fn lossless_size(ext: &str, size: u64, length_ms: u32) -> u64 {
+    let pcm = length_ms as u64 * PCM_BYTES_PER_SEC / 1000;
+    let packed = matches!(ext, ".flac" | ".m4a" | ".mp4" | ".alac");
+    let guess = if packed {
+        size + size / 10
+    } else if pcm > 0 {
+        pcm
+    } else {
+        size
+    };
+    let guess = if pcm > 0 { guess.min(pcm) } else { guess };
+    guess + 64 * 1024
+}
+
+/// 16-bit stereo at 48 kHz.
+const PCM_BYTES_PER_SEC: u64 = 192_000;
 
 /// DSD runs 2.8 Mb/s a channel or more, so 256k AAC is under 5% of it.
 pub const DSD_SIZE_RATIO: f64 = 0.05;
@@ -167,6 +244,17 @@ pub fn find(setting: &str) -> Result<Ffmpeg, String> {
             "no ffmpeg found — set its path in Settings, or let a sync download one".into()
         }
     }))
+}
+
+/// What converts, for the logs: ffmpeg's path, and its encoder when it is the
+/// one encoding.
+pub fn tool(ff: &Ffmpeg, lossless: bool) -> String {
+    let path = crate::zune::keys::shown(&ff.path);
+    if lossless {
+        path
+    } else {
+        format!("{path} ({})", ff.encoder)
+    }
 }
 
 /// One line for Settings: which ffmpeg a sync will use. The answer is kept
@@ -336,7 +424,7 @@ pub fn cache_dir() -> PathBuf {
 
 /// The cache file for a source: by content key, or (with none) by path,
 /// size and time.
-pub fn cache_path(dir: &Path, content_key: &str, src: &Path) -> PathBuf {
+pub fn cache_path(dir: &Path, content_key: &str, src: &Path, preset: Preset) -> PathBuf {
     let key: String = if content_key.is_empty() {
         let id = match fs::metadata(src) {
             Ok(m) => format!("{}|{}|{:?}", src.display(), m.len(), m.modified().ok()),
@@ -355,7 +443,7 @@ pub fn cache_path(dir: &Path, content_key: &str, src: &Path) -> PathBuf {
             })
             .collect()
     };
-    dir.join(format!("{key}-{PRESET}.m4a"))
+    dir.join(format!("{key}-{}.{}", preset.name(), preset.extension()))
 }
 
 /// Deletes the oldest files in the cache until it holds at most `cap` bytes.
@@ -438,6 +526,84 @@ pub fn args(ff: &Ffmpeg, src: &Path, out: &Path, rate: u32) -> Vec<String> {
     a
 }
 
+/// The ffmpeg arguments that write `src` as 16-bit stereo PCM at `rate` to
+/// its output. 16-bit sound is passed through untouched; deeper is dithered.
+fn pcm_args(src: &Path, rate: u32, channels: u32) -> Vec<String> {
+    let mut filter = format!("aresample={rate}:osf=s16:dither_method=triangular");
+    if channels == 1 {
+        // ffmpeg's own mono to stereo turns it down by 3 dB
+        filter.push_str(",pan=stereo|c0=c0|c1=c0");
+    }
+    let src = src.to_string_lossy();
+    [
+        "-nostdin", "-hide_banner", "-loglevel", "error", "-i", &src, "-map", "0:a:0", "-af",
+        &filter, "-ac", "2", "-c:a", "pcm_s16le", "-f", "s16le", "-",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+/// The rate a lossless copy gets: 44.1 and 48 kHz stay, others go to the one
+/// they divide into.
+fn lossless_rate(rate: u32) -> u32 {
+    if rate % 11_025 == 0 {
+        44_100
+    } else {
+        48_000
+    }
+}
+
+fn last_line(stderr: &[u8]) -> String {
+    let err = String::from_utf8_lossy(stderr);
+    let line = err.lines().rev().find(|l| !l.trim().is_empty());
+    format!("ffmpeg: {}", line.unwrap_or("failed").trim())
+}
+
+fn write_aac(ff: &Ffmpeg, src: &Path, out: &Path, rate: u32) -> Result<(), String> {
+    let o = Command::new(&ff.path)
+        .args(args(ff, src, out, rate))
+        .output()
+        .map_err(|e| format!("ffmpeg won't run: {e}"))?;
+    if !o.status.success() {
+        return Err(last_line(&o.stderr));
+    }
+    if out.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
+        return Err("ffmpeg wrote nothing".into());
+    }
+    Ok(())
+}
+
+fn write_lossless(ff: &Ffmpeg, src: &Path, out: &Path, shape: Shape) -> Result<(), String> {
+    let rate = lossless_rate(shape.rate);
+    let file = fs::File::create(out).map_err(|e| format!("cache: {e}"))?;
+    let mut child = Command::new(&ff.path)
+        .args(pcm_args(src, rate, shape.channels))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("ffmpeg won't run: {e}"))?;
+    let pcm = child.stdout.take().ok_or("ffmpeg: no output")?;
+    let mut stderr = child.stderr.take().ok_or("ffmpeg: no output")?;
+    // read aside, or a file with many errors would fill the pipe and hang
+    let errors = std::thread::spawn(move || {
+        let mut said = Vec::new();
+        let _ = stderr.read_to_end(&mut said);
+        said
+    });
+    let encoded = super::asf::encode(pcm, io::BufWriter::new(file), rate, 2);
+    // `encode` has dropped the pipe, so ffmpeg ends even if it stopped early
+    let status = child.wait().map_err(|e| format!("ffmpeg: {e}"))?;
+    let said = errors.join().unwrap_or_default();
+    match encoded {
+        Err(e) => Err(format!("cache: {e}")),
+        Ok(_) if !status.success() => Err(last_line(&said)),
+        Ok(0) => Err("ffmpeg wrote nothing".into()),
+        Ok(_) => Ok(()),
+    }
+}
+
 /// The converted file for `src`, from the cache or made now. A failed
 /// conversion leaves nothing in the cache.
 pub fn converted(
@@ -445,38 +611,25 @@ pub fn converted(
     dir: &Path,
     src: &Path,
     content_key: &str,
-    rate: u32,
+    shape: Shape,
+    preset: Preset,
 ) -> Result<PathBuf, String> {
-    let out = cache_path(dir, content_key, src);
+    let out = cache_path(dir, content_key, src, preset);
     if out.metadata().is_ok_and(|m| m.len() > 0) {
         return Ok(out);
     }
     fs::create_dir_all(dir).map_err(|e| format!("cache folder: {e}"))?;
     let part = out.with_extension("part");
-    let result = Command::new(&ff.path)
-        .args(args(ff, src, &part, rate))
-        .output();
-    let fail = |why: String| {
-        let _ = fs::remove_file(&part);
-        Err(why)
-    };
-    match result {
-        Err(e) => fail(format!("ffmpeg won't run: {e}")),
-        Ok(o) if !o.status.success() => {
-            let err = String::from_utf8_lossy(&o.stderr);
-            let line = err
-                .lines()
-                .rev()
-                .find(|l| !l.trim().is_empty())
-                .unwrap_or("failed");
-            fail(format!("ffmpeg: {}", line.trim()))
-        }
-        Ok(_) if part.metadata().map(|m| m.len()).unwrap_or(0) == 0 => {
-            fail("ffmpeg wrote nothing".into())
-        }
-        Ok(_) => {
-            fs::rename(&part, &out).map_err(|e| format!("cache: {e}"))?;
-            Ok(out)
+    let done = match preset {
+        Preset::Aac => write_aac(ff, src, &part, shape.rate),
+        Preset::Lossless => write_lossless(ff, src, &part, shape),
+    }
+    .and_then(|()| fs::rename(&part, &out).map_err(|e| format!("cache: {e}")));
+    match done {
+        Ok(()) => Ok(out),
+        Err(why) => {
+            let _ = fs::remove_file(&part);
+            Err(why)
         }
     }
 }
@@ -591,12 +744,17 @@ mod tests {
     fn cache_names_follow_the_content_key() {
         let d = Path::new("/c");
         assert_eq!(
-            cache_path(d, "ab12/x", Path::new("s.flac")),
+            cache_path(d, "ab12/x", Path::new("s.flac"), Preset::Aac),
             Path::new("/c/ab12_x-aac256.m4a")
         );
-        let a = cache_path(d, "", Path::new("/lib/a.flac"));
-        assert_ne!(a, cache_path(d, "", Path::new("/lib/b.flac")));
+        let a = cache_path(d, "", Path::new("/lib/a.flac"), Preset::Aac);
+        assert_ne!(a, cache_path(d, "", Path::new("/lib/b.flac"), Preset::Aac));
         assert!(a.to_string_lossy().ends_with("-aac256.m4a"));
+        assert_eq!(
+            cache_path(d, "k", Path::new("s.flac"), Preset::Lossless),
+            Path::new("/c/k-wmal16.wma"),
+            "both kinds can be kept"
+        );
     }
 
     /// Runs the ffmpeg on this computer, if there is one.
@@ -626,18 +784,108 @@ mod tests {
         wav.extend(&data);
         fs::write(&src, wav).unwrap();
         let cache = tmp.path().join("cache");
-        let out = converted(&ff, &cache, &src, "k", 44_100).unwrap();
+        let cd = Shape {
+            rate: 44_100,
+            channels: 2,
+        };
+        let out = converted(&ff, &cache, &src, "k", cd, Preset::Aac).unwrap();
         assert_eq!(crate::zune::upload::mp4_codec(&out), "aac");
-        let again = converted(&ff, &cache, &src, "k", 44_100).unwrap();
+        let again = converted(&ff, &cache, &src, "k", cd, Preset::Aac).unwrap();
         assert_eq!(out, again, "from the cache");
         let bad = tmp.path().join("bad.flac");
         fs::write(&bad, b"not audio").unwrap();
-        assert!(converted(&ff, &cache, &bad, "k2", 0).is_err());
+        assert!(converted(&ff, &cache, &bad, "k2", Shape::default(), Preset::Aac).is_err());
         assert!(
-            !cache_path(&cache, "k2", &bad).exists()
-                && !cache_path(&cache, "k2", &bad)
+            !cache_path(&cache, "k2", &bad, Preset::Aac).exists()
+                && !cache_path(&cache, "k2", &bad, Preset::Aac)
                     .with_extension("part")
                     .exists()
         );
+    }
+
+    #[test]
+    fn lossless_is_for_lossless_files_on_a_player_set_to_it() {
+        assert_eq!(Preset::for_ext(".flac", true), Preset::Lossless);
+        assert_eq!(Preset::for_ext(".flac", false), Preset::Aac);
+        assert_eq!(Preset::for_ext(".aac", true), Preset::Aac);
+        for (from, to) in [
+            (44_100, 44_100),
+            (48_000, 48_000),
+            (0, 44_100),
+            (22_050, 44_100),
+            (88_200, 44_100),
+            (2_822_400, 44_100),
+            (32_000, 48_000),
+            (96_000, 48_000),
+            (192_000, 48_000),
+        ] {
+            assert_eq!(lossless_rate(from), to, "{from}");
+        }
+    }
+
+    /// Runs the ffmpeg on this computer, if there is one: FLAC, ALAC and mono
+    /// to WMA Lossless and back, sample for sample; hi-res comes down.
+    #[test]
+    fn lossless_copies_are_lossless() {
+        let Ok(ff) = find("") else {
+            eprintln!("no ffmpeg here: skipped");
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let run = |args: &[&str]| {
+            let o = Command::new(&ff.path)
+                .args(["-nostdin", "-v", "error", "-y"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{args:?}: {o:?}");
+            o.stdout
+        };
+        let path = |name: &str| tmp.path().join(name).to_string_lossy().into_owned();
+        let noise = "anoisesrc=d=2:c=pink:a=0.8:r=";
+        for (name, rate, channels, codec) in [
+            ("a.flac", 44_100, 2, "flac"),
+            ("b.m4a", 48_000, 2, "alac"),
+            ("mono.flac", 44_100, 1, "flac"),
+        ] {
+            let src = path(name);
+            let (tone, ch) = (format!("{noise}{rate}"), channels.to_string());
+            run(&[
+                "-f", "lavfi", "-i", &tone, "-ac", &ch, "-sample_fmt",
+                if codec == "alac" { "s16p" } else { "s16" }, "-c:a", codec, &src,
+            ]);
+            let out = converted(
+                &ff,
+                tmp.path(),
+                Path::new(&src),
+                name,
+                Shape { rate, channels },
+                Preset::Lossless,
+            )
+            .unwrap();
+            let mut want = run(&["-i", &src, "-f", "s16le", "-"]);
+            if channels == 1 {
+                want = want.chunks(2).flat_map(|s| [s, s].concat()).collect();
+            }
+            let got = run(&["-i", &out.to_string_lossy(), "-f", "s16le", "-"]);
+            assert!(got == want, "{name}: {} and {} bytes", got.len(), want.len());
+        }
+        let hi = path("hi.wav");
+        let tone = format!("{noise}96000");
+        run(&["-f", "lavfi", "-i", &tone, "-ac", "2", "-c:a", "pcm_s24le", &hi]);
+        let shape = Shape {
+            rate: 96_000,
+            channels: 2,
+        };
+        let out = converted(&ff, tmp.path(), Path::new(&hi), "hi", shape, Preset::Lossless);
+        let got = run(&["-i", &out.unwrap().to_string_lossy(), "-f", "s16le", "-"]);
+        assert_eq!(got.len(), 2 * 48_000 * 4, "2 s at 48 kHz");
+
+        let bad = tmp.path().join("bad.flac");
+        fs::write(&bad, b"not audio").unwrap();
+        let why = converted(&ff, tmp.path(), &bad, "bad", Shape::default(), Preset::Lossless);
+        assert!(why.unwrap_err().starts_with("ffmpeg:"));
+        let left = cache_path(tmp.path(), "bad", &bad, Preset::Lossless);
+        assert!(!left.exists() && !left.with_extension("part").exists());
     }
 }

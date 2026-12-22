@@ -177,9 +177,13 @@ pub const UNCONVERTED: &str = "unconverted";
 
 /// Whether the Zune's `t` is a library file that needs converting
 /// (`lossless`) copied over as it was: about its size, where a converted
-/// AAC 256k copy is a quarter or so.
+/// AAC 256k copy is a quarter or so. A WMA is never one: it was converted, to
+/// WMA Lossless when it is that big.
 pub fn unconverted_copy(library_size: u64, lossless: bool, t: &DeviceTrack) -> bool {
-    lossless && library_size > 0 && t.size.saturating_mul(4) >= library_size.saturating_mul(3)
+    lossless
+        && t.format != crate::zune::objects::format::WMA
+        && library_size > 0
+        && t.size.saturating_mul(4) >= library_size.saturating_mul(3)
 }
 
 /// Whether a library file is converted before it goes on a Zune, as far as
@@ -256,7 +260,10 @@ pub fn match_tracks(
     for t in tracks {
         match table.get(&t.handle) {
             Some(o) if taken.insert(catalog_rel_key(&o.rel)) => m.known.push(Matched {
-                object: o.clone(),
+                object: ZuneObject {
+                    format: t.format,
+                    ..o.clone()
+                },
                 track: t.clone(),
             }),
             _ => unknown.push(t),
@@ -303,6 +310,7 @@ pub fn match_tracks(
                         adopted: true,
                         title: t.title.clone(),
                         track_no: t.track_no,
+                        format: t.format,
                     },
                     track: t.clone(),
                 });
@@ -531,6 +539,7 @@ mod tests {
             rel: "Björk/Post/01 Army of Me.flac".into(),
             content_key: "old-key".into(),
             size: 123,
+            format: 0x3009,
             ..ZuneObject::default()
         };
         let gone = ZuneObject {
@@ -630,6 +639,12 @@ mod tests {
         assert!(unconverted_copy(26_360_538, true, &t(26_300_045)));
         // converted to AAC 256k: about a quarter
         assert!(!unconverted_copy(26_360_538, true, &t(7_400_000)));
+        // a WMA Lossless copy is as big, and plays
+        let wma = DeviceTrack {
+            format: 0xB901,
+            ..t(27_000_000)
+        };
+        assert!(!unconverted_copy(26_360_538, true, &wma));
         // an AAC or MP3 library file is sent as it is
         assert!(!unconverted_copy(8_000_000, false, &t(8_000_000)));
     }

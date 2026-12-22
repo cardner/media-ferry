@@ -10,6 +10,22 @@ cargo run -- [--keys PATH | --no-keys] [--write-test]
 - `--write-test` creates one empty folder, `media-ferry-probe`, at the root of the player and deletes it, once before the handshake and once after.
 - macOS: quit Image Capture/Photos if they grab the player. Windows: the player needs the WinUSB driver (Zadig). Linux: udev rules for 045e:063e and 045e:0710.
 
+## zune-link
+
+```
+cargo run --bin zune-link [-- [--track TITLE]... [--more | --picture UUID JPEG... | --ids | --reboot | --set-id ARTIST UUID | --make-artist NAME UUID]]
+```
+
+Brings up a Zune HD's network link over USB, answers as the internet, and logs every name and page it asks for. Nothing reaches the internet. It never sends 0x9227 (writes Wi-Fi settings) or 0x9230(2) (may clear wireless pairing). Results: `docs/zune-plan.md` §8.
+
+- `--picture` gives a JPEG as an artist's background. The HD asks on the first link after a restart.
+- `--reboot` restarts the HD (about 35 s).
+- `--ids` lists the artist objects and the ids on them.
+- `--set-id` sets the id of one artist object. **Changes the library.**
+- `--make-artist` makes an artist object with an id, and `--live MP3 UUID` adds a song to the write test's album while the link is up. **Both change the library.**
+- `--more` refreshes its database first; `--track` also registers a track for lookup. Neither turned out to be needed.
+- `LINGER=30` stays that many seconds after the HD says it is done.
+
 Not part of the media-ferry build.
 
 ## Results

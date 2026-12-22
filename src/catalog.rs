@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::keys;
 use crate::manifest;
 use crate::paths;
+use crate::podcast::{Episode, OnPlayer};
 use crate::storage;
 use crate::walkman;
 
@@ -71,6 +72,7 @@ CREATE TABLE IF NOT EXISTS zune_objects (
     adopted INTEGER NOT NULL DEFAULT 0,
     title TEXT NOT NULL DEFAULT '',
     track_no INTEGER NOT NULL DEFAULT 0,
+    format INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (serial, handle)
 );
 CREATE TABLE IF NOT EXISTS zune_playlists (
@@ -84,6 +86,40 @@ CREATE TABLE IF NOT EXISTS zune_plays (
     handle INTEGER NOT NULL,
     plays INTEGER NOT NULL,
     PRIMARY KEY (serial, handle)
+);
+-- Podcast episodes, by podcast id (`podcast::store`). `id` is the guid an
+-- episode was first seen with and never changes; `guid` is its feed's latest.
+-- `played` and `position_ms` are shared by every player.
+CREATE TABLE IF NOT EXISTS podcast_episodes (
+    show TEXT NOT NULL,
+    id TEXT NOT NULL,
+    guid TEXT NOT NULL,
+    url TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    published INTEGER NOT NULL DEFAULT 0,
+    feed_order INTEGER NOT NULL DEFAULT 0,
+    length_s INTEGER NOT NULL DEFAULT 0,
+    size INTEGER NOT NULL DEFAULT 0,
+    in_feed INTEGER NOT NULL DEFAULT 1,
+    first_seen INTEGER NOT NULL DEFAULT 0,
+    file TEXT NOT NULL DEFAULT '',
+    file_size INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT '',
+    played INTEGER NOT NULL DEFAULT 0,
+    position_ms INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (show, id)
+);
+-- Which episodes are on each player, and its play count and position for each
+-- when last read, to tell what has been played since.
+CREATE TABLE IF NOT EXISTS podcast_on_player (
+    serial TEXT NOT NULL,
+    show TEXT NOT NULL,
+    episode TEXT NOT NULL,
+    object TEXT NOT NULL DEFAULT '',
+    plays INTEGER NOT NULL DEFAULT 0,
+    position_ms INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (serial, show, episode)
 );
 CREATE TABLE IF NOT EXISTS codecs (
     content_key TEXT PRIMARY KEY,
@@ -144,6 +180,8 @@ pub struct ZuneObject {
     pub adopted: bool,
     pub title: String,
     pub track_no: u16,
+    /// Its format on the Zune (MTP code), 0 when not read yet.
+    pub format: u16,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -210,7 +248,24 @@ impl Catalog {
         let cat = Self { path, db };
         cat.migrate_rels()?;
         cat.migrate_tag_columns()?;
+        cat.migrate_zune_objects()?;
         Ok(cat)
+    }
+
+    /// The format of each track on a Zune, added after the first catalogs were
+    /// made. 0 until the Zune is listed again.
+    fn migrate_zune_objects(&self) -> rusqlite::Result<()> {
+        let has: i64 = self.db.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('zune_objects') WHERE name = 'format'",
+            [],
+            |row| row.get(0),
+        )?;
+        if has == 0 {
+            self.db.execute_batch(
+                "ALTER TABLE zune_objects ADD COLUMN format INTEGER NOT NULL DEFAULT 0",
+            )?;
+        }
+        Ok(())
     }
 
     /// Album artist, genre and year, added after the first catalogs were made.
@@ -852,6 +907,32 @@ impl Catalog {
         map
     }
 
+    /// Ids of the artists whose picture this Zune HD has taken (`zune::artists`).
+    pub fn zune_pictures(&self, serial: &str) -> HashSet<String> {
+        self.db
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?",
+                params![format!("zune_pictures:{serial}")],
+                |r| r.get::<_, String>(0),
+            )
+            .map(|v| v.split_whitespace().map(str::to_string).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn set_zune_pictures(
+        &mut self,
+        serial: &str,
+        ids: &HashSet<String>,
+    ) -> rusqlite::Result<()> {
+        let mut ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        ids.sort_unstable();
+        self.db.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+            params![format!("zune_pictures:{serial}"), ids.join(" ")],
+        )?;
+        Ok(())
+    }
+
     /// The saved folder list of this volume is complete (every folder, with
     /// its path), written by a walk that saves them all: an unchanged folder's
     /// subfolders can be taken from it without listing the folder.
@@ -1114,7 +1195,7 @@ impl Catalog {
     /// Every track this computer knows on the Zune with USB serial `serial`.
     pub fn zune_objects(&self, serial: &str) -> HashMap<u32, ZuneObject> {
         let Ok(mut stmt) = self.db.prepare(
-            "SELECT handle, rel, content_key, size, adopted, title, track_no FROM zune_objects WHERE serial = ?",
+            "SELECT handle, rel, content_key, size, adopted, title, track_no, format FROM zune_objects WHERE serial = ?",
         ) else {
             return HashMap::new();
         };
@@ -1127,6 +1208,7 @@ impl Catalog {
                 adopted: row.get::<_, i64>(4)? != 0,
                 title: row.get(5)?,
                 track_no: row.get::<_, i64>(6)? as u16,
+                format: row.get::<_, i64>(7)? as u16,
             })
         })
         .map(|rows| rows.filter_map(|r| r.ok()).map(|o| (o.handle, o)).collect())
@@ -1143,8 +1225,8 @@ impl Catalog {
         tx.execute("DELETE FROM zune_objects WHERE serial = ?", params![serial])?;
         {
             let mut insert = tx.prepare(
-                "INSERT OR REPLACE INTO zune_objects(serial, handle, rel, content_key, size, adopted, title, track_no) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO zune_objects(serial, handle, rel, content_key, size, adopted, title, track_no, format) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )?;
             for o in objects {
                 insert.execute(params![
@@ -1155,7 +1237,8 @@ impl Catalog {
                     o.size as i64,
                     o.adopted as i64,
                     &o.title,
-                    o.track_no as i64
+                    o.track_no as i64,
+                    o.format as i64
                 ])?;
             }
         }
@@ -1239,6 +1322,274 @@ impl Catalog {
                 tx.prepare("INSERT INTO zune_plays(serial, handle, plays) VALUES (?, ?, ?)")?;
             for (h, n) in plays {
                 ins.execute(params![serial, h, n])?;
+            }
+        }
+        tx.commit()
+    }
+
+    pub fn has_podcast_episodes(&self, show: &str) -> bool {
+        self.db
+            .query_row(
+                "SELECT 1 FROM podcast_episodes WHERE show = ? LIMIT 1",
+                params![show],
+                |_| Ok(()),
+            )
+            .is_ok()
+    }
+
+    /// A podcast's episodes, newest first. Undated ones follow, in the
+    /// feed's order.
+    pub fn podcast_episodes(&self, show: &str) -> Vec<Episode> {
+        let Ok(mut stmt) = self.db.prepare(
+            "SELECT show, id, guid, url, title, description, published, feed_order, length_s, \
+             size, in_feed, first_seen, file, file_size, error, played, position_ms \
+             FROM podcast_episodes WHERE show = ? ORDER BY published DESC, feed_order, id",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map(params![show], |r| {
+            Ok(Episode {
+                show: r.get(0)?,
+                id: r.get(1)?,
+                guid: r.get(2)?,
+                url: r.get(3)?,
+                title: r.get(4)?,
+                description: r.get(5)?,
+                published: r.get(6)?,
+                feed_order: r.get(7)?,
+                length_s: r.get(8)?,
+                size: r.get::<_, i64>(9)? as u64,
+                in_feed: r.get(10)?,
+                first_seen: r.get(11)?,
+                file: r.get(12)?,
+                file_size: r.get::<_, i64>(13)? as u64,
+                error: r.get(14)?,
+                played: r.get(15)?,
+                position_ms: r.get::<_, i64>(16)? as u64,
+            })
+        })
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
+    }
+
+    /// Brings a podcast's episodes up to date with its feed, and returns how
+    /// many were not known. Episodes the feed has dropped are kept. One whose
+    /// guid changed is recognised by its address, else its title and date, so
+    /// a host rewriting every guid does not make every episode unplayed.
+    pub fn merge_podcast_episodes(
+        &mut self,
+        show: &str,
+        items: &[crate::podcast::feed::Item],
+        now: i64,
+    ) -> rusqlite::Result<usize> {
+        let known = self.podcast_episodes(show);
+        let mut ids: HashSet<String> = known.iter().map(|e| e.id.clone()).collect();
+        let by_guid: HashMap<&str, usize> = known
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.guid.as_str(), i))
+            .collect();
+        // episodes this feed still names by guid are not up for matching
+        let mut free: HashSet<usize> = (0..known.len()).collect();
+        for item in items {
+            if let Some(i) = by_guid.get(item.guid.as_str()) {
+                free.remove(i);
+            }
+        }
+        let (mut by_url, mut by_title) = (HashMap::new(), HashMap::new());
+        for i in &free {
+            let e = &known[*i];
+            by_url.entry(e.url.as_str()).or_insert_with(Vec::new).push(*i);
+            if e.published != 0 {
+                by_title
+                    .entry((e.title.as_str(), e.published))
+                    .or_insert_with(Vec::new)
+                    .push(*i);
+            }
+        }
+        // only a match with a single episode says which one it is
+        let only = |found: Option<&Vec<usize>>, free: &HashSet<usize>| match found {
+            Some(v) if v.len() == 1 && free.contains(&v[0]) => Some(v[0]),
+            _ => None,
+        };
+
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "UPDATE podcast_episodes SET in_feed = 0 WHERE show = ?",
+            params![show],
+        )?;
+        let mut new = 0;
+        {
+            let mut update = tx.prepare(
+                "UPDATE podcast_episodes SET guid = ?, url = ?, title = ?, description = ?, \
+                 published = ?, feed_order = ?, length_s = ?, size = ?, in_feed = 1 \
+                 WHERE show = ? AND id = ?",
+            )?;
+            let mut insert = tx.prepare(
+                "INSERT INTO podcast_episodes(guid, url, title, description, published, \
+                 feed_order, length_s, size, show, id, first_seen) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )?;
+            for (order, item) in items.iter().enumerate() {
+                let was = by_guid.get(item.guid.as_str()).copied().or_else(|| {
+                    only(by_url.get(item.url.as_str()), &free)
+                        .or_else(|| {
+                            only(by_title.get(&(item.title.as_str(), item.published)), &free)
+                        })
+                });
+                if let Some(i) = was {
+                    free.remove(&i);
+                    update.execute(params![
+                        item.guid,
+                        item.url,
+                        item.title,
+                        item.description,
+                        item.published,
+                        order as i64,
+                        item.length_s,
+                        item.size as i64,
+                        show,
+                        known[i].id,
+                    ])?;
+                    continue;
+                }
+                let mut id = item.guid.clone();
+                while !ids.insert(id.clone()) {
+                    id.push('+');
+                }
+                insert.execute(params![
+                    item.guid,
+                    item.url,
+                    item.title,
+                    item.description,
+                    item.published,
+                    order as i64,
+                    item.length_s,
+                    item.size as i64,
+                    show,
+                    id,
+                    now,
+                ])?;
+                new += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(new)
+    }
+
+    /// Records a download: where it is and its size.
+    pub fn set_podcast_file(
+        &self,
+        show: &str,
+        id: &str,
+        file: &str,
+        size: u64,
+    ) -> rusqlite::Result<()> {
+        self.db.execute(
+            "UPDATE podcast_episodes SET file = ?, file_size = ?, error = '' \
+             WHERE show = ? AND id = ?",
+            params![file, size as i64, show, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_podcast_error(&self, show: &str, id: &str, error: &str) -> rusqlite::Result<()> {
+        self.db.execute(
+            "UPDATE podcast_episodes SET error = ? WHERE show = ? AND id = ?",
+            params![error, show, id],
+        )?;
+        Ok(())
+    }
+
+    /// Marked by hand. Either way it starts from the beginning next time.
+    pub fn mark_podcast_played(
+        &self,
+        show: &str,
+        id: &str,
+        played: bool,
+    ) -> rusqlite::Result<()> {
+        self.db.execute(
+            "UPDATE podcast_episodes SET played = ?, position_ms = 0 WHERE show = ? AND id = ?",
+            params![played, show, id],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets an unfollowed podcast's episodes. What is on the players is
+    /// still remembered.
+    pub fn forget_podcast(&self, show: &str) -> rusqlite::Result<()> {
+        self.db
+            .execute("DELETE FROM podcast_episodes WHERE show = ?", params![show])?;
+        Ok(())
+    }
+
+    pub fn podcast_on_player(&self, serial: &str) -> Vec<OnPlayer> {
+        let Ok(mut stmt) = self.db.prepare(
+            "SELECT show, episode, object, plays, position_ms FROM podcast_on_player \
+             WHERE serial = ? ORDER BY show, episode",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map(params![serial], |r| {
+            Ok(OnPlayer {
+                show: r.get(0)?,
+                episode: r.get(1)?,
+                object: r.get(2)?,
+                plays: r.get(3)?,
+                position_ms: r.get::<_, i64>(4)? as u64,
+            })
+        })
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
+    }
+
+    /// Takes in what a player says about the episodes on it, replacing what
+    /// was known to be there. Only what changed since the last reading counts,
+    /// so an episode marked unplayed by hand stays so. An episode is played
+    /// when its play count went up or it was left near the end; otherwise the
+    /// furthest position of any player is kept.
+    pub fn read_podcast_player(
+        &mut self,
+        serial: &str,
+        now_on: &[OnPlayer],
+    ) -> rusqlite::Result<()> {
+        let before: HashMap<(String, String), OnPlayer> = self
+            .podcast_on_player(serial)
+            .into_iter()
+            .map(|o| ((o.show.clone(), o.episode.clone()), o))
+            .collect();
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "DELETE FROM podcast_on_player WHERE serial = ?",
+            params![serial],
+        )?;
+        for o in now_on {
+            tx.execute(
+                "INSERT OR REPLACE INTO podcast_on_player(serial, show, episode, object, plays, \
+                 position_ms) VALUES (?, ?, ?, ?, ?, ?)",
+                params![serial, o.show, o.episode, o.object, o.plays, o.position_ms as i64],
+            )?;
+            let (plays, position) = before
+                .get(&(o.show.clone(), o.episode.clone()))
+                .map_or((0, 0), |b| (b.plays, b.position_ms));
+            if o.plays > plays {
+                tx.execute(
+                    "UPDATE podcast_episodes SET played = 1, position_ms = 0 \
+                     WHERE show = ? AND id = ?",
+                    params![o.show, o.episode],
+                )?;
+            } else if o.position_ms != position {
+                tx.execute(
+                    "UPDATE podcast_episodes SET \
+                     played = MAX(played, length_s > 0 AND ?1 >= length_s * 1000 * ?2), \
+                     position_ms = MAX(position_ms, ?1) WHERE show = ?3 AND id = ?4",
+                    params![
+                        o.position_ms as i64,
+                        crate::podcast::PLAYED_FRACTION,
+                        o.show,
+                        o.episode
+                    ],
+                )?;
             }
         }
         tx.commit()
@@ -1484,6 +1835,110 @@ mod tests {
         assert!(plan.iter().any(|d| d.contains("files_key")), "{plan:?}");
         assert_eq!(cat.length_ms("k"), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn podcast_item(guid: &str, url: &str, title: &str, day: i64) -> crate::podcast::feed::Item {
+        crate::podcast::feed::Item {
+            guid: guid.into(),
+            url: url.into(),
+            title: title.into(),
+            published: day,
+            length_s: 1000,
+            ..Default::default()
+        }
+    }
+
+    fn episode(cat: &Catalog, id: &str) -> Episode {
+        cat.podcast_episodes("s")
+            .into_iter()
+            .find(|e| e.id == id)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_podcast_keeps_its_history_when_its_host_rewrites_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cat = Catalog::open(Some(&dir.path().join("c.sqlite"))).unwrap();
+        let first = [
+            podcast_item("2", "u2", "Two", 20),
+            podcast_item("1", "u1", "One", 10),
+            podcast_item("0", "u0", "Zero", 5),
+        ];
+        assert_eq!(cat.merge_podcast_episodes("s", &first, 100).unwrap(), 3);
+        cat.mark_podcast_played("s", "1", true).unwrap();
+        cat.set_podcast_file("s", "2", "a/2.mp3", 9).unwrap();
+        // One keeps its address, Two its title and date, Zero is dropped
+        let moved = [
+            podcast_item("new3", "n3", "Three", 30),
+            podcast_item("new2", "n2", "Two", 20),
+            podcast_item("new1", "u1", "One, fixed", 10),
+        ];
+        assert_eq!(cat.merge_podcast_episodes("s", &moved, 200).unwrap(), 1);
+        let ids: Vec<String> = cat.podcast_episodes("s").into_iter().map(|e| e.id).collect();
+        assert_eq!(ids, ["new3", "2", "1", "0"]);
+        let one = episode(&cat, "1");
+        assert!(one.played && one.in_feed);
+        assert_eq!((one.guid.as_str(), one.title.as_str()), ("new1", "One, fixed"));
+        let two = episode(&cat, "2");
+        assert_eq!((two.file.as_str(), two.url.as_str(), two.first_seen), ("a/2.mp3", "n2", 100));
+        assert!(!episode(&cat, "0").in_feed);
+        // the same reading again changes nothing, and Zero can come back
+        assert_eq!(cat.merge_podcast_episodes("s", &moved, 300).unwrap(), 0);
+        assert_eq!(cat.merge_podcast_episodes("s", &first, 400).unwrap(), 0);
+        assert!(episode(&cat, "0").in_feed);
+    }
+
+    #[test]
+    fn a_reused_guid_does_not_overwrite_another_episode() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cat = Catalog::open(Some(&dir.path().join("c.sqlite"))).unwrap();
+        cat.merge_podcast_episodes("s", &[podcast_item("1", "u1", "One", 10)], 1)
+            .unwrap();
+        cat.merge_podcast_episodes("s", &[podcast_item("x", "u1", "One", 10)], 2)
+            .unwrap();
+        let both = [
+            podcast_item("1", "u9", "Nine", 90),
+            podcast_item("x", "u1", "One", 10),
+        ];
+        assert_eq!(cat.merge_podcast_episodes("s", &both, 3).unwrap(), 1);
+        assert_eq!(cat.podcast_episodes("s").len(), 2);
+        assert_eq!(episode(&cat, "1").title, "One");
+    }
+
+    #[test]
+    fn a_player_reports_what_was_played_since_last_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cat = Catalog::open(Some(&dir.path().join("c.sqlite"))).unwrap();
+        let items = [podcast_item("a", "ua", "A", 1), podcast_item("b", "ub", "B", 2)];
+        cat.merge_podcast_episodes("s", &items, 1).unwrap();
+        let on = |id: &str, plays, position_ms| OnPlayer {
+            show: "s".into(),
+            episode: id.into(),
+            object: "x".into(),
+            plays,
+            position_ms,
+        };
+        let state = |cat: &Catalog, id: &str| {
+            let e = episode(cat, id);
+            (e.played, e.position_ms)
+        };
+        cat.read_podcast_player("ipod", &[on("a", 0, 400_000), on("b", 1, 0)])
+            .unwrap();
+        assert_eq!(state(&cat, "a"), (false, 400_000));
+        assert_eq!(state(&cat, "b"), (true, 0));
+        // another player is behind: the furthest wins
+        cat.read_podcast_player("zune", &[on("a", 0, 100_000)]).unwrap();
+        assert_eq!(state(&cat, "a"), (false, 400_000));
+        // marked unplayed: the same reading again does not undo that
+        cat.mark_podcast_played("s", "b", false).unwrap();
+        cat.read_podcast_player("ipod", &[on("a", 0, 400_000), on("b", 1, 0)])
+            .unwrap();
+        assert_eq!(state(&cat, "b"), (false, 0));
+        // left in the credits
+        cat.read_podcast_player("ipod", &[on("a", 0, 960_000)]).unwrap();
+        assert!(state(&cat, "a").0);
+        assert_eq!(cat.podcast_on_player("ipod").len(), 1);
+        assert_eq!(cat.podcast_on_player("zune").len(), 1);
     }
 
     struct NetworkPrefix;

@@ -199,7 +199,8 @@ fn open_trusted() -> (device::Session, u32) {
 /// WRITES TO THE ZUNE, step 1 of 2: puts one track on it under the album
 /// "media-ferry test" and leaves it there, so you can unplug the Zune and
 /// check Music ▸ Albums shows it with its cover and that it plays.
-/// Needs the key file, and ZUNE_TEST_TRACK set to an MP3 or AAC file.
+/// Needs the key file, and ZUNE_TEST_TRACK set to a music file. With
+/// ZUNE_TEST_LOSSLESS set, a FLAC, ALAC or WAV goes as WMA Lossless.
 #[test]
 #[ignore = "writes to a Zune on USB"]
 fn write_test_1_add() {
@@ -209,15 +210,24 @@ fn write_test_1_add() {
         std::path::PathBuf::from(std::env::var("ZUNE_TEST_TRACK").expect("set ZUNE_TEST_TRACK"));
     let (mut track, file) = match upload::prepare(&path, "", None) {
         upload::Ready::Track(t) => (t, path.clone()),
-        upload::Ready::Convert { track, what, rate } => {
+        upload::Ready::Convert {
+            mut track,
+            what,
+            shape,
+        } => {
+            use media_ferry::zune::convert::Preset;
+            let lossless = std::env::var_os("ZUNE_TEST_LOSSLESS").is_some();
+            let preset = Preset::for_ext(&media_ferry::ipod::tags::ext_of(&path.to_string_lossy()), lossless);
+            upload::as_preset(&mut track, preset);
             let ff = media_ferry::zune::convert::find("").expect("ffmpeg");
             let cache = std::env::temp_dir().join("media-ferry-zune-test");
             let started = std::time::Instant::now();
-            let out = media_ferry::zune::convert::converted(&ff, &cache, &path, "", rate)
+            let out = media_ferry::zune::convert::converted(&ff, &cache, &path, "", shape, preset)
                 .expect("convert");
             println!(
-                "{what} at {rate} Hz converted with {} in {:.1}s: {:.1} MB → {:.1} MB",
-                ff.encoder,
+                "{what} at {} Hz converted to {} in {:.1}s: {:.1} MB → {:.1} MB",
+                shape.rate,
+                preset.label(),
                 started.elapsed().as_secs_f64(),
                 std::fs::metadata(&path).unwrap().len() as f64 / 1e6,
                 std::fs::metadata(&out).unwrap().len() as f64 / 1e6
@@ -278,22 +288,29 @@ fn write_test_1_add() {
 
 /// WRITES TO THE ZUNE, step 2 of 2: deletes the track step 1 put on, and
 /// checks its album object and folders went too. Then unplug the Zune and
-/// check "media-ferry test" is gone from Music ▸ Albums.
+/// check "media-ferry test" is gone from Music ▸ Albums. ZUNE_TEST_ALBUM names
+/// another test album ("media-ferry lossless").
 #[test]
 #[ignore = "writes to a Zune on USB"]
 fn write_test_2_remove() {
     use media_ferry::zune::objects::{Link, Writer, ROOT};
+    let test_album = std::env::var("ZUNE_TEST_ALBUM").unwrap_or(TEST_ALBUM.into());
+    let test_album = test_album.as_str();
+    assert!(test_album.starts_with("media-ferry "), "only a test album");
     let (mut session, storage) = open_trusted();
     let before = session.music_tracks(&mut |_| {}).unwrap();
     let ours: Vec<u32> = before
         .iter()
-        .filter(|t| t.album == TEST_ALBUM)
+        .filter(|t| t.album == test_album)
         .map(|t| t.handle)
         .collect();
     assert!(
         !ours.is_empty(),
         "no test track on the Zune: run write_test_1_add first"
     );
+    for t in before.iter().filter(|t| t.album == test_album) {
+        println!("removing {:?} by {:?}", t.title, t.artist);
+    }
     let gone = Writer::new(&mut session, storage).delete_tracks(&ours);
     println!("deleted: {gone:?} of {ours:?}");
     assert_eq!(gone, ours);
@@ -309,12 +326,12 @@ fn write_test_2_remove() {
     println!("{} tracks (was {})", after.len(), before.len());
     assert_eq!(after.len(), before.len() - ours.len());
     assert!(
-        !after.iter().any(|t| t.album == TEST_ALBUM),
+        !after.iter().any(|t| t.album == test_album),
         "the test track is still listed"
     );
     let music = named(&mut session, ROOT, "Music").expect("Music folder");
     assert!(
-        named(&mut session, music, TEST_ALBUM).is_none(),
+        named(&mut session, music, test_album).is_none(),
         "the test folder is left"
     );
 
@@ -330,7 +347,7 @@ fn write_test_2_remove() {
             .map(|(h, _)| h)
     };
     let albums = named(&mut session, ROOT, "Albums").expect("Albums folder");
-    let alb = format!("{TEST_ALBUM}--{TEST_ALBUM}.alb");
+    let alb = format!("{test_album}--{test_album}.alb");
     assert!(
         named(&mut session, albums, &alb).is_none(),
         "the test album object is left after reconnecting"
@@ -759,6 +776,7 @@ fn sync_one_folder() {
         &root,
         &config.settings.zune_key_file,
         &config.settings.zune_ffmpeg,
+        config.zune_lossless() || std::env::var_os("ZUNE_TEST_LOSSLESS").is_some(),
         &mut cat,
         &work,
         &mut |_, _, _| {},
@@ -792,6 +810,144 @@ fn sync_one_folder() {
         missing.is_empty() && result.failed == 0,
         "not recorded: {missing:?}"
     );
+}
+
+/// WRITES TO THE ZUNE: one album, "media-ferry lossless", of the files in
+/// ZUNE_TEST_TRACKS (one path a line) as WMA Lossless, each titled with its
+/// bitrate, and leaves it there to play. Refuses when the album is on it
+/// already, and deletes nothing.
+#[test]
+#[ignore = "writes to a Zune on USB"]
+fn write_lossless_album() {
+    use media_ferry::zune::convert::{self, Preset};
+    use media_ferry::zune::objects::{Link, Writer};
+    use media_ferry::zune::upload;
+    const ALBUM: &str = "media-ferry lossless";
+    let paths = std::env::var("ZUNE_TEST_TRACKS").expect("set ZUNE_TEST_TRACKS");
+    let ff = convert::find("").expect("ffmpeg");
+    let tmp = tempfile::tempdir().unwrap();
+    let mut ready = Vec::new();
+    for (i, path) in paths.lines().filter(|l| !l.is_empty()).enumerate() {
+        let path = std::path::PathBuf::from(path);
+        let upload::Ready::Convert {
+            mut track, shape, ..
+        } = upload::prepare(&path, "", None)
+        else {
+            panic!("{path:?} goes as it is");
+        };
+        upload::as_preset(&mut track, Preset::Lossless);
+        let key = i.to_string();
+        let out = convert::converted(&ff, tmp.path(), &path, &key, shape, Preset::Lossless)
+            .expect("convert");
+        let bytes = std::fs::read(&out).unwrap();
+        let kbps = bytes.len() as u64 * 8 / track.duration_ms.max(1) as u64;
+        track.title = format!("{} kbps from {} kHz", kbps, shape.rate as f64 / 1000.0);
+        track.album = ALBUM.into();
+        track.album_artist = ALBUM.into();
+        track.artist = ALBUM.into();
+        track.track_no = i as u16 + 1;
+        track.disc = 1;
+        println!("{}. {:?}: {:.1} MB", i + 1, track.title, bytes.len() as f64 / 1e6);
+        ready.push((track, bytes));
+    }
+
+    let (mut session, storage) = open_trusted();
+    let before = session.music_tracks(&mut |_| {}).unwrap();
+    assert!(
+        !before.iter().any(|t| t.album == ALBUM),
+        "the test album is on the Zune already"
+    );
+    let mut sent = Vec::new();
+    let mut album = 0;
+    for (track, bytes) in &ready {
+        let t = std::time::Instant::now();
+        let pushed = Writer::new(&mut session, storage)
+            .push(track, bytes, None, &mut |_| {})
+            .expect("upload");
+        let mb = bytes.len() as f64 / 1e6;
+        println!("sent {:?} at {:.1} MB/s", track.title, mb / t.elapsed().as_secs_f64());
+        sent.push(pushed.handle);
+        album = pushed.album;
+    }
+    let after = session.music_tracks(&mut |_| {}).unwrap();
+    assert_eq!(after.len(), before.len() + sent.len());
+    for (handle, (_, bytes)) in sent.iter().zip(&ready) {
+        let t = after.iter().find(|t| t.handle == *handle).expect("listed");
+        assert_eq!((t.format, t.size), (0xB901, bytes.len() as u64));
+    }
+    assert_eq!(Link::references(&mut session, album).unwrap(), sent);
+    println!("{} tracks (was {})", after.len(), before.len());
+}
+
+/// Reads the library only: a few files spread over it (LOSSLESS_FILES, default
+/// 12) as WMA Lossless. Prints each one's size against its source and the
+/// plan's guess, and checks a 16-bit one decodes to exactly its source.
+#[test]
+#[ignore = "reads the library"]
+fn lossless_copies_of_real_files() {
+    use media_ferry::catalog::{Catalog, KIND_SOURCE};
+    use media_ferry::ipod::tags;
+    use media_ferry::zune::convert::{self, Preset, Shape};
+    use rayon::prelude::*;
+    let want: usize = std::env::var("LOSSLESS_FILES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(12);
+    let ff = convert::find("").expect("ffmpeg");
+    let root = std::path::PathBuf::from(AppConfig::load_without_detect().source_dir());
+    let cat = Catalog::open(None).expect("catalog");
+    let mut rows: Vec<_> = cat
+        .files_for(KIND_SOURCE, None)
+        .into_iter()
+        .filter(|r| {
+            let ext = tags::ext_of(&r.rel);
+            ext == ".flac" || ext == ".wav" || cat.codec(&r.content_key).as_deref() == Some("alac")
+        })
+        .collect();
+    rows.sort_by(|a, b| a.rel.cmp(&b.rel));
+    let step = (rows.len() / want).max(1);
+    let picked: Vec<_> = rows.into_iter().step_by(step).take(want).collect();
+    let tmp = tempfile::tempdir().unwrap();
+    let pcm = |p: &std::path::Path| {
+        let out = std::process::Command::new(&ff.path)
+            .args(["-nostdin", "-v", "error", "-i"])
+            .arg(p)
+            .args(["-map", "0:a:0", "-f", "s16le", "-"])
+            .output()
+            .unwrap();
+        out.stdout
+    };
+    picked.par_iter().for_each(|r| {
+        // copied first, so the network isn't in the timing
+        let ext = tags::ext_of(&r.rel);
+        let src = tmp.path().join(format!("{}{ext}", r.content_key.replace([':', '/'], "_")));
+        std::fs::copy(root.join(r.rel.replace('\\', "/")), &src).expect("copy");
+        let info = tags::read(&src).unwrap_or_default();
+        let shape = Shape {
+            rate: info.samplerate,
+            channels: info.channels,
+        };
+        let t = std::time::Instant::now();
+        let out = convert::converted(&ff, tmp.path(), &src, "", shape, Preset::Lossless).unwrap();
+        let secs = t.elapsed().as_secs_f64();
+        let (from, to) = (r.size as f64, std::fs::metadata(&out).unwrap().len());
+        let guess = convert::lossless_size(&ext, r.size, info.length_ms);
+        let exact = info.bits == 16 && matches!(info.samplerate, 44_100 | 48_000) && info.channels == 2;
+        println!(
+            "{ext} {}/{} {:>4.0}s: {:.1} → {:.1} MB ({:.2}×, {:.2} of the guess, {:.0} kb/s) in {secs:.1}s{}",
+            info.bits,
+            info.samplerate,
+            info.length_ms as f64 / 1000.0,
+            from / 1e6,
+            to as f64 / 1e6,
+            to as f64 / from,
+            to as f64 / guess as f64,
+            to as f64 * 8.0 / info.length_ms.max(1) as f64,
+            if exact { ", exact" } else { "" }
+        );
+        assert!(!exact || pcm(&src) == pcm(&out), "{} differs", r.rel);
+        assert!(to <= guess, "{}: bigger than the plan counts it", r.rel);
+    });
 }
 
 /// Read-only: the smallest album folders still to send, per file type (an
@@ -1517,4 +1673,94 @@ fn clear_zune() {
         free(&mut session)
     );
     assert_eq!((gone.len(), left, failed), (tracks.len(), 0, 0));
+}
+
+/// Resets the plugged-in Zune on USB (as a replug would; nothing on it
+/// changes), then opens a trusted session and reads its space.
+#[test]
+#[ignore = "resets a Zune on USB"]
+fn usb_reset_brings_the_zune_back() {
+    let found = device::list().into_iter().next().expect("no Zune on USB");
+    let t = std::time::Instant::now();
+    assert!(device::usb_reset(&found.serial), "it did not come back");
+    println!("back on the bus after {:.1}s", t.elapsed().as_secs_f64());
+    let (mut session, _) = open_trusted();
+    let free: u64 = session.storage().unwrap().iter().map(|s| s.free).sum();
+    println!("session open: {} · {:.2} GB free", session.found.serial, free as f64 / 1e9);
+}
+
+/// What the plugged-in Zune says it supports of what artist backgrounds need:
+/// the operations of its USB network link, and an id on artist objects. Reads only.
+#[test]
+#[ignore = "needs a Zune on USB"]
+fn print_artist_background_support() {
+    let found = device::list().into_iter().next().expect("no Zune on USB");
+    let mut s = device::Session::open(&found.serial, None).unwrap();
+    println!("{} · firmware {}", found.model.name(), s.firmware());
+    for op in [
+        0x9217u16, 0x9218, 0x9219, 0x922B, 0x922C, 0x922D, 0x922F, 0x9230, 0x9231,
+    ] {
+        println!("{op:#06x}: {}", s.info.operations.contains(&op));
+    }
+    match s.props_supported(0xB218) {
+        Ok(p) => println!(
+            "artist props {p:04x?} · id (0xDA97): {}",
+            p.contains(&0xDA97)
+        ),
+        Err(e) => println!("artist objects: {e}"),
+    }
+}
+
+/// WRITES TO THE ZUNE: adds the MP3 in ZUNE_TEST_TRACK once for each artist in
+/// ZUNE_ARTISTS ("AFI;Bob Dylan"; "Name=UUID" also
+/// sets its id), in the album "media-ferry test", so the HD
+/// counts them as just added. `write_test_2_remove` takes them off again.
+#[test]
+#[ignore = "writes to a Zune on USB"]
+fn add_test_song_for_artists() {
+    use media_ferry::zune::{objects::Writer, upload};
+    let path = std::path::PathBuf::from(std::env::var("ZUNE_TEST_TRACK").unwrap());
+    let upload::Ready::Track(track) = upload::prepare(&path, "", None) else {
+        panic!("needs a file the Zune plays as it is");
+    };
+    let bytes = std::fs::read(&path).unwrap();
+    let (mut session, storage) = open_trusted();
+    let mut ids = Vec::new();
+    let mut w = Writer::new(&mut session, storage);
+    for artist in std::env::var("ZUNE_ARTISTS").unwrap().split(';') {
+        let (artist, id) = artist.split_once('=').unwrap_or((artist, ""));
+        ids.push((artist.to_string(), id.to_string()));
+        let mut t = track.clone();
+        t.title = format!("{artist} test");
+        t.artist = artist.into();
+        t.album_artist = artist.into();
+        t.album = TEST_ALBUM.into();
+        let p = w.push(&t, &bytes, None, &mut |_| {}).expect("upload");
+        println!("{artist}: track {:#010x}, album {:#010x}", p.handle, p.album);
+    }
+    for a in session.artists().unwrap() {
+        if let Some((_, id)) = ids.iter().find(|(n, id)| *n == a.name && !id.is_empty()) {
+            session.set_artist_id(a.handle, id).unwrap();
+            println!("{}: id set on {:#010x}", a.name, a.handle);
+        }
+    }
+}
+
+/// WRITES TO THE ZUNE: the sync's artist picture step, with the music folder in
+/// ZUNE_LIBRARY. Uses a catalog of its own, so nothing counts as sent already,
+/// or the app's with ZUNE_APP_CATALOG set.
+#[test]
+#[ignore = "writes to a Zune on USB"]
+fn send_artist_pictures() {
+    let library = std::path::PathBuf::from(std::env::var("ZUNE_LIBRARY").unwrap());
+    let root = device::first_plugged().expect("no Zune on USB");
+    let dir = tempfile::tempdir().unwrap();
+    let own = dir.path().join("c.sqlite");
+    let app = std::env::var("ZUNE_APP_CATALOG").is_ok();
+    let mut cat = media_ferry::catalog::Catalog::open((!app).then_some(own.as_path())).unwrap();
+    let started = std::time::Instant::now();
+    let report = media_ferry::zune::artists::sync(&root, "", &library, &mut cat, &mut |_, _, _| {})
+        .expect("artist pictures");
+    println!("{report:?} in {:.1}s", started.elapsed().as_secs_f64());
+    println!("{:?}", report.summary());
 }

@@ -63,6 +63,8 @@ enum Screen {
     Devices,
     /// Choose music for this player (`picker.rs`).
     Picker,
+    /// Podcasts for this player (`podcast/screen.rs`).
+    Podcasts,
     /// What a sync would change, grouped by why (`PreviewPage`).
     Preview,
     Prompt,
@@ -101,6 +103,11 @@ struct App {
     pending_playlists: Option<crate::playlists::IpodPlan>,
     /// The Choose music screen, while it is open.
     picker: Option<crate::picker::Picker>,
+    /// The Podcasts screen, while it is open.
+    podcasts: Option<Box<crate::podcast::screen::PodcastScreen>>,
+    /// This player's podcasts for the dashboard and the Preview; None when
+    /// none are followed.
+    podcast_note: Option<PodcastNote>,
     /// Devices screen: the player whose chosen music `c` copies.
     copy_from: Option<String>,
     likes_idx: usize,
@@ -276,6 +283,7 @@ const ACTIONS: &[(&str, &str, &str, &str)] = &[
     ("1", "Sync library to the player", "sync", "Sync"),
     ("2", "Preview (added / modified / removed)", "plan", "Sync"),
     ("4", "Choose music for this player", "choose", "Sync"),
+    ("7", "Podcasts for this player", "podcasts", "Sync"),
     ("r", "Refresh the preview", "refresh", "Sync"),
     ("3", "Playlists (view and pull)", "playlists", "Playlists"),
     ("5", "Likes", "likes", "Likes & plays"),
@@ -330,6 +338,8 @@ impl App {
             likes_plan: None,
             pending_playlists: None,
             picker: None,
+            podcasts: None,
+            podcast_note: None,
             copy_from: None,
             likes_idx: 0,
             devices_idx: 0,
@@ -664,6 +674,7 @@ impl App {
     fn apply_scan(&mut self, config: AppConfig, report: ScanReport) {
         self.config = config;
         self.set_report(Some(report));
+        self.refresh_podcast_note();
         self.rebuild_preview();
         self.refresh_scrobble_cache();
         if !self.config.new_walkman.is_empty() {
@@ -714,6 +725,7 @@ impl App {
             "sync" => self.do_sync(),
             "plan" => self.do_plan(),
             "choose" => self.open_picker(),
+            "podcasts" => self.open_podcasts(),
             "refresh" => self.refresh_plan(),
             "playlists" => self.do_playlists(),
             "likes" => self.start_likes_refresh(),
@@ -893,7 +905,10 @@ impl App {
         let diff = self.plan_diff()?;
         let no_why = HashMap::new();
         let why = report.plan.as_ref().map(|p| &p.why).unwrap_or(&no_why);
-        Some(preview_from(&diff, why, &self.config.selection()))
+        let mut page = preview_from(&diff, why, &self.config.selection());
+        page.groups
+            .extend(self.podcast_note.as_ref().and_then(PodcastNote::group));
+        Some(page)
     }
 
     fn do_sync(&mut self) {
@@ -986,6 +1001,86 @@ impl App {
                     TaskResult::PickerPlaylists { notes, cache }
                 });
             }
+        }
+    }
+
+    fn podcast_player(&self) -> crate::podcast::screen::Player {
+        let report = self.report.as_ref();
+        let held = report
+            .and_then(|r| r.device_scans.get(&self.config.dest_drive()))
+            .map_or(0, |s| s.total_size());
+        let music = report
+            .and_then(|r| r.plan.as_ref())
+            .map_or(0, source_planned_bytes);
+        crate::podcast::screen::Player::of(&self.config, self.config.dest_budget_bytes(held), music)
+    }
+
+    fn open_podcasts(&mut self) {
+        match crate::podcast::screen::PodcastScreen::open(self.podcast_player()) {
+            Ok(screen) => {
+                self.toast.clear();
+                self.podcasts = Some(Box::new(screen));
+                self.screen = Screen::Podcasts;
+            }
+            Err(e) => self.toast = format!("could not open your podcasts: {e}"),
+        }
+    }
+
+    fn handle_podcasts(&mut self, key: KeyEvent) {
+        match self.podcasts.as_mut() {
+            Some(screen) => {
+                let outcome = screen.key(key);
+                self.podcast_outcome(outcome);
+            }
+            None => self.screen = Screen::Dashboard,
+        }
+    }
+
+    /// What the Podcasts screen's feed checks and searches have done.
+    fn poll_podcasts(&mut self) {
+        if let Some(screen) = self.podcasts.as_mut() {
+            let outcome = screen.poll();
+            self.podcast_outcome(outcome);
+        }
+    }
+
+    fn podcast_outcome(&mut self, outcome: crate::podcast::screen::Outcome) {
+        use crate::podcast::screen::Outcome;
+        let leave = match outcome {
+            Outcome::Stay => false,
+            Outcome::Leave => true,
+            Outcome::Save { rules, leave } => {
+                self.config.settings.active_profile_mut().podcasts = rules.clone();
+                let saved = self.config.persist();
+                if let Some(screen) = self.podcasts.as_mut() {
+                    match &saved {
+                        Ok(_) => screen.saved(rules),
+                        Err(e) => screen.note = Err(format!("could not save sync.json: {e}")),
+                    }
+                }
+                leave && saved.is_ok()
+            }
+        };
+        if leave {
+            self.podcasts = None;
+            self.screen = Screen::Dashboard;
+            self.refresh_podcast_note();
+            self.rebuild_preview();
+        }
+    }
+
+    /// Reads this player's podcasts again for the dashboard and the Preview.
+    fn refresh_podcast_note(&mut self) {
+        use crate::podcast::{screen::PodcastScreen, store::Store};
+        self.podcast_note = None;
+        if !action_enabled(&self.config, "podcasts") {
+            return;
+        }
+        let followed = Store::load().is_ok_and(|s| !s.podcasts.is_empty());
+        if followed {
+            self.podcast_note = PodcastScreen::open(self.podcast_player())
+                .ok()
+                .map(|s| PodcastNote::of(&s));
         }
     }
 
@@ -1455,6 +1550,18 @@ impl App {
                     self.config.settings.copy_workers = n.max(1);
                 }
             }
+            "podcast_max" => match answer.parse::<f64>() {
+                Ok(n) if n.is_finite() && n >= 0.0 => {
+                    self.config.settings.active_profile_mut().podcasts.max_gb = n;
+                    self.refresh_podcast_note();
+                    self.rebuild_preview();
+                }
+                _ => {
+                    self.toast = "use a number of GB, or 0 for no limit".into();
+                    self.screen = back;
+                    return;
+                }
+            },
             "excluded" => self.config.settings.excluded_albums = answer,
             "lb_token" => {
                 if self.busy {
@@ -1522,6 +1629,7 @@ impl App {
             Screen::Likes => self.handle_likes(key.code),
             Screen::Devices => self.handle_devices(key.code),
             Screen::Picker => self.handle_picker(key),
+            Screen::Podcasts => self.handle_podcasts(key),
             Screen::Prompt => self.handle_prompt(key),
             Screen::Confirm => self.handle_confirm(key),
             Screen::Loading => {}
@@ -1593,6 +1701,7 @@ impl App {
                     }
                     "known" => self.open_devices(),
                     "selection" => self.open_picker(),
+                    "podcasts" => self.dispatch("podcasts"),
                     "step_likes" | "step_navidrome" | "step_audiomuse" | "step_lb_plays" => {
                         let on = toggle_sync_step(&mut self.config, kind);
                         let _ = self.config.persist();
@@ -1600,6 +1709,7 @@ impl App {
                     }
                     "creds_file" => {}
                     "zune_check" => self.check_zune(),
+                    "zune_lossless" => self.toast = toggle_zune_lossless(&mut self.config),
                     "sd" | "sd_max" | "dest" if !self.config.settings.has_sd_slot() => {
                         self.toast = if self.config.is_zune() {
                             "a Zune has no SD card — music always goes to the Zune".into()
@@ -2333,6 +2443,8 @@ fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
         ("workers", "Copy workers"),
         ("excluded", "Excluded albums"),
         ("selection", "Music on this player (⏎ choose)"),
+        ("podcasts", "Podcasts (⏎ choose)"),
+        ("podcast_max", "Podcast limit GB (0=none)"),
         ("lb_token", "ListenBrainz token (- clears)"),
         ("lb_user", "ListenBrainz user"),
         ("lb_url", "ListenBrainz API (blank=public)"),
@@ -2351,7 +2463,8 @@ fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
         ("step_lb_plays", "Sync: ListenBrainz play counts (iPod)"),
         ("zune_keys", "Zune key file (- = ~/.mtpz-data)"),
         ("zune_check", "Zune connection"),
-        ("zune_ffmpeg", "Zune ffmpeg, for AAC 256k (- = find one)"),
+        ("zune_lossless", "Zune: lossless music as"),
+        ("zune_ffmpeg", "Zune ffmpeg, for converting (- = find one)"),
         ("creds_file", "Credentials saved in"),
     ]
 }
@@ -2404,6 +2517,32 @@ fn sync_step_value(config: &AppConfig, kind: &str) -> String {
     match idle {
         Some(why) => format!("on ({why}) — ⏎ turn off"),
         None => "on — ⏎ turn off".into(),
+    }
+}
+
+fn zune_lossless_value(config: &AppConfig) -> String {
+    if !config.is_zune() {
+        "(not a Zune)".into()
+    } else if config.zune_lossless() {
+        "WMA Lossless — ⏎ use AAC 256k (about a quarter the size)".into()
+    } else {
+        "AAC 256k — ⏎ use WMA Lossless".into()
+    }
+}
+
+/// Switches this Zune between AAC and WMA Lossless; returns what to say.
+fn toggle_zune_lossless(config: &mut AppConfig) -> String {
+    if !config.is_zune() {
+        return "only for a Zune".into();
+    }
+    let on = !config.zune_lossless();
+    config.settings.active_profile_mut().zune_lossless = on;
+    let _ = config.persist();
+    if on {
+        "lossless music goes on as WMA Lossless; copies already on it are sent again while they fit"
+            .into()
+    } else {
+        "lossless music goes on as AAC 256k; lossless copies are sent again as AAC".into()
     }
 }
 
@@ -2490,6 +2629,17 @@ fn settings_value(app: &App, kind: &str) -> String {
         "workers" => app.config.settings.copy_workers.to_string(),
         "excluded" => app.config.settings.excluded_albums.clone(),
         "selection" => app.config.selection().summary(),
+        "podcasts" if !action_enabled(&app.config, "podcasts") => "not on this player".into(),
+        "podcasts" => match &app.podcast_note {
+            Some(n) => format!("{} of {} followed", n.on, n.followed),
+            None => "none".into(),
+        },
+        "podcast_max" => app
+            .config
+            .settings
+            .active_profile()
+            .map_or(0.0, |p| p.podcasts.max_gb)
+            .to_string(),
         "lb_token" => mask(&app.config.credentials.listenbrainz_token),
         "lb_user" => {
             let creds = &app.config.credentials;
@@ -2535,6 +2685,7 @@ fn settings_value(app: &App, kind: &str) -> String {
         }
         "creds_file" => Credentials::path().display().to_string(),
         "zune_keys" => crate::zune::keys::status(&app.config.settings.zune_key_file),
+        "zune_lossless" => zune_lossless_value(&app.config),
         "zune_ffmpeg" => crate::zune::convert::status(&app.config.settings.zune_ffmpeg),
         "zune_check" => "⏎ open the Zune and try the MTPZ handshake (writes nothing)".into(),
         _ => String::new(),
@@ -2607,6 +2758,7 @@ fn draw(frame: &mut Frame, app: &App) {
         Screen::Likes => draw_likes(frame, area, app),
         Screen::Devices => draw_devices(frame, area, app),
         Screen::Picker => draw_picker(frame, area, app),
+        Screen::Podcasts => draw_podcasts(frame, area, app),
         Screen::Prompt => {
             draw_parent(frame, area, app);
             draw_prompt(frame, area, app);
@@ -2627,6 +2779,7 @@ fn draw_parent(frame: &mut Frame, area: Rect, app: &App) {
         Screen::Likes => draw_likes(frame, area, app),
         Screen::Devices => draw_devices(frame, area, app),
         Screen::Picker => draw_picker(frame, area, app),
+        Screen::Podcasts => draw_podcasts(frame, area, app),
         _ => draw_dashboard(frame, area, app),
     }
 }
@@ -3197,7 +3350,146 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     draw_dashboard_footer(frame, rows[3], app);
 }
 
+/// This player's podcasts in numbers, read when the plan or the choice
+/// changes, not on every frame.
+struct PodcastNote {
+    followed: usize,
+    /// Followed podcasts with a rule for this player.
+    on: usize,
+    /// Episodes new since their podcast was last opened.
+    fresh: usize,
+    /// Episodes chosen: on the player after a sync.
+    chosen: usize,
+    add: Vec<PreviewRow>,
+    remove: Vec<PreviewRow>,
+    add_bytes: u64,
+}
+
+impl PodcastNote {
+    fn of(s: &crate::podcast::screen::PodcastScreen) -> Self {
+        use crate::podcast::rules::Action;
+        let mut note = Self {
+            followed: s.store.podcasts.len(),
+            on: s
+                .store
+                .podcasts
+                .iter()
+                .filter(|p| s.rule_of(&p.id).is_some())
+                .count(),
+            fresh: s.episodes.iter().filter(|e| s.is_fresh(e)).count(),
+            chosen: 0,
+            add: Vec::new(),
+            remove: Vec::new(),
+            add_bytes: s.changes(None).0,
+        };
+        for (e, d) in s.episodes.iter().zip(&s.decided) {
+            let Some(d) = d else { continue };
+            if matches!(d.action, Action::Add | Action::Keep) {
+                note.chosen += 1;
+            }
+            let (sign, rows) = match d.action {
+                Action::Add => ("+", &mut note.add),
+                Action::Remove => ("−", &mut note.remove),
+                _ => continue,
+            };
+            rows.push(PreviewRow {
+                sign,
+                name: format!("{} · {}", e.title, s.title_of(&e.show)),
+                count: walkman::human_size(d.bytes),
+                why: d.why.text().into(),
+            });
+        }
+        note
+    }
+
+    fn line(&self) -> Line<'static> {
+        let mut spans = vec![Span::raw("Podcasts  ")];
+        if crate::podcast::screen::SYNCS {
+            spans.extend([
+                Span::styled(
+                    format!("+{}", self.add.len()),
+                    Style::default().fg(UI_GREEN),
+                ),
+                Span::raw(" add   "),
+                Span::styled(
+                    format!("−{}", self.remove.len()),
+                    Style::default().fg(UI_RED),
+                ),
+                Span::raw(" remove"),
+            ]);
+        } else {
+            spans.push(Span::raw(format!(
+                "{} episode{} chosen",
+                self.chosen,
+                if self.chosen == 1 { "" } else { "s" }
+            )));
+            spans.push(Span::styled(
+                " · not synced yet",
+                Style::default().fg(UI_YELLOW),
+            ));
+        }
+        if self.fresh > 0 {
+            spans.push(Span::styled(
+                format!(" · {} new", self.fresh),
+                Style::default().fg(UI_GREEN),
+            ));
+        }
+        Line::from(spans)
+    }
+
+    /// The Preview's group; podcasts are not in its album or file counts.
+    fn group(&self) -> Option<PreviewGroup> {
+        if self.add.is_empty() && self.remove.is_empty() {
+            return None;
+        }
+        // as many of each as fit, so a long list going on can't hide the
+        // episodes coming off
+        let half = PREVIEW_ROWS / 2;
+        let removed = self
+            .remove
+            .len()
+            .min(half.max(PREVIEW_ROWS.saturating_sub(self.add.len())));
+        let added = self.add.len().min(PREVIEW_ROWS - removed);
+        let mut rows = self.add[..added].to_vec();
+        rows.extend_from_slice(&self.remove[..removed]);
+        let more = self.add.len() + self.remove.len() - rows.len();
+        if more > 0 {
+            rows.push(PreviewRow {
+                sign: "…",
+                name: format!("{more} more episodes"),
+                count: String::new(),
+                why: String::new(),
+            });
+        }
+        Some(PreviewGroup {
+            title: format!(
+                "Podcasts{}  +{} · −{} · {}",
+                if crate::podcast::screen::SYNCS {
+                    ""
+                } else {
+                    " (not synced yet)"
+                },
+                self.add.len(),
+                self.remove.len(),
+                walkman::human_size(self.add_bytes)
+            ),
+            color: theme::AMBER,
+            rows,
+        })
+    }
+}
+
 fn sync_change_lines(app: &App) -> Vec<Line<'static>> {
+    let mut lines = music_change_lines(app);
+    if let Some(note) = &app.podcast_note {
+        // under the music, which comes first or second
+        let at = lines.len().min(2);
+        lines.insert(at, note.line());
+    }
+    lines
+}
+
+fn music_change_lines(app: &App) -> Vec<Line<'static>> {
     if !app.plan_shown {
         return vec![
             Line::from(Span::styled(
@@ -3969,13 +4261,29 @@ fn draw_text(frame: &mut Frame, area: Rect, app: &App) {
     );
 }
 
+fn draw_podcasts(frame: &mut Frame, area: Rect, app: &App) {
+    if let Some(screen) = &app.podcasts {
+        crate::podcast::draw::draw(frame, area, screen);
+        // a popup can reach the first row of a low terminal
+        let popup = !matches!(screen.overlay, crate::podcast::screen::Overlay::None);
+        if !popup || area.height >= 32 {
+            draw_status(frame, area, app);
+        }
+    }
+}
+
 fn draw_picker(frame: &mut Frame, area: Rect, app: &App) {
     if let Some(picker) = &app.picker {
         crate::picker::draw(frame, area, picker);
     }
+    draw_status(frame, area, app);
+}
+
+/// The player's status on the right of a screen's title row.
+fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
     let status = header(app);
     let row = Rect { height: 1, ..area };
-    // the status gives way to the picker's own title on a narrow screen
+    // the status gives way to the screen's own title on a narrow screen
     if status.width() as u16 + 64 <= area.width {
         frame.render_widget(Paragraph::new(status).alignment(Alignment::Right), row);
     }
@@ -5112,7 +5420,7 @@ fn action_enabled(config: &AppConfig, action: &str) -> bool {
     if config.is_zune() {
         return zune_action(action);
     }
-    if action == "ipod_db" || action == "navidrome" {
+    if action == "ipod_db" || action == "navidrome" || action == "podcasts" {
         return config.is_ipod();
     }
     if action == "eject" {
@@ -5131,6 +5439,7 @@ fn zune_action(action: &str) -> bool {
     matches!(
         action,
         "choose"
+            | "podcasts"
             | "sync"
             | "plan"
             | "refresh"
@@ -5224,6 +5533,7 @@ pub fn run() -> Result<()> {
     app.rescan();
     let result = loop {
         app.poll_task();
+        app.poll_podcasts();
         PLACEMENTS.with_borrow_mut(Vec::clear);
         terminal.draw(|f| draw(f, &app))?;
         if let Some(images) = images.as_mut() {
@@ -6369,6 +6679,55 @@ mod dest_bar_tests {
             .any(|(k, _, a, g)| *k == "4" && *a == "choose" && *g == "Sync"));
         let fields = super::settings_fields(&super::App::new().config);
         assert!(fields.iter().any(|(k, _)| *k == "selection"));
+    }
+
+    #[test]
+    fn podcasts_are_on_key_7_for_players_that_take_them() {
+        assert!(super::ACTIONS
+            .iter()
+            .any(|(k, _, a, g)| *k == "7" && *a == "podcasts" && *g == "Sync"));
+        let mut config = super::App::new().config;
+        for (kind, on) in [("ipod", true), ("zune", true), ("cinder", false)] {
+            config.set_device_kind(kind);
+            assert_eq!(super::action_enabled(&config, "podcasts"), on, "{kind}");
+        }
+    }
+
+    #[test]
+    fn dashboard_and_preview_name_the_podcasts() {
+        let row = |sign, i: usize| super::PreviewRow {
+            sign,
+            name: format!("Episode {i} · The Tide"),
+            count: "1.0 MB".into(),
+            why: "rule".into(),
+        };
+        let mut note = super::PodcastNote {
+            followed: 2,
+            on: 1,
+            fresh: 3,
+            chosen: 12,
+            add: (0..12).map(|i| row("+", i)).collect(),
+            remove: vec![row("−", 90), row("−", 91)],
+            add_bytes: 12 << 20,
+        };
+        let group = note.group().unwrap();
+        assert_eq!(group.rows.len(), super::PREVIEW_ROWS + 1);
+        assert_eq!(group.rows.iter().filter(|r| r.sign == "−").count(), 2);
+        assert_eq!(group.rows.last().unwrap().name, "6 more episodes");
+        let mut app = super::App::new();
+        note.add.truncate(1);
+        assert_eq!(note.group().unwrap().rows.len(), 3);
+        app.podcast_note = Some(note);
+        let body = render(&app, 126, 42);
+        assert!(body.contains("12 episodes chosen"), "{body}");
+        assert!(body.contains("3 new"), "{body}");
+        assert_eq!(
+            body.contains("not synced yet"),
+            !crate::podcast::screen::SYNCS
+        );
+        app.podcast_note.as_mut().unwrap().add.clear();
+        app.podcast_note.as_mut().unwrap().remove.clear();
+        assert!(app.podcast_note.as_ref().unwrap().group().is_none());
     }
 }
 

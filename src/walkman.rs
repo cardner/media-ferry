@@ -122,6 +122,15 @@ pub struct DeviceProfile {
         skip_serializing_if = "crate::selection::Selection::is_default"
     )]
     pub selection: crate::selection::Selection,
+    /// Which podcast episodes go on this player. See `podcast/rules.rs`.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::podcast::rules::PodcastSelection::is_default"
+    )]
+    pub podcasts: crate::podcast::rules::PodcastSelection,
+    /// Zune: lossless music goes on as WMA Lossless instead of AAC 256k.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub zune_lossless: bool,
 }
 
 fn is_true(v: &bool) -> bool {
@@ -167,6 +176,8 @@ impl Default for DeviceProfile {
             sample_seed: 0,
             keep_existing: false,
             selection: crate::selection::Selection::default(),
+            podcasts: Default::default(),
+            zune_lossless: false,
         }
     }
 }

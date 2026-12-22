@@ -81,6 +81,14 @@ impl AppConfig {
     pub fn is_ipod(&self) -> bool {
         self.settings.device_kind() == walkman::KIND_IPOD
     }
+    /// Zune: lossless music goes on as WMA Lossless (else AAC 256k).
+    pub fn zune_lossless(&self) -> bool {
+        self.is_zune()
+            && self
+                .settings
+                .active_profile()
+                .is_some_and(|p| p.zune_lossless)
+    }
     pub fn is_zune(&self) -> bool {
         self.settings.device_kind() == walkman::KIND_ZUNE
     }
@@ -366,6 +374,9 @@ pub struct LibraryPlan {
     /// library rel -> the device rel the copy is still under), so the copy is
     /// renamed into place instead of deleted and copied again.
     pub moves: HashMap<String, String>,
+    /// Zune: files on it (folded rels) to send again, unchanged, as the
+    /// player's format for lossless music was changed (`zune_reconvert`).
+    pub reconvert: HashSet<String>,
 }
 
 /// A Navidrome playlist written to a Walkman because its selection chose it.
@@ -1243,12 +1254,61 @@ pub fn catalog_index_line(config: &AppConfig, report: &ScanReport) -> String {
 /// A progress callback: message, done, total.
 pub type ProgressFn<'a> = &'a mut dyn FnMut(&str, u64, u64);
 
-/// Zune: what a library file takes on the Zune, for the plan's budget.
-/// Nothing when it is there already (the budget is the Zune's free space);
-/// for a file that is converted, the converted file's size once it is in the
-/// cache, else one from its length (read by a full index), else an estimate
-/// on the safe side (`convert::SIZE_RATIO`).
-fn zune_cost(cat: &Catalog, src_root: &str, e: &FileEntry, on_zune: Option<&DeviceScan>) -> u64 {
+/// Zune: what a library file is converted to before it goes on, or None when
+/// it goes as it is. An `.m4a` whose codec no Preview has read yet counts as
+/// AAC.
+fn zune_preset(cat: &Catalog, e: &FileEntry, lossless: bool) -> Option<crate::zune::convert::Preset> {
+    let ext = crate::ipod::tags::ext_of(&e.rel_path);
+    let converted = match ext.as_str() {
+        ".mp3" | ".wma" => false,
+        ".m4a" | ".mp4" => cat.codec(&e.content_key).as_deref() == Some("alac"),
+        _ => true,
+    };
+    converted.then(|| crate::zune::convert::Preset::for_ext(&ext, lossless))
+}
+
+/// Zune: the size of a library file once converted with `preset`: the
+/// converted file's own when it is in the cache, else one from its length
+/// (read by a full index), else an estimate on the safe side.
+fn zune_converted_size(
+    cat: &Catalog,
+    src_root: &str,
+    e: &FileEntry,
+    preset: crate::zune::convert::Preset,
+) -> u64 {
+    use crate::zune::convert::{self, Preset, DSD_SIZE_RATIO, SIZE_RATIO};
+    let src = Path::new(src_root).join(&e.rel_path);
+    let cached = convert::cache_path(&convert::cache_dir(), &e.content_key, &src, preset);
+    if let Ok(m) = fs::metadata(&cached) {
+        if m.len() > 0 {
+            return m.len();
+        }
+    }
+    let ext = crate::ipod::tags::ext_of(&e.rel_path);
+    let length = cat.length_ms(&e.content_key);
+    if preset == Preset::Lossless {
+        return convert::lossless_size(&ext, e.size, length.unwrap_or(0));
+    }
+    if let Some(ms) = length {
+        return convert::estimated_size(ms).min(e.size);
+    }
+    let ratio = if matches!(ext.as_str(), ".dsf" | ".dff") {
+        DSD_SIZE_RATIO
+    } else {
+        SIZE_RATIO
+    };
+    (e.size as f64 * ratio) as u64
+}
+
+/// Zune: what a library file takes on the Zune, for the plan's budget. Nothing
+/// when it is there already: the budget is the Zune's free space.
+fn zune_cost(
+    cat: &Catalog,
+    src_root: &str,
+    e: &FileEntry,
+    on_zune: Option<&DeviceScan>,
+    lossless: bool,
+) -> u64 {
     let rel = storage::fold_rel(&e.rel_path);
     // on the Zune already costs nothing, unless it goes again, converted
     if on_zune.is_some_and(|s| {
@@ -1257,34 +1317,79 @@ fn zune_cost(cat: &Catalog, src_root: &str, e: &FileEntry, on_zune: Option<&Devi
     }) {
         return 0;
     }
-    let ext = crate::ipod::tags::ext_of(&e.rel_path);
-    let converted = match ext.as_str() {
-        ".mp3" | ".wma" => false,
-        // known once a Preview has looked; an unknown one counts at full size
-        ".m4a" | ".mp4" => cat.codec(&e.content_key).as_deref() == Some("alac"),
-        _ => true,
-    };
-    if !converted {
-        return e.size;
+    match zune_preset(cat, e, lossless) {
+        Some(preset) => zune_converted_size(cat, src_root, e, preset),
+        None => e.size,
     }
-    let src = Path::new(src_root).join(&e.rel_path);
-    let cached =
-        crate::zune::convert::cache_path(&crate::zune::convert::cache_dir(), &e.content_key, &src);
-    if let Ok(m) = fs::metadata(&cached) {
-        if m.len() > 0 {
-            return m.len();
+}
+
+/// Zune: planned files Media Ferry put on it converted to the other format
+/// than the player is set to now. Going to lossless, only as many as fit in
+/// `room` beside the rest of the plan: the others keep their AAC copy, so the
+/// setting never takes music off. Going to AAC, all of them.
+fn zune_reconvert(
+    config: &AppConfig,
+    cat: &Catalog,
+    src_root: &str,
+    plan: &LibraryPlan,
+    mut room: u64,
+    result: &mut SyncResult,
+) -> HashSet<String> {
+    use crate::zune::convert::{estimated_size, Preset};
+    let mut out = HashSet::new();
+    let root = config.internal_drive();
+    let Some(serial) = crate::zune::device::serial_of(&root) else {
+        return out;
+    };
+    let sent: HashMap<String, u16> = cat
+        .zune_objects(serial)
+        .into_values()
+        .filter(|o| !o.adopted && o.format != 0)
+        .map(|o| (storage::fold_rel(&o.rel), o.format))
+        .collect();
+    let desired: HashSet<String> = plan
+        .desired_files
+        .iter()
+        .map(|d| storage::fold_rel(d))
+        .collect();
+    let mut files: Vec<(&FileEntry, String)> = plan
+        .source_files
+        .values()
+        .flatten()
+        .map(|e| (e, storage::fold_rel(&e.rel_path)))
+        .filter(|(_, rel)| sent.contains_key(rel) && desired.contains(rel))
+        .collect();
+    files.sort_by(|a, b| a.1.cmp(&b.1));
+    let lossless = config.zune_lossless();
+    let mut kept = 0usize;
+    for (e, rel) in files {
+        let Some(preset) = zune_preset(cat, e, lossless) else {
+            continue;
+        };
+        if sent[&rel] == preset.format() {
+            continue;
         }
+        if preset == Preset::Lossless {
+            let now = cat.length_ms(&e.content_key).map_or(0, estimated_size);
+            let more = zune_converted_size(cat, src_root, e, preset).saturating_sub(now);
+            if more > room {
+                kept += 1;
+                continue;
+            }
+            room -= more;
+        }
+        out.insert(rel);
     }
-    use crate::zune::convert::{estimated_size, DSD_SIZE_RATIO, SIZE_RATIO};
-    if let Some(ms) = cat.length_ms(&e.content_key) {
-        return estimated_size(ms).min(e.size);
+    if !out.is_empty() {
+        let to = Preset::for_ext("", lossless).label();
+        result.log(format!("Zune: {} tracks on it are sent again as {to}", out.len()));
     }
-    let ratio = if matches!(ext.as_str(), ".dsf" | ".dff") {
-        DSD_SIZE_RATIO
-    } else {
-        SIZE_RATIO
-    };
-    (e.size as f64 * ratio) as u64
+    if kept > 0 {
+        result.log(format!(
+            "Zune: {kept} tracks stay as AAC — no room for them as WMA Lossless"
+        ));
+    }
+    out
 }
 
 /// Zune: tracks that were on the Zune before Media Ferry and match a library
@@ -1392,6 +1497,7 @@ pub fn build_library_plan(
             .unwrap_or(0)
     };
     let budget = config.dest_budget_bytes(held);
+    let lossless = config.zune_lossless();
     result.log(format!(
         "Destination: {dest_label} ({dest_drive}), budget {}",
         walkman::human_size(budget)
@@ -1421,7 +1527,7 @@ pub fn build_library_plan(
         for (folder, size) in folder_sizes.iter_mut() {
             *size = source_files
                 .get(folder)
-                .map(|v| v.iter().map(|e| zune_cost(cat, &src, e, on_zune)).sum())
+                .map(|v| v.iter().map(|e| zune_cost(cat, &src, e, on_zune, lossless)).sum())
                 .unwrap_or(0);
         }
     }
@@ -1437,7 +1543,7 @@ pub fn build_library_plan(
         let zune = config.is_zune();
         let cost = |e: &FileEntry| {
             if zune {
-                zune_cost(cat, &src, e, on_zune)
+                zune_cost(cat, &src, e, on_zune, lossless)
             } else {
                 e.size
             }
@@ -1501,6 +1607,14 @@ pub fn build_library_plan(
                 plan.desired_files.insert(e.rel_path.clone());
             }
         }
+    }
+    if config.is_zune() {
+        let room = if budget > 0 {
+            budget.saturating_sub(used)
+        } else {
+            u64::MAX
+        };
+        plan.reconvert = zune_reconvert(config, cat, &src, &plan, room, result);
     }
     if config.is_ipod() {
         add_playlist_tracks(
@@ -2333,10 +2447,13 @@ fn build_copy_jobs_inner(
                 .cloned()
                 .or_else(|| dest_manifest.lookup(rel).map(|r| r.content_key.clone()))
                 .unwrap_or_default();
-            if dest_manifest.up_to_date(rel, entry.size, entry.mtime, dest_size, source_key) {
+            let again = plan.reconvert.contains(&storage::fold_rel(source_rel));
+            if !again
+                && dest_manifest.up_to_date(rel, entry.size, entry.mtime, dest_size, source_key)
+            {
                 continue;
             }
-            if let Some((dst_size, _)) = dest_meta {
+            if let Some((dst_size, _)) = dest_meta.filter(|_| !again) {
                 let sk = source_key.unwrap_or("");
                 let both = !sk.is_empty() && !dest_key.is_empty();
                 if both && dest_key == sk && entry.size == dst_size {
@@ -3129,6 +3246,7 @@ fn cleanup_zune(
             &config.dest_drive(),
             &config.settings.zune_key_file,
             &config.settings.zune_ffmpeg,
+            config.zune_lossless(),
             &mut cat,
             &work,
             progress,
@@ -3249,16 +3367,15 @@ pub fn sync_library_with(
             if convert > 0 {
                 use crate::zune::convert;
                 let setting = &config.settings.zune_ffmpeg;
+                let lossless = config.zune_lossless();
+                let to = convert::Preset::for_ext("", lossless).label();
                 r.log(match convert::find(setting) {
                     Ok(ff) => format!(
-                        "Zune: {convert} of these (FLAC, ALAC and the like) are converted to AAC {} first, with {} ({}); converted files are kept for next time",
-                        convert::BITRATE,
-                        crate::zune::keys::shown(&ff.path),
-                        ff.encoder
+                        "Zune: {convert} of these (FLAC, ALAC and the like) are converted to {to} first, with {}; converted files are kept for next time",
+                        convert::tool(&ff, lossless)
                     ),
                     Err(why) if setting.trim().is_empty() && convert::can_fetch() => format!(
-                        "Zune: {convert} of these (FLAC, ALAC and the like) are converted to AAC {} first; {why}, so the sync downloads one",
-                        convert::BITRATE
+                        "Zune: {convert} of these (FLAC, ALAC and the like) are converted to {to} first; {why}, so the sync downloads one"
                     ),
                     Err(why) => format!(
                         "Zune: {convert} of these (FLAC, ALAC and the like) need converting, and will be skipped: {why}"
@@ -3298,6 +3415,23 @@ pub fn sync_library_with(
         // likes after the uploads, so hearts can go on the tracks just sent
         progress("Zune: syncing likes", 0, 0);
         before_ipod_db(&mut result);
+        if let Ok(mut cat) = Catalog::open(None) {
+            let sent = crate::zune::artists::sync(
+                &config.dest_drive(),
+                &config.settings.zune_key_file,
+                Path::new(&config.source_dir()),
+                &mut cat,
+                progress,
+            );
+            match sent {
+                Ok(report) => {
+                    if let Some(line) = report.summary() {
+                        result.log(line);
+                    }
+                }
+                Err(e) => result.log(format!("Zune: artist pictures not sent: {e}")),
+            }
+        }
         return result;
     }
     let dest = config.dest_drive();
@@ -3403,6 +3537,7 @@ fn sync_zune(
         &dest,
         &config.settings.zune_key_file,
         &config.settings.zune_ffmpeg,
+        config.zune_lossless(),
         &mut cat,
         &work,
         progress,
@@ -4566,6 +4701,81 @@ mod tests {
         };
         let (wanted, logs) = plan_now(&config, &cat);
         assert_eq!(wanted, ["B/y/1.flac"], "{logs:?}");
+    }
+
+    #[test]
+    fn a_zune_set_to_lossless_upgrades_only_what_fits() {
+        use crate::zune::objects::format::{M4A, MP3, WMA};
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        let files = ["A/x/1.flac", "A/x/2.flac", "A/x/3.flac", "A/x/4.mp3"];
+        fs::create_dir_all(lib.join("A/x")).unwrap();
+        for rel in files {
+            fs::write(lib.join(rel), vec![0u8; 100_000]).unwrap();
+        }
+        let mut config = test_config("zune://test-serial", crate::walkman::KIND_ZUNE);
+        config.settings.source_dir = lib.to_string_lossy().into_owned();
+        config.settings.playlist_dir = tmp.path().join("none").to_string_lossy().into_owned();
+        // each FLAC is counted at 110,000 + 65,536 bytes as WMA Lossless
+        config.settings.active_profile_mut().internal_max_gb =
+            400_000.0 / (1024.0 * 1024.0 * 1024.0);
+        let mut cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
+        let mut on_zune = DeviceScan::default();
+        let mut objects = Vec::new();
+        for (i, (rel, format)) in files.iter().zip([M4A, M4A, M4A, MP3]).enumerate() {
+            on_zune
+                .files
+                .insert(storage::fold_rel(rel), (100_000, 0.0));
+            objects.push(crate::catalog::ZuneObject {
+                handle: i as u32 + 1,
+                rel: rel.to_string(),
+                size: 100_000,
+                format,
+                ..Default::default()
+            });
+        }
+        cat.set_zune_objects("test-serial", &objects).unwrap();
+        let scans = HashMap::from([("zune://test-serial".to_string(), on_zune)]);
+        let plan_now = |config: &AppConfig, cat: &Catalog| {
+            let mut result = SyncResult::default();
+            let plan = build_library_plan(config, &mut result, &scans, cat, None).unwrap();
+            let jobs: Vec<(String, CopyOp)> = build_copy_jobs(config, &plan, &scans)
+                .into_iter()
+                .map(|j| (j.rel_path.replace('\\', "/"), j.op))
+                .collect();
+            (plan.desired_files.len(), jobs, result.logs)
+        };
+        let (wanted, jobs, logs) = plan_now(&config, &cat);
+        assert_eq!((wanted, jobs.len()), (4, 0), "AAC is wanted: {logs:?}");
+
+        config.settings.active_profile_mut().zune_lossless = true;
+        let (wanted, mut jobs, logs) = plan_now(&config, &cat);
+        assert_eq!(wanted, 4, "nothing comes off for want of room");
+        jobs.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            jobs,
+            [
+                ("A/x/1.flac".to_string(), CopyOp::Replace),
+                ("A/x/2.flac".to_string(), CopyOp::Replace)
+            ],
+            "{logs:?}"
+        );
+        assert!(logs.iter().any(|l| l.contains("1 tracks stay as AAC")), "{logs:?}");
+
+        // once they are lossless they stay, and go back when it is turned off
+        for o in &mut objects[..3] {
+            o.format = WMA;
+        }
+        cat.set_zune_objects("test-serial", &objects).unwrap();
+        assert!(plan_now(&config, &cat).1.is_empty());
+        config.settings.active_profile_mut().zune_lossless = false;
+        assert_eq!(plan_now(&config, &cat).1.len(), 3, "all three, never the MP3");
+        // tracks other software put on are left as they are
+        for o in &mut objects {
+            o.adopted = true;
+        }
+        cat.set_zune_objects("test-serial", &objects).unwrap();
+        assert!(plan_now(&config, &cat).1.is_empty());
     }
 
     #[test]

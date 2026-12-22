@@ -21,6 +21,7 @@ pub mod night;
 pub mod paths;
 pub mod picker;
 pub mod playlists;
+pub mod podcast;
 pub mod rain;
 pub mod selection;
 pub mod sprites;

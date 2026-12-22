@@ -169,7 +169,7 @@ The rest (playlists, play counts, scrobbles, artwork) is in [`docs/ipod.md`](doc
 
 ### Zune (classic and Zune HD)
 
-Not a drive: Media Ferry works over USB (MTP) and signs in with the Zune's MTPZ handshake, so it needs a key file you supply (`~/.mtpz-data`, or Settings ▸ **Zune key file**). FLAC, ALAC, WAV and the like are converted to AAC 256k with ffmpeg. Plays are queued for ListenBrainz, hearts sync with your likes, and library playlists become Zune playlists. Checked on a classic Zune (Zune 80) and a 16 GB Zune HD.
+Not a drive: Media Ferry works over USB (MTP) and signs in with the Zune's MTPZ handshake, so it needs a key file you supply (`~/.mtpz-data`, or Settings ▸ **Zune key file**). FLAC, ALAC, WAV and the like are converted to AAC 256k with ffmpeg, or to WMA Lossless if you choose it (checked on the Zune HD). Plays are queued for ListenBrainz, hearts sync with your likes, and library playlists become Zune playlists. Checked on a classic Zune (Zune 80) and a 16 GB Zune HD.
 
 > [!IMPORTANT]
 > On a Mac, quit Image Capture and Photos before a sync: either can hold the Zune.
@@ -309,4 +309,4 @@ Screenshots and animations are drawn from the real screens and widgets with a ma
 
 Media Ferry is free software under the **GNU General Public License v3.0 or later**. See [`COPYING`](COPYING).
 
-Code written before the switch (up to commit `6aba6d2`) was MIT-licensed; that notice is kept in [`LICENSES/MIT.txt`](LICENSES/MIT.txt). The iPod database support (`src/ipod/`) is ported from [morgenman/RepriseOS-Sync-Tool](https://github.com/morgenman/RepriseOS-Sync-Tool) (GPL-3.0); see [`docs/ipod-rockbox-plan.md`](docs/ipod-rockbox-plan.md).
+Code written before the switch (up to commit `6aba6d2`) was MIT-licensed; that notice is kept in [`LICENSES/MIT.txt`](LICENSES/MIT.txt). The iPod database support (`src/ipod/`) is ported from [morgenman/RepriseOS-Sync-Tool](https://github.com/morgenman/RepriseOS-Sync-Tool) (GPL-3.0); see [`docs/ipod-rockbox-plan.md`](docs/ipod-rockbox-plan.md). The WMA Lossless encoder and its file writer (`src/zune/wmal.rs`, `src/zune/asf.rs`) are ported from [an ffmpeg fork](https://github.com/magicisinthehole/FFmpeg-with-WMA-Lossless-Enc) by Andrew Moe and from FFmpeg (LGPL-2.1 or later), and are distributed here under the GPL.
