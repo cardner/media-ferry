@@ -58,6 +58,43 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
     make.create(dir)
 }
 
+/// Takes away other users' access to a file or folder the app made, keeping
+/// the owner's. Links are left alone. Does nothing on Windows, where files
+/// have the rights of the folder they are in.
+pub fn close(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return;
+        };
+        let mode = meta.permissions().mode();
+        if !meta.is_symlink() && mode & 0o077 != 0 {
+            let _ = std::fs::set_permissions(path, PermissionsExt::from_mode(mode & 0o700));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// Makes `dir` when it is missing, and [`close`]s it and all it holds. Of the
+/// folders named in `skip`, only the folder itself.
+pub fn close_folder(dir: &Path, skip: &[&str]) {
+    let _ = private_dir(dir);
+    if !cfg!(unix) || std::fs::symlink_metadata(dir).map_or(true, |m| m.is_symlink()) {
+        return;
+    }
+    close(dir);
+    for item in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let skipped = skip.iter().any(|s| item.file_name() == *s);
+        if !skipped && item.file_type().is_ok_and(|t| t.is_dir()) {
+            close_folder(&item.path(), skip);
+        } else {
+            close(&item.path());
+        }
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

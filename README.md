@@ -270,11 +270,19 @@ Terminals that show pictures draw each player's own artwork: iTerm2 and WezTerm 
 | What | Where |
 |---|---|
 | Settings and per-player profiles | `sync.json` (a `devices` map keyed by volume serial) |
-| File catalog | `.sony-sync/catalog.sqlite` |
-| Likes state | `.likesync/state.json` |
+| File catalog: names, tags and sizes of your music | `.sony-sync/catalog.sqlite` |
+| Likes state: liked songs and the last likes sync | `.likesync/state.json` |
 | Pulled playlists (offline copy) | `.sony-sync/remote_playlists.json` |
+| Task logs, with file names (newest 30) | `.sony-sync/logs/` |
+| Zune plays waiting for ListenBrainz | `.sony-sync/zune/` |
+| Converted music, artist pictures, podcast episodes | `.sony-sync/zune-convert/`, `artist-pictures/` and `podcasts/` beside it |
+| Accounts, and podcast subscriptions | `credentials.json` and `podcasts.json`; see [Accounts and settings](#accounts-and-settings) |
 | On the player | `.walkman-sync/` (playlist plan, iPod tag cache) |
 | Downloaded ADB tools | `%LOCALAPPDATA%\Media Ferry\platform-tools` or `~/Library/Application Support/Media Ferry/platform-tools` |
+
+On macOS and Linux, only your user can open these files; the app sees to that each time it starts. On Windows they have the rights of the folder they are in. Nothing here is encrypted, so an unencrypted backup of these folders can be read.
+
+To delete it all, quit the app, then delete `sync.json`, `likesync.json`, `.env`, `.sony-sync/`, `.likesync/` and the folder that holds `credentials.json`. Upload waiting plays first: deleting `.sony-sync/` loses them. Your music and what is on the players stay. To let go of an account, also revoke its token or key on that service's site.
 
 </details>
 

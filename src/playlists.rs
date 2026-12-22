@@ -1287,11 +1287,8 @@ impl RemoteCache {
     }
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
         let body = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        fs::write(path, body)
+        crate::private_file::write(path, body.as_bytes())
     }
 
     /// [`Self::load`], with the songs kept as missing matched again against

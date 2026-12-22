@@ -75,8 +75,26 @@ pub fn status(setting: &str) -> String {
         return format!("{} · missing", shown(&path));
     }
     match MtpzKeys::load(&path) {
+        Ok(_) if others_can_read(&path) => format!(
+            "{0} · ready, but other users can read it (chmod 600 {0})",
+            shown(&path)
+        ),
         Ok(_) => format!("{} · ready", shown(&path)),
         Err(e) => format!("{} · not a key file ({e})", shown(&path)),
+    }
+}
+
+/// Only said, never changed: the file is the user's own.
+fn others_can_read(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o044 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
     }
 }
 
@@ -147,6 +165,15 @@ mod tests {
         std::fs::write(&good, fake_key_file()).unwrap();
         let setting = good.to_string_lossy().into_owned();
         assert!(load(&setting).is_ok());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let set = |m| std::fs::set_permissions(&good, PermissionsExt::from_mode(m)).unwrap();
+            set(0o644);
+            assert!(status(&setting).contains("other users can read it"));
+            assert!(load(&setting).is_ok(), "a warning, not a refusal");
+            set(0o600);
+        }
         assert!(status(&setting).ends_with("· ready"));
     }
 

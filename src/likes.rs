@@ -340,13 +340,8 @@ impl State {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let tmp = self.path.with_extension("tmp");
-        let text = serde_json::to_string_pretty(self).unwrap_or_else(|_| "{}".into());
-        fs::write(&tmp, text)?;
-        fs::rename(&tmp, &self.path)
+        let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        crate::private_file::write(&self.path, text.as_bytes())
     }
 
     pub fn snapshot(&self, name: &str) -> Snapshot {
@@ -507,7 +502,7 @@ impl LikesConfig {
     pub fn save(&self) {
         let path = paths::data_root().join("likesync.json");
         if let Ok(text) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(path, text);
+            let _ = crate::private_file::write(&path, text.as_bytes());
         }
     }
 

@@ -53,6 +53,22 @@ pub fn likes_state_path() -> PathBuf {
     data_root().join(".likesync").join("state.json")
 }
 
+/// Closes the app's data to other users of the computer: the folders with the
+/// catalog, logs, playlists and likes, and the settings files beside them.
+pub fn protect_data() {
+    protect_data_in(&data_root());
+}
+
+fn protect_data_in(root: &Path) {
+    for folder in [".sony-sync", ".likesync"] {
+        // episodes are copied to players with the permissions they have here
+        crate::private_file::close_folder(&root.join(folder), &["podcasts"]);
+    }
+    for file in ["sync.json", "likesync.json", ".env"] {
+        crate::private_file::close(&root.join(file));
+    }
+}
+
 pub fn env_path() -> PathBuf {
     data_root().join(".env")
 }
@@ -95,6 +111,57 @@ fn parse_dotenv(text: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn data_is_closed_to_other_users() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        let set = |p: &Path, m| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        let outside = tmp.path().join("mine.txt");
+        fs::create_dir_all(root.join(".sony-sync/logs")).unwrap();
+        fs::create_dir_all(root.join(".sony-sync/podcasts/show")).unwrap();
+        for (file, m) in [
+            ("sync.json", 0o644),
+            (".env", 0o644),
+            ("README.md", 0o644),
+            (".sony-sync/catalog.sqlite", 0o644),
+            (".sony-sync/logs/a.log", 0o664),
+            (".sony-sync/ffmpeg", 0o755),
+            (".sony-sync/podcasts/show/1.mp3", 0o644),
+        ] {
+            fs::write(root.join(file), "x").unwrap();
+            set(&root.join(file), m);
+        }
+        fs::write(&outside, "x").unwrap();
+        set(&outside, 0o644);
+        std::os::unix::fs::symlink(&outside, root.join(".sony-sync/link")).unwrap();
+        set(&root, 0o755);
+        set(&root.join(".sony-sync"), 0o755);
+
+        protect_data_in(&root);
+        for (file, m) in [
+            (".sony-sync", 0o700),
+            // made now, so nothing is ever written to an open one
+            (".likesync", 0o700),
+            ("sync.json", 0o600),
+            (".env", 0o600),
+            (".sony-sync/catalog.sqlite", 0o600),
+            (".sony-sync/logs/a.log", 0o600),
+            (".sony-sync/ffmpeg", 0o700),
+            (".sony-sync/podcasts/show/1.mp3", 0o644),
+            // not the app's data
+            ("README.md", 0o644),
+            ("", 0o755),
+        ] {
+            assert_eq!(mode(&root.join(file)), m, "{file}");
+        }
+        assert_eq!(mode(&outside), 0o644, "a link's target is not ours");
+        assert!(!root.join("likesync.json").exists());
+    }
 
     #[test]
     fn dotenv_sets_accounts_and_nothing_else() {

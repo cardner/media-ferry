@@ -5,15 +5,7 @@
 /target
 **/*.rs.bk
 sync.json
-.sony-sync/catalog.sqlite
-.sony-sync/catalog.sqlite-wal
-.sony-sync/remote_playlists.json
-.sony-sync/contentkeys.json
-.sony-sync/logs/
-.sony-sync/zune-convert/
-.sony-sync/artist-pictures/
-.sony-sync/podcasts/
-.sony-sync/trace.log
+/.sony-sync/
 # Plans and mockups are working notes, kept on this computer only
 /docs/*-plan.md
 /docs/mockups/
