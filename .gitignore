@@ -1,5 +1,5 @@
 /.env
-/__pycache__
+__pycache__/
 /.likesync/
 /likesync.json
 /target
@@ -9,3 +9,5 @@ sync.json
 # Plans and mockups are working notes, kept on this computer only
 /docs/*-plan.md
 /docs/mockups/
+# This computer's own Claude Code permissions
+/.claude/settings.local.json
