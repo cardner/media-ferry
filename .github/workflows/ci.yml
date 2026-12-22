@@ -25,3 +25,16 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Tests that need a player plugged in are #[ignore]d
       - run: cargo test --locked
+
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: shellcheck scripts/install.sh scripts/test-install.sh
+      - shell: pwsh
+        run: |
+          $found = Get-ChildItem scripts/*.ps1 | ForEach-Object {
+            Invoke-ScriptAnalyzer $_ -Severity Error, Warning -ExcludeRule PSAvoidUsingWriteHost, PSAvoidUsingInvokeExpression
+          }
+          $found | Format-Table -Wrap ScriptName, Line, RuleName, Message
+          if ($found) { exit 1 }

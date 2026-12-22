@@ -475,7 +475,14 @@ fn uninstall_from(
     if installed.is_none() || installed != real(program) {
         return (removed, kept);
     }
-    for name in ["media-ferry.ico", "media-ferry.png", "media-ferry.old"] {
+    // what the install script and `ensure_icons_next_to_exe` put there
+    for name in [
+        "media-ferry.ico",
+        "media-ferry.png",
+        "media-ferry.old",
+        "COPYING",
+        "THIRD-PARTY-NOTICES.txt",
+    ] {
         let _ = fs::remove_file(program.join(name));
     }
     let _ = fs::remove_file(command_beside(exe));
@@ -530,7 +537,13 @@ mod tests {
         let fill = || {
             fs::create_dir_all(&program).unwrap();
             fs::create_dir_all(app.join("Contents")).unwrap();
-            for name in ["media-ferry", "media-ferry.png", "Media Ferry.command"] {
+            for name in [
+                "media-ferry",
+                "media-ferry.png",
+                "Media Ferry.command",
+                "COPYING",
+                "THIRD-PARTY-NOTICES.txt",
+            ] {
                 fs::write(program.join(name), "x").unwrap();
             }
             fs::write(&link, "x").unwrap();
