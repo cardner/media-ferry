@@ -3078,7 +3078,7 @@ fn toggle_podcasts_by_show(config: &mut AppConfig) -> String {
         return format!("could not save sync.json: {e}");
     }
     if on {
-        "the next sync gives podcasts from iTunes a playlist per show, and the show as composer"
+        "the next sync gives podcasts from iTunes a playlist per show, and removes iTunes' own that repeat one"
             .into()
     } else {
         "the next sync takes those playlists and composers off again".into()
