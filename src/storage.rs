@@ -84,7 +84,7 @@ fn is_apple_music_folder(lower: &str) -> bool {
     b.len() == 3 && b[0] == b'f' && b[1].is_ascii_digit() && b[2].is_ascii_digit()
 }
 
-fn is_ignored_name(name: &str) -> bool {
+pub(crate) fn is_ignored_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.starts_with("._")
         || lower.ends_with(".partial")
@@ -469,6 +469,28 @@ fn fs2_usage(path: &str) -> Option<(u64, u64)> {
         let _ = path;
         None
     }
+}
+
+/// How many songs are under `root`, counting no more than `max` and for no
+/// longer than `time`. True: that was all of them.
+pub fn count_audio(root: &str, max: usize, time: std::time::Duration) -> (usize, bool) {
+    let started = std::time::Instant::now();
+    let mut stack = vec![PathBuf::from(root)];
+    let mut found = 0;
+    while let Some(dir) = stack.pop() {
+        for item in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if found >= max || started.elapsed() > time {
+                return (found, false);
+            }
+            let name = item.file_name().to_string_lossy().into_owned();
+            match item.file_type() {
+                Ok(t) if t.is_dir() && !is_ignored_dir(&name) => stack.push(item.path()),
+                Ok(t) if t.is_file() && is_audio(&name) => found += 1,
+                _ => {}
+            }
+        }
+    }
+    (found, true)
 }
 
 pub fn walk_files(root: &str, dest: bool) -> Vec<(String, u64, f64)> {

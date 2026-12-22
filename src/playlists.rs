@@ -918,7 +918,8 @@ pub fn hidden_notes((dupes, thin): (usize, usize), notes: &mut Vec<String>) {
 // ── sources ────────────────────────────────────────────────────
 
 /// Library playlists (`playlist_dir`, Liked Songs excluded). None when the
-/// folder cannot be read, so their files on the iPod are kept.
+/// folder cannot be read or has none (a drive that is not mounted can leave an
+/// empty one), so their files on the iPod are kept.
 pub fn library_source(
     playlist_dir: &str,
     source_dir: &str,
@@ -927,7 +928,11 @@ pub fn library_source(
     if playlist_dir.is_empty() || !Path::new(playlist_dir).is_dir() {
         return None;
     }
-    let playlists = crate::sync::library_playlist_files(playlist_dir)
+    let files = crate::sync::library_playlist_files(playlist_dir);
+    if files.is_empty() {
+        return None;
+    }
+    let playlists = files
         .into_iter()
         .map(|path| {
             let name = path
@@ -1071,8 +1076,10 @@ pub fn sync_step(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Vec<Stri
     let mut sources = Vec::new();
     match chosen_library_source(config, &index) {
         Some(s) => sources.push(s),
-        None => notes
-            .push("playlist folder not reachable; library playlists on the iPod kept".to_string()),
+        None => notes.push(
+            "playlist folder empty or not reachable; library playlists on the iPod kept"
+                .to_string(),
+        ),
     }
     let steps = &config.settings.sync_steps;
     if steps.audiomuse && crate::audiomuse::configured(config) {

@@ -143,6 +143,13 @@ impl Selection {
         self.includes_playlist(origin, name, id)
     }
 
+    /// Is a playlist from the library's own folder chosen?
+    pub fn needs_library_playlists(&self) -> bool {
+        self.include.iter().any(
+            |r| matches!(r, Rule::Playlist { playlist, .. } if origin_key(playlist) == "library"),
+        )
+    }
+
     /// Is the playlist named by an include rule?
     pub fn includes_playlist(&self, origin: &str, name: &str, id: &str) -> bool {
         !self.names_playlist(&self.exclude, origin, name, id)

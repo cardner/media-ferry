@@ -176,8 +176,8 @@ fn flat_sync_json_migrates_into_nested_devices() {
     fs::write(
         &path,
         r#"{
-            "source_dir": "\\\\WillineauVault\\Music",
-            "playlist_dir": "\\\\WillineauVault\\Playlists",
+            "source_dir": "\\\\server\\Music",
+            "playlist_dir": "\\\\server\\Playlists",
             "internal_drive": "PLACEHOLDER",
             "sd_drive": "",
             "dest": "internal",
@@ -195,7 +195,7 @@ fn flat_sync_json_migrates_into_nested_devices() {
     fs::write(&path, text).unwrap();
 
     let settings = SyncSettings::load_from(&path);
-    assert_eq!(settings.source_dir, r"\\WillineauVault\Music");
+    assert_eq!(settings.source_dir, r"\\server\Music");
     assert_eq!(settings.excluded_albums, "Skip - Album");
     assert_eq!(settings.copy_workers, 2);
     assert_eq!(settings.active_device, "aaa11111");
@@ -445,6 +445,176 @@ fn dest_walk_marks_sidecars_and_extra_audio_stale() {
             .iter()
             .any(|s| s.to_ascii_lowercase().contains("liked")),
         "Liked Songs must stay: {stale:?}"
+    );
+}
+
+/// A player holding exactly the library: two artists, three songs.
+fn synced_player(tmp: &Path) -> (AppConfig, PathBuf, PathBuf) {
+    let (src, music) = (tmp.join("lib"), tmp.join("walkman").join("MUSIC"));
+    for (i, rel) in ["A/x/1.flac", "A/x/2.flac", "B/y/3.flac"]
+        .iter()
+        .enumerate()
+    {
+        for root in [&src, &music] {
+            fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+            fs::write(root.join(rel), minimal_flac([i as u8; 16])).unwrap();
+        }
+    }
+    let lists = tmp.join("playlists");
+    fs::create_dir_all(&lists).unwrap();
+    fs::write(lists.join("Mix.m3u8"), "A/x/1.flac\n").unwrap();
+    write_serial(&tmp.join("walkman"), "serial-stale");
+    (test_app_config(&src, &music, &lists), src, music)
+}
+
+fn scan(config: &AppConfig) -> sync::ScanReport {
+    sync::build_scan_report(config, sync::ScanOpts::BEFORE_SYNC, &mut |_, _, _| {})
+}
+
+fn songs(music: &Path) -> usize {
+    storage::walk_files(&music.to_string_lossy(), false).len()
+}
+
+struct CatalogEnv {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+impl CatalogEnv {
+    fn at(dir: &Path) -> Self {
+        let _lock = CATALOG_ENV.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("SONY_SYNC_CATALOG", dir.join("catalog.sqlite"));
+        Self { _lock }
+    }
+}
+impl Drop for CatalogEnv {
+    fn drop(&mut self) {
+        std::env::remove_var("SONY_SYNC_CATALOG");
+    }
+}
+
+#[test]
+fn a_library_that_is_gone_never_clears_the_player() {
+    let tmp = TempDir::new().unwrap();
+    let _env = CatalogEnv::at(tmp.path());
+    let (mut config, src, music) = synced_player(tmp.path());
+    let before = scan(&config);
+    assert!(before.plan.is_some() && before.stale_files.is_empty());
+
+    let stays = |config: &AppConfig, why: &str| {
+        let report = scan(config);
+        assert!(report.plan.is_none(), "{why}");
+        assert!(
+            report.stale_files.is_empty(),
+            "{why}: {:?}",
+            report.stale_files
+        );
+        assert!(!report.blocked.is_empty(), "{why}");
+        let done = sync::sync_library(config, &report, false, &mut |_, _, _| {});
+        assert_eq!(done.logs, [report.blocked.as_str(), "Nothing was changed."]);
+        sync::cleanup_stale(config, &report, false, &mut |_, _, _| {});
+        assert_eq!(songs(&music), 3, "{why}");
+        report.blocked
+    };
+
+    // the mount point stays behind, empty
+    let away = tmp.path().join("away");
+    fs::rename(&src, &away).unwrap();
+    fs::create_dir(&src).unwrap();
+    assert!(stays(&config, "empty").contains("no music folders"));
+    fs::create_dir(src.join(".Trashes")).unwrap();
+    stays(&config, "only system folders");
+    fs::remove_dir_all(&src).unwrap();
+    assert!(stays(&config, "missing").contains("not there"));
+
+    // it is back: nothing was forgotten, and nothing is to be removed
+    fs::rename(&away, &src).unwrap();
+    let cat = Catalog::open(None).unwrap();
+    let kept = cat.files_for(catalog::KIND_SOURCE, Some(&config.source_dir()));
+    assert_eq!(kept.len(), 3, "the index survives an empty folder");
+    drop(cat);
+    let after = scan(&config);
+    assert!(after.plan.is_some() && after.stale_files.is_empty());
+
+    // folders with no songs in them at all, never indexed
+    let hollow = tmp.path().join("hollow");
+    fs::create_dir_all(hollow.join("A").join("x")).unwrap();
+    config.settings.source_dir = hollow.to_string_lossy().into_owned();
+    stays(&config, "folders without songs");
+    config.settings.source_dir.clear();
+    assert!(stays(&config, "not set").contains("No library folder"));
+    config.settings.source_dir = src.to_string_lossy().into_owned();
+    config.settings.problem = "sync.json is damaged".into();
+    assert_eq!(stays(&config, "damaged settings"), "sync.json is damaged");
+}
+
+#[test]
+fn chosen_music_still_removes_the_rest() {
+    use media_ferry::selection::{Mode, Rule, Selection};
+    let tmp = TempDir::new().unwrap();
+    let _env = CatalogEnv::at(tmp.path());
+    let (mut config, _, music) = synced_player(tmp.path());
+    let choose = |rule| Selection {
+        mode: Mode::Chosen,
+        include: vec![rule],
+        ..Selection::default()
+    };
+    config.settings.active_profile_mut().selection = choose(Rule::Artist { artist: "B".into() });
+    assert_eq!(scan(&config).stale_files.len(), 2, "A's songs go");
+
+    // a chosen playlist whose folder is away must not empty the player
+    config.settings.active_profile_mut().selection = choose(Rule::Playlist {
+        playlist: "library".into(),
+        name: "Mix".into(),
+        id: String::new(),
+    });
+    assert_eq!(
+        scan(&config).stale_files.len(),
+        2,
+        "all but the playlist's song"
+    );
+    fs::remove_file(tmp.path().join("playlists").join("Mix.m3u8")).unwrap();
+    for _ in ["empty", "missing"] {
+        let report = scan(&config);
+        assert!(report.plan.is_none() && report.stale_files.is_empty());
+        assert!(
+            report.blocked.contains("playlist folder"),
+            "{}",
+            report.blocked
+        );
+        let _ = fs::remove_dir(tmp.path().join("playlists"));
+    }
+    assert_eq!(songs(&music), 3);
+}
+
+#[test]
+fn songs_not_shown_in_the_preview_are_noticed() {
+    let tmp = TempDir::new().unwrap();
+    let _env = CatalogEnv::at(tmp.path());
+    let (config, src, music) = synced_player(tmp.path());
+    fs::remove_file(src.join("A/x/2.flac")).unwrap();
+    let shown: HashSet<String> = scan(&config)
+        .stale_files
+        .iter()
+        .map(|r| storage::fold_rel(r))
+        .collect();
+    assert_eq!(shown.len(), 1);
+    assert!(sync::unconfirmed_removals(&scan(&config), &shown).is_empty());
+
+    // the system drops files of its own at any time
+    fs::write(music.join("A/x/._1.flac"), b"x").unwrap();
+    assert!(sync::unconfirmed_removals(&scan(&config), &shown).is_empty());
+    // anything else counts, also what the library itself never holds
+    let zune = sync::ScanReport {
+        stale_files: vec!["A/x/9.wma".into(), "A/x/2.flac".into()],
+        ..Default::default()
+    };
+    assert_eq!(sync::unconfirmed_removals(&zune, &shown), ["A/x/9.wma"]);
+
+    // part of the library drops out after the user said yes
+    fs::remove_dir_all(src.join("B")).unwrap();
+    let extra = sync::unconfirmed_removals(&scan(&config), &shown);
+    assert_eq!(
+        extra.iter().map(|r| slash(r)).collect::<Vec<_>>(),
+        ["B/y/3.flac"]
     );
 }
 

@@ -119,6 +119,11 @@ The panel beside the log is never empty while a task runs. Everything is drawn i
 
 Greyed-out menu items do not apply to the active player.
 
+Sync and Clean up remove music that is not in the library or not chosen for the player, after showing you what goes. Two checks guard this:
+
+- If the library folder is missing or has no music in it (a drive that is not connected, say), nothing is planned and nothing is removed. The same goes for the playlist folder when playlists from it are chosen.
+- If a file you were not shown would be removed, the run stops and shows a new preview.
+
 ## Supported players
 
 Set the kind in Settings ▸ **Device**. Media Ferry detects most of them on its own.
@@ -225,7 +230,7 @@ ListenBrainz, AudioMuse and Navidrome are set up once in **Settings** (press `l`
 | Sync: AudioMuse mixes (iPod) | Pull AudioMuse mixes during sync. Off by default. |
 | Sync: ListenBrainz play counts (iPod) | Show ListenBrainz play counts on the iPod. On by default. |
 
-Secrets show only as *saved*. A server whose address starts with `http://` is marked *not encrypted* when a secret is sent to it. If the credentials file is damaged, Settings says so and nothing is saved over it until you fix or delete it. Type `-` in a prompt to clear a value. A switch that cannot run says why (*not an iPod*, *Navidrome not set up*, …). The switches are saved in `sync.json` as `sync_steps` once one is changed.
+Secrets show only as *saved*. A server whose address starts with `http://` is marked *not encrypted* when a secret is sent to it. If the credentials file is damaged, Settings says so and nothing is saved over it until you fix or delete it. The same goes for `sync.json`, and nothing is synced until then. A library or playlist folder must exist and not be on the player; one on a network share or removable drive can be saved while it is not connected. Type `-` in a prompt to clear a value. A switch that cannot run says why (*not an iPod*, *Navidrome not set up*, …). The switches are saved in `sync.json` as `sync_steps` once one is changed.
 
 <img src="assets/screens/settings.png" width="840" alt="Settings">
 

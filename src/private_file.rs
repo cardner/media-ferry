@@ -1,4 +1,4 @@
-//! Writes files only their owner may read: accounts, and podcast addresses.
+//! Writes files only their owner may read: accounts, podcast addresses, settings.
 
 use std::io::Write;
 use std::path::Path;
@@ -8,6 +8,9 @@ use std::path::Path;
 /// made for it (and the app's own folder) are `0700`. Windows keeps the
 /// per-user rights of the folder.
 pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    // a link (say, to a synced folder) stays one: its target is replaced
+    let target = std::fs::canonicalize(path);
+    let path = target.as_deref().unwrap_or(path);
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         private_dir(parent)?;
     }

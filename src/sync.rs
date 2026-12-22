@@ -515,6 +515,8 @@ pub struct ScanReport {
     pub source_total_bytes: u64,
     pub catalog_coverage: HashMap<String, Option<catalog::VolumeInfo>>,
     pub stale_files: Vec<String>,
+    /// Why there is no plan; empty when there is one.
+    pub blocked: String,
     /// iPod: the name each `Fnn/` file on the player goes by in the library
     /// (folded device rel -> library rel), so Preview groups by album. Files
     /// this app put there whose library file is gone are named from their
@@ -622,6 +624,53 @@ pub fn resolve_source_folders(source_dir: &str) -> HashSet<String> {
     folders
 }
 
+/// Why nothing may be planned from the library now; `None` when it can be
+/// read. A plan made anyway would remove the player's music.
+pub fn library_problem(config: &AppConfig) -> Option<String> {
+    if !config.settings.problem.is_empty() {
+        return Some(config.settings.problem.clone());
+    }
+    let src = config.source_dir();
+    if src.is_empty() {
+        return Some("No library folder yet: set Source library in Settings.".into());
+    }
+    if !Path::new(&src).is_dir() {
+        return Some(format!(
+            "The library folder is not there: {src}. Is the drive connected?"
+        ));
+    }
+    if resolve_source_folders(&src).is_empty() {
+        return Some(no_music(&src));
+    }
+    let lists = config.playlist_dir();
+    if config.selection().needs_library_playlists() && library_playlist_files(&lists).is_empty() {
+        return Some(format!(
+            "Playlists are chosen for this player, but the playlist folder has none: {}. Is the drive connected?",
+            if lists.is_empty() { "not set" } else { &lists }
+        ));
+    }
+    None
+}
+
+fn no_music(src: &str) -> String {
+    format!("The library folder has no music folders in it: {src}. Is the drive connected?")
+}
+
+/// The files this report would remove that `confirmed` (the folded paths the
+/// user was shown) does not have. Files the system makes, such as `._` ones,
+/// don't count: new ones turn up at any time.
+pub fn unconfirmed_removals(report: &ScanReport, confirmed: &HashSet<String>) -> Vec<String> {
+    report
+        .stale_files
+        .iter()
+        .filter(|rel| {
+            let name = rel.rsplit(['/', '\\']).next().unwrap_or(rel);
+            !storage::is_ignored_name(name) && !confirmed.contains(&storage::fold_rel(rel))
+        })
+        .cloned()
+        .collect()
+}
+
 /// Re-index the library. `full` reads every file; otherwise files are read only
 /// in folders whose modified time changed since the last walk.
 pub fn index_library(
@@ -631,8 +680,8 @@ pub fn index_library(
 ) -> SyncResult {
     let mut result = SyncResult::default();
     let src = config.source_dir();
-    if !Path::new(&src).is_dir() {
-        result.log(format!("Source directory does not exist: {src}"));
+    if let Some(why) = library_problem(config) {
+        result.log(why);
         return result;
     }
     let mut cat = Catalog::open(None).expect("catalog");
@@ -647,6 +696,11 @@ pub fn index_library(
             progress(&format!("library: {folder}"), i as u64, t as u64);
         }),
     );
+    if stats.nothing_found {
+        result.log(no_music(&src));
+        result.log("What was indexed before is kept.");
+        return result;
+    }
     result.log(format!(
         "Library index{}: +{} updated {} unchanged {} removed {} keyed {}",
         if full { " (full)" } else { "" },
@@ -882,6 +936,9 @@ pub fn build_scan_report(
         &cat,
         Some(progress),
     );
+    if report.plan.is_none() {
+        report.blocked = report.result.logs.last().cloned().unwrap_or_default();
+    }
     if let Some(plan) = &report.plan {
         report.source_total_bytes = plan.source_files.values().flatten().map(|e| e.size).sum();
         let dest = config.dest_drive();
@@ -1443,8 +1500,8 @@ pub fn build_library_plan(
     let _span = crate::trace::span("sync.build_library_plan");
     let src = config.source_dir();
     let playlists = config.playlist_dir();
-    if !Path::new(&src).is_dir() {
-        result.log(format!("Source directory does not exist: {src}"));
+    if let Some(why) = library_problem(config) {
+        result.log(why);
         return None;
     }
     if let Some(cb) = progress.as_mut() {
@@ -1480,6 +1537,11 @@ pub fn build_library_plan(
         }
     }
     source_artists.retain(|f| source_files.get(f).is_some_and(|v| !v.is_empty()));
+    // whatever is chosen, a library without music would clear the player
+    if source_artists.is_empty() {
+        result.log(no_music(&src));
+        return None;
+    }
     let dest_drive = config.dest_drive();
     let dest_label = if config.dest_is_internal() {
         "Internal"
@@ -1635,7 +1697,8 @@ pub fn build_library_plan(
         .map(|d| storage::fold_rel(d))
         .collect();
     if Path::new(&playlists).is_dir() {
-        plan.library_playlists_read = true;
+        // an empty folder may be a drive that is not mounted: forget nothing
+        plan.library_playlists_read = !library_playlist_files(&playlists).is_empty();
         let playlist_files: Vec<_> = fs::read_dir(&playlists)
             .ok()
             .into_iter()
@@ -3346,7 +3409,12 @@ pub fn sync_library_with(
     let _span = crate::trace::span("sync.sync_library");
     let Some(plan) = &report.plan else {
         let mut r = SyncResult::default();
-        r.log("No plan.");
+        r.log(if report.blocked.is_empty() {
+            "No plan."
+        } else {
+            &report.blocked
+        });
+        r.log("Nothing was changed.");
         return r;
     };
     let jobs = build_copy_jobs(config, plan, &report.device_scans);
@@ -4537,7 +4605,7 @@ mod tests {
     #[test]
     fn playlist_line_strips_source_prefix_without_canonicalize() {
         let src = if cfg!(windows) {
-            r"\\WillineauVault\Music"
+            r"\\server\Music"
         } else {
             "/Volumes/Music"
         };

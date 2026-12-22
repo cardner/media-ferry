@@ -381,9 +381,10 @@ impl State {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LikesConfig {
-    #[serde(default = "default_source")]
+    /// Empty: the one in `sync.json`.
+    #[serde(default)]
     pub source_dir: String,
-    #[serde(default = "default_source")]
+    #[serde(default)]
     pub playlist_dir: String,
     #[serde(default)]
     pub internal_root: String,
@@ -421,9 +422,6 @@ pub struct LikesConfig {
     pub zune_key_file: String,
 }
 
-fn default_source() -> String {
-    r"\\WillineauVault\Music".into()
-}
 fn default_true() -> bool {
     true
 }
@@ -437,8 +435,8 @@ fn default_dest() -> String {
 impl Default for LikesConfig {
     fn default() -> Self {
         Self {
-            source_dir: default_source(),
-            playlist_dir: default_source(),
+            source_dir: String::new(),
+            playlist_dir: String::new(),
             internal_root: String::new(),
             sd_root: String::new(),
             musicbee_loved_playlist: String::new(),
@@ -466,9 +464,15 @@ impl LikesConfig {
         } else {
             Self::default()
         };
+        let settings = walkman::SyncSettings::load();
+        if config.source_dir.is_empty() {
+            config.source_dir = settings.source_dir.clone();
+        }
+        if config.playlist_dir.is_empty() {
+            config.playlist_dir = settings.playlist_dir.clone();
+        }
         config.source_dir = walkman::resolve_library_path(&config.source_dir);
         config.playlist_dir = walkman::resolve_library_path(&config.playlist_dir);
-        let settings = walkman::SyncSettings::load();
         config.device_kind = settings.device_kind();
         if config.device_kind == KIND_ANDROID
             || config.device_kind == KIND_STOCK
@@ -1999,7 +2003,7 @@ pub fn apply_plan(
     } else {
         None
     };
-    if config.musicbee_export_playlist {
+    if config.musicbee_export_playlist && !config.playlist_dir.is_empty() {
         let target = Path::new(&config.playlist_dir).join(LIKED_PLAYLIST);
         let entries: Vec<&Entry> = plan
             .desired

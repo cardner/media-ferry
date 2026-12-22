@@ -208,9 +208,10 @@ impl DeviceProfile {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SyncSettings {
-    #[serde(default = "default_source")]
+    /// Empty until it is set in Settings.
+    #[serde(default)]
     pub source_dir: String,
-    #[serde(default = "default_source")]
+    #[serde(default)]
     pub playlist_dir: String,
     #[serde(default)]
     pub excluded_albums: String,
@@ -233,6 +234,10 @@ pub struct SyncSettings {
     /// `zune::convert`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub zune_ffmpeg: String,
+    /// Why (part of) the saved file could not be read; empty when it could.
+    /// Nothing is synced, or saved over it, until it is fixed.
+    #[serde(skip)]
+    pub problem: String,
 }
 
 /// Sync's per-service switches (Settings ▸ Sync: …).
@@ -269,9 +274,6 @@ impl SyncSteps {
     }
 }
 
-fn default_source() -> String {
-    r"\\WillineauVault\Music".into()
-}
 fn default_workers() -> u32 {
     1
 }
@@ -282,8 +284,8 @@ fn default_true() -> bool {
 impl Default for SyncSettings {
     fn default() -> Self {
         Self {
-            source_dir: default_source(),
-            playlist_dir: default_source(),
+            source_dir: String::new(),
+            playlist_dir: String::new(),
             excluded_albums: String::new(),
             copy_workers: 1,
             auto_detect_drives: true,
@@ -292,8 +294,122 @@ impl Default for SyncSettings {
             sync_steps: SyncSteps::default(),
             zune_key_file: String::new(),
             zune_ffmpeg: String::new(),
+            problem: String::new(),
         }
     }
+}
+
+/// `sync.json` as saved, or what can be read of it and why the rest cannot.
+/// A missing file is an empty one.
+fn read_settings(path: &Path) -> Result<serde_json::Value, (serde_json::Value, String)> {
+    let empty = || serde_json::json!({});
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(empty()),
+        Err(e) => return Err((empty(), format!("{}: {e}", path.display()))),
+    };
+    // Notepad may start a file with a byte order mark
+    let data: serde_json::Value = match serde_json::from_str(text.trim_start_matches('\u{feff}')) {
+        Ok(data) => data,
+        Err(e) => {
+            let why = format!(
+                "{} is damaged (line {}): fix or delete it",
+                path.display(),
+                e.line()
+            );
+            return Err((empty(), why));
+        }
+    };
+    let bad = |what: &str| format!("{}: cannot read {what}. Fix it by hand", path.display());
+    let problem = if !data.is_object() {
+        Some(bad("the settings"))
+    } else if let Some(key) = [
+        "source_dir",
+        "playlist_dir",
+        "excluded_albums",
+        "active_device",
+    ]
+    .into_iter()
+    .find(|k| data.get(*k).is_some_and(|v| !v.is_string()))
+    {
+        Some(bad(key))
+    } else if data
+        .get("sync_steps")
+        .is_some_and(|v| serde_json::from_value::<SyncSteps>(v.clone()).is_err())
+    {
+        Some(bad("sync_steps"))
+    } else {
+        match data.get("devices") {
+            None => None,
+            Some(serde_json::Value::Object(map)) => map
+                .iter()
+                .find(|(_, v)| serde_json::from_value::<DeviceProfile>((*v).clone()).is_err())
+                .map(|(key, _)| bad(&format!("the player {key}"))),
+            Some(_) => Some(bad("devices")),
+        }
+    };
+    match problem {
+        Some(problem) => Err((data, problem)),
+        None => Ok(data),
+    }
+}
+
+/// A library or playlist folder as typed: the path to save, and whether it is
+/// there now. A network or removable drive may be away; anything else must
+/// exist. Never a folder on the player (`players`: its music folders), nor one
+/// that holds it: a sync would read what it writes.
+pub fn check_folder(typed: &str, players: &[String]) -> Result<(String, bool), String> {
+    let typed = typed.trim();
+    let typed = ['"', '\'']
+        .iter()
+        .find_map(|q| typed.strip_prefix(*q)?.strip_suffix(*q))
+        .unwrap_or(typed);
+    let path = match typed
+        .strip_prefix("~/")
+        .and_then(|r| Some((r, dirs::home_dir()?)))
+    {
+        Some((rest, home)) => home.join(rest).to_string_lossy().into_owned(),
+        None => typed.to_string(),
+    };
+    let share = path.starts_with("\\\\");
+    if !share && !Path::new(&path).is_absolute() {
+        return Err("type the whole path of the folder".into());
+    }
+    let found = resolve_library_path(&path);
+    let real = |p: &str| fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
+    let folder = real(&found);
+    for music in players
+        .iter()
+        .filter(|m| !m.is_empty() && !storage::is_remote(m))
+    {
+        let volume = volume_root(music);
+        let on_player = folder.starts_with(real(music))
+            || (volume != "/" && !volume.is_empty() && folder.starts_with(real(&volume)));
+        if on_player || real(music).starts_with(&folder) {
+            return Err(
+                "that folder is on the player, or holds it: choose the one on your computer".into(),
+            );
+        }
+    }
+    match fs::metadata(&found) {
+        Ok(m) if !m.is_dir() => Err("that is a file, not a folder".into()),
+        Ok(_) => match fs::read_dir(&found) {
+            Ok(_) => Ok((path, true)),
+            Err(e) => Err(format!("that folder cannot be read: {e}")),
+        },
+        Err(_) if share || may_be_away(Path::new(&path)) => Ok((path, false)),
+        Err(_) => Err(format!("there is no folder {path}")),
+    }
+}
+
+/// On a drive that is not mounted now?
+fn may_be_away(path: &Path) -> bool {
+    if cfg!(windows) {
+        return path.ancestors().last().is_some_and(|root| !root.exists());
+    }
+    ["/Volumes", "/media", "/mnt", "/run/media"]
+        .iter()
+        .any(|at| path.starts_with(at) && path != Path::new(at))
 }
 
 impl SyncSettings {
@@ -302,9 +418,11 @@ impl SyncSettings {
     }
 
     pub fn load_from(path: &Path) -> Self {
-        let text = fs::read_to_string(path).unwrap_or_default();
-        let data: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::json!({}));
         let mut settings = SyncSettings::default();
+        let data = read_settings(path).unwrap_or_else(|(data, problem)| {
+            settings.problem = problem;
+            data
+        });
         if let Some(s) = data.get("source_dir").and_then(|v| v.as_str()) {
             settings.source_dir = s.to_string();
         }
@@ -421,8 +539,12 @@ impl SyncSettings {
     }
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        let text = serde_json::to_string_pretty(self).unwrap_or_else(|_| "{}".into());
-        fs::write(path, text + "\n")
+        // what cannot be read would be lost
+        if let Err((_, problem)) = read_settings(path) {
+            return Err(std::io::Error::other(problem));
+        }
+        let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        crate::private_file::write(path, (text + "\n").as_bytes())
     }
 
     pub fn active_profile(&self) -> Option<&DeviceProfile> {
@@ -2227,6 +2349,91 @@ mod kind_tests {
         fs::write(root.join("default-capability.xml"), "<c/>").unwrap();
         let music = root.join("MUSIC").to_string_lossy().into_owned();
         assert_eq!(evident_device_kind(&music, ""), Some(KIND_ANDROID));
+    }
+
+    #[test]
+    fn damaged_settings_are_never_saved_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sync.json");
+        for text in [
+            "",
+            "{\"source_dir\": \"/m\",}",
+            "[]",
+            r#"{"source_dir": 5}"#,
+            r#"{"sync_steps": {"likes": "no"}}"#,
+            r#"{"devices": []}"#,
+            r#"{"active_device": "a", "devices": {"a": {"name": "A"}, "b": {"selection": 7}}}"#,
+        ] {
+            fs::write(&path, text).unwrap();
+            let settings = SyncSettings::load_from(&path);
+            assert!(!settings.problem.is_empty(), "{text}");
+            assert!(settings.save_to(&path).is_err(), "{text}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        }
+        // what can be read is still there to look at
+        assert_eq!(SyncSettings::load_from(&path).devices["a"].name, "A");
+
+        for text in ["{}", "\u{feff}{\"source_dir\": \"/m\", \"later\": 1}"] {
+            fs::write(&path, text).unwrap();
+            let settings = SyncSettings::load_from(&path);
+            assert_eq!(settings.problem, "", "{text}");
+            settings.save_to(&path).unwrap();
+        }
+        assert_eq!(SyncSettings::load_from(&path).source_dir, "/m");
+        assert_eq!(
+            SyncSettings::load_from(&dir.path().join("none")).problem,
+            ""
+        );
+        assert_eq!(SyncSettings::default().source_dir, "", "no one's own share");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_settings_file_stays_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (real, link) = (dir.path().join("synced.json"), dir.path().join("sync.json"));
+        fs::write(&real, "{}").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let settings = SyncSettings {
+            source_dir: "/m".into(),
+            ..SyncSettings::default()
+        };
+        settings.save_to(&link).unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(SyncSettings::load_from(&real).source_dir, "/m");
+    }
+
+    #[test]
+    fn only_a_usable_folder_is_taken_as_the_library() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |p: &str| tmp.path().join(p).to_string_lossy().into_owned();
+        fs::create_dir_all(at("lib/A")).unwrap();
+        fs::create_dir_all(at("player/MUSIC/A")).unwrap();
+        fs::write(at("song.flac"), "x").unwrap();
+        let players = [at("player/MUSIC"), String::new(), "zune://1".into()];
+        let check = |p: &str| check_folder(p, &players);
+
+        assert_eq!(check(&at("lib")), Ok((at("lib"), true)));
+        assert_eq!(check(&format!(" '{}' ", at("lib"))), Ok((at("lib"), true)));
+        for bad in [
+            at("none"),
+            at("song.flac"),
+            at("player"),
+            at("player/MUSIC"),
+            at("player/MUSIC/A"),
+            at(""),
+            "Music".into(),
+            "smb://server/Music".into(),
+        ] {
+            assert!(check(&bad).is_err(), "{bad}");
+        }
+        // a share or drive that is away now is kept, and said to be
+        let share = r"\\no-such-server\no such share";
+        assert_eq!(check_folder(share, &[]), Ok((share.into(), false)));
+        if cfg!(target_os = "macos") {
+            let drive = "/Volumes/no such drive/Music";
+            assert_eq!(check(drive), Ok((drive.into(), false)));
+        }
     }
 
     #[test]

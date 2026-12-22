@@ -40,7 +40,7 @@ use crate::storage;
 use crate::sync::{self, AppConfig, ScanReport};
 use crate::theme::{self, keycap};
 use crate::walkman::{self, DetectedDevice};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 const AMBER: Color = Color::Rgb(255, 176, 32);
 // The palette every screen shares (`theme.rs`, from the design mockup).
@@ -97,6 +97,8 @@ struct App {
     confirm_q: String,
     confirm_buf: String,
     confirm_action: ConfirmAction,
+    /// The removals the last sync or cleanup preview showed (folded paths).
+    confirmed: Arc<HashSet<String>>,
     likes: Option<likes::Session>,
     likes_plan: Option<likes::Plan>,
     /// A previewed iPod playlist plan waiting for its confirm.
@@ -215,6 +217,8 @@ enum TaskResult {
     },
     /// A Zune was opened and its MTPZ handshake tried (Settings ▸ Zune connection).
     ZuneChecked(Result<String, String>),
+    /// Songs counted in a new library folder, and whether that was all of them.
+    LibraryCounted(usize, bool),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -315,7 +319,11 @@ const ACTIONS: &[(&str, &str, &str, &str)] = &[
 impl App {
     fn new() -> Self {
         let config = AppConfig::load_without_detect();
-        let toast = config.credentials.problem.clone();
+        let toast = [&config.settings.problem, &config.credentials.problem]
+            .into_iter()
+            .find(|p| !p.is_empty())
+            .cloned()
+            .unwrap_or_default();
         Self {
             config,
             report: None,
@@ -337,6 +345,7 @@ impl App {
             confirm_q: String::new(),
             confirm_buf: String::new(),
             confirm_action: ConfirmAction::None,
+            confirmed: Arc::default(),
             likes: None,
             likes_plan: None,
             pending_playlists: None,
@@ -545,8 +554,13 @@ impl App {
                     .map(|s| s.files.len())
                     .unwrap_or(0);
                 let removing = report.stale_files.len();
+                let planned = report.plan.is_some();
+                self.confirmed = shown_removals(&report);
                 self.apply_dest_report(config, report);
                 self.show_text("Sync preview — nothing written yet", logs);
+                if !planned {
+                    return;
+                }
                 match large_removal(removing, held) {
                     Some(pct) => {
                         // the shrink confirm sits over the preview by reason
@@ -567,7 +581,13 @@ impl App {
                 config,
                 report,
             }) => {
+                let blocked = report.plan.is_none().then(|| report.blocked.clone());
+                self.confirmed = shown_removals(&report);
                 self.apply_dest_report(config, report);
+                if let Some(why) = blocked {
+                    self.show_text("Cleanup preview", vec![why, "Nothing was changed.".into()]);
+                    return;
+                }
                 self.show_text("Cleanup preview", logs);
                 self.ask(
                     "Delete the stale files listed above?",
@@ -667,6 +687,14 @@ impl App {
                 self.toast = match result {
                     Ok(summary) => summary,
                     Err(why) => format!("Zune: {why}"),
+                };
+                self.screen = Screen::Settings;
+            }
+            Ok(TaskResult::LibraryCounted(songs, all)) => {
+                self.toast = match (songs, all) {
+                    (0, true) => "saved, but there are no songs in that folder".into(),
+                    (n, true) => format!("saved: {n} song(s) found"),
+                    (n, false) => format!("saved: more than {n} song(s) found"),
                 };
                 self.screen = Screen::Settings;
             }
@@ -1272,15 +1300,34 @@ impl App {
                 self.likes = None;
                 self.likes_plan = None;
                 let progress = Arc::clone(&self.progress);
+                let confirmed = Arc::clone(&self.confirmed);
                 self.spawn("Syncing", move |p| {
                     // iPod playlists first (library, plus Navidrome / AudioMuse when
                     // switched on in Settings), so their tracks join the plan
                     let _ = config.refresh_drives();
+                    if let Some(why) = sync::library_problem(&config) {
+                        return TaskResult::Logs {
+                            title: "Sync stopped".into(),
+                            logs: vec![why, "Nothing was changed.".into()],
+                            rescan: true,
+                        };
+                    }
                     let navidrome_logs = {
                         let mut status = |msg: &str| p(msg, 0, 0);
                         crate::playlists::sync_step(&config, &mut status)
                     };
                     let report = dest_scan_report(&mut config, p);
+                    let extra = sync::unconfirmed_removals(&report, &confirmed);
+                    if !extra.is_empty() {
+                        let mut logs = removals_changed(&extra);
+                        logs.extend(navidrome_logs);
+                        logs.extend(sync::sync_library(&config, &report, true, p).logs);
+                        return TaskResult::SyncPreview {
+                            logs,
+                            config,
+                            report,
+                        };
+                    }
                     if let Some(plan) = &report.plan {
                         let jobs = sync::build_copy_jobs(&config, plan, &report.device_scans);
                         progress.lock().unwrap().copy_plan =
@@ -1313,8 +1360,19 @@ impl App {
             }
             ConfirmAction::Cleanup => {
                 let mut config = self.config.clone();
+                let confirmed = Arc::clone(&self.confirmed);
                 self.spawn("Cleanup", move |p| {
                     let report = dest_scan_report(&mut config, p);
+                    let extra = sync::unconfirmed_removals(&report, &confirmed);
+                    if !extra.is_empty() {
+                        let mut logs = removals_changed(&extra);
+                        logs.extend(sync::cleanup_stale(&config, &report, true, p).logs);
+                        return TaskResult::CleanupPreview {
+                            logs,
+                            config,
+                            report,
+                        };
+                    }
                     let result = sync::cleanup_stale(&config, &report, false, p);
                     TaskResult::Logs {
                         title: "Cleanup complete".into(),
@@ -1484,8 +1542,11 @@ impl App {
             return;
         }
         match kind.as_str() {
-            "source_dir" => self.config.settings.source_dir = answer,
-            "playlist_dir" => self.config.settings.playlist_dir = answer,
+            "source_dir" | "playlist_dir" => {
+                self.screen = back;
+                self.set_folder(&kind, &answer);
+                return;
+            }
             "name" => self.config.set_device_name(&answer),
             "dest" => {
                 let v = answer.to_ascii_lowercase();
@@ -1621,11 +1682,67 @@ impl App {
             }
             _ => {}
         }
-        let _ = self.config.persist();
-        if self.toast.is_empty() {
+        if self.save_settings() && self.toast.is_empty() {
             self.toast = "saved".into();
         }
         self.screen = back;
+    }
+
+    /// Writes `sync.json`. False (with a toast) when that fails.
+    fn save_settings(&mut self) -> bool {
+        match self.config.persist() {
+            Ok(()) => true,
+            Err(e) => {
+                self.toast = format!("could not save sync.json: {e}");
+                false
+            }
+        }
+    }
+
+    /// Saves the library or playlist folder once it is one that can be used,
+    /// then counts the library's songs, so a wrong folder shows at once.
+    fn set_folder(&mut self, kind: &str, typed: &str) {
+        if self.busy {
+            self.toast = "wait for the current task to finish".into();
+            return;
+        }
+        let players = [self.config.internal_drive(), self.config.sd_drive()];
+        let (path, there) = match walkman::check_folder(typed, &players) {
+            Ok(found) => found,
+            Err(why) => {
+                self.toast = format!("not saved: {why}");
+                return;
+            }
+        };
+        let settings = &mut self.config.settings;
+        let field = if kind == "source_dir" {
+            &mut settings.source_dir
+        } else {
+            &mut settings.playlist_dir
+        };
+        let before = std::mem::replace(field, path);
+        if !self.save_settings() {
+            let settings = &mut self.config.settings;
+            if kind == "source_dir" {
+                settings.source_dir = before;
+            } else {
+                settings.playlist_dir = before;
+            }
+            return;
+        }
+        if !there {
+            self.toast = "saved, but not connected now".into();
+        } else if kind == "source_dir" {
+            let library = self.config.source_dir();
+            self.spawn("Checking the library folder", move |p| {
+                p("Counting songs...", 0, 0);
+                let time = std::time::Duration::from_secs(5);
+                let (songs, all) = storage::count_audio(&library, 10_000, time);
+                TaskResult::LibraryCounted(songs, all)
+            });
+        } else {
+            self.toast = "saved".into();
+        }
     }
 
     fn handle_key(&mut self, key: KeyEvent) {
@@ -1699,8 +1816,10 @@ impl App {
                     "detect" => {
                         self.config.settings.auto_detect_drives = true;
                         let changed = self.config.refresh_drives();
-                        let _ = self.config.persist();
-                        self.toast = if self.config.internal_drive().is_empty()
+                        let saved = self.save_settings();
+                        self.toast = if !saved {
+                            std::mem::take(&mut self.toast)
+                        } else if self.config.internal_drive().is_empty()
                             && self.config.sd_drive().is_empty()
                         {
                             "Walkman not found — plug it in and press Enter again".into()
@@ -1722,8 +1841,9 @@ impl App {
                     | "step_lb_plays"
                     | "step_artist_pictures" => {
                         let on = toggle_sync_step(&mut self.config, kind);
-                        let _ = self.config.persist();
-                        self.toast = format!("{label}: {}", if on { "on" } else { "off" });
+                        if self.save_settings() {
+                            self.toast = format!("{label}: {}", if on { "on" } else { "off" });
+                        }
                     }
                     "creds_file" => {}
                     "old_creds" => {
@@ -2587,7 +2707,9 @@ fn toggle_zune_lossless(config: &mut AppConfig) -> String {
     }
     let on = !config.zune_lossless();
     config.settings.active_profile_mut().zune_lossless = on;
-    let _ = config.persist();
+    if let Err(e) = config.persist() {
+        return format!("could not save sync.json: {e}");
+    }
     if on {
         "lossless music goes on as WMA Lossless; copies already on it are sent again while they fit"
             .into()
@@ -3591,7 +3713,11 @@ fn music_change_lines(app: &App) -> Vec<Line<'static>> {
     let Some(plan) = &report.plan else {
         return vec![
             Line::from(Span::styled(
-                "no plan — press r",
+                if report.blocked.is_empty() {
+                    "no plan — press r".to_string()
+                } else {
+                    report.blocked.clone()
+                },
                 Style::default().fg(UI_MUTED),
             )),
             music_line(app),
@@ -5481,6 +5607,29 @@ fn cinder_only(action: &str) -> bool {
 
 /// Removing more than 10 % of the files on the player (and more than a few)
 /// asks for a typed "yes": the share removed, in percent.
+/// The removals a preview showed, to hold the real run to.
+fn shown_removals(report: &ScanReport) -> Arc<HashSet<String>> {
+    Arc::new(
+        report
+            .stale_files
+            .iter()
+            .map(|rel| storage::fold_rel(rel))
+            .collect(),
+    )
+}
+
+fn removals_changed(extra: &[String]) -> Vec<String> {
+    vec![
+        format!(
+            "Stopped: {} file(s) you were not shown would be removed too, such as {}.",
+            extra.len(),
+            extra[0]
+        ),
+        "The library, playlists or player changed since the preview. No music was changed; this is the new preview:".into(),
+        String::new(),
+    ]
+}
+
 fn large_removal(removing: usize, held: usize) -> Option<usize> {
     (held > 0 && removing > 20 && removing * 10 > held).then(|| (removing * 100).div_ceil(held))
 }
@@ -6727,6 +6876,55 @@ mod dest_bar_tests {
         assert_eq!(r.width, crate::ferry::MAX_WIDTH + 2);
         assert!(super::ferry_panel_rect(ratatui::layout::Rect::new(0, 0, 70, 20)).is_none());
         assert!(super::ferry_panel_rect(ratatui::layout::Rect::new(0, 0, 120, 13)).is_none());
+    }
+
+    #[test]
+    fn nothing_is_offered_without_a_library() {
+        let poll = |result: super::TaskResult| {
+            let mut app = super::App::new();
+            app.task = Some(std::thread::spawn(move || result));
+            while app.task.is_some() {
+                app.poll_task();
+            }
+            app
+        };
+        let report = || crate::sync::ScanReport {
+            blocked: "The library folder is not there".into(),
+            ..Default::default()
+        };
+        let config = super::App::new().config;
+        for result in [
+            super::TaskResult::SyncPreview {
+                logs: vec!["The library folder is not there".into()],
+                config: config.clone(),
+                report: report(),
+            },
+            super::TaskResult::CleanupPreview {
+                logs: Vec::new(),
+                config: config.clone(),
+                report: report(),
+            },
+        ] {
+            let app = poll(result);
+            assert!(app.screen != super::Screen::Confirm);
+            let body = render(&app, 120, 34);
+            assert!(body.contains("The library folder is not there"), "{body}");
+        }
+
+        // with a plan, what was shown is remembered for the real run
+        let app = poll(super::TaskResult::CleanupPreview {
+            logs: Vec::new(),
+            config,
+            report: crate::sync::ScanReport {
+                plan: Some(Default::default()),
+                stale_files: vec!["A/Gone.flac".into()],
+                ..Default::default()
+            },
+        });
+        assert!(app.screen == super::Screen::Confirm);
+        assert!(app
+            .confirmed
+            .contains(&crate::storage::fold_rel("A/Gone.flac")));
     }
 
     #[test]

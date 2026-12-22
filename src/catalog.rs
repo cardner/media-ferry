@@ -156,6 +156,8 @@ pub struct RefreshStats {
     pub removed: u32,
     pub unchanged: u32,
     pub keyed: u32,
+    /// The library folder had no music in it, so the catalog was left as it was.
+    pub nothing_found: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -664,6 +666,12 @@ impl Catalog {
                 .or_insert((shown, size, mtime));
         }
         let live: Vec<(String, u64, f64)> = live_by_fold.into_values().collect();
+        // A library with nothing in it is far more often a drive that is not
+        // mounted than one that was emptied: keep what was read from it.
+        if !dest && live.is_empty() {
+            stats.nothing_found = true;
+            return stats;
+        }
         let remote = storage::is_network_fs(root);
         let mut existing: HashMap<String, Existing> = HashMap::new();
         if let Ok(mut stmt) = self.db.prepare(
