@@ -3398,6 +3398,26 @@ pub fn sync_library(
     sync_library_with(config, report, dry_run, &mut |_| {}, progress)
 }
 
+/// Why the iTunesDB of the iPod could not be written after a sync. Its
+/// software lists nothing copied without that.
+fn ipod_refusal(config: &AppConfig) -> Option<String> {
+    let dest = config.dest_drive();
+    if !config.is_ipod() || dest.is_empty() || storage::is_remote(&dest) {
+        return None;
+    }
+    let root = walkman::volume_root(&dest);
+    let root = Path::new(&root);
+    let profile = config.settings.active_profile();
+    let setting = profile.map_or("", |p| p.ipod_firmware.trim());
+    if !crate::ipod::Firmware::resolve(setting, root).needs_itunesdb() {
+        return None;
+    }
+    let guid = profile
+        .map(|p| p.ipod_guid.trim().to_string())
+        .filter(|g| !g.is_empty());
+    crate::ipod::refusal(root, guid)
+}
+
 /// `sync_library`, running `before_ipod_db` (the likes sync) after the copy and
 /// just before an iPod's iTunesDB is written, so one write carries both.
 pub fn sync_library_with(
@@ -3418,11 +3438,24 @@ pub fn sync_library_with(
         r.log("Nothing was changed.");
         return r;
     };
+    let refused = ipod_refusal(config);
+    if let (Some(why), false) = (&refused, dry_run) {
+        let mut r = SyncResult {
+            failed: 1,
+            ..SyncResult::default()
+        };
+        r.log(why);
+        r.log("Nothing was changed.");
+        return r;
+    }
     let jobs = build_copy_jobs(config, plan, &report.device_scans);
     let modify = jobs.iter().filter(|j| j.op != CopyOp::Add).count();
     let add = jobs.len().saturating_sub(modify);
     if dry_run {
         let mut r = SyncResult::default();
+        if let Some(why) = &refused {
+            r.log(format!("A sync would stop here: {why}"));
+        }
         r.log(format!(
             "{} file(s) would remove, {} would modify, {} would add",
             report.stale_files.len(),

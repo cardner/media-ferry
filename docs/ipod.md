@@ -20,6 +20,9 @@ Not done yet: iPod Video 5G (no hash) and FAT 8.3 short names.
 ## The iTunesDB
 
 - After the copy, Media Ferry rebuilds `iPod_Control/iTunes/iTunesDB` and signs it (hash58) for this iPod, so the Apple firmware lists every track under Artists / Albums / Songs, with scroll letters.
+- iPods of the 1st to 3rd generation (known by the model number in `SysInfo`) need no signature or GUID, and get no pictures. This was checked on a copy of a 3rd-generation iPod's library, not yet on the iPod.
+- Podcasts iTunes or Finder put on the iPod stay where they are: in the Podcasts menu, in Songs and Artists if they were there, and in playlists that hold them.
+- If the iTunesDB can't be written, because it isn't signed for this iPod, the sync stops before it copies or removes anything, and Preview says so.
 - The same song stored twice (say, copied once by another tool under another name) is listed once in the Apple menus. Playlists naming either copy get it.
 - Plays, skips and ratings made on the Apple side (`Play Counts`) are merged and kept.
 - Each sync keeps `iTunesDB.bak` (first run) and `iTunesDB.prev` (last run), and refuses to drop more than 10 % of known tracks at once. Files the sync itself removed (music no longer chosen for the iPod) do not count toward that limit.

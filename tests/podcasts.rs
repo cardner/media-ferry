@@ -569,3 +569,23 @@ fn repriseos_lists_episodes_from_the_itunesdb() {
     assert!(end.menu.is_empty());
     assert_eq!(p.files(), 1);
 }
+
+#[test]
+fn an_ipod_whose_itunesdb_cannot_be_written_gets_no_files() {
+    let p = Pretend::new("repriseos");
+    let db = p.ipod.join("iPod_Control/iTunes/iTunesDB");
+    let mut other = fs::read(&db).unwrap();
+    other[0x58] ^= 1; // signed for another iPod
+    fs::write(&db, &other).unwrap();
+    let report = sync::build_scan_report(&p.config, ScanOpts::BEFORE_SYNC, &mut |_, _, _| {});
+    let run = |dry| sync::sync_library(&p.config, &report, dry, &mut |_, _, _| {});
+    let preview = run(true).logs.join("\n");
+    assert!(preview.contains("A sync would stop here"), "{preview}");
+    let done = run(false);
+    let log = done.logs.join("\n");
+    assert!(log.contains("not signed for GUID"), "{log}");
+    assert!(log.contains("Nothing was changed."), "{log}");
+    assert_eq!((done.copied, done.failed), (0, 1));
+    assert_eq!(p.files(), 0);
+    assert_eq!(fs::read(&db).unwrap(), other);
+}
