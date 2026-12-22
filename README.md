@@ -138,7 +138,7 @@ The panel beside the log is never empty while a task runs. Everything is drawn i
 | `e` | Eject the player and its SD card (asks first) |
 | `w` | Index the player |
 | `i` / `I` | Index library (changed folders) / re-index the whole library |
-| `s` / `l` | Settings / jump to the account rows |
+| `s` / `l` | Settings, where you left it / its accounts |
 | `q` | Quit |
 
 Greyed-out menu items do not apply to the active player.
@@ -150,7 +150,7 @@ Sync and Clean up remove music that is not in the library or not chosen for the 
 
 ## Supported players
 
-Set the kind in Settings ▸ **Device**. Media Ferry detects most of them on its own.
+Set the kind in Settings ▸ Player ▸ **Type**. Media Ferry detects most of them on its own.
 
 | | Kind | Detected by | Music goes in | Playlists | Likes | Scrobbles |
 |---|---|---|---|---|---|---|
@@ -198,7 +198,7 @@ The rest (playlists, play counts, scrobbles, artwork) is in [`docs/ipod.md`](doc
 
 ### Zune (classic and Zune HD)
 
-Not a drive: Media Ferry works over USB (MTP) and signs in with the Zune's MTPZ handshake, so it needs a key file you supply (`~/.mtpz-data`, or Settings ▸ **Zune key file**). FLAC, ALAC, WAV and the like are converted to AAC 256k with ffmpeg, or to WMA Lossless if you choose it (checked on the Zune HD). Plays are queued for ListenBrainz, hearts sync with your likes, and library playlists become Zune playlists. Checked on a classic Zune (Zune 80) and a 16 GB Zune HD.
+Not a drive: Media Ferry works over USB (MTP) and signs in with the Zune's MTPZ handshake, so it needs a key file you supply (`~/.mtpz-data`, or Settings ▸ Player ▸ **Key file**). FLAC, ALAC, WAV and the like are converted to AAC 256k with ffmpeg, or to WMA Lossless if you choose it (checked on the Zune HD). Plays are queued for ListenBrainz, hearts sync with your likes, and library playlists become Zune playlists. Checked on a classic Zune (Zune 80) and a 16 GB Zune HD.
 
 > [!IMPORTANT]
 > On a Mac, quit Image Capture and Photos before a sync: either can hold the Zune.
@@ -207,7 +207,7 @@ Setup, formats, plays, hearts and troubleshooting are in [`docs/zune.md`](docs/z
 
 ## Choosing music
 
-Each player holds the whole library (the default) or only the music chosen for it. Press `4` (or Settings ▸ Music on this player):
+Each player holds the whole library (the default) or only the music chosen for it. Press `4` (or Settings ▸ Player ▸ Music on this player):
 
 <img src="assets/screens/choose-music.png" width="840" alt="Choose music: artists with what is chosen and what is on the player">
 
@@ -235,13 +235,25 @@ On an iPod with RockWheel or RepriseOS, a 1st to 3rd generation iPod, or a Zune,
 
 A sync then checks the feeds, downloads what is missing and copies it to the player, which lists it under **Podcasts** with its cover. On RockWheel the files go to `/Podcasts/<podcast>/`; on RepriseOS they go among the music in `iPod_Control/Music/` and the iTunesDB says they are podcasts. Podcasts take their space before music does. Episodes you finished, or deleted on the iPod (RockWheel only), come off at the next sync and do not return. Only episodes Media Ferry copied are ever removed.
 
-1st to 3rd generation iPods have no Podcasts menu. There each podcast gets a playlist (`Podcast: <name>`, newest episode first) and is listed under **Composers**; its episodes are also in Songs, Artists and Albums. Podcasts iTunes put there can be listed the same way: turn on **iPod: iTunes podcasts listed by show** in **Settings**. A playlist from iTunes that holds just the same episodes as a show's is then removed; the episodes stay. An episode played to the end counts as played at the next sync, if the iPod recorded it; one stopped partway may not be recorded. Tested on a 3rd generation iPod.
+1st to 3rd generation iPods have no Podcasts menu. There each podcast gets a playlist (`Podcast: <name>`, newest episode first) and is listed under **Composers**; its episodes are also in Songs, Artists and Albums. Podcasts iTunes put there can be listed the same way: turn on **List iTunes podcasts by show** in Settings ▸ Player. A playlist from iTunes that holds just the same episodes as a show's is then removed; the episodes stay. An episode played to the end counts as played at the next sync, if the iPod recorded it; one stopped partway may not be recorded. Tested on a 3rd generation iPod.
 
 On a Zune, episodes other software put there are used if your rules choose them, and are never removed. On other iPod firmware you can follow podcasts, but they are not copied yet. Podcasts Finder put on an iPod stay where they are.
 
 ## Accounts and settings
 
-ListenBrainz, AudioMuse, Navidrome and Podcast Index are set up once in **Settings** (press `l`) and shared by every player. Credentials are saved per computer user, never on the player:
+Settings (`s`) has five sections: Library, Player, Accounts, Sync and About. The highlighted setting shows what it does, and settings that are of no use to your player are hidden. A section turns amber when something in it needs you.
+
+<img src="assets/screens/settings.png" width="840" alt="Settings: the sections on the left, the Player section's rows on the right">
+
+| Key | Action |
+|---|---|
+| `↑` `↓` | Move |
+| `←` `→`, `tab` or `1`–`5` | Change section |
+| `⏎` | Change the highlighted setting |
+| `/` | Search all sections; `⏎` goes to the results, `esc` clears |
+| `esc` | Back to the menu |
+
+ListenBrainz, AudioMuse, Navidrome and Podcast Index are set up once in Settings ▸ **Accounts** (press `l`) and shared by every player. Credentials are saved per computer user, never on the player:
 
 | OS | File |
 |---|---|
@@ -252,30 +264,34 @@ ListenBrainz, AudioMuse, Navidrome and Podcast Index are set up once in **Settin
 | Row | What it does |
 |---|---|
 | ListenBrainz token | Paste your token (hidden). It is checked with the server; offline, it is saved as *not verified*. |
-| ListenBrainz API | Blank for the public server, or your self-hosted one. |
-| AudioMuse URL / token | Your AudioMuse server and its token, if it needs one. |
-| Navidrome URL | Your Navidrome (or other OpenSubsonic) server, for iPod playlists. |
+| ListenBrainz server | Only for a server of your own. Cleared, it is the public one. |
+| AudioMuse server / token | Your AudioMuse server and its token, if it needs one. |
+| Navidrome server | Your Navidrome (or other OpenSubsonic) server, for iPod playlists. |
 | Navidrome API key | Navidrome 0.65+: create a key in Navidrome and paste it. No password is stored. |
 | Navidrome user / password | Only for servers without API keys. Sent only as a salted token. |
 | Podcast Index key / secret | Optional. Podcast searches then cover Podcast Index as well as Apple's directory. Both are free from [api.podcastindex.org](https://api.podcastindex.org/). |
 | fanart.tv key | Optional. More pictures for a Zune HD's artists ([docs/zune.md](docs/zune.md)). A personal key is free from [fanart.tv](https://fanart.tv/). |
-| Keep secrets in | Where tokens, keys and passwords are saved: `file` (the default), `keychain` or `1password`. See below. |
-| Sync: likes | Run the likes step during **Sync library**. On by default. |
-| Sync: missing artist pictures (Zune HD) | Download pictures for artists the library has none for, by MusicBrainz id. On by default. |
-| Sync: Navidrome playlists (iPod) | Pull Navidrome playlists during sync. On by default. |
-| Sync: AudioMuse mixes (iPod) | Pull AudioMuse mixes during sync. Off by default. |
-| Sync: ListenBrainz play counts (iPod) | Show ListenBrainz play counts on the iPod. On by default. |
+| Keep secrets in | Where tokens, keys and passwords are saved: the credentials file (the default), the system keychain or 1Password. See below. |
 
-**Where secrets are kept.** Type `file`, `keychain` or `1password` at **Keep secrets in**. Saved secrets are written to the new place, read back and compared before the old copy goes, and if any step fails they stay where they were. Addresses and user names stay in the credentials file. A secret is read when a task first needs it, and stays in memory until you close the app. If you refuse, the steps that need it are skipped and the log says so; the music still syncs.
+**Sync** has a switch for each extra step of **Sync library**:
 
-- `keychain` is macOS Keychain, Windows Credential Manager, or the Linux Secret Service (needs `secret-tool`, from `libsecret-tools` or `libsecret`). macOS asks for permission again after each update of Media Ferry, because the app is not signed.
-- `1password` needs [1Password's command-line tool](https://www.1password.dev/cli/) and, in the 1Password app, Settings ▸ Developer ▸ **Integrate with 1Password CLI**. On macOS 27, also allow the terminal you start Media Ferry from: System Settings ▸ Privacy & Security ▸ Files & Folders ▸ your terminal ▸ **Data shared by 1Password**, then quit and reopen the terminal. Media Ferry makes an item called *Media Ferry*. To choose the vault, and the account if you have several, type `1password Vault@my.1password.com`. To use an item you already have, copy a field's secret reference in 1Password and paste it (`op://…`) as the token, key or password. Media Ferry never changes those items.
+| Switch | What it does |
+|---|---|
+| Likes | On by default. |
+| Navidrome playlists (iPod) | Pulls them during sync. On by default. |
+| AudioMuse mixes (iPod) | Pulls them during sync. Off by default. |
+| ListenBrainz play counts (iPod) | Shows them on the iPod. On by default. |
+| Check podcast feeds (iPod, Zune) | Looks for new episodes. On by default. |
+| Missing artist pictures (Zune HD) | Downloads pictures for artists the library has none for, by MusicBrainz id. On by default. |
+
+**Where secrets are kept.** Pick the place at **Keep secrets in**; Media Ferry asks before it moves anything. Saved secrets are written to the new place, read back and compared before the old copy goes, and if any step fails they stay where they were. Addresses and user names stay in the credentials file. A secret is read when a task first needs it, and stays in memory until you close the app. If you refuse, the steps that need it are skipped and the log says so; the music still syncs.
+
+- The system keychain is macOS Keychain, Windows Credential Manager, or the Linux Secret Service (needs `secret-tool`, from `libsecret-tools` or `libsecret`). macOS asks for permission again after each update of Media Ferry, because the app is not signed.
+- 1Password needs [1Password's command-line tool](https://www.1password.dev/cli/) and, in the 1Password app, Settings ▸ Developer ▸ **Integrate with 1Password CLI**. On macOS 27, also allow the terminal you start Media Ferry from: System Settings ▸ Privacy & Security ▸ Files & Folders ▸ your terminal ▸ **Data shared by 1Password**, then quit and reopen the terminal. Media Ferry makes an item called *Media Ferry*. It asks for the vault: leave it empty for the usual one, or type `Vault@my.1password.com` if you have several accounts. To use an item you already have, copy a field's secret reference in 1Password and paste it (`op://…`) as the token, key or password. Media Ferry never changes those items.
 
 These protect backups and copied files. They give less protection from a harmful program running as you.
 
-Secrets show only as *saved*. A server whose address starts with `http://` is marked *not encrypted* when a secret is sent to it. If the credentials file is damaged, Settings says so and nothing is saved over it until you fix or delete it. The same goes for `sync.json`, and nothing is synced until then. A library or playlist folder must exist and not be on the player; one on a network share or removable drive can be saved while it is not connected. Type `-` in a prompt to clear a value. A switch that cannot run says why (*not an iPod*, *Navidrome not set up*, …). The switches are saved in `sync.json` as `sync_steps` once one is changed.
-
-<img src="assets/screens/settings.png" width="840" alt="Settings">
+Secrets show only as *saved*. A server whose address starts with `http://` is marked *not encrypted* when a secret is sent to it. If the credentials file is damaged, Settings says so and nothing is saved over it until you fix or delete it. The same goes for `sync.json`, and nothing is synced until then. A library or playlist folder must exist and not be on the player; one on a network share or removable drive can be saved while it is not connected. Type `-` in a prompt to clear a value. A switch that cannot run says why (*Navidrome is not set up*). The switches are saved in `sync.json` as `sync_steps` once one is changed.
 
 ## Likes, scrobbles and mixes
 

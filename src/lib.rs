@@ -25,6 +25,7 @@ pub mod podcast;
 mod private_file;
 pub mod rain;
 pub mod secrets;
+pub mod settings;
 pub mod selection;
 pub mod sprites;
 pub mod storage;
@@ -46,7 +47,7 @@ fn uninstall(sure: bool) -> i32 {
         println!("Your tokens and passwords are in {}.", store.name());
         if !sure {
             println!(
-                "To bring them back first, open Media Ferry and set Settings > Keep secrets in to: file\n\
+                "To bring them back first, open Media Ferry and set Settings > Accounts > Keep secrets in to the credentials file\n\
                  To leave them there and uninstall now: media-ferry --uninstall --yes\n\
                  Nothing was removed."
             );

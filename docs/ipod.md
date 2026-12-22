@@ -1,6 +1,6 @@
 # iPod with Rockbox (Apple iTunesDB)
 
-Settings ▸ **Device** `ipod` (aliases `rockbox`, `ipod-classic`) is an iPod Classic 6G/6.5G/7G that dual-boots Rockbox and Apple firmware. A volume with an `iPod_Control/` folder is detected as one. There is no SD card: the dashboard and Settings say so, and music always goes to the iPod.
+The player type **iPod** (Settings ▸ Player ▸ **Type**) is an iPod Classic 6G/6.5G/7G that dual-boots Rockbox and Apple firmware. A volume with an `iPod_Control/` folder is detected as one. There is no SD card, so music always goes to the iPod.
 
 Not done yet: iPod Video 5G (no hash) and FAT 8.3 short names.
 
@@ -63,7 +63,7 @@ The stock Walkman uses the same plan, recorded in `.walkman-sync/playlists.json`
 
 ### When playlists are pulled
 
-- **Sync library** plans library playlists, plus Navidrome playlists and AudioMuse mixes when their switches are on (Settings ▸ *Sync: …*), before it copies.
+- **Sync library** plans library playlists, plus Navidrome playlists and AudioMuse mixes when their switches are on (Settings ▸ Sync), before it copies.
 - **Playlists** (`3`) first shows the plan without going online: the iPod's playlists by source with track counts, AudioMuse and Navidrome as last pulled, other tools' files, what the next sync writes or removes, and every skipped playlist with what it matched. It then offers to pull AudioMuse and Navidrome now (whichever are set up). A pull previews the new plan; on yes it writes the playlists, copies the tracks the iPod lacks and rebuilds the iTunesDB. A service that does not answer keeps its playlists on the iPod.
 
 ### Navidrome playlists
@@ -84,7 +84,7 @@ With a ListenBrainz token saved, each sync pulls your ListenBrainz play counts, 
 - Each track shows the **larger** of its own count and ListenBrainz's, never the sum, so a play counted in both places is not doubled.
 - ListenBrainz computes all-time counts only for your top 1000 recordings, about once a day. Other tracks keep the iPod's own count, and new plays appear a day or so after upload.
 - Last-played times come from your recent listens. Tracks are matched by artist and title (`feat.` and remaster notes ignored), preferring the same album. If the fetch fails, the last counts are kept.
-- Turn it off with Settings ▸ *Sync: ListenBrainz play counts* (`"ipod_listenbrainz_plays": false`).
+- Turn it off with Settings ▸ Sync ▸ *ListenBrainz play counts* (`"ipod_listenbrainz_plays": false`).
 
 ### Uploading scrobbles
 

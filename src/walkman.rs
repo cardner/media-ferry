@@ -245,7 +245,7 @@ pub struct SyncSettings {
     pub problem: String,
 }
 
-/// Sync's per-service switches (Settings ▸ Sync: …).
+/// Sync's per-service switches (Settings ▸ Sync).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct SyncSteps {
     /// Likes: device ⇄ ListenBrainz ⇄ MusicBee.

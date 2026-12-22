@@ -36,6 +36,7 @@ use crate::navidrome;
 use crate::night;
 use crate::rain;
 use crate::secrets::{self, Place, Store};
+use crate::settings;
 use crate::sprites;
 use crate::storage;
 use crate::sync::{self, AppConfig, ScanReport};
@@ -91,7 +92,12 @@ struct App {
     scroll: usize,
     text_title: String,
     text_rows: Vec<String>,
-    settings_idx: usize,
+    /// The Settings screen: its section, row and search (`settings.rs`).
+    page: settings::Page,
+    /// ListenBrainz refused the saved token when it was last checked.
+    token_refused: bool,
+    /// Where secrets are to be moved (`parse_store`), once confirmed.
+    move_to: String,
     overlay_parent: Screen,
     prompt_label: String,
     prompt_buf: String,
@@ -225,7 +231,7 @@ enum TaskResult {
     },
     /// A saved Podcast Index key and secret were tried (see `check_index`).
     PodcastIndexChecked(Result<(bool, String), String>),
-    /// A Zune was opened and its MTPZ handshake tried (Settings ▸ Zune connection).
+    /// A Zune was opened and its MTPZ handshake tried (Settings ▸ Player ▸ Test the connection).
     ZuneChecked(Result<String, String>),
     /// The store with the Podcast Index key was opened, or why not.
     PodcastsReady(Option<String>),
@@ -260,6 +266,8 @@ enum ConfirmAction {
     Eject,
     /// Delete the credentials file from before the app was renamed.
     DeleteOldCredentials,
+    /// Move the secrets to another store (`move_to`).
+    MoveSecrets,
     /// Archive the app's 1Password item (`old_copy`), its secrets moved.
     ArchiveOldCopy,
     /// Copy another player's chosen music (`copy_from`) to the active one.
@@ -361,7 +369,9 @@ impl App {
             scroll: 0,
             text_title: String::new(),
             text_rows: Vec::new(),
-            settings_idx: 0,
+            page: settings::Page::default(),
+            token_refused: false,
+            move_to: String::new(),
             overlay_parent: Screen::Dashboard,
             prompt_label: String::new(),
             prompt_buf: String::new(),
@@ -536,6 +546,7 @@ impl App {
             return;
         }
         self.busy = false;
+        self.page.loaded = None;
         if self.screen == Screen::Loading {
             self.screen = self.overlay_back();
         }
@@ -819,7 +830,7 @@ impl App {
 
     fn skip_welcome(&mut self) {
         self.screen = Screen::Dashboard;
-        self.toast = "no music folder yet: set Source library in Settings (s)".into();
+        self.toast = "no music folder yet: set Music folder in Settings (s)".into();
         self.rescan();
     }
 
@@ -938,17 +949,11 @@ impl App {
             "index_walkman" => self.do_index_walkman(),
             "ipod_db" => self.do_ipod_db(),
             "eject" => self.do_eject(),
-            "settings" => {
-                self.settings_idx = 0;
-                self.screen = Screen::Settings;
-            }
+            "settings" => self.open_settings(),
             "devices" => self.open_devices(),
             "accounts" => {
-                self.settings_idx = settings_fields(&self.config)
-                    .iter()
-                    .position(|(kind, _)| *kind == "lb_token")
-                    .unwrap_or(0);
-                self.screen = Screen::Settings;
+                self.page.go_to("lb_token");
+                self.open_settings();
             }
             _ => self.toast = format!("not implemented: {action}"),
         }
@@ -1685,6 +1690,11 @@ impl App {
                 };
                 self.screen = self.overlay_back();
             }
+            ConfirmAction::MoveSecrets => {
+                self.screen = self.overlay_back();
+                let answer = std::mem::take(&mut self.move_to);
+                self.move_secrets(&answer);
+            }
             ConfirmAction::ArchiveOldCopy => {
                 self.screen = self.overlay_back();
                 if let Some(old) = self.old_copy.take() {
@@ -1748,7 +1758,13 @@ impl App {
         let kind = self.prompt_kind.clone();
         let answer = self.prompt_buf.trim().to_string();
         let back = self.overlay_back();
-        if answer.is_empty() {
+        if kind == "op_vault" {
+            self.screen = back;
+            self.ask_to_move(format!("1password {answer}"));
+            return;
+        }
+        // an empty list of albums is one to save
+        if answer.is_empty() && kind != "excluded" {
             self.screen = back;
             return;
         }
@@ -1926,11 +1942,6 @@ impl App {
                 self.save_accounts(&[(field, value)], done.into());
                 return;
             }
-            "secret_store" => {
-                self.screen = back;
-                self.move_secrets(&answer);
-                return;
-            }
             _ => {}
         }
         if self.save_settings() && self.toast.is_empty() {
@@ -2006,15 +2017,23 @@ impl App {
         match self.screen {
             Screen::Welcome => self.handle_welcome(key.code),
             Screen::Dashboard => self.handle_dashboard(key.code),
-            Screen::Settings => self.handle_settings(key.code),
+            Screen::Settings => self.handle_settings(key),
             Screen::Text => self.handle_text(key.code),
             Screen::Preview => self.handle_preview(key.code),
             Screen::Likes => self.handle_likes(key.code),
             Screen::Devices => self.handle_devices(key.code),
             Screen::Picker => self.handle_picker(key),
             Screen::Podcasts => self.handle_podcasts(key),
-            Screen::Prompt => self.handle_prompt(key),
-            Screen::Confirm => self.handle_confirm(key),
+            Screen::Prompt | Screen::Confirm => {
+                // what Settings shows may be changed by the answer
+                if key.code != KeyCode::Esc {
+                    self.page.loaded = None;
+                }
+                match self.screen {
+                    Screen::Prompt => self.handle_prompt(key),
+                    _ => self.handle_confirm(key),
+                }
+            }
             Screen::Loading => {}
         }
     }
@@ -2045,91 +2064,151 @@ impl App {
         }
     }
 
-    fn handle_settings(&mut self, code: KeyCode) {
-        let fields = settings_fields(&self.config);
-        match code {
-            KeyCode::Up | KeyCode::Char('k') => {
-                if self.settings_idx > 0 {
-                    self.settings_idx -= 1;
-                }
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                if self.settings_idx + 1 < fields.len() {
-                    self.settings_idx += 1;
-                }
-            }
-            KeyCode::Esc | KeyCode::Char('q') => self.screen = Screen::Dashboard,
-            KeyCode::Enter => {
-                let (kind, label) = fields[self.settings_idx];
-                match kind {
-                    "index_library" => self.do_index_library(false),
-                    "index_library_full" => self.do_index_library(true),
-                    "index_walkman" => self.do_index_walkman(),
-                    "detect" => {
-                        self.config.settings.auto_detect_drives = true;
-                        let changed = self.config.refresh_drives();
-                        let saved = self.save_settings();
-                        self.toast = if !saved {
-                            std::mem::take(&mut self.toast)
-                        } else if self.config.internal_drive().is_empty()
-                            && self.config.sd_drive().is_empty()
-                        {
-                            "Walkman not found — plug it in and press Enter again".into()
-                        } else {
-                            format!(
-                                "{}  |  {}{}",
-                                walkman::describe_mount(&self.config.internal_drive()),
-                                walkman::describe_mount(&self.config.sd_drive()),
-                                if changed { " (updated)" } else { "" }
-                            )
-                        };
-                    }
-                    "known" => self.open_devices(),
-                    "selection" => self.open_picker(),
-                    "podcasts" => self.dispatch("podcasts"),
-                    "step_likes"
-                    | "step_navidrome"
-                    | "step_audiomuse"
-                    | "step_lb_plays"
-                    | "step_artist_pictures"
-                    | "step_podcast_feeds" => {
-                        let on = toggle_sync_step(&mut self.config, kind);
-                        if self.save_settings() {
-                            self.toast = format!("{label}: {}", if on { "on" } else { "off" });
-                        }
-                    }
-                    "creds_file" => {}
-                    "old_creds" => {
-                        self.ask(
-                            "Delete the old credentials file? This cannot be undone.",
-                            ConfirmAction::DeleteOldCredentials,
-                        );
-                        self.confirm_note =
-                            "It holds accounts that differ from the ones saved now.".into();
-                    }
-                    "zune_check" => self.check_zune(),
-                    "ipod_by_show" => self.toast = toggle_podcasts_by_show(&mut self.config),
-                    "zune_lossless" => self.toast = toggle_zune_lossless(&mut self.config),
-                    "sd" | "sd_max" | "dest" if !self.config.settings.has_sd_slot() => {
-                        self.toast = if self.config.is_zune() {
-                            "a Zune has no SD card — music always goes to the Zune".into()
-                        } else {
-                            "an iPod has no SD card — music always goes to the iPod".into()
-                        };
-                    }
-                    "lb_user" => {
-                        if self.config.credentials.listenbrainz_ready() {
-                            // the saved one, wherever it is
-                            self.check_token(String::new());
-                        } else {
-                            self.toast = "set the ListenBrainz token first".into();
-                        }
-                    }
-                    _ => self.prompt(label, kind),
-                }
-            }
-            _ => {}
+    /// Opens Settings where it was left.
+    fn open_settings(&mut self) {
+        self.page.loaded = None;
+        self.page.choosing = None;
+        self.toast = self.config.settings.problem.clone();
+        self.screen = Screen::Settings;
+    }
+
+    /// Reads what Settings shows, once: drawing only looks at what is here.
+    fn load_settings(&mut self) {
+        let over = matches!(self.screen, Screen::Prompt | Screen::Confirm);
+        let shown =
+            self.screen == Screen::Settings || (over && self.overlay_parent == Screen::Settings);
+        if shown && !self.busy && self.page.loaded.is_none() {
+            self.page.loaded = Some(loaded_settings(self));
         }
+    }
+
+    fn handle_settings(&mut self, key: KeyEvent) {
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            return;
+        }
+        self.load_settings();
+        let facts = self.page.loaded.as_ref().map(|l| l.facts);
+        self.toast.clear();
+        match self.page.key(key.code, &facts.unwrap_or_default()) {
+            settings::Act::Nothing => {}
+            settings::Act::Leave => self.screen = Screen::Dashboard,
+            settings::Act::Change(row) => {
+                self.page.loaded = None;
+                self.change_setting(row);
+            }
+            settings::Act::Picked(row, value) => {
+                self.page.loaded = None;
+                self.pick_setting(row, value);
+            }
+        }
+    }
+
+    /// ⏎ on a row of Settings.
+    fn change_setting(&mut self, row: &'static settings::Row) {
+        let kind = row.id;
+        match kind {
+            "index_library" => self.do_index_library(false),
+            "index_library_full" => self.do_index_library(true),
+            "index_walkman" => self.do_index_walkman(),
+            "detect" => {
+                self.config.settings.auto_detect_drives = true;
+                let changed = self.config.refresh_drives();
+                let saved = self.save_settings();
+                self.toast = if !saved {
+                    std::mem::take(&mut self.toast)
+                } else if self.config.internal_drive().is_empty()
+                    && self.config.sd_drive().is_empty()
+                {
+                    "Walkman not found — plug it in and press Enter again".into()
+                } else {
+                    format!(
+                        "{}  |  {}{}",
+                        walkman::describe_mount(&self.config.internal_drive()),
+                        walkman::describe_mount(&self.config.sd_drive()),
+                        if changed { " (updated)" } else { "" }
+                    )
+                };
+            }
+            "known" => self.open_devices(),
+            "selection" => self.open_picker(),
+            "podcasts" => self.dispatch("podcasts"),
+            "step_likes"
+            | "step_navidrome"
+            | "step_audiomuse"
+            | "step_lb_plays"
+            | "step_artist_pictures"
+            | "step_podcast_feeds" => {
+                let on = toggle_sync_step(&mut self.config, kind);
+                if self.save_settings() {
+                    self.toast = format!("{}: {}", row.label, if on { "on" } else { "off" });
+                }
+            }
+            "old_creds" => {
+                self.ask(
+                    "Delete the old credentials file? This cannot be undone.",
+                    ConfirmAction::DeleteOldCredentials,
+                );
+                self.confirm_note =
+                    "It holds accounts that differ from the ones saved now.".into();
+            }
+            "zune_check" => self.check_zune(),
+            "ipod_by_show" => self.toast = toggle_podcasts_by_show(&mut self.config),
+            "lb_user" => {
+                if self.config.credentials.listenbrainz_ready() {
+                    // the saved one, wherever it is
+                    self.check_token(String::new());
+                } else {
+                    self.toast = "set the ListenBrainz token first".into();
+                }
+            }
+            _ => match row.kind {
+                settings::Kind::Choice => {
+                    let saved = saved_choice(&self.config, kind);
+                    self.page.choose(row, &saved);
+                }
+                settings::Kind::Text => self.prompt(row.label, kind),
+                settings::Kind::Clearable => {
+                    let label = format!("{} › {}   ({CLEAR} clears it)", row.group, row.label);
+                    self.prompt(&label, kind);
+                }
+                _ => {}
+            },
+        }
+    }
+
+    /// `value` was picked from a row's list.
+    fn pick_setting(&mut self, row: &'static settings::Row, value: &str) {
+        if value == saved_choice(&self.config, row.id) {
+            return;
+        }
+        match row.id {
+            "zune_lossless" => self.toast = toggle_zune_lossless(&mut self.config),
+            "secret_store" if value == "1password" => self.prompt(
+                "1Password vault: a name, or Vault@account (empty: the usual one)",
+                "op_vault",
+            ),
+            "secret_store" => self.ask_to_move(value.into()),
+            _ => {
+                self.remember_parent();
+                self.prompt_kind = row.id.into();
+                self.prompt_buf = value.into();
+                self.apply_prompt();
+            }
+        }
+    }
+
+    /// Asks before secrets are moved to `answer` (`parse_store`).
+    fn ask_to_move(&mut self, answer: String) {
+        let Some((to, ..)) = parse_store(&answer) else {
+            self.toast = "type a vault, or Vault@account".into();
+            return;
+        };
+        self.move_to = answer;
+        self.ask(
+            &format!("Move your secrets to {}?", to.name()),
+            ConfirmAction::MoveSecrets,
+        );
+        self.confirm_note = "They are checked there before the old ones are removed.".into();
     }
 
     fn handle_text(&mut self, code: KeyCode) {
@@ -2330,6 +2409,12 @@ impl App {
     fn finish_accounts(&mut self, result: Result<Credentials, String>, done: String) {
         match result {
             Ok(creds) => {
+                let before = &self.config.credentials;
+                if before.listenbrainz_token != creds.listenbrainz_token
+                    || before.listenbrainz_user != creds.listenbrainz_user
+                {
+                    self.token_refused = false;
+                }
                 self.config.credentials = creds;
                 self.toast = done;
             }
@@ -2392,7 +2477,7 @@ impl App {
         self.likes_plan = None;
     }
 
-    /// Settings ▸ Zune connection: the active Zune, else the first one plugged in.
+    /// Settings ▸ Player ▸ Test the connection: the active Zune, else the first one plugged in.
     fn check_zune(&mut self) {
         let active = self.config.internal_drive();
         let path = if crate::zune::device::is_zune_path(&active) {
@@ -2483,7 +2568,10 @@ impl App {
                 self.save_accounts(&pairs, done);
             }
             // the saved token was checked: nothing to save
-            Err(err) if token.is_empty() => self.toast = err,
+            Err(err) if token.is_empty() => {
+                self.token_refused = err.contains(crate::listenbrainz::TOKEN_REJECTED);
+                self.toast = err;
+            }
             // The server answered and refused the token: do not keep it.
             Err(err) if err.contains(crate::listenbrainz::TOKEN_REJECTED) => {
                 self.toast = format!("{err} — not saved");
@@ -2611,22 +2699,18 @@ fn prompt_seed(app: &App, kind: &str) -> String {
         "lb_url" => app.config.credentials.listenbrainz_url.clone(),
         "nd_url" => app.config.credentials.navidrome_url.clone(),
         "nd_user" => app.config.credentials.navidrome_user.clone(),
-        "secret_store" => match app.config.credentials.place.store {
-            Store::File => "file".into(),
-            Store::Keychain => "keychain".into(),
-            Store::OnePassword => "1password".into(),
-        },
         "am_url" => app.config.credentials.audiomuse_url.clone(),
         "internal" => app.config.internal_drive(),
         "sd" => app.config.sd_drive(),
-        other => {
-            let value = settings_value(app, other);
-            if value == "⏎ run" {
-                String::new()
-            } else {
-                value
-            }
-        }
+        "source_dir" => app.config.source_dir(),
+        "playlist_dir" => app.config.playlist_dir(),
+        "name" => app.config.device_name(),
+        "excluded" => app.config.settings.excluded_albums.clone(),
+        "workers" => app.config.settings.copy_workers.to_string(),
+        "internal_max" | "sd_max" | "podcast_max" => limit(&app.config, kind).to_string(),
+        "zune_keys" => app.config.settings.zune_key_file.clone(),
+        "zune_ffmpeg" => app.config.settings.zune_ffmpeg.clone(),
+        _ => String::new(),
     }
 }
 
@@ -2899,74 +2983,184 @@ fn dest_scan_report(
     sync::build_scan_report(config, sync::ScanOpts::BEFORE_SYNC, progress)
 }
 
-fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
-    let _ = config;
-    let mut fields = vec![
-        ("index_library", "Index library"),
-        ("index_library_full", "Re-index whole library"),
-        ("index_walkman", "Index Walkman"),
-        ("source_dir", "Source library"),
-        ("playlist_dir", "Playlist folder"),
-        ("name", "Walkman name"),
-        ("known", "Other players (⏎ choose)"),
-        ("dest", "Destination (internal/sd/auto)"),
-        (
-            "kind",
-            "Device (cinder / android-walkman / stock / ipod / zune)",
-        ),
-        (
-            "ipod_firmware",
-            "iPod firmware (auto / stock / repriseos / rockbox / rockwheel)",
-        ),
-        ("detect", "Walkman mounts"),
-        ("internal", "Internal"),
-        ("sd", "SD card"),
-        ("internal_max", "Internal limit GB (0=live)"),
-        ("sd_max", "SD limit GB (0=live)"),
-        ("workers", "Copy workers"),
-        ("excluded", "Excluded albums"),
-        ("selection", "Music on this player (⏎ choose)"),
-        ("podcasts", "Podcasts (⏎ choose)"),
-        ("podcast_max", "Podcast limit GB (0=none)"),
-        ("lb_token", "ListenBrainz token (- clears)"),
-        ("lb_user", "ListenBrainz user"),
-        ("lb_url", "ListenBrainz API (blank=public)"),
-        ("am_url", "AudioMuse URL (- clears)"),
-        ("am_token", "AudioMuse token (- clears)"),
-        ("nd_url", "Navidrome URL (- clears)"),
-        ("nd_key", "Navidrome API key (- clears)"),
-        ("nd_user", "Navidrome user (- clears)"),
-        (
-            "nd_password",
-            "Navidrome password, servers < 0.65 (- clears)",
-        ),
-        ("pi_key", "Podcast Index key (- clears)"),
-        ("pi_secret", "Podcast Index secret (- clears)"),
-        (
-            "fanart_key",
-            "fanart.tv key, for artist pictures (- clears)",
-        ),
-        ("step_likes", "Sync: likes"),
-        ("step_navidrome", "Sync: Navidrome playlists (iPod)"),
-        ("step_audiomuse", "Sync: AudioMuse mixes (iPod)"),
-        ("step_lb_plays", "Sync: ListenBrainz play counts (iPod)"),
-        (
-            "step_artist_pictures",
-            "Sync: missing artist pictures (Zune HD)",
-        ),
-        ("step_podcast_feeds", "Sync: check podcast feeds (iPod, Zune)"),
-        ("zune_keys", "Zune key file (- = ~/.mtpz-data)"),
-        ("zune_check", "Zune connection"),
-        ("ipod_by_show", "iPod: iTunes podcasts listed by show"),
-        ("zune_lossless", "Zune: lossless music as"),
-        ("zune_ffmpeg", "Zune ffmpeg, for converting (- = find one)"),
-        ("secret_store", "Keep secrets in (file/keychain/1password)"),
-        ("creds_file", "Credentials saved in"),
-    ];
-    if crate::credentials::old_file().is_some() {
-        fields.push(("old_creds", "Old credentials file (⏎ delete)"));
+/// What is saved for a row that is picked from a list (`settings::choices`).
+fn saved_choice(config: &AppConfig, id: &str) -> String {
+    match id {
+        "kind" => config.settings.device_kind(),
+        "dest" => config.dest_choice(),
+        "ipod_firmware" => {
+            let saved = config.settings.active_profile().map(|p| &p.ipod_firmware);
+            match saved.and_then(|f| crate::ipod::Firmware::parse_setting(f)) {
+                Some(firmware) => firmware.name().into(),
+                None => "auto".into(),
+            }
+        }
+        "zune_lossless" if config.zune_lossless() => "wmal".into(),
+        "zune_lossless" => "aac".into(),
+        "secret_store" => match config.credentials.place.store {
+            Store::File => "file".into(),
+            Store::Keychain => "keychain".into(),
+            Store::OnePassword => "1password".into(),
+        },
+        _ => String::new(),
     }
-    fields
+}
+
+/// The name of what is saved, as its list has it.
+fn choice_name(config: &AppConfig, id: &str) -> String {
+    let saved = saved_choice(config, id);
+    settings::choices(id)
+        .iter()
+        .find(|(value, ..)| *value == saved)
+        .map_or(saved, |(_, name, _)| name.to_string())
+}
+
+/// A space limit in GB; 0 is none.
+fn limit(config: &AppConfig, id: &str) -> f64 {
+    config
+        .settings
+        .active_profile()
+        .map_or(0.0, |p| match id {
+            "internal_max" => p.internal_max_gb,
+            "sd_max" => p.sd_max_gb,
+            _ => p.podcasts.max_gb,
+        })
+}
+
+/// Everything Settings shows now. The only place that reads disks for it.
+fn loaded_settings(app: &App) -> settings::Loaded {
+    let config = &app.config;
+    let model = config.settings.active_profile().map(|p| p.model.as_str());
+    let facts = settings::Facts {
+        ipod: config.is_ipod(),
+        zune: config.is_zune(),
+        // one not plugged in since models were saved may be either
+        zune_hd: config.is_zune()
+            && model.map_or(true, |m| {
+                m.is_empty()
+                    || sprites::picture(walkman::KIND_ZUNE, m) == sprites::PICTURE_ZUNE_HD
+            }),
+        card_slot: config.settings.has_sd_slot(),
+        early_ipod: config.is_ipod()
+            && walkman::ipod_is_early(&config.internal_drive()) != Some(false),
+        old_credentials: crate::credentials::old_file().is_some(),
+    };
+    let values = settings::ROWS
+        .iter()
+        .filter(|row| row.applies(&facts))
+        .map(|row| (row.id, settings_value(app, row.id)))
+        .collect();
+    settings::Loaded {
+        facts,
+        values,
+        status: [
+            library_status(app),
+            player_status(config),
+            accounts_status(app),
+            settings::Status {
+                text: match config.settings.sync_steps.likes {
+                    true => "likes included".into(),
+                    false => "likes left out".into(),
+                },
+                amber: false,
+            },
+            settings::Status {
+                text: format!("version {}", env!("CARGO_PKG_VERSION")),
+                amber: false,
+            },
+        ],
+    }
+}
+
+fn library_status(app: &App) -> settings::Status {
+    let config = &app.config;
+    let folder = config.source_dir();
+    let wrong = if !config.settings.problem.is_empty() {
+        "sync.json is damaged"
+    } else if folder.is_empty() {
+        "no music folder yet"
+    } else if !Path::new(&folder).is_dir() {
+        "folder not connected"
+    } else if sync::library_problem(config).is_some() {
+        "no music or playlists there"
+    } else {
+        ""
+    };
+    let text = match indexed(app, catalog::KIND_SOURCE) {
+        _ if !wrong.is_empty() => wrong.into(),
+        Some((songs, _)) => format!("{} tracks indexed", grouped(songs)),
+        None => "not indexed yet".into(),
+    };
+    settings::Status {
+        text,
+        amber: !wrong.is_empty(),
+    }
+}
+
+fn player_status(config: &AppConfig) -> settings::Status {
+    let name = config.device_name();
+    settings::Status {
+        text: match config.dest_is_connected() {
+            true => name,
+            false => format!("{name}, unplugged"),
+        },
+        amber: false,
+    }
+}
+
+fn accounts_status(app: &App) -> settings::Status {
+    let creds = &app.config.credentials;
+    let wrong = if !creds.problem.is_empty() {
+        "credentials file damaged"
+    } else if matches!(secrets::state(&creds.place), Some(Err(_))) {
+        "secrets could not be read"
+    } else if app.token_refused {
+        "a token was refused"
+    } else {
+        ""
+    };
+    let ready = [
+        creds.listenbrainz_ready(),
+        creds.audiomuse_ready(),
+        creds.navidrome_ready(),
+        creds.has("podcastindex_key") && creds.has("podcastindex_secret"),
+        creds.has("fanart_key"),
+    ];
+    settings::Status {
+        text: match ready.iter().filter(|r| **r).count() {
+            _ if !wrong.is_empty() => wrong.into(),
+            0 => "none set up".into(),
+            n => format!("{n} set up"),
+        },
+        amber: !wrong.is_empty(),
+    }
+}
+
+/// How many files an index holds, and when it was made; None before the first.
+fn indexed(app: &App, kind: &str) -> Option<(u64, f64)> {
+    let coverage = &app.report.as_ref()?.catalog_coverage;
+    let info = coverage.get(kind)?.as_ref()?;
+    (info.scanned_at > 0.0).then_some((info.file_count as u64, info.scanned_at))
+}
+
+fn index_value(app: &App, kind: &str) -> String {
+    match indexed(app, kind) {
+        Some((songs, at)) => format!("{} tracks, {}", grouped(songs), catalog::format_age(at)),
+        None => "never".into(),
+    }
+}
+
+/// `4210` as `4,210`.
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// A server's address, saying so when its secret is sent unencrypted.
@@ -3014,27 +3208,15 @@ fn toggle_sync_step(config: &mut AppConfig, kind: &str) -> bool {
 /// "on", "off", and why an on switch does nothing right now.
 fn sync_step_value(config: &AppConfig, kind: &str) -> String {
     if !sync_step_on(config, kind) {
-        return "off — ⏎ turn on".into();
+        return "off".into();
     }
-    let idle = match kind {
-        "step_navidrome" | "step_audiomuse" | "step_lb_plays" if !config.is_ipod() => {
-            Some("not an iPod")
-        }
-        "step_podcast_feeds" if !config.is_ipod() && !config.is_zune() => {
-            Some("not an iPod or Zune")
-        }
-        "step_artist_pictures" if !config.is_zune() => Some("not a Zune"),
-        "step_navidrome" if !crate::navidrome::configured(config) => Some("Navidrome not set up"),
-        "step_audiomuse" if !audiomuse::configured(config) => Some("AudioMuse not set up"),
-        "step_lb_plays" if !config.credentials.listenbrainz_ready() => {
-            Some("ListenBrainz not set up")
-        }
-        _ => None,
+    let missing = match kind {
+        "step_navidrome" if !crate::navidrome::configured(config) => "Navidrome",
+        "step_audiomuse" if !audiomuse::configured(config) => "AudioMuse",
+        "step_lb_plays" if !config.credentials.listenbrainz_ready() => "ListenBrainz",
+        _ => return "on".into(),
     };
-    match idle {
-        Some(why) => format!("on ({why}) — ⏎ turn off"),
-        None => "on — ⏎ turn off".into(),
-    }
+    format!("on, but {missing} is not set up")
 }
 
 /// Why the player has no use for `ipod_podcasts_by_show`; empty when it does.
@@ -3056,12 +3238,10 @@ fn no_podcasts_by_show(config: &AppConfig) -> &'static str {
 fn podcasts_by_show_value(config: &AppConfig) -> String {
     let why = no_podcasts_by_show(config);
     let profile = config.settings.active_profile();
-    if !why.is_empty() {
-        format!("({why})")
-    } else if profile.is_some_and(|p| p.ipod_podcasts_by_show) {
-        "on: in Playlists and Composers — ⏎ turn off".into()
-    } else {
-        "off — ⏎ list them in Playlists and Composers".into()
+    match profile.is_some_and(|p| p.ipod_podcasts_by_show) {
+        on if !why.is_empty() => format!("{} · {why}", if on { "on" } else { "off" }),
+        true => "on".into(),
+        false => "off".into(),
     }
 }
 
@@ -3082,16 +3262,6 @@ fn toggle_podcasts_by_show(config: &mut AppConfig) -> String {
             .into()
     } else {
         "the next sync takes those playlists and composers off again".into()
-    }
-}
-
-fn zune_lossless_value(config: &AppConfig) -> String {
-    if !config.is_zune() {
-        "(not a Zune)".into()
-    } else if config.zune_lossless() {
-        "WMA Lossless — ⏎ use AAC 256k (about a quarter the size)".into()
-    } else {
-        "AAC 256k — ⏎ use WMA Lossless".into()
     }
 }
 
@@ -3140,20 +3310,29 @@ fn is_secret_prompt(kind: &str) -> bool {
     )
 }
 
-/// "iPod" or "Zune": the player kinds with no card slot.
-fn single_volume_name(config: &AppConfig) -> &'static str {
-    if config.is_zune() {
-        "Zune"
+/// A folder, and whether it is there now.
+fn folder_value(path: String) -> String {
+    if path.is_empty() {
+        "(empty)".into()
+    } else if Path::new(&path).is_dir() {
+        path
     } else {
-        "iPod"
+        format!("{path} · not connected now")
     }
 }
 
 fn settings_value(app: &App, kind: &str) -> String {
     match kind {
-        "index_library" | "index_library_full" | "index_walkman" => "⏎ run".into(),
-        "source_dir" => app.config.source_dir(),
-        "playlist_dir" => app.config.playlist_dir(),
+        "index_library" => index_value(app, catalog::KIND_SOURCE),
+        "index_walkman" => {
+            let kind = match app.config.dest_is_internal() {
+                true => catalog::KIND_INTERNAL,
+                false => catalog::KIND_SD,
+            };
+            index_value(app, kind)
+        }
+        "source_dir" => folder_value(app.config.source_dir()),
+        "playlist_dir" => folder_value(app.config.playlist_dir()),
         "name" => app.config.device_name(),
         "known" => {
             let others = app.config.settings.other_device_names();
@@ -3163,17 +3342,7 @@ fn settings_value(app: &App, kind: &str) -> String {
                 others.join(", ")
             }
         }
-        "dest" if !app.config.settings.has_sd_slot() => {
-            format!(
-                "internal ({} has no SD card)",
-                single_volume_name(&app.config)
-            )
-        }
-        "sd" | "sd_max" if !app.config.settings.has_sd_slot() => {
-            format!("none — {} has no SD card", single_volume_name(&app.config))
-        }
-        "dest" => app.config.dest_choice(),
-        "kind" => app.config.settings.device_kind(),
+        "dest" | "kind" | "zune_lossless" => choice_name(&app.config, kind),
         "ipod_firmware" => ipod_firmware_value(&app.config),
         "step_likes"
         | "step_navidrome"
@@ -3183,48 +3352,37 @@ fn settings_value(app: &App, kind: &str) -> String {
         | "step_podcast_feeds" => sync_step_value(&app.config, kind),
         "detect" => {
             if app.config.settings.auto_detect_drives {
-                "auto — ⏎ refresh".into()
+                "found by itself".into()
             } else {
-                "pinned — ⏎ re-enable auto".into()
+                "stays where you typed it".into()
             }
         }
         "internal" => walkman::describe_mount(&app.config.internal_drive()),
         "sd" => walkman::describe_mount(&app.config.sd_drive()),
-        "internal_max" => app
-            .config
-            .settings
-            .active_profile()
-            .map(|p| p.internal_max_gb.to_string())
-            .unwrap_or_else(|| "0".into()),
-        "sd_max" => app
-            .config
-            .settings
-            .active_profile()
-            .map(|p| p.sd_max_gb.to_string())
-            .unwrap_or_else(|| "0".into()),
+        "internal_max" | "sd_max" | "podcast_max" => match limit(&app.config, kind) {
+            gb if gb > 0.0 => format!("{gb} GB"),
+            _ if kind == "podcast_max" => "no limit".into(),
+            _ => "what is free".into(),
+        },
         "workers" => app.config.settings.copy_workers.to_string(),
+        "excluded" if app.config.settings.excluded_albums.trim().is_empty() => "none".into(),
         "excluded" => app.config.settings.excluded_albums.clone(),
         "selection" => app.config.selection().summary(),
-        "podcasts" if !action_enabled(&app.config, "podcasts") => "not on this player".into(),
         "podcasts" => match &app.podcast_note {
             Some(n) => format!("{} of {} followed", n.on, n.followed),
             None => "none".into(),
         },
-        "podcast_max" => app
-            .config
-            .settings
-            .active_profile()
-            .map_or(0.0, |p| p.podcasts.max_gb)
-            .to_string(),
         "lb_token" | "am_token" | "nd_key" | "pi_key" | "pi_secret" | "fanart_key" => {
             secret_value(&app.config.credentials, credential_field(kind))
         }
         "lb_user" => {
             let creds = &app.config.credentials;
-            if !creds.listenbrainz_user.is_empty() {
-                format!("{} — ⏎ re-check", creds.listenbrainz_user)
+            if app.token_refused {
+                "ListenBrainz refused the token".into()
+            } else if !creds.listenbrainz_user.is_empty() {
+                creds.listenbrainz_user.clone()
             } else if creds.listenbrainz_ready() {
-                "not verified — ⏎ check".into()
+                "not checked yet".into()
             } else {
                 "not signed in".into()
             }
@@ -3260,7 +3418,7 @@ fn settings_value(app: &App, kind: &str) -> String {
         "nd_password" => {
             let creds = &app.config.credentials;
             if creds.navidrome_uses_key() && creds.has("navidrome_password") {
-                "not used (API key saved) — - clears".into()
+                "saved, not used: there is an API key".into()
             } else {
                 secret_value(creds, "navidrome_password")
             }
@@ -3275,14 +3433,17 @@ fn settings_value(app: &App, kind: &str) -> String {
             }
         }
         "old_creds" => match crate::credentials::old_file() {
-            Some(old) => format!("{} · differs from the one above", old.display()),
+            Some(old) => old.display().to_string(),
             None => "deleted".into(),
         },
         "zune_keys" => crate::zune::keys::status(&app.config.settings.zune_key_file),
         "ipod_by_show" => podcasts_by_show_value(&app.config),
-        "zune_lossless" => zune_lossless_value(&app.config),
-        "zune_ffmpeg" => crate::zune::convert::status(&app.config.settings.zune_ffmpeg),
-        "zune_check" => "⏎ open the Zune and try the MTPZ handshake (writes nothing)".into(),
+        "zune_ffmpeg" => {
+            let line = crate::zune::convert::status(&app.config.settings.zune_ffmpeg);
+            line.trim_start_matches("· ").into()
+        },
+        "version" => env!("CARGO_PKG_VERSION").into(),
+        "data_folder" => crate::paths::data_root().display().to_string(),
         _ => String::new(),
     }
 }
@@ -4363,41 +4524,23 @@ fn draw_settings(frame: &mut Frame, area: Rect, app: &App) {
         ])
         .split(area);
     draw_page_header(frame, chunks[0], app, "Settings", &player_kind_label(app));
-    let fields = settings_fields(&app.config);
-    let items: Vec<ListItem> = fields
-        .iter()
-        .enumerate()
-        .map(|(i, (kind, label))| {
-            let here = i == app.settings_idx;
-            let value = settings_value(app, kind);
-            let label_style = if here {
-                Style::default().fg(theme::AMBER)
-            } else {
-                Style::default().fg(UI_MUTED)
-            };
-            let value_style = if here {
-                Style::default().fg(theme::AMBER)
-            } else {
-                Style::default()
-            };
-            ListItem::new(Line::from(vec![
-                Span::styled(format!("{label:<32} "), label_style),
-                Span::styled(value, value_style),
-            ]))
-        })
-        .collect();
-    let mut state = ListState::default();
-    state.select(Some(app.settings_idx));
-    frame.render_stateful_widget(
-        List::new(items)
-            .block(theme::panel("", UI_LINE))
-            .highlight_style(Style::default().bg(theme::CURSOR))
-            .highlight_symbol("▸ "),
-        chunks[2],
-        &mut state,
-    );
+    if let Some(loaded) = &app.page.loaded {
+        settings::draw(frame, chunks[2], &app.page, loaded);
+    }
+    let keys = [
+        ("↑↓", "move"),
+        ("←→", "section"),
+        ("⏎", "change"),
+        ("/", "search"),
+        ("esc", "back"),
+    ];
     // a message too long for beside the keys gets the row above the list
-    let fits = Line::raw(app.toast.as_str()).width() + 74 <= area.width as usize;
+    let used: usize = keys
+        .iter()
+        .flat_map(|(k, l)| theme::hint(k, l))
+        .map(|s| s.width())
+        .sum();
+    let fits = Line::raw(app.toast.as_str()).width() + used < area.width as usize;
     if !fits {
         frame.render_widget(
             Paragraph::new(Span::styled(
@@ -4407,16 +4550,7 @@ fn draw_settings(frame: &mut Frame, area: Rect, app: &App) {
             chunks[1],
         );
     }
-    theme::footer(
-        frame,
-        chunks[3],
-        &[
-            ("↑↓", "move"),
-            ("⏎", "edit / refresh mounts"),
-            ("esc", "back to the menu"),
-        ],
-        if fits { &app.toast } else { "" },
-    );
+    theme::footer(frame, chunks[3], &keys, if fits { &app.toast } else { "" });
 }
 
 /// The Preview screen: what a sync would change, grouped by why.
@@ -6271,6 +6405,7 @@ pub fn run() -> Result<()> {
     let result = loop {
         app.poll_task();
         app.poll_podcasts();
+        app.load_settings();
         PLACEMENTS.with_borrow_mut(Vec::clear);
         COVERS.with_borrow_mut(Vec::clear);
         terminal.draw(|f| draw(f, &app))?;
@@ -6427,11 +6562,10 @@ mod dest_bar_tests {
         assert!(super::sync_step_on(&config, "step_likes"));
         assert!(super::sync_step_on(&config, "step_navidrome"));
         assert!(!super::sync_step_on(&config, "step_audiomuse"));
-        assert!(super::sync_step_value(&config, "step_navidrome").contains("not an iPod"));
-        assert!(super::sync_step_value(&config, "step_podcast_feeds").contains("not an iPod or"));
-        config.settings.active_profile_mut().device_kind = walkman::KIND_ZUNE.into();
-        assert!(!super::sync_step_value(&config, "step_podcast_feeds").contains("not a"));
-        config.settings.active_profile_mut().device_kind = walkman::KIND_CINDER.into();
+        assert_eq!(super::sync_step_value(&config, "step_navidrome"), "on");
+        config.credentials.navidrome_api_key.clear();
+        let idle = super::sync_step_value(&config, "step_navidrome");
+        assert_eq!(idle, "on, but Navidrome is not set up");
         for kind in [
             "step_likes",
             "step_navidrome",
@@ -6961,8 +7095,10 @@ mod dest_bar_tests {
             assert_eq!(super::prompt_seed(&app, kind), "");
             assert_eq!(super::settings_value(&app, kind), "saved");
         }
-        let body = render(&app, 120, 40);
-        assert!(body.contains("ListenBrainz token"), "{body}");
+        app.page.go_to("lb_token");
+        app.load_settings();
+        let body = render(&app, 120, 60);
+        assert!(body.contains("▸ Token") && body.contains("ListenBrainz"), "{body}");
         for hidden in ["abcd", "am-s", "PIKE", "pise"] {
             assert!(!body.contains(hidden), "{body}");
         }
@@ -7005,10 +7141,12 @@ mod dest_bar_tests {
         let body = render(&app, 120, 40);
         assert!(body.contains("none — an iPod has no card slot"), "{body}");
         assert!(body.contains("Rebuild the iPod database"), "{body}");
-        app.screen = super::Screen::Settings;
-        let body = render(&app, 120, 40);
-        assert!(body.contains("none — iPod has no SD card"), "{body}");
-        assert!(body.contains("internal (iPod has no SD card)"), "{body}");
+        app.page.go_to("internal_max");
+        app.open_settings();
+        app.load_settings();
+        let body = render(&app, 120, 60);
+        assert!(body.contains("Storage") && body.contains("iPod firmware"), "{body}");
+        assert!(!body.contains("SD card"), "{body}");
         assert!(!body.contains("/Volumes/OTHER"), "{body}");
     }
 
@@ -7473,6 +7611,77 @@ mod dest_bar_tests {
         assert!(super::ferry_panel_rect(ratatui::layout::Rect::new(0, 0, 120, 13)).is_none());
     }
 
+    /// Enough of an App for Settings, with nothing of this computer's in it.
+    fn settings_app(kind: &str) -> super::App {
+        let mut app = super::App::new();
+        app.config.settings = crate::walkman::SyncSettings::default();
+        app.config.credentials = Default::default();
+        app.config.set_device_kind(kind);
+        app
+    }
+
+    #[test]
+    fn settings_open_where_they_were_left() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let press = |app: &mut super::App, code| {
+            app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+        };
+        let mut app = settings_app("cinder");
+        app.screen = super::Screen::Dashboard;
+        // l goes to the ListenBrainz token, and asks for it without showing it
+        press(&mut app, KeyCode::Char('l'));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.screen == super::Screen::Prompt && app.prompt_kind == "lb_token");
+        assert!(app.prompt_label.contains("ListenBrainz") && app.prompt_label.contains("- clears"));
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('4'));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.screen == super::Screen::Dashboard);
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.page.section(), crate::settings::Section::Sync);
+        // the list of player types starts at this one; esc changes nothing
+        app.page.go_to("kind");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.page.choosing.as_ref().map(|c| c.at), Some(0));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.page.choosing.is_none() && app.config.is_cinder());
+        // moving secrets is asked about first
+        app.page.go_to("secret_store");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.screen == super::Screen::Confirm && !app.busy);
+        assert!(app.confirm_action == super::ConfirmAction::MoveSecrets);
+        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.screen == super::Screen::Settings && !app.busy);
+    }
+
+    #[test]
+    fn every_setting_has_a_value_and_a_list_has_what_is_saved() {
+        for kind in ["cinder", "android-walkman", "stock", "ipod", "zune"] {
+            let app = settings_app(kind);
+            let loaded = super::loaded_settings(&app);
+            for row in crate::settings::ROWS.iter().filter(|r| r.applies(&loaded.facts)) {
+                let bare = ["index_library_full", "zune_check"].contains(&row.id);
+                assert_eq!(loaded.values[row.id].is_empty(), bare, "{kind} {}", row.id);
+                let list = crate::settings::choices(row.id);
+                let saved = super::saved_choice(&app.config, row.id);
+                let there = list.iter().any(|(value, ..)| *value == saved);
+                assert!(there || list.is_empty(), "{kind} {} {saved}", row.id);
+            }
+        }
+        let mut app = settings_app("cinder");
+        assert!(super::library_status(&app).amber, "no folder");
+        assert!(!super::accounts_status(&app).amber);
+        app.token_refused = true;
+        assert!(super::accounts_status(&app).amber);
+        assert_eq!(super::accounts_status(&settings_app("ipod")).text, "none set up");
+        assert_eq!(super::grouped(4210), "4,210");
+        assert_eq!((super::grouped(999), super::grouped(1234567)), ("999".into(), "1,234,567".into()));
+    }
+
     #[test]
     fn settings_say_where_secrets_are() {
         use crate::secrets::Store;
@@ -7488,7 +7697,7 @@ mod dest_bar_tests {
             .insert("listenbrainz_token".into(), "op://Private/LB/token".into());
         assert_eq!(value(&app, "lb_token"), "from op://Private/LB/token");
         assert!(value(&app, "secret_store").contains("1Password"));
-        assert_eq!(super::prompt_seed(&app, "secret_store"), "1password");
+        assert_eq!(super::saved_choice(&app.config, "secret_store"), "1password");
 
         let parse = |s: &str| super::parse_store(s);
         let none = String::new;
@@ -7611,8 +7820,7 @@ mod dest_bar_tests {
         assert!(super::ACTIONS
             .iter()
             .any(|(k, _, a, g)| *k == "4" && *a == "choose" && *g == "Sync"));
-        let fields = super::settings_fields(&super::App::new().config);
-        assert!(fields.iter().any(|(k, _)| *k == "selection"));
+        assert!(crate::settings::ROWS.iter().any(|r| r.id == "selection"));
     }
 
     #[test]

@@ -173,8 +173,9 @@ fn readme_shots() {
     shot(&app, "choose-music");
 
     // Settings.
-    app.screen = Screen::Settings;
-    app.settings_idx = 3;
+    app.page.go_to("selection");
+    app.open_settings();
+    app.load_settings();
     shot(&app, "settings");
 
     // A sync under way.
