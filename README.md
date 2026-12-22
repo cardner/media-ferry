@@ -164,7 +164,7 @@ Stock W. Music. DSD and AIFF copy with the rest of the library. Keep the folder 
 <summary>Connecting: microSD reader, ADB or MTP</summary>
 
 1. **microSD in a USB reader** (the usual way on a 16 GB ZX505): set destination to **sd**. On a Mac the card is `/Volumes/<label>/Music`.
-2. **ADB** (USB debugging enabled and this computer authorized): the player shows as `adb://SERIAL/sdcard/Music`. Media Ferry downloads Google's platform-tools on first use, so `adb` does not need to be on PATH (see [environment variables](#files-and-environment-variables)).
+2. **ADB** (USB debugging enabled and this computer authorized): the player shows as `adb://SERIAL/sdcard/Music`. Media Ferry downloads Google's platform-tools the first time it sees such a player, so `adb` does not need to be on PATH (see [environment variables](#files-and-environment-variables)).
 3. **MTP** (Windows only): used when ADB is locked. Slower, and it skips files by size only.
 
 </details>
