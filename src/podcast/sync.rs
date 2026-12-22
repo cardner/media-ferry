@@ -1,4 +1,5 @@
-//! Puts episodes on an iPod with RockWheel or RepriseOS, or a classic Zune, and
+//! Puts episodes on an iPod with RockWheel or RepriseOS or of the 1st to 3rd
+//! generation, or a classic Zune, and
 //! reads what was played there.
 //!
 //! RockWheel lists every file below a folder named `Podcasts` in its Podcasts
@@ -59,15 +60,19 @@ pub fn unsupported(config: &AppConfig) -> &'static str {
     if config.is_zune() {
         return "";
     }
-    let firmware = config
-        .settings
-        .active_profile()
-        .filter(|_| config.is_ipod())
-        .and_then(|p| crate::walkman::ipod_firmware_known(&p.internal_drive, &p.ipod_firmware));
-    match firmware {
-        Some(Firmware::RockWheel | Firmware::RepriseOs) => "",
-        Some(_) => "Not copied yet: podcasts only go on Zunes, and iPods with RockWheel or RepriseOS.",
-        None => "Podcasts go on iPods with RockWheel or RepriseOS. Connect this one to check.",
+    let profile = config.settings.active_profile().filter(|_| config.is_ipod());
+    let known = profile.and_then(|p| {
+        let firmware = crate::walkman::ipod_firmware_known(&p.internal_drive, &p.ipod_firmware)?;
+        let early = match firmware {
+            Firmware::Stock => crate::walkman::ipod_is_early(&p.internal_drive)?,
+            _ => false,
+        };
+        Some((firmware, early))
+    });
+    match known {
+        Some((Firmware::RockWheel | Firmware::RepriseOs, _) | (Firmware::Stock, true)) => "",
+        Some(_) => "Not copied yet: podcasts only go on Zunes, 1st to 3rd generation iPods, and iPods with RockWheel or RepriseOS.",
+        None => "Podcasts don't go on every iPod. Connect this one to check.",
     }
 }
 
@@ -78,6 +83,9 @@ struct Job {
     zune: Option<zune::ZunePlayer>,
     /// The folder of the music when episodes go among it (RepriseOS).
     fnn: Option<String>,
+    /// An iPod with Apple's software: it plays fewer formats, and those that
+    /// get podcasts show no pictures.
+    apple: bool,
     serial: String,
     rules: PodcastSelection,
     store: Store,
@@ -115,8 +123,11 @@ impl Job {
         }
         let downloads = download::default_dir();
         download::check_dir(&downloads, Path::new(&config.source_dir()))?;
+        let firmware =
+            crate::walkman::ipod_firmware_for(&profile.internal_drive, &profile.ipod_firmware);
         Ok(Some(Self {
             root,
+            apple: zune.is_none() && firmware == Firmware::Stock,
             fnn: (zune.is_none() && crate::ipod::uses_short_names(&music)).then_some(music),
             zune,
             serial,
@@ -552,8 +563,10 @@ impl Job {
             }
         }
         if self.fnn.is_some() {
-            progress("Podcasts: covers", 0, 0);
-            self.keep_covers();
+            if !self.apple {
+                progress("Podcasts: covers", 0, 0);
+                self.keep_covers();
+            }
             return (copied, failed);
         }
         for (folder, image) in folders {
@@ -621,6 +634,16 @@ impl Job {
         object
     }
 
+    /// Why this player can't play a downloaded episode; empty when it can.
+    fn unplayable(&self, file: &Path, ext: &str) -> String {
+        let dotted = format!(".{ext}");
+        let tags = crate::ipod::tags::read(file).unwrap_or_default();
+        if !self.apple || crate::ipod::tags::playable(&dotted, &tags, Firmware::Stock) {
+            return String::new();
+        }
+        format!("Apple's iPod software can't play this {dotted} file")
+    }
+
     fn copy_one(
         &self,
         podcast: &Podcast,
@@ -633,6 +656,10 @@ impl Job {
         let ext = from
             .extension()
             .map_or("mp3".into(), |x| x.to_string_lossy().to_lowercase());
+        let why = self.unplayable(from, &ext);
+        if !why.is_empty() {
+            return Err(why);
+        }
         let staged = from.with_extension(format!("tagging.{ext}"));
         let tagged = fs::copy(from, &staged)
             .map_err(anyhow::Error::from)

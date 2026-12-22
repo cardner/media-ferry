@@ -71,6 +71,26 @@ pub fn detect_model(root: &Path) -> Option<String> {
         .find_map(|t| model_from_sysinfo(t))
 }
 
+/// Order numbers of the 1st, 2nd and 3rd generation (2001 to 2004).
+const EARLY_MODELS: [&str; 14] = [
+    "8513", "8541", "8697", "8709", // 1st
+    "8737", "8738", "8740", "8741", // 2nd
+    "8946", "8948", "8976", "9244", "9245", "9460", // 3rd
+];
+
+fn is_early_model(model: &str) -> bool {
+    // the letter before the number says how it was sold ("M9460LL")
+    model
+        .get(1..5)
+        .is_some_and(|number| EARLY_MODELS.contains(&number))
+}
+
+/// An iPod from before the click wheel. Its software checks no signature on
+/// the iTunesDB, and shows no pictures.
+pub fn is_early(root: &Path) -> bool {
+    detect_model(root).is_some_and(|m| is_early_model(&m))
+}
+
 /// RepriseOS keeps its firmware, extensions and data in `Reprise/` at the iPod root.
 pub fn has_repriseos(root: &Path) -> bool {
     std::fs::read_dir(root)
@@ -389,6 +409,19 @@ mod tests {
         .unwrap();
         std::fs::write(root.join(".rockbox/health.log"), "").unwrap();
         assert_eq!(detect_firmware_uncached(root), Firmware::RockWheel);
+    }
+
+    #[test]
+    fn early_models() {
+        for m in ["M9460", "M9460LL/A", "P8513", "M8741"] {
+            assert!(is_early_model(m), "{m}");
+        }
+        // 4th generation, mini, 5th generation, classic
+        for m in [
+            "M9282", "M9160", "MA002", "xA623", "MB029", "9460", "", "é9460",
+        ] {
+            assert!(!is_early_model(m), "{m}");
+        }
     }
 
     #[test]

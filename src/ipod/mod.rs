@@ -79,6 +79,9 @@ pub struct Options {
     pub otg_likes: bool,
     /// The podcast episodes this app put on the iPod.
     pub episodes: Vec<build::Episode>,
+    /// On an iPod without a Podcasts menu, list the podcasts iTunes put there
+    /// by show too, as this app's are.
+    pub all_podcasts_by_show: bool,
     /// List artists by album artist: a track with an album artist shows under
     /// it, and its own artist credit moves into the title ('feat. X').
     pub album_artists: bool,
@@ -99,6 +102,7 @@ impl Default for Options {
             plays_source: None,
             otg_likes: false,
             episodes: Vec::new(),
+            all_podcasts_by_show: false,
             album_artists: true,
         }
     }
@@ -831,6 +835,53 @@ pub fn podcast_places(root: &Path) -> anyhow::Result<HashMap<String, (u32, u64)>
     Ok(podcasts.places())
 }
 
+/// How an iPod wants its iTunesDB signed.
+enum Seal {
+    /// With hash58, for this FireWire GUID.
+    Hash58([u8; 8]),
+    /// Not at all: its software is older than the signature. What iTunes put
+    /// in the fields stays there.
+    None,
+}
+
+impl Seal {
+    /// Err: why the iTunesDB `current` can't be replaced.
+    fn of(root: &Path, guid: Option<String>, current: &[u8]) -> Result<Self, String> {
+        if device::is_early(root) {
+            return Ok(Self::None);
+        }
+        let Some(guid) = guid.or_else(|| device::detect_guid(root)) else {
+            return Err("Could not find the iPod's FireWire GUID (iPod_Control/Device/SysInfo). Set ipod_guid in sync.json (16 hex digits, the iPod's USB serial).".into());
+        };
+        let fwid = hash58::parse_guid(&guid).map_err(|e| e.to_string())?;
+        if !hash58::verify(current, &fwid) {
+            return Err(format!(
+                "The iTunesDB on the iPod is not signed for GUID {guid}; refusing to continue."
+            ));
+        }
+        Ok(Self::Hash58(fwid))
+    }
+}
+
+fn saved_guid(cache: &Cache) -> Option<String> {
+    let guid = cache.get_meta("guid")?;
+    guid.as_str().map(str::to_string)
+}
+
+/// Why `sync_db` would refuse this iPod's iTunesDB, to know it before
+/// anything is copied. Reads only. None also when there is no iTunesDB.
+pub fn refusal(root: &Path, guid: Option<String>) -> Option<String> {
+    let current = fs::read(root.join(device::ITUNES_DIR).join("iTunesDB")).ok()?;
+    let cache = root.join(CACHE_PATH);
+    let guid = guid.or_else(|| {
+        let cache = cache.is_file().then(|| Cache::open(&cache).ok())??;
+        let guid = saved_guid(&cache);
+        let _ = cache.close();
+        guid
+    });
+    Seal::of(root, guid, &current).err()
+}
+
 /// Index the music on a mounted iPod and write its iTunesDB.
 pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, u64)) -> Outcome {
     let mut out = Outcome::default();
@@ -849,33 +900,20 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
         Ok(c) => c,
         Err(e) => return out.fail(format!("iPod cache: {e}")),
     };
-    let guid = opts
-        .guid
-        .clone()
-        .or_else(|| {
-            cache
-                .get_meta("guid")
-                .and_then(|v| v.as_str().map(str::to_string))
-        })
-        .or_else(|| device::detect_guid(root));
-    let Some(guid) = guid else {
-        return out.fail("Could not find the iPod's FireWire GUID (iPod_Control/Device/SysInfo). Set ipod_guid in sync.json (16 hex digits, the iPod's USB serial).");
-    };
-    let fwid = match hash58::parse_guid(&guid) {
-        Ok(f) => f,
-        Err(e) => return out.fail(e.to_string()),
-    };
-    let _ = cache.set_meta("guid", serde_json::json!(guid));
-
     let current = match fs::read(&db_path) {
         Ok(b) => b,
         Err(e) => return out.fail(format!("read {}: {e}", db_path.display())),
     };
-    if !hash58::verify(&current, &fwid) {
-        return out.fail(format!(
-            "The iTunesDB on the iPod is not signed for GUID {guid}; refusing to continue."
-        ));
+    let guid = opts.guid.clone().or_else(|| saved_guid(&cache));
+    let seal = match Seal::of(root, guid, &current) {
+        Ok(seal) => seal,
+        Err(why) => return out.fail(why),
+    };
+    if let Seal::Hash58(fwid) = &seal {
+        let guid = hex::encode_upper(fwid);
+        let _ = cache.set_meta("guid", serde_json::json!(guid));
     }
+    let early = matches!(seal, Seal::None);
     let mut template = match ITunesDb::from_bytes(&current) {
         Ok(db) => db,
         Err(e) => return out.fail(format!("iTunesDB: {e}")),
@@ -1257,12 +1295,16 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
     }
 
     let last_id = tracks.iter().map(|t| t.id).max().unwrap_or(0);
+    if early {
+        let mine = opts.episodes.iter().map(|e| e.path.to_lowercase());
+        podcasts.by_show(&mine.collect(), opts.all_podcasts_by_show);
+    }
     podcasts.number_from(last_id.max(999) + 1);
 
     // album art: .ithmb data is appended (and synced) here; the ArtworkDB is
     // written just before the iTunesDB, so a link never points at a missing image
     let mut artwork_db: Option<Vec<u8>> = None;
-    if opts.artwork {
+    if opts.artwork && !early {
         let dbids: HashMap<u32, u64> = tracks.iter().map(|t| (t.id, t.dbid)).collect();
         let listed: HashMap<u32, &String> = included
             .iter()
@@ -1346,17 +1388,25 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
         &mut rng,
         playlists.as_deref(),
         &podcasts,
+        early,
     ) {
         Ok(t) => t,
         Err(e) => return out.fail(format!("iTunesDB build: {e}")),
     };
     let bytes = template.to_bytes();
-    let signed = match hash58::sign(&bytes, &fwid) {
-        Ok(s) => s,
-        Err(e) => return out.fail(format!("iTunesDB sign: {e}")),
+    let signed = match &seal {
+        Seal::Hash58(fwid) => match hash58::sign(&bytes, fwid) {
+            Ok(s) => s,
+            Err(e) => return out.fail(format!("iTunesDB sign: {e}")),
+        },
+        Seal::None => bytes,
+    };
+    let sealed = match &seal {
+        Seal::Hash58(fwid) => hash58::verify(&signed, fwid),
+        Seal::None => true,
     };
     let round_trip = ITunesDb::from_bytes(&signed).map(|mut db| db.to_bytes() == signed);
-    if !matches!(round_trip, Ok(true)) || !hash58::verify(&signed, &fwid) {
+    if !matches!(round_trip, Ok(true)) || !sealed {
         return out.fail("internal error: the new iTunesDB does not round-trip; nothing written");
     }
     out.tracks = tracks.len();
@@ -1447,7 +1497,7 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
             .map(|db| db.tracks().iter().map(|m| m.get_u32(0x10)).collect())
             .unwrap_or_default();
         for f in &otg_files {
-            if let Err(e) = write_atomic(&f.path, &f.remapped(&new_ids)) {
+            if let Err(e) = write_atomic(&f.path, &f.remapped(&new_ids, |id| podcasts.id_now(id))) {
                 out.log(format!(
                     "On-The-Go: could not update {}: {e}",
                     f.path.display()
@@ -1847,6 +1897,216 @@ pub(crate) mod tests {
             }
         }
         assert!(root.join("iPod_Control/Music/F01/AAAA.mp3").is_file());
+    }
+
+    /// Makes `add_finder_podcast`'s look as iTunes 12 writes them: in the
+    /// master playlist too, listed as podcasts in section 3 only, and in a
+    /// playlist the user made.
+    fn as_itunes_12(root: &Path, resign: Option<&[u8; 8]>) {
+        let path = root.join("iPod_Control/iTunes/iTunesDB");
+        let mut db = ITunesDb::from_bytes(&fs::read(&path).unwrap()).unwrap();
+        let first = db.tracks()[2].get_u32(0x10);
+        for section in [2, 3] {
+            let list = db.section_list(section).unwrap();
+            let mut mine = list.children[0].clone();
+            mine.header[0x14] = 0;
+            mine.children = vec![build::string_mhod(build::TITLE, "My shows")];
+            for (at, id) in [first, first + 1].into_iter().enumerate() {
+                list.children[0]
+                    .children
+                    .push(build::mhip(id, 2 + at as u32));
+                mine.children.push(build::mhip(id, at as u32));
+            }
+            if section == 2 {
+                list.children.pop();
+            }
+            list.children.push(mine);
+        }
+        let bytes = db.to_bytes();
+        let bytes = resign.map_or(bytes.clone(), |g| hash58::sign(&bytes, g).unwrap());
+        fs::write(&path, bytes).unwrap();
+    }
+
+    fn location_at(root: &Path, n: usize) -> String {
+        db_track_ids(root).swap_remove(n).1
+    }
+
+    fn two_songs(root: &Path) -> Options {
+        let music = root.join("iPod_Control/Music/F00");
+        fs::create_dir_all(&music).unwrap();
+        for n in 1..=2 {
+            fs::write(music.join(format!("0{n}.wav")), wav(44_100, 16, 100 * n)).unwrap();
+        }
+        Options {
+            folders: vec!["iPod_Control/Music".into()],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn itunes_podcasts_stay_in_the_master_playlist_and_playlists() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let fwid = fixture_ipod(root, "000A27001234ABCD");
+        let opts = two_songs(root);
+        assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
+        add_finder_podcast(root, &fwid);
+        // apart from the songs' ids, as in a database iTunes wrote
+        let path = root.join("iPod_Control/iTunes/iTunesDB");
+        let mut db = ITunesDb::from_bytes(&fs::read(&path).unwrap()).unwrap();
+        let old = db.tracks()[2].get_u32(0x10);
+        let list = db.section_list(1).unwrap();
+        for m in list.children[2..].iter_mut() {
+            let id = m.get_u32(0x10);
+            m.set_u32(0x10, id + 1000);
+        }
+        for section in [2, 3] {
+            let podcasts = db.section_list(section).unwrap().children.last_mut();
+            for item in podcasts.unwrap().children.iter_mut() {
+                if item.is(b"mhip") && item.get_u32(0x18) >= old {
+                    let id = item.get_u32(0x18);
+                    item.set_u32(0x18, id + 1000);
+                }
+            }
+        }
+        fs::write(&path, hash58::sign(&db.to_bytes(), &fwid).unwrap()).unwrap();
+        as_itunes_12(root, Some(&fwid));
+
+        // with and without playlists of this app's, and again
+        for round in 0..3 {
+            if round == 1 {
+                fs::create_dir_all(root.join(PLAYLISTS)).unwrap();
+                fs::write(
+                    root.join(PLAYLISTS).join("Mix.m3u8"),
+                    "../iPod_Control/Music/F00/01.wav\n",
+                )
+                .unwrap();
+            }
+            // On-The-Go holds the episode that stays, and the one that is gone
+            let otg = if round == 0 {
+                vec![2, 3, 0]
+            } else {
+                vec![2, 0]
+            };
+            let otg_path = root.join("iPod_Control/iTunes/OTGPlaylistInfo");
+            fs::write(&otg_path, otg::tests::otg_file(&otg)).unwrap();
+            let old = location_at(root, 2);
+            let out = sync_db(root, &opts, &mut |_, _, _| {});
+            assert!(out.ok, "{:?}", out.logs);
+            assert_eq!(location_at(root, 2), old);
+            let order: Vec<u32> = db_track_ids(root).into_iter().map(|(id, _)| id).collect();
+            assert_eq!(otg_ids(root), [order[2], order[0]], "round {round}");
+            let mut db = ITunesDb::from_bytes(&fs::read(&path).unwrap()).unwrap();
+            let ids: Vec<u32> = db.tracks().iter().map(|m| m.get_u32(0x10)).collect();
+            assert_eq!(ids.len(), 3, "the one whose file is gone is not");
+            for section in [2, 3] {
+                let list = db.section_list(section).unwrap();
+                let items = |pl: &chunk::Chunk| -> Vec<u32> {
+                    pl.find(b"mhip").map(|c| c.get_u32(0x18)).collect()
+                };
+                assert_eq!(items(&list.children[0]), ids, "round {round}");
+                // each sort index has every one of them once
+                let indexes: Vec<_> = list.children[0]
+                    .find(b"mhod")
+                    .filter(|c| c.get_u32(12) == 52)
+                    .collect();
+                assert_eq!(indexes.len(), 10);
+                for index in indexes {
+                    let mut at: Vec<u32> = index.body[48..]
+                        .chunks(4)
+                        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+                        .collect();
+                    at.sort_unstable();
+                    assert_eq!(at, [0, 1, 2]);
+                }
+                let mine: Vec<_> = list
+                    .children
+                    .iter()
+                    .filter(|p| p.header[0x14] == 0 && items(p) == [ids[2]])
+                    .collect();
+                assert_eq!(mine.len(), 1, "round {round}, section {section}");
+                let podcasts = |p: &&chunk::Chunk| p.header[0x2A] == 1;
+                let listed = list.children.iter().filter(podcasts).count();
+                assert_eq!(listed, if section == 3 { 1 } else { 0 });
+            }
+        }
+    }
+
+    #[test]
+    fn early_ipods_need_no_signature() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fixture_ipod(root, "000A27001234ABCD");
+        let path = root.join("iPod_Control/iTunes/iTunesDB");
+        let mut unsigned = chunk::tests::template();
+        unsigned[0x58..0x6C].fill(7);
+        fs::write(&path, &unsigned).unwrap();
+        let opts = two_songs(root);
+        let sysinfo = root.join("iPod_Control/Device/SysInfo");
+
+        // a newer iPod with a bad signature is left alone
+        fs::write(
+            &sysinfo,
+            "ModelNumStr: xB029\nFirewireGuid: 0x000A27001234ABCD\n",
+        )
+        .unwrap();
+        assert!(refusal(root, None).unwrap().contains("not signed"));
+        assert!(!sync_db(root, &opts, &mut |_, _, _| {}).ok);
+        assert_eq!(fs::read(&path).unwrap(), unsigned);
+
+        fs::write(&sysinfo, "ModelNumStr: M9460\nFirewireGuid: 0x0012ABCD\n").unwrap();
+        assert_eq!(refusal(root, None), None);
+        for _ in 0..2 {
+            let out = sync_db(root, &opts, &mut |_, _, _| {});
+            assert!(out.ok, "{:?}", out.logs);
+            assert_eq!(out.tracks, 2);
+            let written = fs::read(&path).unwrap();
+            assert_eq!(written[0x58..0x6C], [7; 20]);
+        }
+        assert!(!root.join("iPod_Control/Artwork").exists(), "no pictures");
+    }
+
+    #[test]
+    fn itunes_podcasts_are_listed_by_show_when_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let fwid = fixture_ipod(root, "000A27001234ABCD");
+        let mut opts = two_songs(root);
+        assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
+        add_finder_podcast(root, &fwid);
+        as_itunes_12(root, None);
+        let sysinfo = root.join("iPod_Control/Device/SysInfo");
+        fs::write(&sysinfo, "ModelNumStr: M9460\n").unwrap();
+        let path = root.join("iPod_Control/iTunes/iTunesDB");
+        // (playlists of the app's, composers, playlists in all), by section
+        let look = || {
+            let mut db = ITunesDb::from_bytes(&fs::read(&path).unwrap()).unwrap();
+            let has = |m: &chunk::Chunk| {
+                m.find(b"mhod")
+                    .filter(|c| c.get_u32(12) == build::COMPOSER)
+                    .count()
+            };
+            let composers: usize = db.tracks().iter().map(|m| has(m)).sum();
+            [2, 3].map(|section| {
+                let list = db.section_list(section).unwrap();
+                let mine = list.children.iter().filter(|p| build::is_show_playlist(p));
+                (mine.count(), composers, list.children.len())
+            })
+        };
+        assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
+        let before = look();
+        assert!(before.iter().all(|b| (b.0, b.1) == (0, 0)), "{before:?}");
+        for _ in 0..2 {
+            opts.all_podcasts_by_show = true;
+            assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
+            let on = look();
+            for (on, before) in on.iter().zip(&before) {
+                assert_eq!(*on, (1, 1, before.2 + 1));
+            }
+        }
+        opts.all_podcasts_by_show = false;
+        assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
+        assert_eq!(look(), before);
     }
 
     #[test]

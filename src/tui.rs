@@ -2108,6 +2108,7 @@ impl App {
                             "It holds accounts that differ from the ones saved now.".into();
                     }
                     "zune_check" => self.check_zune(),
+                    "ipod_by_show" => self.toast = toggle_podcasts_by_show(&mut self.config),
                     "zune_lossless" => self.toast = toggle_zune_lossless(&mut self.config),
                     "sd" | "sd_max" | "dest" if !self.config.settings.has_sd_slot() => {
                         self.toast = if self.config.is_zune() {
@@ -2956,6 +2957,7 @@ fn settings_fields(config: &AppConfig) -> Vec<(&'static str, &'static str)> {
         ("step_podcast_feeds", "Sync: check podcast feeds (iPod, Zune)"),
         ("zune_keys", "Zune key file (- = ~/.mtpz-data)"),
         ("zune_check", "Zune connection"),
+        ("ipod_by_show", "iPod: iTunes podcasts listed by show"),
         ("zune_lossless", "Zune: lossless music as"),
         ("zune_ffmpeg", "Zune ffmpeg, for converting (- = find one)"),
         ("secret_store", "Keep secrets in (file/keychain/1password)"),
@@ -3032,6 +3034,54 @@ fn sync_step_value(config: &AppConfig, kind: &str) -> String {
     match idle {
         Some(why) => format!("on ({why}) — ⏎ turn off"),
         None => "on — ⏎ turn off".into(),
+    }
+}
+
+/// Why the player has no use for `ipod_podcasts_by_show`; empty when it does.
+fn no_podcasts_by_show(config: &AppConfig) -> &'static str {
+    let Some(p) = config
+        .settings
+        .active_profile()
+        .filter(|_| config.is_ipod())
+    else {
+        return "not an iPod";
+    };
+    match crate::walkman::ipod_is_early(&p.internal_drive) {
+        Some(true) => "",
+        Some(false) => "only for 1st to 3rd generation iPods",
+        None => "connect the iPod",
+    }
+}
+
+fn podcasts_by_show_value(config: &AppConfig) -> String {
+    let why = no_podcasts_by_show(config);
+    let profile = config.settings.active_profile();
+    if !why.is_empty() {
+        format!("({why})")
+    } else if profile.is_some_and(|p| p.ipod_podcasts_by_show) {
+        "on: in Playlists and Composers — ⏎ turn off".into()
+    } else {
+        "off — ⏎ list them in Playlists and Composers".into()
+    }
+}
+
+/// Switches whether iTunes' podcasts are listed by show; returns what to say.
+fn toggle_podcasts_by_show(config: &mut AppConfig) -> String {
+    let why = no_podcasts_by_show(config);
+    if !why.is_empty() {
+        return why.into();
+    }
+    let profile = config.settings.active_profile_mut();
+    profile.ipod_podcasts_by_show = !profile.ipod_podcasts_by_show;
+    let on = profile.ipod_podcasts_by_show;
+    if let Err(e) = config.persist() {
+        return format!("could not save sync.json: {e}");
+    }
+    if on {
+        "the next sync gives podcasts from iTunes a playlist per show, and the show as composer"
+            .into()
+    } else {
+        "the next sync takes those playlists and composers off again".into()
     }
 }
 
@@ -3229,6 +3279,7 @@ fn settings_value(app: &App, kind: &str) -> String {
             None => "deleted".into(),
         },
         "zune_keys" => crate::zune::keys::status(&app.config.settings.zune_key_file),
+        "ipod_by_show" => podcasts_by_show_value(&app.config),
         "zune_lossless" => zune_lossless_value(&app.config),
         "zune_ffmpeg" => crate::zune::convert::status(&app.config.settings.zune_ffmpeg),
         "zune_check" => "⏎ open the Zune and try the MTPZ handshake (writes nothing)".into(),

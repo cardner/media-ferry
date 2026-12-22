@@ -160,7 +160,7 @@ impl Pretend {
     fn new(firmware: &str) -> Self {
         let alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let reprise = firmware == "repriseos";
-        let music = if reprise {
+        let music = if firmware != "rockwheel" {
             "iPod_Control/Music"
         } else {
             "Music"
@@ -183,7 +183,7 @@ impl Pretend {
         ] {
             fs::create_dir_all(dir).unwrap();
         }
-        if reprise {
+        if firmware != "rockwheel" {
             fs::write(ipod.join("iPod_Control/iTunes/iTunesDB"), empty_itunesdb()).unwrap();
         }
         fs::write(library.join("Ann/Album/1.mp3"), mp3(50)).unwrap();
@@ -568,6 +568,106 @@ fn repriseos_lists_episodes_from_the_itunesdb() {
     assert_eq!((end.songs.len(), end.episodes.len()), (1, 0));
     assert!(end.menu.is_empty());
     assert_eq!(p.files(), 1);
+}
+
+#[test]
+fn an_ipod_whose_itunesdb_cannot_be_written_gets_no_files() {
+    let p = Pretend::new("repriseos");
+    let db = p.ipod.join("iPod_Control/iTunes/iTunesDB");
+    let mut other = fs::read(&db).unwrap();
+    other[0x58] ^= 1; // signed for another iPod
+    fs::write(&db, &other).unwrap();
+    let report = sync::build_scan_report(&p.config, ScanOpts::BEFORE_SYNC, &mut |_, _, _| {});
+    let run = |dry| sync::sync_library(&p.config, &report, dry, &mut |_, _, _| {});
+    let preview = run(true).logs.join("\n");
+    assert!(preview.contains("A sync would stop here"), "{preview}");
+    let done = run(false);
+    let log = done.logs.join("\n");
+    assert!(log.contains("not signed for GUID"), "{log}");
+    assert!(log.contains("Nothing was changed."), "{log}");
+    assert_eq!((done.copied, done.failed), (0, 1));
+    assert_eq!(p.files(), 0);
+    assert_eq!(fs::read(&db).unwrap(), other);
+}
+
+/// An iPod's playlists in one section: names, and the titles they hold.
+fn playlists_of(p: &Pretend, section: u32) -> Vec<(String, Vec<String>)> {
+    let bytes = fs::read(p.ipod.join("iPod_Control/iTunes/iTunesDB")).unwrap();
+    let mut db = ITunesDb::from_bytes(&bytes).unwrap();
+    let titles: std::collections::HashMap<u32, String> = db
+        .tracks()
+        .iter()
+        .map(|m| (m.get_u32(0x10), text(m, build::TITLE)))
+        .collect();
+    let list = db.section_list(section).unwrap();
+    list.find(b"mhyp")
+        .map(|pl| {
+            let items = pl.find(b"mhip").filter(|c| c.get_u32(0x10) == 0);
+            let items = items.map(|c| titles[&c.get_u32(0x18)].clone());
+            (text(pl, build::TITLE), items.collect())
+        })
+        .collect()
+}
+
+#[test]
+fn early_ipods_list_episodes_by_show() {
+    let mut p = Pretend::new("stock");
+    // a newer iPod with Apple's software gets none
+    assert!(podcasts::unsupported(&p.config).contains("Not copied yet"));
+    let device = p.ipod.join("iPod_Control/Device");
+    fs::create_dir_all(&device).unwrap();
+    fs::write(device.join("SysInfo"), "ModelNumStr: M9460\n").unwrap();
+    assert_eq!(podcasts::unsupported(&p.config), "");
+    // the library has a playlist named like the show's
+    let lists = p.tmp.path().join("playlists");
+    let name = "Podcast: Salt & Tide";
+    if cfg!(not(windows)) {
+        fs::write(
+            lists.join(format!("{name}.m3u8")),
+            "../library/Ann/Album/1.mp3\n",
+        )
+        .unwrap();
+    }
+
+    let [two, four] = [2, 4].map(|n| format!("Part {n}: who/what?"));
+    for round in 0..2 {
+        let log = p.sync();
+        assert_eq!(log.contains("2 episode(s) copied"), round == 0, "{log}");
+        assert_eq!(p.files(), 3, "{log}");
+        for section in [2, 3] {
+            let all = playlists_of(&p, section);
+            assert_eq!(all[0].1.len(), 3, "the song and both episodes: {all:?}");
+            let mine: Vec<_> = all.iter().filter(|l| l.0 == name).collect();
+            let episodes = vec![four.clone(), two.clone()];
+            assert_eq!(
+                mine.iter().filter(|l| l.1 == episodes).count(),
+                1,
+                "round {round}, {all:?}\n{log}"
+            );
+            let menu = all.iter().filter(|l| l.0 == "Podcasts").count();
+            assert_eq!(menu, if section == 3 { 1 } else { 0 });
+        }
+    }
+    let bytes = fs::read(p.ipod.join("iPod_Control/iTunes/iTunesDB")).unwrap();
+    let db = ITunesDb::from_bytes(&bytes).unwrap();
+    for m in db.tracks() {
+        let composer = m
+            .find(b"mhod")
+            .find(|c| c.get_u32(12) == build::COMPOSER)
+            .map(|_| text(m, build::COMPOSER));
+        let episode = m.get_u32(0xD0) == 4;
+        assert_eq!(composer.as_deref(), episode.then_some("Salt & Tide"));
+    }
+
+    // the last episode takes its playlist with it, and the song stays
+    p.rule().off = true;
+    p.sync();
+    assert_eq!(p.files(), 1);
+    for section in [2, 3] {
+        let all = playlists_of(&p, section);
+        assert_eq!(all[0].1.len(), 1);
+        assert!(all.iter().all(|l| !l.1.contains(&four)), "{all:?}");
+    }
 }
 
 /// Each firmware keeps episodes elsewhere: a change moves them, leaving none.
