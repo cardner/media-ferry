@@ -1,25 +1,25 @@
 # Zune (classic and Zune HD)
 
-Settings ▸ **Device** `zune` (aliases `zune-hd`, `zune-classic`, `zune-80`, `zune-120`, `zune-30`) is a Microsoft Zune. It isn't a drive: Media Ferry talks to it over USB (MTP), and signs in with the Zune's MTPZ handshake before writing anything. A plugged-in Zune shows on the Devices screen (`d`) with its model, picture and free space.
+The player type **Zune** (Settings ▸ Player ▸ **Type**) is a Microsoft Zune. It isn't a drive: Media Ferry talks to it over USB (MTP), and signs in with the Zune's MTPZ handshake before writing anything. A plugged-in Zune shows on the Devices screen (`d`) with its model, picture and free space.
 
 Checked on a classic Zune (it reports 127.8 GB) and a 16 GB Zune HD.
 
 ## Before the first sync
 
-- **MTPZ key file.** A Zune only takes writes from software that completes its handshake, and Media Ferry doesn't ship the keys. Put the key file at `~/.mtpz-data`, or set its path in Settings ▸ **Zune key file**. Settings ▸ **Zune connection** checks the file and the handshake. Without the key file, Preview still works; Sync doesn't.
+- **MTPZ key file.** A Zune only takes writes from software that completes its handshake, and Media Ferry doesn't ship the keys. Put the key file at `~/.mtpz-data`, or set its path in Settings ▸ Player ▸ **Key file**. Settings ▸ Player ▸ **Test the connection** checks the file and the handshake. Without the key file, Preview still works; Sync doesn't.
 - **macOS:** close Image Capture and Photos, or anything else that grabs cameras and players. If one of them holds the Zune, Media Ferry says so ("could not open … exclusive access").
 - **Windows:** the Zune needs the WinUSB driver in place of the Zune software's own: [set it up with Zadig](#windows-the-winusb-driver). This isn't tested on hardware yet.
-- **ffmpeg**, for anything the Zune doesn't play (below). On a Mac: `brew install ffmpeg`. On Windows and Linux, the first sync that needs ffmpeg downloads an LGPL build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds), checks it against the release's checksums and keeps it in the app's data folder. Set `MEDIA_FERRY_NO_FFMPEG_FETCH=1` to stop the download, or set Settings ▸ **Zune ffmpeg** to the one to use.
+- **ffmpeg**, for anything the Zune doesn't play (below). On a Mac: `brew install ffmpeg`. On Windows and Linux, the first sync that needs ffmpeg downloads an LGPL build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds), checks it against the release's checksums and keeps it in the app's data folder. Set `MEDIA_FERRY_NO_FFMPEG_FETCH=1` to stop the download, or set Settings ▸ Player ▸ **ffmpeg** to the one to use.
 
 ## Windows: the WinUSB driver
 
-Media Ferry can't talk through the Zune software's driver (Windows lists it as `WUDFRd`). Until the Zune is on WinUSB it still shows on the Devices screen, but without its space, and Settings ▸ **Zune connection** names the driver it has now.
+Media Ferry can't talk through the Zune software's driver (Windows lists it as `WUDFRd`). Until the Zune is on WinUSB it still shows on the Devices screen, but without its space, and Settings ▸ Player ▸ **Test the connection** names the driver it has now.
 
 1. Close the Zune software, plug the Zune in and turn it on.
 2. Get Zadig from [zadig.akeo.ie](https://zadig.akeo.ie) and run it (it asks for administrator rights).
 3. Tick Options ▸ **List All Devices**, then pick the Zune. Check its USB ID: `045E 063E` is a Zune HD, `045E 0710` any other Zune. Replacing the driver of the wrong device stops that device working.
 4. Choose **WinUSB** as the new driver and press **Replace Driver**.
-5. Unplug the Zune and plug it back in, then try Settings ▸ **Zune connection**.
+5. Unplug the Zune and plug it back in, then try Settings ▸ Player ▸ **Test the connection**.
 
 The Zune software can't see the Zune while it is on WinUSB. To go back: Device Manager ▸ the Zune ▸ Uninstall device, tick the box that removes the driver, then replug it.
 
@@ -49,7 +49,7 @@ Each sync's log is saved in `.sony-sync/logs/` (the newest 30 are kept).
 
 Converted files are stereo, at 44.1 or 48 kHz (higher rates come down). Apple's AAC encoder is used when ffmpeg has it. A few files are converted at once, one per CPU core, while the earlier ones are sent.
 
-**Lossless.** Settings ▸ **Zune: lossless music as** switches this Zune between AAC 256k (the default) and WMA Lossless. Media Ferry encodes it itself, so any ffmpeg will do.
+**Lossless.** Settings ▸ Player ▸ **Lossless music goes on as** switches this Zune between AAC 256k (the default) and WMA Lossless. Media Ferry encodes it itself, so any ffmpeg will do.
 
 - 16-bit files at 44.1 or 48 kHz arrive bit for bit. Hi-res and DSD come down to 16-bit, 44.1 or 48 kHz.
 - A track takes about the space of its FLAC, some three to four times the AAC copy.
@@ -88,8 +88,8 @@ The Zune HD can show a picture behind an artist. Media Ferry uses, in this order
 
 Downloads happen during a sync, only for artists on the HD. They are kept in `.sony-sync/artist-pictures/`; your music folder is not changed. An artist neither site has is looked up again after 30 days.
 
-- fanart.tv needs a free personal API key: create one on its site and put it in Settings ▸ **fanart.tv key**. Without it only TheAudioDB is asked. Add it before a sync if you can: the HD keeps the first picture it takes.
-- Only artist ids are sent to the two sites. Settings ▸ **Sync: missing artist pictures** turns the downloads off.
+- fanart.tv needs a free personal API key: create one on its site and put it in Settings ▸ Accounts ▸ **fanart.tv**. Without it only TheAudioDB is asked. Add it before a sync if you can: the HD keeps the first picture it takes.
+- Only artist ids are sent to the two sites. Settings ▸ Sync ▸ **Missing artist pictures** turns the downloads off.
 
 The HD fetches the pictures itself: after each restart it goes on to its next 5 artists in the alphabet, whether or not they need one. So at the very end of a sync, once music, playlists and likes are done, Media Ferry restarts the HD until it has every picture. A restart and its pictures take about a minute; a Zune with 70 artists needs at most 15. Later syncs restart it only when an artist without a picture is new.
 
@@ -104,8 +104,8 @@ The iPod database (`b`), AudioMuse mixes (written as files on the player), and e
 | Message | What to do |
 |---|---|
 | could not open … exclusive access | Quit Image Capture, Photos, or another app holding the Zune, and try again |
-| the handshake did not run / the key file was refused | Check Settings ▸ Zune connection and the key file |
-| N file(s) skipped — they need converting: there's no ffmpeg | Install ffmpeg, or set Settings ▸ Zune ffmpeg |
+| the handshake did not run / the key file was refused | Check Settings ▸ Player ▸ Test the connection and the key file |
+| N file(s) skipped — they need converting: there's no ffmpeg | Install ffmpeg, or set Settings ▸ Player ▸ ffmpeg |
 | stopped after 3 failures in a row | The Zune stopped taking files: unplug it, plug it back in and sync again. What was sent is kept. |
 | the Zune stopped answering on USB, even after a reset | A Zune HD left plugged in for a while can stop answering (macOS error 0xe00002ed). Media Ferry resets it on USB and tries again by itself, as a replug would; this message means the reset didn't help. Unplug it and plug it back in. |
 

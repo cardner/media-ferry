@@ -1,7 +1,7 @@
 //! The MTPZ key file a Zune needs before it accepts writes.
 //!
 //! The keys are the user's own file: `~/.mtpz-data` by default, or the path in
-//! Settings ▸ Zune key file. Media Ferry never ships, commits or compiles them
+//! Settings ▸ Player ▸ Key file. Media Ferry never ships, commits or compiles them
 //! in, and never prints them. squirt-mtp can embed keys from the
 //! `SQUIRT_MTPZ_DATA` variable at build time, so this module never calls
 //! `MtpzKeys::find` or `MtpzKeys::builtin`, and a test fails if a build has
@@ -27,7 +27,7 @@ pub enum Problem {
 impl std::fmt::Display for Problem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Problem::NoHome => write!(f, "no MTPZ key file: set Settings ▸ Zune key file"),
+            Problem::NoHome => write!(f, "no MTPZ key file: set Settings ▸ Player ▸ Key file"),
             Problem::Missing(p) => write!(
                 f,
                 "no MTPZ key file at {} — the Zune can be read but not written to",

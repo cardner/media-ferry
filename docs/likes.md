@@ -13,11 +13,11 @@ musicbee an exported playlist (and optionally file-tag ratings)
 
 ## Setting it up
 
-1. **ListenBrainz**: paste your user token (listenbrainz.org ▸ Settings ▸ User token) into **Settings ▸ ListenBrainz token** (or press `l`).
+1. **ListenBrainz**: paste your user token (listenbrainz.org ▸ Settings ▸ User token) into **Settings ▸ Accounts ▸ ListenBrainz** (or press `l`).
 2. **MusicBee** (Windows only): export a Loved/Liked playlist as `.m3u` into the playlists folder.
 3. **The device**: nothing to configure. `Liked Songs.m3u8` works on any Cinder build; the hearts on the device update only on a build that has the liked-import.
 
-The likes step of **Sync library** can be turned off in Settings ▸ *Sync: likes*.
+The likes step of **Sync library** can be turned off in Settings ▸ Sync ▸ *Likes*.
 
 ## Why it keeps state
 

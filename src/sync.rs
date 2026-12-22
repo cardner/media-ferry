@@ -632,7 +632,7 @@ pub fn library_problem(config: &AppConfig) -> Option<String> {
     }
     let src = config.source_dir();
     if src.is_empty() {
-        return Some("No library folder yet: set Source library in Settings.".into());
+        return Some("No library folder yet: set Music folder in Settings ▸ Library.".into());
     }
     if !Path::new(&src).is_dir() {
         return Some(format!(
