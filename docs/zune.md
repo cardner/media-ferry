@@ -2,7 +2,7 @@
 
 Settings ▸ **Device** `zune` (aliases `zune-hd`, `zune-classic`, `zune-80`, `zune-120`, `zune-30`) is a Microsoft Zune. It isn't a drive: Media Ferry talks to it over USB (MTP), and signs in with the Zune's MTPZ handshake before writing anything. A plugged-in Zune shows on the Devices screen (`d`) with its model, picture and free space.
 
-Checked so far on a classic Zune (it reports 127.8 GB). The Zune HD is expected to work, but hasn't been tested.
+Checked on a classic Zune (it reports 127.8 GB) and a 16 GB Zune HD.
 
 ## Before the first sync
 
