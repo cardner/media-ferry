@@ -42,7 +42,7 @@ pub fn configured(config: &AppConfig) -> bool {
 
 // ── Subsonic API ───────────────────────────────────────────────
 
-fn base_url(url: &str) -> String {
+pub(crate) fn base_url(url: &str) -> String {
     let text = url.trim().trim_end_matches('/');
     let text = text.strip_suffix("/rest").unwrap_or(text);
     if text.is_empty() || text.starts_with("http://") || text.starts_with("https://") {

@@ -1,9 +1,9 @@
 //! Where settings, catalog, and likes state live.
 //!
-//! `SONY_SYNC_ROOT`, else the executable's directory or the nearest parent that
-//! holds `sync.json` (so `cargo run` from `target/debug` still finds the repo).
-//! Never the current directory: these files choose servers and programs to run,
-//! and the app can be started from anywhere, such as a downloaded folder.
+//! `SONY_SYNC_ROOT`, else the repo for a build still in its Cargo `target`
+//! folder, else this user's own data folder. Never the current directory, nor
+//! one around the program: these files choose servers and programs to run, and
+//! the app can be started from anywhere, such as a downloaded folder.
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -15,25 +15,39 @@ pub fn data_root() -> PathBuf {
             return path;
         }
     }
-    if let Ok(exe) = env::current_exe() {
-        let mut dir = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
-        for _ in 0..6 {
-            if dir.join("sync.json").is_file()
-                || dir.join("assets").join("media-ferry.ico").is_file()
-            {
-                return dir;
-            }
-            if !dir.pop() {
-                break;
-            }
-        }
-        if let Some(parent) = exe.parent() {
-            return parent.to_path_buf();
-        }
-    }
+    env::current_exe()
+        .ok()
+        .and_then(|exe| checkout_of(&exe))
+        .unwrap_or_else(user_data_dir)
+}
+
+/// The repo a program was built in, while it is in that repo's `target`.
+fn checkout_of(exe: &Path) -> Option<PathBuf> {
+    // target/release/x, target/debug/deps/x, target/<system>/release/x
+    exe.ancestors()
+        .skip(2)
+        .take(3)
+        .filter(|dir| dir.file_name().is_some_and(|n| n == "target"))
+        .filter_map(Path::parent)
+        .find(|repo| repo.join("Cargo.toml").is_file())
+        .map(Path::to_path_buf)
+}
+
+fn user_data_dir() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(env::temp_dir)
         .join(crate::walkman::APP_TITLE)
+}
+
+/// Where the install script puts the program.
+pub fn program_dir() -> PathBuf {
+    if cfg!(windows) {
+        return dirs::data_local_dir()
+            .unwrap_or_else(env::temp_dir)
+            .join("Programs")
+            .join(crate::walkman::APP_TITLE);
+    }
+    user_data_dir().join("app")
 }
 
 pub fn settings_path() -> PathBuf {
@@ -71,10 +85,6 @@ fn protect_data_in(root: &Path) {
 
 pub fn env_path() -> PathBuf {
     data_root().join(".env")
-}
-
-pub fn assets_dir() -> PathBuf {
-    data_root().join("assets")
 }
 
 /// Reads account variables from `.env` into the environment, where they are not
@@ -161,6 +171,31 @@ mod tests {
         }
         assert_eq!(mode(&outside), 0o644, "a link's target is not ours");
         assert!(!root.join("likesync.json").exists());
+    }
+
+    #[test]
+    fn only_a_build_in_its_repo_keeps_data_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let built = |below: &str| {
+            checkout_of(&below.split('/').fold(repo.clone(), |p, n| p.join(n)))
+        };
+        assert_eq!(built("target/release/media-ferry"), None, "no Cargo.toml");
+        for file in ["Cargo.toml", "sync.json"] {
+            std::fs::write(repo.join(file), "").unwrap();
+        }
+        for exe in [
+            "target/release/media-ferry",
+            "target/debug/deps/media_ferry-1",
+            "target/x86_64-apple-darwin/release/media-ferry",
+        ] {
+            assert_eq!(built(exe).as_ref(), Some(&repo), "{exe}");
+        }
+        // a sync.json around the program counts for nothing
+        for exe in ["media-ferry", "app/media-ferry", "a/b/media-ferry"] {
+            assert_eq!(built(exe), None, "{exe}");
+        }
     }
 
     #[test]

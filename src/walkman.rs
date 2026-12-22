@@ -375,6 +375,12 @@ pub fn check_folder(typed: &str, players: &[String]) -> Result<(String, bool), S
         Some((rest, home)) => home.join(rest).to_string_lossy().into_owned(),
         None => typed.to_string(),
     };
+    // a folder dragged into a terminal comes with its spaces escaped
+    let plain = unescaped(&path);
+    let path = match cfg!(unix) && !Path::new(&path).exists() && Path::new(&plain).is_dir() {
+        true => plain,
+        false => path,
+    };
     let share = path.starts_with("\\\\");
     if !share && !Path::new(&path).is_absolute() {
         return Err("type the whole path of the folder".into());
@@ -404,6 +410,16 @@ pub fn check_folder(typed: &str, players: &[String]) -> Result<(String, bool), S
         Err(_) if share || may_be_away(Path::new(&path)) => Ok((path, false)),
         Err(_) => Err(format!("there is no folder {path}")),
     }
+}
+
+/// `My\ Music` as a shell reads it.
+fn unescaped(path: &str) -> String {
+    let mut out = String::new();
+    let mut chars = path.chars();
+    while let Some(c) = chars.next() {
+        out.extend(if c == '\\' { chars.next() } else { Some(c) });
+    }
+    out
 }
 
 /// On a drive that is not mounted now?
@@ -2419,6 +2435,16 @@ mod kind_tests {
 
         assert_eq!(check(&at("lib")), Ok((at("lib"), true)));
         assert_eq!(check(&format!(" '{}' ", at("lib"))), Ok((at("lib"), true)));
+        if cfg!(unix) {
+            // dragged into a terminal
+            fs::create_dir_all(at("My Lib (1)/A")).unwrap();
+            let dragged = at("My Lib (1)").replace(' ', "\\ ").replace('(', "\\(");
+            let dragged = dragged.replace(')', "\\)");
+            assert_eq!(
+                check(&format!("{dragged} ")),
+                Ok((at("My Lib (1)"), true))
+            );
+        }
         for bad in [
             at("none"),
             at("song.flac"),
@@ -2629,11 +2655,12 @@ mod kind_tests {
         ];
         let found = group_marked_devices(&candidates, &SyncSettings::default());
         assert_eq!(found.len(), 1);
+        // as paths: Windows takes either separator
         assert_eq!(
-            found[0].internal,
-            tmp.path().join("WALKMAN/MUSIC").to_string_lossy()
+            Path::new(&found[0].internal),
+            tmp.path().join("WALKMAN/MUSIC")
         );
-        assert_eq!(found[0].sd, tmp.path().join("CARD/MUSIC").to_string_lossy());
+        assert_eq!(Path::new(&found[0].sd), tmp.path().join("CARD/MUSIC"));
         assert_eq!(found[0].internal_serial, "daf707e5");
         assert_eq!(found[0].sd_serial, "882c5dc4");
         assert_eq!(found[0].kind, KIND_CINDER);

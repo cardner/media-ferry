@@ -123,8 +123,12 @@ impl Cache {
     fn save(&self) -> Result<()> {
         let bytes = std::fs::read(&self.local)?;
         let tmp = self.device.with_extension("sqlite-new");
-        std::fs::write(&tmp, &bytes)
-            .and_then(|_| std::fs::File::open(&tmp)?.sync_all())
+        // synced through the handle that wrote it: Windows refuses a read-only one
+        std::fs::File::create(&tmp)
+            .and_then(|mut f| {
+                std::io::Write::write_all(&mut f, &bytes)?;
+                f.sync_all()
+            })
             .and_then(|_| std::fs::rename(&tmp, &self.device))
             .with_context(|| format!("saving the iPod cache to {}", self.device.display()))?;
         Ok(())
@@ -245,6 +249,10 @@ impl Cache {
 
 impl Drop for Cache {
     fn drop(&mut self) {
+        // Windows does not delete a file that is still open
+        if let Ok(nothing) = Connection::open_in_memory() {
+            drop(std::mem::replace(&mut self.db, nothing));
+        }
         remove_local(&self.local);
     }
 }
