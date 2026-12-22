@@ -29,6 +29,7 @@ pub mod sync;
 pub mod tasklog;
 pub mod termimg;
 pub mod theme;
+pub mod trace;
 pub mod tui;
 pub mod walkman;
 pub mod zune;

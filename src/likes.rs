@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
@@ -233,6 +234,10 @@ pub struct State {
     /// found (Unix seconds). They are tried again after [`RETRY_UNMATCHED_SECS`].
     #[serde(default)]
     pub unmatched: BTreeMap<String, i64>,
+    /// For each Zune's device snapshot: the handle of each hearted track as it
+    /// was saved, so a heart is only taken as removed from that same object.
+    #[serde(default)]
+    pub zune_handles: BTreeMap<String, BTreeMap<String, u32>>,
 }
 
 /// How long a like ListenBrainz couldn't match waits before it is tried
@@ -253,6 +258,7 @@ impl Default for State {
             version: STATE_VERSION,
             stock_playlist_paths: BTreeMap::new(),
             unmatched: BTreeMap::new(),
+            zune_handles: BTreeMap::new(),
         }
     }
 }
@@ -276,11 +282,24 @@ fn without_track_number(key: &str) -> Option<String> {
 /// Drops like keys that are another liked key with a track number stuck to
 /// the artist (see [`without_track_number`]), from the likes and every
 /// snapshot. Returns how many were dropped from the likes.
+///
+/// Likes with no artist go too when the same title is liked with one: they
+/// come from files read before their tags were (`01 Red Shoes.m4a`).
 fn drop_numbered_twins(state: &mut State) -> usize {
+    let titled: HashSet<&str> = state
+        .liked
+        .keys()
+        .filter_map(|k| k.split_once(UNIT))
+        .filter(|(a, _)| !a.is_empty())
+        .map(|(_, t)| t)
+        .collect();
     let junk: Vec<String> = state
         .liked
         .keys()
-        .filter(|k| without_track_number(k).is_some_and(|clean| state.liked.contains_key(&clean)))
+        .filter(|k| {
+            without_track_number(k).is_some_and(|clean| state.liked.contains_key(&clean))
+                || k.split_once(UNIT).is_some_and(|(a, t)| a.is_empty() && titled.contains(t))
+        })
         .cloned()
         .collect();
     for k in &junk {
@@ -295,6 +314,7 @@ fn drop_numbered_twins(state: &mut State) -> usize {
 
 impl State {
     pub fn load(path: &Path) -> Self {
+        let _span = crate::trace::span("likes.state_load");
         let mut state = Self {
             path: path.to_path_buf(),
             ..Self::default()
@@ -314,6 +334,7 @@ impl State {
         state.version = data.version;
         state.stock_playlist_paths = data.stock_playlist_paths;
         state.unmatched = data.unmatched;
+        state.zune_handles = data.zune_handles;
         drop_numbered_twins(&mut state);
         state
     }
@@ -514,6 +535,55 @@ fn rel_key(rel: &str) -> String {
     storage::fold_rel(rel)
 }
 
+/// What a shared [`LibraryIndex`] was built from.
+#[derive(Clone, Debug, PartialEq)]
+struct IndexKey {
+    source_dir: String,
+    generation: u64,
+    scanned_at: f64,
+    file_count: i64,
+}
+
+/// One shared [`LibraryIndex`] and the key it was built for.
+struct IndexCache(Mutex<Option<(IndexKey, Arc<LibraryIndex>)>>);
+
+impl IndexCache {
+    const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    /// The cached index when `key` matches, else `build()`'s, kept for next
+    /// time. The lock is held while building, so two tasks asking at once
+    /// build it once.
+    fn get(&self, key: IndexKey, build: impl FnOnce() -> LibraryIndex) -> Arc<LibraryIndex> {
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((k, index)) = slot.as_ref() {
+            if *k == key {
+                return Arc::clone(index);
+            }
+        }
+        let index = Arc::new(build());
+        *slot = Some((key, Arc::clone(&index)));
+        index
+    }
+}
+
+impl IndexKey {
+    fn now(source_dir: &str) -> Self {
+        let (scanned_at, file_count) = Catalog::open(None)
+            .ok()
+            .and_then(|cat| cat.volume_for_root(catalog::KIND_SOURCE, source_dir))
+            .map(|v| (v.scanned_at, v.file_count))
+            .unwrap_or((0.0, 0));
+        Self {
+            source_dir: source_dir.to_string(),
+            generation: catalog::library_generation(),
+            scanned_at,
+            file_count,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct LibraryIndex {
     pub source_dir: String,
@@ -537,7 +607,20 @@ fn drop_the(artist: &str) -> &str {
 }
 
 impl LibraryIndex {
-    pub fn from_catalog(source_dir: &str) -> Self {
+    /// The library's index, shared: built once and reused until the
+    /// library's catalog rows change (or another library is asked for). The
+    /// plan, Choose music, likes and playlist matching all read the same one.
+    pub fn from_catalog(source_dir: &str) -> Arc<Self> {
+        static SHARED: IndexCache = IndexCache::new();
+        SHARED.get(IndexKey::now(source_dir), || {
+            let mut span = crate::trace::span("likes.library_index_from_catalog");
+            let index = Self::from_catalog_inner(source_dir);
+            span.rows(index.entries.len());
+            index
+        })
+    }
+
+    fn from_catalog_inner(source_dir: &str) -> Self {
         let mut index = Self {
             source_dir: source_dir.to_string(),
             ..Self::default()
@@ -1287,17 +1370,21 @@ fn write_musicbee_playlist(
     if dry_run {
         return entries.len();
     }
+    let _span = crate::trace::span("likes.write_musicbee_playlist");
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
+    // the library folder as seen from the playlist's, worked out once: asking
+    // about each track is slow when the library is on a network share
+    let base = path
+        .parent()
+        .and_then(|p| pathdiff(Path::new(source_dir), p))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(source_dir));
     let mut lines = vec!["#EXTM3U".to_string()];
     for entry in entries {
-        let absolute = Path::new(source_dir).join(&entry.rel_path);
-        let relative = path
-            .parent()
-            .and_then(|p| pathdiff(&absolute, p))
-            .unwrap_or_else(|| absolute.to_string_lossy().into_owned());
-        lines.push(relative.replace('/', "\\"));
+        let track = base.join(&entry.rel_path);
+        lines.push(track.to_string_lossy().replace('/', "\\"));
     }
     let _ = fs::write(path, lines.join("\n") + "\n");
     entries.len()
@@ -1320,6 +1407,11 @@ pub struct SourceView {
     pub tracks: BTreeMap<String, TrackMeta>,
     pub note: String,
     pub additive_only: bool,
+    /// A Zune: the handle of each liked-key track on it now. Only a key whose
+    /// track has the handle it had when it was last seen hearted
+    /// (`State::zune_handles`) can count as un-hearted: a track deleted or
+    /// sent again (a new object, no rating) is not one you took the heart off.
+    pub handles: Option<BTreeMap<String, u32>>,
 }
 
 impl SourceView {
@@ -1404,6 +1496,8 @@ pub struct ApplyResult {
     /// Likes ListenBrainz has no recording for: found now, or waiting since
     /// an earlier try (`State::unmatched`).
     pub unmatched: u32,
+    /// Likes not sent to ListenBrainz for want of an artist.
+    pub no_artist: u32,
     pub listenbrainz_failed: Vec<(String, String)>,
     pub logs: Vec<String>,
 }
@@ -1420,6 +1514,7 @@ pub fn gather(
     listenbrainz: Option<&mut ListenBrainz>,
     state: &State,
 ) -> BTreeMap<String, SourceView> {
+    let _span = crate::trace::span("likes.gather");
     let mut views: BTreeMap<String, SourceView> = SOURCES
         .iter()
         .map(|n| {
@@ -1439,7 +1534,9 @@ pub fn gather(
         match crate::zune::stats::read_tracks(&config.zune_root) {
             Ok(tracks) => {
                 view.available = true;
-                view.tracks = zune_keys(&tracks, &state.liked)
+                let keys = zune_keys(&tracks, &state.liked);
+                view.handles = Some(keys.iter().map(|(h, (k, _, _))| (k.clone(), *h)).collect());
+                view.tracks = keys
                     .into_values()
                     .filter(|(_, _, rating)| *rating == crate::zune::stats::HEART)
                     .map(|(k, m, _)| (k, m))
@@ -1504,7 +1601,10 @@ pub fn gather(
     if !config.listenbrainz_enabled {
         view.note = "disabled in settings".into();
     } else if let Some(lb) = listenbrainz {
-        match lb.loved_tracks() {
+        let span = crate::trace::span("likes.listenbrainz_loved");
+        let loved = lb.loved_tracks();
+        drop(span);
+        match loved {
             Ok(tracks) => {
                 view.tracks = tracks;
                 view.available = true;
@@ -1550,6 +1650,7 @@ pub fn build_plan(
     views: BTreeMap<String, SourceView>,
     state: &State,
 ) -> Plan {
+    let _span = crate::trace::span("likes.build_plan");
     let mut plan = Plan {
         views,
         first_run: state.first_run(),
@@ -1576,9 +1677,18 @@ pub fn build_plan(
                     .insert(name.clone());
             }
         }
+        // a Zune: only a heart taken off the same object it was on
+        let same_object = |key: &str| match &view.handles {
+            None => true,
+            Some(now) => state
+                .zune_handles
+                .get(&snap_name)
+                .and_then(|then| then.get(key))
+                .is_some_and(|h| now.get(key) == Some(h)),
+        };
         if seen_before && !view.additive_only {
             for key in previous.keys.keys() {
-                if !view.tracks.contains_key(key) {
+                if !view.tracks.contains_key(key) && same_object(key) {
                     removed_by
                         .entry(key.clone())
                         .or_default()
@@ -1740,6 +1850,11 @@ pub fn apply_plan(
         if let Some(lb) = listenbrainz {
             for key in &sink.add {
                 let meta = &plan.desired[key];
+                if meta.artist.trim().is_empty() {
+                    // ListenBrainz needs an artist to find the recording
+                    result.no_artist += 1;
+                    continue;
+                }
                 if state
                     .unmatched
                     .get(key)
@@ -1792,6 +1907,12 @@ pub fn apply_plan(
             ));
             for (key, err) in result.listenbrainz_failed.clone().iter().take(20) {
                 result.log(format!("  ! {} — {err}", plan.label(key)));
+            }
+            if result.no_artist > 0 {
+                result.log(format!(
+                    "ListenBrainz: {} like(s) have no artist, so were not sent (a full index reads their tags)",
+                    result.no_artist
+                ));
             }
             if result.unmatched > 0 {
                 let next = state
@@ -1910,6 +2031,13 @@ pub fn apply_plan(
             } else {
                 plan.views["device"].tracks.clone()
             };
+            if let Some(handles) = &plan.views["device"].handles {
+                let saved = keys
+                    .keys()
+                    .filter_map(|k| handles.get(k).map(|h| (k.clone(), *h)))
+                    .collect();
+                state.zune_handles.insert(config.device_snapshot_key(), saved);
+            }
             state.set_snapshot(&config.device_snapshot_key(), keys);
         }
         if plan
@@ -1951,13 +2079,14 @@ fn dest_volume_root(config: &LikesConfig, vols: &[DeviceVolume], plan: &Plan) ->
 pub struct Session {
     pub config: LikesConfig,
     pub state: State,
-    pub index: Option<LibraryIndex>,
+    pub index: Option<Arc<LibraryIndex>>,
     pub listenbrainz: Option<ListenBrainz>,
     pub plan: Option<Plan>,
 }
 
 impl Session {
     pub fn new() -> Self {
+        let _span = crate::trace::span("likes.session_new");
         paths::load_dotenv();
         let config = LikesConfig::load();
         let mut state = State::load(&paths::likes_state_path());
@@ -1975,6 +2104,7 @@ impl Session {
     }
 
     pub fn refresh(&mut self, status: &mut dyn FnMut(&str)) -> Plan {
+        let _span = crate::trace::span("likes.session_refresh");
         status("Indexing library for likes");
         if self.index.is_none() {
             self.index = Some(LibraryIndex::from_catalog(&self.config.source_dir));
@@ -1997,6 +2127,7 @@ impl Session {
     }
 
     pub fn apply(&mut self, dry_run: bool, status: &mut dyn FnMut(&str)) -> ApplyResult {
+        let _span = crate::trace::span("likes.session_apply");
         if self.plan.is_none() {
             self.refresh(status);
         }
@@ -2759,6 +2890,35 @@ mod plan_tests {
     use super::*;
 
     #[test]
+    fn shared_index_is_reused_until_the_library_changes() {
+        let cache = IndexCache::new();
+        let key = |source: &str, generation: u64| IndexKey {
+            source_dir: source.into(),
+            generation,
+            scanned_at: 1.0,
+            file_count: 10,
+        };
+        let mut builds = 0;
+        let mut build = || {
+            builds += 1;
+            LibraryIndex::default()
+        };
+        let a = cache.get(key("/lib", 1), &mut build);
+        let b = cache.get(key("/lib", 1), &mut build);
+        assert!(Arc::ptr_eq(&a, &b));
+        // a write to the library's rows
+        let c = cache.get(key("/lib", 2), &mut build);
+        assert!(!Arc::ptr_eq(&b, &c));
+        // another library
+        cache.get(key("/other", 2), &mut build);
+        // another process re-indexed it (same generation here)
+        let mut moved = key("/other", 2);
+        moved.file_count = 11;
+        cache.get(moved, &mut build);
+        assert_eq!(builds, 4);
+    }
+
+    #[test]
     fn liked_albums_takes_one_track_per_album_device_first() {
         let entry = |rel: &str| Entry {
             rel_path: rel.into(),
@@ -3033,6 +3193,36 @@ mod unmatched_tests {
     }
 
     #[test]
+    fn a_like_with_no_artist_is_not_sent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (api, hits) = no_match_server();
+        let creds = Credentials {
+            listenbrainz_token: "t".into(),
+            listenbrainz_user: "u".into(),
+            listenbrainz_url: api,
+            ..Credentials::default()
+        };
+        let config = LikesConfig {
+            listenbrainz_enabled: true,
+            musicbee_export_playlist: false,
+            device_playlist: false,
+            device_import: false,
+            internal_root: tmp.path().to_string_lossy().into_owned(),
+            ..LikesConfig::default()
+        };
+        let mut state = State {
+            path: tmp.path().join("state.json"),
+            ..State::default()
+        };
+        let plan = love_plan(&[("", "100 Years")]);
+        let mut lb = ListenBrainz::new(&creds).unwrap();
+        let r = apply_plan(&config, &plan, &mut state, Some(&mut lb), false);
+        assert_eq!((r.no_artist, r.listenbrainz_failed.len()), (1, 0));
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        assert!(r.logs.iter().any(|l| l.contains("1 like(s) have no artist")), "{:?}", r.logs);
+    }
+
+    #[test]
     fn likes_with_a_track_number_on_the_artist_are_dropped_when_their_twin_is_liked() {
         let m = |a: &str, t: &str| {
             (
@@ -3051,15 +3241,19 @@ mod unmatched_tests {
             m("02 Courtney Barnett", "Pedestrian At Best"), // no twin: kept
             m("311", "Down"),                               // a band, not a number
             m("10cc", "I'm Not in Love"),
+                m("", "Elevator Operator"), // its twin has the artist: dropped
+                m("", "Lonely Title"),      // no twin: kept
             ]
             .into(),
             ..State::default()
         };
         state.set_snapshot("musicbee", state.liked.clone());
-        assert_eq!(drop_numbered_twins(&mut state), 1);
+        assert_eq!(drop_numbered_twins(&mut state), 2);
         assert!(!state.liked.contains_key(&track_key("01 Courtney Barnett", "Elevator Operator")));
-        assert_eq!(state.liked.len(), 4);
-        assert_eq!(state.snapshot("musicbee").keys.len(), 4);
+        assert!(!state.liked.contains_key(&track_key("", "Elevator Operator")));
+        assert!(state.liked.contains_key(&track_key("", "Lonely Title")));
+        assert_eq!(state.liked.len(), 5);
+        assert_eq!(state.snapshot("musicbee").keys.len(), 5);
         assert_eq!(without_track_number(&track_key("311", "Down")), None);
         assert_eq!(without_track_number(&track_key("10cc", "x")), None);
     }
@@ -3077,5 +3271,98 @@ mod real_state {
         let before = raw["liked"].as_object().unwrap().len();
         let state = super::State::load(&path);
         println!("{}: {before} liked, {} after loading", path.display(), state.liked.len());
+    }
+}
+
+#[cfg(test)]
+mod zune_hearts_follow_objects {
+    use super::*;
+
+    fn m(t: &str) -> (String, TrackMeta) {
+        (
+            track_key("Alkaline Trio", t),
+            TrackMeta {
+                artist: "Alkaline Trio".into(),
+                title: t.into(),
+                when: 0,
+            },
+        )
+    }
+
+    #[test]
+    fn only_a_heart_taken_off_the_same_track_object_is_an_unlike() {
+        let config = LikesConfig {
+            device_kind: KIND_ZUNE.into(),
+            device_id: "zune-hd".into(),
+            listenbrainz_enabled: false,
+            musicbee_export_playlist: false,
+            ..LikesConfig::default()
+        };
+        let liked: BTreeMap<String, TrackMeta> =
+            [m("Private Eye"), m("Radio"), m("Crawl"), m("Armageddon")].into();
+        let mut state = State {
+            liked: liked.clone(),
+            ..State::default()
+        };
+        state.set_snapshot("device:zune-hd", liked.clone());
+        state.zune_handles.insert(
+            "device:zune-hd".into(),
+            [
+                (m("Private Eye").0, 1),
+                (m("Radio").0, 2),
+                (m("Crawl").0, 3),
+                (m("Armageddon").0, 4),
+            ]
+            .into(),
+        );
+        // now: Private Eye still hearted; Radio on the same object, heart taken
+        // off; Crawl sent again (a new object, no rating); Armageddon not on it
+        let view = SourceView {
+            name: "device".into(),
+            available: true,
+            tracks: [m("Private Eye")].into(),
+            handles: Some([(m("Private Eye").0, 1), (m("Radio").0, 2), (m("Crawl").0, 30)].into()),
+            ..SourceView::default()
+        };
+        let views: BTreeMap<String, SourceView> = SOURCES
+            .iter()
+            .map(|n| (n.to_string(), SourceView { name: n.to_string(), ..SourceView::default() }))
+            .chain([("device".to_string(), view)])
+            .collect();
+        let plan = build_plan(&config, &LibraryIndex::default(), views, &state);
+        let mut kept: Vec<&str> = plan.desired.values().map(|t| t.title.as_str()).collect();
+        kept.sort();
+        assert_eq!(kept, ["Armageddon", "Crawl", "Private Eye"], "only Radio was un-hearted");
+    }
+}
+
+#[cfg(test)]
+mod musicbee_playlist_tests {
+    use super::*;
+
+    #[test]
+    fn tracks_are_relative_to_the_playlist_when_the_library_is_beside_or_below_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let music = tmp.path().join("Music");
+        let other = tmp.path().join("Playlists");
+        fs::create_dir_all(&music).unwrap();
+        // no such file: the paths come from the catalog alone
+        let entry = Entry {
+            rel_path: "AFI/Sing the Sorrow/01 Miseria Cantare.flac".into(),
+            artist: "AFI".into(),
+            title: "Miseria Cantare".into(),
+            album: "Sing the Sorrow".into(),
+            track_no: 1,
+        };
+        let source = music.to_string_lossy().into_owned();
+        let track = "AFI\\Sing the Sorrow\\01 Miseria Cantare.flac";
+        let line = |list: PathBuf| {
+            assert_eq!(write_musicbee_playlist(&list, &[&entry], &source, false), 1);
+            fs::read_to_string(list).unwrap().lines().nth(1).unwrap().to_string()
+        };
+        assert_eq!(line(music.join("Liked.m3u8")), track);
+        assert_eq!(line(tmp.path().join("Liked.m3u8")), format!("Music\\{track}"));
+        let far = line(other.join("Liked.m3u8"));
+        assert_eq!(far, format!("{}\\{track}", source.replace('/', "\\")));
     }
 }

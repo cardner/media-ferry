@@ -10,7 +10,7 @@
 //! - swaps hearts with the likes sync (`crate::likes`, `stats`);
 //! - writes the library playlists (`playlists`).
 //!
-//! Listing what is on it (`library`) makes Preview work as for any player.
+//! Listing what is on it (`library`, kept between reads by `listing`) makes Preview work as for any player.
 //! The iPod database, AudioMuse mixes, Navidrome playlists and eject are
 //! greyed out for a Zune.
 
@@ -18,6 +18,7 @@ pub mod convert;
 pub mod device;
 pub mod keys;
 pub mod library;
+mod listing;
 pub mod objects;
 pub mod playlists;
 pub mod stats;

@@ -169,7 +169,7 @@ The rest (playlists, play counts, scrobbles, artwork) is in [`docs/ipod.md`](doc
 
 ### Zune (classic and Zune HD)
 
-Not a drive: Media Ferry works over USB (MTP) and signs in with the Zune's MTPZ handshake, so it needs a key file you supply (`~/.mtpz-data`, or Settings ▸ **Zune key file**). FLAC, ALAC, WAV and the like are converted to AAC 256k with ffmpeg. Plays are queued for ListenBrainz, hearts sync with your likes, and library playlists become Zune playlists. Checked on a classic Zune; the Zune HD is not tested yet.
+Not a drive: Media Ferry works over USB (MTP) and signs in with the Zune's MTPZ handshake, so it needs a key file you supply (`~/.mtpz-data`, or Settings ▸ **Zune key file**). FLAC, ALAC, WAV and the like are converted to AAC 256k with ffmpeg. Plays are queued for ListenBrainz, hearts sync with your likes, and library playlists become Zune playlists. Checked on a classic Zune (Zune 80) and a 16 GB Zune HD.
 
 > [!IMPORTANT]
 > On a Mac, quit Image Capture and Photos before a sync: either can hold the Zune.

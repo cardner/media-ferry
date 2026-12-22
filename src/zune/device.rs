@@ -89,7 +89,9 @@ fn serial_for(z: &FoundZune) -> String {
 }
 
 fn bus() -> Vec<FoundZune> {
-    devices::find_zunes().unwrap_or_default()
+    let zunes = devices::find_zunes().unwrap_or_default();
+    super::listing::keep_only(&zunes.iter().map(serial_for).collect::<Vec<_>>());
+    zunes
 }
 
 /// Every Zune plugged in now. Reads only USB descriptors: it never opens one.
@@ -185,6 +187,9 @@ pub struct Session {
     pub info: DeviceInfo,
     pub storages: Vec<u32>,
     pub trusted: bool,
+    /// Names this USB connection: it changes when the Zune is plugged in again
+    /// (on Windows it may not, but there the unplugging is noticed).
+    pub(super) connection: String,
     t: Transport,
 }
 
@@ -201,6 +206,7 @@ impl Session {
     /// Opens the Zune with this serial. With `keys`, runs the MTPZ handshake
     /// when the device asks for it.
     pub fn open(serial: &str, keys: Option<&MtpzKeys>) -> Result<Self, ZuneError> {
+        let _span = crate::trace::span("zune.session_open");
         let z = bus()
             .into_iter()
             .find(|z| serial_for(z) == serial)
@@ -236,6 +242,7 @@ impl Session {
             info,
             storages: Vec::new(),
             trusted: false,
+            connection: format!("{:?}", z.info.id()),
             t,
         };
         // Storage is listed before the handshake, as the reference flow does.
@@ -298,11 +305,25 @@ impl Session {
         format: u16,
         depth: u32,
     ) -> Result<Vec<u8>, ZuneError> {
+        self.prop_list_of(handle, format, 0xFFFF_FFFF, depth)
+    }
+
+    /// GetObjectPropList for one property `code` (0xFFFFFFFF: all of them).
+    /// One property of every track is a far smaller and quicker reply than all
+    /// of them: a Zune HD with ~800 tracks takes longer than the transport's
+    /// 10-second read timeout to send everything at once.
+    pub fn prop_list_of(
+        &mut self,
+        handle: u32,
+        format: u16,
+        code: u32,
+        depth: u32,
+    ) -> Result<Vec<u8>, ZuneError> {
         Ok(self
             .t
             .transact(
                 op::GET_OBJECT_PROP_LIST,
-                &[handle, format as u32, 0xFFFF_FFFF, 0, depth],
+                &[handle, format as u32, code, 0, depth],
                 None,
             )
             .map_err(|e| ZuneError::Protocol(format!("GetObjectPropList: {}", describe(&e))))?
@@ -481,8 +502,11 @@ fn parse_storage_info(id: u32, d: &[u8]) -> Option<Storage> {
     })
 }
 
-/// Serial -> when it was read, and (total, free) bytes.
-type UsageCache = HashMap<String, (Instant, (u64, u64))>;
+/// Serial -> when it was read, and (total, free) bytes, or `None` when the
+/// device could not be read (kept for [`USAGE_FAIL_TTL`], so a Zune that will
+/// not open is not opened again on every call).
+type UsageCache = HashMap<String, (Instant, Option<(u64, u64)>)>;
+const USAGE_FAIL_TTL: Duration = Duration::from_secs(5);
 static USAGE: Mutex<Option<UsageCache>> = Mutex::new(None);
 
 /// Total and free bytes on the Zune behind this path, summed over its
@@ -491,23 +515,31 @@ pub fn disk_usage(path: &str) -> Option<(u64, u64)> {
     let serial = serial_of(path)?.to_string();
     if let Ok(cache) = USAGE.lock() {
         if let Some((at, usage)) = cache.as_ref().and_then(|c| c.get(&serial)) {
-            if at.elapsed() < USAGE_TTL {
-                return Some(*usage);
+            let ttl = if usage.is_some() {
+                USAGE_TTL
+            } else {
+                USAGE_FAIL_TTL
+            };
+            if at.elapsed() < ttl {
+                return *usage;
             }
         }
     }
-    let mut s = Session::open(&serial, None).ok()?;
-    let storage = s.storage().ok()?;
-    drop(s);
-    let usage = storage
-        .iter()
-        .fold((0u64, 0u64), |(t, f), st| (t + st.total, f + st.free));
+    let _span = crate::trace::span("zune.disk_usage_read");
+    let usage = Session::open(&serial, None).ok().and_then(|mut s| {
+        let storage = s.storage().ok()?;
+        Some(
+            storage
+                .iter()
+                .fold((0u64, 0u64), |(t, f), st| (t + st.total, f + st.free)),
+        )
+    });
     if let Ok(mut cache) = USAGE.lock() {
         cache
             .get_or_insert_with(HashMap::new)
             .insert(serial, (Instant::now(), usage));
     }
-    Some(usage)
+    usage
 }
 
 /// Forget the cached space so the next [`disk_usage`] asks the device.

@@ -394,6 +394,7 @@ pub fn plan_device_with(
     sources: Vec<Source>,
     left_out: &dyn Fn(Origin, &str) -> bool,
 ) -> IpodPlan {
+    let _span = crate::trace::span("playlists.plan_device");
     let root = dev.root.as_path();
     let mut plan = IpodPlan {
         root: root.to_path_buf(),
@@ -714,6 +715,7 @@ pub fn listing_rows(plan: &IpodPlan) -> Vec<String> {
 /// and Navidrome as they are on the iPod (no network). None when the active
 /// player is not a connected iPod.
 pub fn ipod_listing(config: &AppConfig) -> Option<Vec<String>> {
+    let _span = crate::trace::span("playlists.ipod_listing");
     let (root, folder) = ipod_target(config)?;
     let index = LibraryIndex::from_catalog(&config.source_dir());
     let mut notes = Vec::new();
@@ -1052,6 +1054,7 @@ pub fn ipod_target(config: &AppConfig) -> Option<(PathBuf, String)> {
 /// up) Navidrome playlists, so their tracks join the copy. AudioMuse mixes
 /// already on the iPod are kept as they are.
 pub fn sync_step(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Vec<String> {
+    let _span = crate::trace::span("playlists.sync_step");
     let Some((root, folder)) = ipod_target(config) else {
         return Vec::new();
     };
@@ -1288,6 +1291,7 @@ impl RemoteCache {
     /// the library as it is now (indexed or tagged since the last pull), so
     /// what counts as in the library never depends on when it was pulled.
     pub fn load_matched(library: &str) -> Self {
+        let _span = crate::trace::span("playlists.remote_cache_load_matched");
         let mut cache = Self::load(library);
         if cache
             .sources
@@ -1429,6 +1433,7 @@ pub fn remember(config: &AppConfig, sources: &[Source], notes: &mut Vec<String>)
 /// Read AudioMuse and Navidrome now (each that is set up) and keep their
 /// playlists in the cache. For the Choose music screen's `p`. Returns notes.
 pub fn refresh_remote(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Vec<String> {
+    let _span = crate::trace::span("playlists.refresh_remote");
     let mut notes = Vec::new();
     let index = LibraryIndex::from_catalog(&config.source_dir());
     if index.entries.is_empty() {

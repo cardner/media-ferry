@@ -321,6 +321,7 @@ impl Resolver {
     /// `library` is every library file the player may hold (the library-wide
     /// exclusions already applied); `playlists` are the library playlists.
     pub fn new(library: Vec<FileEntry>, playlists: &[LibraryPlaylist]) -> Self {
+        let _span = crate::trace::span("selection.resolver_new");
         let folded: Vec<String> = library
             .iter()
             .map(|e| storage::fold_rel(&e.rel_path))
@@ -560,6 +561,7 @@ impl Resolver {
 /// file the player may hold (the library-wide exclusions already applied);
 /// `playlists` are the library playlists.
 pub fn resolve(sel: &Selection, library: &[FileEntry], playlists: &[LibraryPlaylist]) -> Resolved {
+    let _span = crate::trace::span("selection.resolve");
     Resolver::new(library.to_vec(), playlists).resolve(sel)
 }
 

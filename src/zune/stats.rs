@@ -111,7 +111,7 @@ pub fn record_plays(
     serial: &str,
     result: &mut SyncResult,
 ) {
-    let tracks = match session.music_tracks(&mut |_| {}) {
+    let tracks = match session.tracks(&mut |_| {}) {
         Ok(t) => t,
         Err(e) => {
             result.log(format!("Zune: plays not read — {e}"));
@@ -145,7 +145,7 @@ pub fn record_plays(
 pub fn read_tracks(root: &str) -> Result<Vec<DeviceTrack>, ZuneError> {
     let serial = super::device::serial_of(root).ok_or(ZuneError::NotPlugged)?;
     let mut s = Session::open(serial, None)?;
-    s.music_tracks(&mut |_| {})
+    s.tracks(&mut |_| {})
 }
 
 /// Sets ratings (`(handle, rating)`). Needs the handshake. Returns how many
@@ -164,6 +164,8 @@ pub fn set_ratings(root: &str, key_setting: &str, changes: &[(u32, u8)]) -> Resu
 }
 
 fn set_on<L: Link>(link: &mut L, changes: &[(u32, u8)]) -> Result<usize, String> {
+    let mut span = crate::trace::span("zune.set_ratings");
+    span.rows(changes.len());
     let mut done = 0;
     for &(handle, rating) in changes {
         // the value goes back in the width the Zune gives it (UINT16 on the classic)

@@ -383,6 +383,7 @@ impl Tree {
 
     /// The active player's library, from the catalog; `held` is [`Tree::held`].
     pub fn load(config: &AppConfig, held: &HashSet<String>) -> Self {
+        let _span = crate::trace::span("picker.tree_load");
         let src = config.source_dir();
         let excluded: Vec<String> = config
             .excluded_albums()

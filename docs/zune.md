@@ -34,7 +34,7 @@ Converted files are stereo, at 44.1 or 48 kHz (higher rates come down). Apple's 
 
 Converted files are kept in `.sony-sync/zune-convert/` (up to 4 GB, oldest out first), so a retried upload or a second Zune doesn't convert again. A file already on the Zune and unchanged is never converted again: the plan skips it. Converting stops while the computer's disk has less than 3 GB free.
 
-For planning, a file still to convert counts at half its size, which is on the safe side (FLAC to AAC 256k is closer to a quarter). The budget is the Zune's free space, and what is on it already costs nothing.
+For planning, a file still to convert counts at its converted size: AAC 256k comes to about 32 KB a second, so the estimate is the track's length times that (within about 1%). The length is read by a full library index (`I`); a file the index hasn't read yet counts at half its size, on the safe side, and DSD at a twentieth. The budget is the Zune's free space, and what is on it already costs nothing.
 
 ## What is on it already
 

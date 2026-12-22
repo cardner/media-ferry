@@ -663,3 +663,139 @@ fn unlistable_folder_keeps_its_catalog_files() {
     assert_eq!(stats.removed, 0, "a failed listing is not a deletion");
     assert_eq!(cat.files_for(catalog::KIND_SOURCE, Some(root)).len(), 2);
 }
+
+fn prev_of(walk: &storage::DirWalk) -> std::collections::HashMap<String, storage::PrevDir> {
+    walk.dirs
+        .iter()
+        .map(|(folded, mtime, rel)| {
+            (
+                folded.clone(),
+                storage::PrevDir {
+                    mtime: *mtime,
+                    rel: rel.clone(),
+                },
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn trusted_walk_lists_only_changed_folders() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("lib");
+    let album_a = src.join("Artist A").join("Album One");
+    let album_b = src.join("Artist B").join("Album Two");
+    fs::create_dir_all(&album_a).unwrap();
+    fs::create_dir_all(&album_b).unwrap();
+    fs::write(album_a.join("01.flac"), minimal_flac([1; 16])).unwrap();
+    fs::write(album_b.join("01.flac"), minimal_flac([2; 16])).unwrap();
+    let age_all = |t: u64| {
+        for d in [
+            &album_a,
+            &album_b,
+            &src.join("Artist A"),
+            &src.join("Artist B"),
+            &src,
+        ] {
+            age_dir(d, t);
+        }
+    };
+    age_all(1_700_000_000);
+    let root = src.to_str().unwrap();
+    let none = std::collections::HashMap::new();
+
+    let first = storage::walk_source_dirs(root, &none, false);
+    assert_eq!(first.listed, 5);
+    assert_eq!(first.files.len(), 2);
+    assert_eq!(first.dirs.len(), 5, "every folder is saved");
+    assert!(
+        first.dirs.iter().any(|(_, _, rel)| rel == "Artist A/Album One"),
+        "saved with the disk's spelling: {:?}",
+        first.dirs
+    );
+
+    // nothing changed: no folder is listed, and the saved list carries on
+    let second = storage::walk_source_dirs(root, &prev_of(&first), true);
+    assert_eq!((second.listed, second.not_listed), (0, 5));
+    assert!(second.files.is_empty());
+    assert_eq!(second.unchanged.len(), 5);
+    assert_eq!(second.dirs.len(), 5);
+
+    // a new track changes only its album's time, not the artist's: the
+    // album is still reached through the unchanged artist and read
+    fs::write(album_a.join("02.flac"), minimal_flac([3; 16])).unwrap();
+    age_dir(&album_a, 1_700_000_500);
+    let third = storage::walk_source_dirs(root, &prev_of(&second), true);
+    assert_eq!(third.listed, 1);
+    assert_eq!(rel_set(&third.files).len(), 2, "{:?}", third.files);
+
+    // a new album changes its artist's time: the artist is listed and the
+    // new folder found
+    let album_c = src.join("Artist B").join("Album Three");
+    fs::create_dir_all(&album_c).unwrap();
+    fs::write(album_c.join("01.flac"), minimal_flac([4; 16])).unwrap();
+    age_dir(&album_c, 1_700_000_000);
+    age_dir(&src.join("Artist B"), 1_700_000_600);
+    let fourth = storage::walk_source_dirs(root, &prev_of(&third), true);
+    assert_eq!(fourth.listed, 2, "Artist B and its new album");
+    assert!(fourth
+        .files
+        .iter()
+        .any(|(rel, _, _)| slash(rel) == "Artist B/Album Three/01.flac"));
+    assert_eq!(fourth.dirs.len(), 6);
+}
+
+#[test]
+fn a_folder_too_new_to_trust_is_saved_and_read_again() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("lib");
+    let fresh = src.join("Fresh");
+    fs::create_dir_all(&fresh).unwrap();
+    fs::write(fresh.join("01.flac"), minimal_flac([1; 16])).unwrap();
+    age_dir(&src, 1_700_000_000);
+    // `fresh` keeps its just-now time
+    let root = src.to_str().unwrap();
+    let first = storage::walk_source_dirs(root, &std::collections::HashMap::new(), false);
+    let saved = first.dirs.iter().find(|(f, _, _)| f == "fresh").unwrap();
+    assert_eq!(saved.1, 0.0, "saved, with no time to match");
+    let second = storage::walk_source_dirs(root, &prev_of(&first), true);
+    assert_eq!(second.listed, 1, "the new folder is read again");
+    assert_eq!(second.files.len(), 1);
+}
+
+#[test]
+fn trusted_fast_walks_keep_and_find_nested_files() {
+    let tmp = TempDir::new().unwrap();
+    let db = tmp.path().join("catalog.sqlite");
+    let src = tmp.path().join("lib");
+    let artist = src.join("Artist");
+    let album = artist.join("Album");
+    fs::create_dir_all(&album).unwrap();
+    fs::write(album.join("01.flac"), minimal_flac([1; 16])).unwrap();
+    fs::write(artist.join("loose.flac"), minimal_flac([2; 16])).unwrap();
+    for d in [&album, &artist, &src] {
+        age_dir(d, 1_700_000_000);
+    }
+    let root = src.to_str().unwrap();
+    let fast = RefreshOpts {
+        walk: true,
+        enrich: false,
+        fast: true,
+    };
+    let mut cat = Catalog::open(Some(&db)).unwrap();
+    assert_eq!(cat.refresh_source(root, fast, None).added, 2);
+    // second walk trusts the saved list: nothing listed, nothing lost
+    let again = cat.refresh_source(root, fast, None);
+    assert_eq!((again.added, again.removed, again.unchanged), (0, 0, 2));
+
+    fs::write(album.join("02.flac"), minimal_flac([3; 16])).unwrap();
+    age_dir(&album, 1_700_000_100);
+    let grown = cat.refresh_source(root, fast, None);
+    assert_eq!((grown.added, grown.removed), (1, 0));
+
+    fs::remove_file(album.join("01.flac")).unwrap();
+    age_dir(&album, 1_700_000_200);
+    let shrunk = cat.refresh_source(root, fast, None);
+    assert_eq!((shrunk.added, shrunk.removed), (0, 1));
+    assert_eq!(cat.files_for(catalog::KIND_SOURCE, Some(root)).len(), 2);
+}

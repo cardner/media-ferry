@@ -139,6 +139,8 @@ impl Link for Session {
         let handle = *params
             .get(2)
             .ok_or_else(|| ZuneError::Protocol("SendObjectPropList gave no handle".into()))?;
+        // a handle can be one a deleted track had
+        super::listing::forget(&self.found.serial, handle);
         if let Some(bytes) = data {
             if let Err(e) = self.transact(op::SEND_OBJECT, &[], Some(bytes), progress) {
                 let _ = Link::delete(self, handle);
@@ -174,6 +176,10 @@ impl Link for Session {
     }
 
     fn set_prop(&mut self, handle: u32, code: u16, data: &[u8]) -> Result<(), ZuneError> {
+        // ratings are read afresh each time anyway
+        if code != super::stats::RATING {
+            super::listing::forget(&self.found.serial, handle);
+        }
         self.transact(
             op::SET_OBJECT_PROP_VALUE,
             &[handle, code as u32],
@@ -184,6 +190,7 @@ impl Link for Session {
     }
 
     fn delete(&mut self, handle: u32) -> Result<(), ZuneError> {
+        super::listing::forget(&self.found.serial, handle);
         self.transact(op::DELETE_OBJECT, &[handle, 0], None, &mut |_| {})?;
         Ok(())
     }
@@ -265,6 +272,12 @@ impl Track {
 /// punctuation outside that set (U+2010 HYPHEN, thin spaces, primes, …)
 /// shows as a box: it becomes the nearest character inside it, and invisible
 /// characters are dropped. Letters are left alone.
+/// A year worth sending: a Zune refuses a whole track (SendObjectPropList,
+/// 0x2002) dated year 1, as a `0001-01-01` date tag reads.
+pub fn plausible_year(year: u32) -> bool {
+    (1800..=2100).contains(&year)
+}
+
 pub fn zune_text(s: &str) -> String {
     s.chars()
         .filter_map(|c| match c {
@@ -467,7 +480,7 @@ impl<'a, L: Link> Writer<'a, L> {
         if let Some(a) = artist {
             props.push((zprop::ARTIST_REF, PropValue::U32(a)));
         }
-        if t.year > 0 {
+        if plausible_year(t.year) {
             props.push(s(
                 zprop::DATE_AUTHORED,
                 &format!("{:04}0101T000000.0", t.year),
@@ -533,7 +546,7 @@ impl<'a, L: Link> Writer<'a, L> {
         if !t.genre.is_empty() {
             props.push(s(prop::GENRE, &t.genre));
         }
-        if t.year > 0 {
+        if plausible_year(t.year) {
             props.push(s(
                 zprop::DATE_AUTHORED,
                 &format!("{:04}0101T000000.0", t.year),
@@ -1122,5 +1135,16 @@ mod tests {
         Writer::new(&mut dev, 1).delete_tracks(&[other.handle]);
         assert!(dev.by_path("Music/Björk").is_none());
         assert!(dev.by_path("Music").is_some(), "Music is never deleted");
+    }
+}
+
+#[cfg(test)]
+mod year_tests {
+    #[test]
+    fn a_year_one_date_is_not_sent() {
+        assert!(!super::plausible_year(0));
+        assert!(!super::plausible_year(1));
+        assert!(super::plausible_year(1959));
+        assert!(super::plausible_year(2026));
     }
 }

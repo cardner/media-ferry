@@ -512,6 +512,7 @@ pub struct ScanReport {
 }
 
 pub fn device_scan_from_catalog(cat: &Catalog, kind: &str, root: &str) -> DeviceScan {
+    let _span = crate::trace::span("sync.device_scan_from_catalog");
     let mut scan = DeviceScan {
         root: root.to_string(),
         ..DeviceScan::default()
@@ -561,6 +562,7 @@ pub fn source_files_from_catalog(
     source_dir: &str,
     folders: &HashSet<String>,
 ) -> HashMap<String, Vec<FileEntry>> {
+    let _span = crate::trace::span("sync.source_files_from_catalog");
     let mut grouped: HashMap<String, Vec<FileEntry>> =
         folders.iter().map(|f| (f.clone(), Vec::new())).collect();
     let fold_map: HashMap<String, String> = folders
@@ -743,6 +745,7 @@ fn index_zune(
     result: &mut SyncResult,
     progress: &mut dyn FnMut(&str, u64, u64),
 ) -> bool {
+    let _span = crate::trace::span("sync.index_zune");
     progress("Indexing the Zune...", 0, 0);
     match crate::zune::library::index(cat, root, &mut |step| {
         progress(&format!("Zune: {step}"), 0, 0)
@@ -772,6 +775,7 @@ pub fn build_scan_report(
     opts: ScanOpts,
     progress: &mut dyn FnMut(&str, u64, u64),
 ) -> ScanReport {
+    let _span = crate::trace::span("sync.build_scan_report");
     let dest_walk = opts.dest;
     let mut report = ScanReport::default();
     let mut cat = match Catalog::open(None) {
@@ -1242,7 +1246,8 @@ pub type ProgressFn<'a> = &'a mut dyn FnMut(&str, u64, u64);
 /// Zune: what a library file takes on the Zune, for the plan's budget.
 /// Nothing when it is there already (the budget is the Zune's free space);
 /// for a file that is converted, the converted file's size once it is in the
-/// cache, else an estimate on the safe side (`convert::SIZE_RATIO`).
+/// cache, else one from its length (read by a full index), else an estimate
+/// on the safe side (`convert::SIZE_RATIO`).
 fn zune_cost(cat: &Catalog, src_root: &str, e: &FileEntry, on_zune: Option<&DeviceScan>) -> u64 {
     let rel = storage::fold_rel(&e.rel_path);
     // on the Zune already costs nothing, unless it goes again, converted
@@ -1265,10 +1270,21 @@ fn zune_cost(cat: &Catalog, src_root: &str, e: &FileEntry, on_zune: Option<&Devi
     let src = Path::new(src_root).join(&e.rel_path);
     let cached =
         crate::zune::convert::cache_path(&crate::zune::convert::cache_dir(), &e.content_key, &src);
-    match fs::metadata(&cached) {
-        Ok(m) if m.len() > 0 => m.len(),
-        _ => (e.size as f64 * crate::zune::convert::SIZE_RATIO) as u64,
+    if let Ok(m) = fs::metadata(&cached) {
+        if m.len() > 0 {
+            return m.len();
+        }
     }
+    use crate::zune::convert::{estimated_size, DSD_SIZE_RATIO, SIZE_RATIO};
+    if let Some(ms) = cat.length_ms(&e.content_key) {
+        return estimated_size(ms).min(e.size);
+    }
+    let ratio = if matches!(ext.as_str(), ".dsf" | ".dff") {
+        DSD_SIZE_RATIO
+    } else {
+        SIZE_RATIO
+    };
+    (e.size as f64 * ratio) as u64
 }
 
 /// Zune: tracks that were on the Zune before Media Ferry and match a library
@@ -1319,6 +1335,7 @@ pub fn build_library_plan(
     cat: &Catalog,
     mut progress: Option<ProgressFn<'_>>,
 ) -> Option<LibraryPlan> {
+    let _span = crate::trace::span("sync.build_library_plan");
     let src = config.source_dir();
     let playlists = config.playlist_dir();
     if !Path::new(&src).is_dir() {
@@ -1399,6 +1416,7 @@ pub fn build_library_plan(
         })
         .collect();
     if config.is_zune() {
+        let _span = crate::trace::span("sync.zune_cost_folders");
         let on_zune = device_scans.get(&dest_drive);
         for (folder, size) in folder_sizes.iter_mut() {
             *size = source_files
@@ -1735,6 +1753,7 @@ fn add_selection(
     plan: &mut LibraryPlan,
     result: &mut SyncResult,
 ) {
+    let _span = crate::trace::span("sync.add_selection");
     use crate::selection::{resolve, LibraryPlaylist, Reason};
     let library: Vec<FileEntry> = source_files.values().flatten().cloned().collect();
     let lists: Vec<LibraryPlaylist> = if Path::new(playlist_dir).is_dir() {
@@ -2262,6 +2281,17 @@ pub fn build_copy_jobs(
     plan: &LibraryPlan,
     device_scans: &HashMap<String, DeviceScan>,
 ) -> Vec<CopyJob> {
+    let mut span = crate::trace::span("sync.build_copy_jobs");
+    let jobs = build_copy_jobs_inner(config, plan, device_scans);
+    span.rows(jobs.len());
+    jobs
+}
+
+fn build_copy_jobs_inner(
+    config: &AppConfig,
+    plan: &LibraryPlan,
+    device_scans: &HashMap<String, DeviceScan>,
+) -> Vec<CopyJob> {
     let dest_drive = config.dest_drive();
     let other_drive = config.other_drive();
     let empty_scan = DeviceScan::default();
@@ -2482,16 +2512,23 @@ fn sort_changes(rows: &mut [AlbumChange]) {
 
 /// Album-level add / modify / remove for the Plan screen and dashboard.
 pub fn plan_diff(config: &AppConfig, report: &ScanReport) -> PlanDiff {
-    let dest = config.dest_drive();
     let jobs = match &report.plan {
         Some(plan) => build_copy_jobs(config, plan, &report.device_scans),
         None => Vec::new(),
     };
+    plan_diff_from_jobs(config, report, &jobs)
+}
+
+/// `plan_diff` for copy jobs the caller already built from this report, so
+/// one `build_copy_jobs` (and one manifest read) serves both.
+pub fn plan_diff_from_jobs(config: &AppConfig, report: &ScanReport, jobs: &[CopyJob]) -> PlanDiff {
+    let _span = crate::trace::span("sync.plan_diff");
+    let dest = config.dest_drive();
     classify_plan_diff(
         report.plan.as_ref(),
         report.device_scans.get(&dest),
         &dest,
-        &jobs,
+        jobs,
         &report.stale_files,
         &report.device_names,
     )
@@ -2715,6 +2752,7 @@ pub fn classify_plan_diff(
 
 /// Bytes the dest volume will gain and lose once this sync finishes.
 pub fn dest_space_delta(config: &AppConfig, report: &ScanReport) -> (u64, u64) {
+    let _span = crate::trace::span("sync.dest_space_delta");
     let dest = config.dest_drive();
     let dest_fold = storage::fold_path(&dest);
     let jobs = match &report.plan {
@@ -3056,6 +3094,7 @@ pub fn cleanup_stale(
     dry_run: bool,
     progress: &mut dyn FnMut(&str, u64, u64),
 ) -> SyncResult {
+    let _span = crate::trace::span("sync.cleanup_stale");
     if config.is_zune() {
         return cleanup_zune(config, &report.stale_files, dry_run, progress);
     }
@@ -3172,6 +3211,7 @@ pub fn sync_library_with(
     before_ipod_db: &mut dyn FnMut(&mut SyncResult),
     progress: &mut dyn FnMut(&str, u64, u64),
 ) -> SyncResult {
+    let _span = crate::trace::span("sync.sync_library");
     let Some(plan) = &report.plan else {
         let mut r = SyncResult::default();
         r.log("No plan.");
@@ -3684,6 +3724,7 @@ pub fn missing_scrobble_message(config: &AppConfig) -> &'static str {
 }
 
 pub fn list_scrobble_files(config: &AppConfig) -> Vec<ScrobbleFile> {
+    let _span = crate::trace::span("sync.list_scrobble_files");
     let mut files = Vec::new();
     // a Zune's plays wait on this computer (`zune::stats`)
     if let Some(serial) = crate::zune::device::serial_of(&config.internal_drive()) {

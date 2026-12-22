@@ -120,6 +120,7 @@ impl Credentials {
 
     /// Saved values, with environment variables filling empty fields.
     pub fn load() -> Self {
+        let _span = crate::trace::span("credentials.load");
         let mut creds = Self::load_stored();
         for (field, env, _) in FIELDS {
             if creds.get(field).is_empty() {

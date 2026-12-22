@@ -397,7 +397,10 @@ pub fn apply<L: super::objects::Link>(
     if !doomed.is_empty() {
         progress("Zune: removing", 0, doomed.len() as u64);
         let handles: Vec<u32> = doomed.iter().map(|(h, _)| *h).collect();
+        let mut span = crate::trace::span("zune.delete_tracks");
+        span.rows(handles.len());
         let deleted = w.delete_tracks(&handles);
+        drop(span);
         for (h, rel) in &doomed {
             if deleted.contains(h) {
                 table.remove(h);
@@ -427,6 +430,7 @@ pub fn apply<L: super::objects::Link>(
     // set when the disk runs short: no more converting this sync
     let mut no_room: Option<String> = None;
     'batches: for batch in uploads.chunks(batch_size()) {
+        let span = crate::trace::span("zune.read_tags");
         let ready: Vec<Ready> = batch
             .iter()
             .map(|up| {
@@ -437,6 +441,7 @@ pub fn apply<L: super::objects::Link>(
                 )
             })
             .collect();
+        drop(span);
         let mut to_convert: Vec<usize> = (0..batch.len())
             .filter(|&i| converter.is_some() && matches!(ready[i], Ready::Convert { .. }))
             .collect();
@@ -457,6 +462,8 @@ pub fn apply<L: super::objects::Link>(
                 total,
             );
             use rayon::prelude::*;
+            let mut span = crate::trace::span("zune.convert_batch");
+            span.rows(to_convert.len());
             files = to_convert
                 .par_iter()
                 .map(|&i| {
@@ -499,6 +506,7 @@ pub fn apply<L: super::objects::Link>(
             // a file that can't be read or converted is that file's problem,
             // not the Zune's: it counts as failed, but doesn't stop the sync
             let bytes = file.and_then(|file| {
+                let _span = crate::trace::span("zune.read_file");
                 std::fs::read(&file).map_err(|e| format!("could not read {}: {e}", file.display()))
             });
             let bytes = match bytes {
@@ -512,7 +520,11 @@ pub fn apply<L: super::objects::Link>(
             };
             let outcome = Ok::<_, ZuneError>(bytes).and_then(|bytes| {
                 let dir = src.parent().map(Path::to_path_buf).unwrap_or_default();
-                let cover = covers.entry(dir).or_insert_with(|| cover_jpeg(&src));
+                let cover = covers.entry(dir).or_insert_with(|| {
+                    let _span = crate::trace::span("zune.cover");
+                    cover_jpeg(&src)
+                });
+                let _span = crate::trace::span("zune.send_track");
                 let base = done;
                 let size = up.size;
                 let sending = bytes.len().max(1) as u64;

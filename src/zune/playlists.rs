@@ -132,6 +132,7 @@ pub fn sync(
     let Some(&storage_id) = session.storages.first() else {
         return;
     };
+    let _span = crate::trace::span("zune.write_playlists");
     let now = apply(
         &mut Writer::new(&mut session, storage_id),
         &wanted,

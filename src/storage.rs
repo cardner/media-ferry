@@ -472,6 +472,7 @@ fn fs2_usage(path: &str) -> Option<(u64, u64)> {
 }
 
 pub fn walk_files(root: &str, dest: bool) -> Vec<(String, u64, f64)> {
+    let _span = crate::trace::span("storage.walk_files");
     walk_entries(root, dest, FileKeep::Audio)
 }
 
@@ -549,9 +550,10 @@ pub struct DirWalk {
     /// Folded rel of each folder whose files were not read: its modified time
     /// matches the saved one, so its files are the catalog's.
     pub unchanged: Vec<String>,
-    /// Folded rel → modified time of every folder seen, to save for next time.
-    /// A time too close to the walk is left out so the folder is read again.
-    pub dirs: Vec<(String, f64)>,
+    /// (folded rel, modified time, rel) of every folder seen, to save for
+    /// next time. A time too close to the walk (or unknown) is saved as 0 so
+    /// the folder is read again, but the folder itself is always saved.
+    pub dirs: Vec<(String, f64, String)>,
     /// Folded rel of each folder that could not be listed (a network share
     /// dropping a request). Its files and subfolders are the catalog's: a
     /// failed listing must never read as deleted files.
@@ -559,6 +561,9 @@ pub struct DirWalk {
     /// Folded rel of each audio file that was listed but could not be read
     /// (on SMB, a name ending in a dot). It keeps its catalog row, if any.
     pub unreadable: Vec<String>,
+    /// Folders listed, and folders taken as unchanged without a listing.
+    pub listed: usize,
+    pub not_listed: usize,
 }
 
 /// List a folder whole, or not at all: an error part way through would drop
@@ -592,12 +597,29 @@ fn mtime_secs(meta: &fs::Metadata) -> f64 {
 /// could leave the time unchanged.
 const DIR_SETTLE_SECS: f64 = 3.0;
 
+/// A folder from the last walk: its saved time (0 = always read it again)
+/// and its path under the root as the disk spells it.
+#[derive(Debug, Clone, Default)]
+pub struct PrevDir {
+    pub mtime: f64,
+    pub rel: String,
+}
+
 /// Walk a local library, reading files only in folders whose modified time
-/// differs from `prev_dirs` (folded rel → time). Adding, removing or renaming
-/// a file changes its folder's time; editing a file in place does not, so a
-/// full walk is still needed now and then. Every folder is still listed, one
-/// directory level at a time in parallel, to find new and removed subfolders.
-pub fn walk_source_dirs(root: &str, prev_dirs: &std::collections::HashMap<String, f64>) -> DirWalk {
+/// differs from `prev_dirs` (folded rel → saved folder). Adding, removing or
+/// renaming a file or subfolder changes its folder's time; editing a file in
+/// place does not, so a full walk is still needed now and then.
+///
+/// With `trust_children`, the saved folders are a complete list from an
+/// earlier walk, so a folder whose time is unchanged is not listed at all:
+/// its subfolders are the saved ones and each is only stat'd. On a network
+/// share that turns a listing plus a stat per subfolder into one stat per
+/// folder. Without it every folder is listed, one level at a time.
+pub fn walk_source_dirs(
+    root: &str,
+    prev_dirs: &std::collections::HashMap<String, PrevDir>,
+    trust_children: bool,
+) -> DirWalk {
     use rayon::prelude::*;
     let mut out = DirWalk::default();
     let root_path = Path::new(root);
@@ -611,9 +633,25 @@ pub fn walk_source_dirs(root: &str, prev_dirs: &std::collections::HashMap<String
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
-    // (path, folded rel, modified time)
+    // saved subfolders of each saved folder: (folded rel, rel)
+    let mut children: std::collections::HashMap<&str, Vec<(String, String)>> =
+        std::collections::HashMap::new();
+    if trust_children {
+        for (folded, prev) in prev_dirs {
+            if folded.is_empty() {
+                continue;
+            }
+            let parent = folded.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+            children
+                .entry(parent)
+                .or_default()
+                .push((folded.clone(), prev.rel.clone()));
+        }
+    }
+    // (path, folded rel, rel, modified time; below 0: not read yet)
     let mut level = vec![(
         root_path.to_path_buf(),
+        String::new(),
         String::new(),
         mtime_secs(&root_meta),
     )];
@@ -624,7 +662,7 @@ pub fn walk_source_dirs(root: &str, prev_dirs: &std::collections::HashMap<String
     };
     // A share refuses some listings while busy that it answers when asked
     // alone: those folders get one more pass, one at a time, at the end.
-    let mut retry: Vec<(PathBuf, String, f64)> = Vec::new();
+    let mut retry: Vec<(PathBuf, String, String, f64)> = Vec::new();
     let mut last_pass = false;
     loop {
         if level.is_empty() {
@@ -636,98 +674,173 @@ pub fn walk_source_dirs(root: &str, prev_dirs: &std::collections::HashMap<String
             match rayon::ThreadPoolBuilder::new().num_threads(1).build() {
                 Ok(single) => pool = single,
                 Err(_) => {
-                    out.failed
-                        .extend(level.into_iter().map(|(_, folded, _)| folded));
+                    for (_, folded, rel, _) in level {
+                        out.dirs.push((folded.clone(), 0.0, rel));
+                        out.failed.push(folded);
+                    }
                     break;
                 }
             }
         }
-        type Visit = (
-            Vec<(String, u64, f64)>,
-            Vec<(PathBuf, String, f64)>,
-            Vec<String>,
-            bool,
-        );
+        struct Visit {
+            path: PathBuf,
+            folded: String,
+            rel: String,
+            mtime: f64,
+            same: bool,
+            listed: bool,
+            files: Vec<(String, u64, f64)>,
+            subdirs: Vec<(PathBuf, String, String, f64)>,
+            unreadable: Vec<String>,
+            failed: bool,
+        }
         let batch = std::mem::take(&mut level);
-        let visits: Vec<(PathBuf, String, f64, bool, Visit)> = pool.install(|| {
+        let visits: Vec<Visit> = pool.install(|| {
             batch
                 .into_par_iter()
-                .map(|(path, folded, mtime)| {
+                .map(|(path, folded, rel, mtime)| {
+                    // each folder reads its own time, in parallel, rather than
+                    // its parent reading every child's one after another
+                    let mtime = if mtime < 0.0 {
+                        fs::metadata(&path).map(|m| mtime_secs(&m)).unwrap_or(0.0)
+                    } else {
+                        mtime
+                    };
                     let same = mtime > 0.0
                         && prev_dirs
                             .get(&folded)
-                            .is_some_and(|prev| (prev - mtime).abs() < 1e-6);
-                    let mut files = Vec::new();
-                    let mut subdirs = Vec::new();
-                    let mut unreadable = Vec::new();
-                    let listed = list_dir(&path);
-                    let failed = listed.is_none();
-                    if let Some(items) = listed {
-                        for item in items {
-                            let Ok(ft) = item.file_type() else {
+                            .is_some_and(|prev| (prev.mtime - mtime).abs() < 1e-6);
+                    let mut visit = Visit {
+                        path,
+                        folded,
+                        rel,
+                        mtime,
+                        same,
+                        listed: false,
+                        files: Vec::new(),
+                        subdirs: Vec::new(),
+                        unreadable: Vec::new(),
+                        failed: false,
+                    };
+                    if same && trust_children {
+                        // unchanged: the same files and subfolders as last time
+                        for (child_fold, child_rel) in
+                            children.get(visit.folded.as_str()).into_iter().flatten()
+                        {
+                            visit.subdirs.push((
+                                root_path.join(child_rel),
+                                child_fold.clone(),
+                                child_rel.clone(),
+                                -1.0,
+                            ));
+                        }
+                        return visit;
+                    }
+                    visit.listed = true;
+                    let Some(items) = list_dir(&visit.path) else {
+                        visit.failed = true;
+                        return visit;
+                    };
+                    for item in items {
+                        let Ok(ft) = item.file_type() else {
+                            continue;
+                        };
+                        let name = item.file_name().to_string_lossy().into_owned();
+                        if ft.is_dir() {
+                            if is_ignored_dir(&name) {
                                 continue;
+                            }
+                            let child = if visit.folded.is_empty() {
+                                fold_rel(&name)
+                            } else {
+                                format!("{}/{}", visit.folded, fold_rel(&name))
                             };
-                            let name = item.file_name().to_string_lossy().into_owned();
-                            if ft.is_dir() {
-                                if is_ignored_dir(&name) {
-                                    continue;
-                                }
-                                let child = if folded.is_empty() {
-                                    fold_rel(&name)
-                                } else {
-                                    format!("{folded}/{}", fold_rel(&name))
-                                };
-                                let child_mtime =
-                                    item.metadata().map(|m| mtime_secs(&m)).unwrap_or(0.0);
-                                subdirs.push((item.path(), child, child_mtime));
-                            } else if ft.is_file() && !same {
-                                let full = item.path();
-                                let rel = full
-                                    .strip_prefix(root_path)
-                                    .unwrap_or(&full)
-                                    .to_string_lossy()
-                                    .into_owned();
-                                if !keep_walk_entry(&rel, false, FileKeep::Audio) {
-                                    continue;
-                                }
-                                match item.metadata() {
-                                    Ok(meta) => files.push((rel, meta.len(), mtime_secs(&meta))),
-                                    Err(_) => unreadable.push(fold_rel(&rel)),
-                                }
+                            let child_rel = if visit.rel.is_empty() {
+                                name
+                            } else {
+                                format!("{}/{name}", visit.rel)
+                            };
+                            visit.subdirs.push((item.path(), child, child_rel, -1.0));
+                        } else if ft.is_file() && !same {
+                            let full = item.path();
+                            let rel = full
+                                .strip_prefix(root_path)
+                                .unwrap_or(&full)
+                                .to_string_lossy()
+                                .into_owned();
+                            if !keep_walk_entry(&rel, false, FileKeep::Audio) {
+                                continue;
+                            }
+                            match item.metadata() {
+                                Ok(meta) => visit.files.push((rel, meta.len(), mtime_secs(&meta))),
+                                Err(_) => visit.unreadable.push(fold_rel(&rel)),
                             }
                         }
                     }
-                    (
-                        path,
-                        folded,
-                        mtime,
-                        same,
-                        (files, subdirs, unreadable, failed),
-                    )
+                    visit
                 })
                 .collect()
         });
-        for (path, folded, mtime, same, (files, subdirs, unreadable, failed)) in visits {
-            out.unreadable.extend(unreadable);
-            if failed {
+        for v in visits {
+            out.unreadable.extend(v.unreadable);
+            if v.listed {
+                out.listed += 1;
+            } else {
+                out.not_listed += 1;
+            }
+            if v.failed {
                 if last_pass {
-                    out.failed.push(folded);
+                    // kept with no time, so the next walk lists it again and
+                    // a parent that did not change never loses it
+                    out.dirs.push((v.folded.clone(), 0.0, v.rel));
+                    out.failed.push(v.folded);
                 } else {
-                    retry.push((path, folded, mtime));
+                    retry.push((v.path, v.folded, v.rel, v.mtime));
                 }
                 continue;
             }
-            if same {
-                out.unchanged.push(folded.clone());
+            if v.same {
+                out.unchanged.push(v.folded.clone());
             }
-            if mtime > 0.0 && started - mtime > DIR_SETTLE_SECS {
-                out.dirs.push((folded, mtime));
-            }
-            out.files.extend(files);
-            level.extend(subdirs);
+            // every folder is saved, so the list stays complete; one too new
+            // to trust (or with no time) is saved with none and read again
+            let settled = v.mtime > 0.0 && started - v.mtime > DIR_SETTLE_SECS;
+            out.dirs
+                .push((v.folded, if settled { v.mtime } else { 0.0 }, v.rel));
+            out.files.extend(v.files);
+            level.extend(v.subdirs);
         }
     }
+    distrust_case_twins(&mut out.dirs);
     out
+}
+
+/// On a case-sensitive share "CAKE" and "Cake" are two folders with one
+/// folded key, and the saved list keeps only one spelling per key. Such a
+/// folder and its parent are saved with no time, so they are always listed
+/// and both spellings found, rather than one taken from the saved list.
+fn distrust_case_twins(dirs: &mut [(String, f64, String)]) {
+    let mut count: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (folded, _, _) in dirs.iter() {
+        *count.entry(folded.as_str()).or_default() += 1;
+    }
+    let mut distrust: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (folded, n) in count {
+        if n > 1 {
+            distrust.insert(folded.to_string());
+            distrust.insert(
+                folded
+                    .rsplit_once('/')
+                    .map(|(p, _)| p.to_string())
+                    .unwrap_or_default(),
+            );
+        }
+    }
+    for (folded, mtime, _) in dirs.iter_mut() {
+        if distrust.contains(folded.as_str()) {
+            *mtime = 0.0;
+        }
+    }
 }
 
 pub fn read_text(path: &str) -> io::Result<String> {
@@ -1607,6 +1720,23 @@ pub fn read_bytes(path: &str) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn case_twins_and_their_parent_are_always_listed() {
+        let mut dirs = vec![
+            ("cake".to_string(), 10.0, "CAKE".to_string()),
+            ("cake".to_string(), 11.0, "Cake".to_string()),
+            ("tv on the radio".to_string(), 12.0, "TV on the Radio".to_string()),
+            ("tv on the radio/dear science".to_string(), 13.0, "TV on the Radio/Dear Science".to_string()),
+            ("tv on the radio/dear science".to_string(), 14.0, "TV On The Radio/Dear Science".to_string()),
+            ("other".to_string(), 15.0, "Other".to_string()),
+            ("".to_string(), 16.0, String::new()),
+        ];
+        distrust_case_twins(&mut dirs);
+        let times: Vec<f64> = dirs.iter().map(|d| d.1).collect();
+        // twins, the root above CAKE/Cake, and the artist above the albums
+        assert_eq!(times, vec![0.0, 0.0, 0.0, 0.0, 0.0, 15.0, 0.0]);
+    }
 
     #[test]
     fn apple_song_folders_are_preserved() {

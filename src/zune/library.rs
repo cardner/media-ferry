@@ -61,16 +61,29 @@ pub struct DeviceTrack {
 }
 
 impl Session {
-    /// Every music track on the Zune, with its tags: one GetObjectPropList per
-    /// format. `progress` hears each format as it starts.
+    /// Every music track on the Zune, with its tags: a GetObjectPropList per
+    /// format and property ([`TRACK_PROPS`]), as all properties at once can
+    /// outlast the read timeout. `progress` hears each format as it starts.
     pub fn music_tracks(
         &mut self,
         progress: &mut dyn FnMut(&str),
     ) -> Result<Vec<DeviceTrack>, ZuneError> {
+        let _span = crate::trace::span("zune.music_tracks");
         let mut out = Vec::new();
         for (format, name) in MUSIC_FORMATS {
             progress(&format!("reading {name} tracks"));
-            let props = self.prop_list(0xFFFF_FFFF, format, 0)?;
+            let mut props: HashMap<u32, HashMap<u16, AnyValue>> = HashMap::new();
+            for (i, &code) in TRACK_PROPS.iter().enumerate() {
+                let raw = self.prop_list_of(0xFFFF_FFFF, format, code as u32, 0)?;
+                let got = super::device::parse_prop_list(&raw)
+                    .ok_or_else(|| ZuneError::Protocol("ObjectPropList was cut short".into()))?;
+                if i == 0 && got.is_empty() {
+                    break; // no tracks of this format
+                }
+                for (h, p) in got {
+                    props.entry(h).or_default().extend(p);
+                }
+            }
             out.extend(
                 props
                     .into_iter()
@@ -82,7 +95,23 @@ impl Session {
     }
 }
 
-fn track_from_props(handle: u32, format: u16, p: &HashMap<u16, AnyValue>) -> DeviceTrack {
+/// The track properties a sync reads (`track_from_props`); the file name first,
+/// which every track has, so a format with none is known after one request.
+const TRACK_PROPS: &[u16] = &[
+    prop::OBJECT_FILE_NAME,
+    prop::NAME,
+    prop::ARTIST,
+    prop::ALBUM_NAME,
+    prop::ALBUM_ARTIST,
+    prop::TRACK,
+    prop::OBJECT_SIZE,
+    super::stats::USE_COUNT,
+    super::stats::RATING,
+    crate::zune::objects::zprop::DURATION,
+    super::stats::PODCAST_REF,
+];
+
+pub(super) fn track_from_props(handle: u32, format: u16, p: &HashMap<u16, AnyValue>) -> DeviceTrack {
     let s = |code: u16| match p.get(&code) {
         Some(AnyValue::Str(v)) => v.trim().to_string(),
         _ => String::new(),
@@ -367,7 +396,7 @@ pub fn index(
         .to_string();
     progress("opening the Zune");
     let mut session = Session::open(&serial, None)?;
-    let tracks = session.music_tracks(progress)?;
+    let tracks = session.tracks(progress)?;
     drop(session);
 
     let table = cat.zune_objects(&serial);

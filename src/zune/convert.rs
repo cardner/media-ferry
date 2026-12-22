@@ -31,6 +31,19 @@ pub const BITRATE: &str = "256k";
 /// is 0.25–0.5 of it: the high end is used, so the plan never overfills.
 pub const SIZE_RATIO: f64 = 0.5;
 
+/// What a second of 256k AAC weighs in the cache: 367 converted tracks all
+/// came out at 32,176–32,247 bytes a second.
+pub const BYTES_PER_SEC: u64 = 32_250;
+
+/// The converted size of a track that plays `length_ms`, with room for the
+/// MP4 header.
+pub fn estimated_size(length_ms: u32) -> u64 {
+    length_ms as u64 * BYTES_PER_SEC / 1000 + 16 * 1024
+}
+
+/// DSD runs 2.8 Mb/s a channel or more, so 256k AAC is under 5% of it.
+pub const DSD_SIZE_RATIO: f64 = 0.05;
+
 /// The most the conversion cache keeps.
 pub const CACHE_CAP: u64 = 4 << 30;
 /// Converting stops when the disk holding the cache has less free than this.

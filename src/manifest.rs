@@ -26,6 +26,7 @@ impl Manifest {
     }
 
     pub fn load(volume_music: &str) -> Self {
+        let _span = crate::trace::span("manifest.load");
         let mut manifest = Self::default();
         if volume_music.is_empty() {
             return manifest;

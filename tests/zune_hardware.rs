@@ -54,6 +54,32 @@ fn plugged_in_zunes_are_found_sized_and_unlocked() {
     }
 }
 
+/// Reads only: the kept list, checked for changes, is what a full listing gives.
+#[test]
+#[ignore = "needs a Zune on USB"]
+fn a_second_listing_is_quick_and_the_same() {
+    let zune = device::list().into_iter().next().expect("no Zune on USB");
+    let read = |what: &str, full: bool| {
+        // a session each, as the steps of a sync do
+        let mut s = device::Session::open(&zune.serial, None).expect("open the Zune");
+        let started = std::time::Instant::now();
+        let got = if full {
+            s.music_tracks(&mut |_| {})
+        } else {
+            s.tracks(&mut |step| println!("  {step}"))
+        };
+        let got = got.expect("list tracks");
+        let secs = started.elapsed().as_secs_f64();
+        println!("{what}: {} tracks in {secs:.1}s", got.len());
+        (got, secs)
+    };
+    let (first, _) = read("first", false);
+    let (second, quick) = read("second", false);
+    let (full, slow) = read("full", true);
+    assert!(first == full && second == full, "the lists differ");
+    assert!(quick < slow, "{quick:.1}s is no quicker than {slow:.1}s");
+}
+
 #[test]
 #[ignore = "needs a Zune on USB"]
 fn music_tracks_are_listed_with_tags() {
@@ -1371,4 +1397,124 @@ fn remove_album_tracks() {
         .count();
     println!("deleted {} of {}; {left} left on the Zune", gone.len(), handles.len());
     assert_eq!((gone.len(), left), (handles.len(), 0));
+}
+
+/// WRITES TO THE ZUNE: deletes the podcast series in Podcasts that have no
+/// episodes left. Refuses while any episode is on the Zune; a series with
+/// anything under it is kept, and the Podcasts folder itself is never touched.
+#[test]
+#[ignore = "writes to a Zune on USB"]
+fn remove_empty_podcast_series() {
+    use media_ferry::zune::objects::{Link, Writer};
+    let (mut session, storage) = open_trusted();
+    let episodes = session
+        .music_tracks(&mut |_| {})
+        .unwrap()
+        .into_iter()
+        .filter(|t| t.podcast)
+        .count();
+    assert_eq!(episodes, 0, "episodes are still on the Zune");
+    let podcasts = session
+        .children(storage, 0xFFFF_FFFF)
+        .unwrap()
+        .into_iter()
+        .find(|(_, n)| n == "Podcasts")
+        .map(|(h, _)| h)
+        .expect("no Podcasts folder");
+    let mut empty = Vec::new();
+    for (h, name) in session.children(storage, podcasts).unwrap() {
+        let inside = session.children(storage, h).unwrap().len();
+        println!("  Podcasts/{name} ({h:#010x}): {inside} inside");
+        if inside == 0 {
+            empty.push((h, name));
+        }
+    }
+    let mut w = Writer::new(&mut session, storage);
+    let mut failed = 0;
+    for (h, name) in &empty {
+        if let Err(e) = w.remove_object(*h) {
+            failed += 1;
+            println!("! {h:#010x} {name}: {e}");
+        }
+    }
+    let left: Vec<String> = session
+        .children(storage, podcasts)
+        .unwrap()
+        .into_iter()
+        .map(|(_, n)| n)
+        .collect();
+    println!("deleted {}, failed {failed}; left in Podcasts: {left:?}", empty.len() - failed);
+    assert_eq!(failed, 0);
+}
+
+/// Every object on the Zune below the root, by format: (handle, format, name).
+fn zune_inventory(session: &mut device::Session, storage: u32) -> Vec<(u32, u16, String)> {
+    use media_ferry::zune::objects::{format, zprop, Link, ROOT};
+    let mut out = Vec::new();
+    let mut todo = vec![ROOT];
+    while let Some(parent) = todo.pop() {
+        for (h, name) in session.children(storage, parent).unwrap() {
+            let f = session
+                .prop_raw(h, zprop::OBJECT_FORMAT)
+                .ok()
+                .filter(|r| r.len() >= 2)
+                .map(|r| u16::from_le_bytes([r[0], r[1]]))
+                .unwrap_or(0);
+            if f == format::FOLDER {
+                todo.push(h);
+            }
+            out.push((h, f, name));
+        }
+    }
+    out
+}
+
+/// WRITES TO THE ZUNE when CLEAR_ZUNE is its serial: deletes every track on it
+/// (other software's too), then any album, artist and playlist objects left.
+/// Folders stay. Without CLEAR_ZUNE it only counts what would go.
+#[test]
+#[ignore = "writes to a Zune on USB"]
+fn clear_zune() {
+    use media_ferry::zune::objects::{format, Writer};
+    let (mut session, storage) = open_trusted();
+    let serial = session.found.serial.clone();
+    let tracks: Vec<u32> = session.music_tracks(&mut |_| {}).unwrap().iter().map(|t| t.handle).collect();
+    let count = |inv: &[(u32, u16, String)]| {
+        let mut by: std::collections::BTreeMap<u16, usize> = Default::default();
+        for (_, f, _) in inv {
+            *by.entry(*f).or_default() += 1;
+        }
+        by.iter().map(|(f, n)| format!("{f:#06x}×{n}")).collect::<Vec<_>>().join(" ")
+    };
+    let free = |s: &mut device::Session| s.storage().unwrap().iter().map(|x| x.free).sum::<u64>() as f64 / 1e9;
+    let inv = zune_inventory(&mut session, storage);
+    println!("{serial}: {} tracks; objects {}; {:.2} GB free", tracks.len(), count(&inv), free(&mut session));
+    if std::env::var("CLEAR_ZUNE").ok().as_deref() != Some(serial.as_str()) {
+        println!("set CLEAR_ZUNE={serial} to delete them");
+        return;
+    }
+    let gone = Writer::new(&mut session, storage).delete_tracks(&tracks);
+    println!("tracks deleted {} of {}", gone.len(), tracks.len());
+    let rest: Vec<(u32, String)> = zune_inventory(&mut session, storage)
+        .into_iter()
+        .filter(|(_, f, _)| [format::ALBUM, format::ARTIST, format::PLAYLIST].contains(f))
+        .map(|(h, _, n)| (h, n))
+        .collect();
+    let mut w = Writer::new(&mut session, storage);
+    let mut failed = 0;
+    for (h, n) in &rest {
+        if let Err(e) = w.remove_object(*h) {
+            failed += 1;
+            println!("! {h:#010x} {n}: {e}");
+        }
+    }
+    let left = session.music_tracks(&mut |_| {}).unwrap().len();
+    let inv = zune_inventory(&mut session, storage);
+    println!(
+        "albums/artists/playlists deleted {}, failed {failed}; {left} tracks left; objects {}; {:.2} GB free",
+        rest.len() - failed,
+        count(&inv),
+        free(&mut session)
+    );
+    assert_eq!((gone.len(), left, failed), (tracks.len(), 0, 0));
 }

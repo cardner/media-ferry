@@ -14,6 +14,9 @@ pub struct Tags {
     pub genre: String,
     /// Four-digit year, 0 when not tagged.
     pub year: i32,
+    /// How long the track plays, 0 when unknown. Read for formats a Zune gets
+    /// converted, to estimate the converted size.
+    pub length_ms: u32,
 }
 
 /// The year in a date tag (`1997`, `1997-05-21`, `05/21/1997`): the first
@@ -131,6 +134,10 @@ pub fn enrich(path: &Path) -> Option<Enrichment> {
     }
 }
 
+/// Formats a Zune gets converted (unless an M4A turns out to be AAC), whose
+/// length a full index reads (`catalog::TAGS_VERSION` 3).
+pub const CONVERTED: &[&str] = &[".flac", ".m4a", ".alac", ".wav", ".aiff", ".aif", ".dsf", ".dff"];
+
 /// Formats whose tags `with_tags` reads (FLAC and MP3 have readers of their
 /// own). Their rows are read again by a full index (`catalog::TAGS_VERSION`).
 pub const LOFTY_TAGGED: &[&str] = &[".m4a", ".alac", ".aac", ".wav", ".aiff", ".aif", ".dsf", ".dff"];
@@ -147,6 +154,7 @@ fn with_tags(key: String, path: &Path) -> Enrichment {
             track_no: t.track as i32,
             genre: t.genres.first().map(|g| genre_name(g)).unwrap_or_default(),
             year: t.year as i32,
+            length_ms: t.length_ms,
         },
         Err(_) => Tags::default(),
     };
@@ -222,6 +230,10 @@ fn flac_key(file: &mut File, allow_raw: bool) -> Option<(String, Tags)> {
             if kind == 0 && body.len() >= 34 {
                 let bits = u64::from_be_bytes(body[10..18].try_into().ok()?);
                 samples = bits & ((1u64 << 36) - 1);
+                let rate = bits >> 44;
+                if rate > 0 {
+                    tags.length_ms = (samples * 1000 / rate).min(u32::MAX as u64) as u32;
+                }
                 md5.copy_from_slice(&body[18..34]);
             } else if kind == 4 {
                 apply_vorbis(&mut tags, &body);

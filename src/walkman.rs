@@ -1976,6 +1976,9 @@ pub fn pick_dest(dest: &str, internal_drive: &str, sd_drive: &str) -> String {
     match dest {
         DEST_SD => sd_drive.to_string(),
         DEST_INTERNAL => internal_drive.to_string(),
+        // one drive (a Zune, an iPod, a Walkman without a card): nothing to
+        // compare, so no capacity read (which on a Zune opens the device)
+        _ if sd_drive.is_empty() => internal_drive.to_string(),
         _ => {
             let sd_total = live_total_bytes(sd_drive);
             let internal_total = live_total_bytes(internal_drive);

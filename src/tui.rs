@@ -112,7 +112,23 @@ struct App {
     scrobble_note: String,
     scrobble_pending: usize,
     copy_jobs: usize,
+    /// Bumped whenever `report` is replaced, so cached views of it go stale.
+    report_gen: u64,
+    /// The dashboard's plan diff, computed once per report (and per the
+    /// config fields it reads), not on every frame.
+    diff_cache: Mutex<Option<(DiffKey, Arc<sync::PlanDiff>)>>,
     art: Mutex<ArtCache>,
+}
+
+/// What a cached `PlanDiff` was built from: the report, plus the config
+/// fields `build_copy_jobs` and `classify_plan_diff` read.
+#[derive(Clone, PartialEq, Eq)]
+struct DiffKey {
+    report_gen: u64,
+    dest: String,
+    other: String,
+    source: String,
+    keep_existing: bool,
 }
 
 #[derive(Default)]
@@ -324,6 +340,8 @@ impl App {
             scrobble_note: "open Scrobbles (6) or rescan".into(),
             scrobble_pending: 0,
             copy_jobs: 0,
+            report_gen: 0,
+            diff_cache: Mutex::new(None),
             art: Mutex::new(ArtCache::default()),
         }
     }
@@ -447,7 +465,9 @@ impl App {
         }
         self.begin(title);
         let progress = Arc::clone(&self.progress);
+        crate::trace::mark(&format!("task.start {title}"));
         self.task = Some(thread::spawn(move || {
+            let _span = crate::trace::span("task");
             // Sleep suspends USB and drops a disk-mode player mid-copy.
             let _awake = crate::keepawake::KeepAwake::new();
             let mut cb = |msg: &str, done: u64, total: u64| note(&progress, msg, done, total);
@@ -643,12 +663,7 @@ impl App {
 
     fn apply_scan(&mut self, config: AppConfig, report: ScanReport) {
         self.config = config;
-        self.copy_jobs = report
-            .plan
-            .as_ref()
-            .map(|p| sync::build_copy_jobs(&self.config, p, &report.device_scans).len())
-            .unwrap_or(0);
-        self.report = Some(report);
+        self.set_report(Some(report));
         self.rebuild_preview();
         self.refresh_scrobble_cache();
         if !self.config.new_walkman.is_empty() {
@@ -681,6 +696,7 @@ impl App {
     }
 
     fn dispatch(&mut self, action: &str) {
+        crate::trace::mark(&format!("action {action}"));
         if !action_enabled(&self.config, action) {
             self.toast = if action == "eject" && self.config.is_zune() {
                 "nothing to eject — unplug the Zune when no task is running".into()
@@ -821,14 +837,63 @@ impl App {
     }
 
     fn apply_dest_report(&mut self, config: AppConfig, report: ScanReport) {
-        self.copy_jobs = report
-            .plan
-            .as_ref()
-            .map(|p| sync::build_copy_jobs(&config, p, &report.device_scans).len())
-            .unwrap_or(0);
         self.config = config;
-        self.report = Some(report);
+        self.set_report(Some(report));
         self.rebuild_preview();
+    }
+
+    /// Replace the scan report. Builds the copy jobs once, for both the job
+    /// count and the dashboard's plan diff, and drops anything cached from
+    /// the old report.
+    fn set_report(&mut self, report: Option<ScanReport>) {
+        self.report_gen = self.report_gen.wrapping_add(1);
+        let mut cache = None;
+        self.copy_jobs = 0;
+        if let Some(report) = &report {
+            if let Some(plan) = &report.plan {
+                let jobs = sync::build_copy_jobs(&self.config, plan, &report.device_scans);
+                self.copy_jobs = jobs.len();
+                let diff = sync::plan_diff_from_jobs(&self.config, report, &jobs);
+                cache = Some((self.diff_key(), Arc::new(diff)));
+            }
+        }
+        *self.diff_cache.lock().unwrap() = cache;
+        self.report = report;
+    }
+
+    fn diff_key(&self) -> DiffKey {
+        DiffKey {
+            report_gen: self.report_gen,
+            dest: self.config.dest_drive(),
+            other: self.config.other_drive(),
+            source: self.config.source_dir(),
+            keep_existing: self.config.keep_existing(),
+        }
+    }
+
+    /// The plan diff for the current report and config, rebuilt only when
+    /// either changed since it was last computed.
+    fn plan_diff(&self) -> Option<Arc<sync::PlanDiff>> {
+        let report = self.report.as_ref()?;
+        let key = self.diff_key();
+        let mut cache = self.diff_cache.lock().unwrap();
+        if let Some((k, diff)) = cache.as_ref() {
+            if *k == key {
+                return Some(Arc::clone(diff));
+            }
+        }
+        crate::trace::mark("tui.plan_diff_cache_miss");
+        let diff = Arc::new(sync::plan_diff(&self.config, report));
+        *cache = Some((key, Arc::clone(&diff)));
+        Some(diff)
+    }
+
+    fn preview_page(&self) -> Option<PreviewPage> {
+        let report = self.report.as_ref()?;
+        let diff = self.plan_diff()?;
+        let no_why = HashMap::new();
+        let why = report.plan.as_ref().map(|p| &p.why).unwrap_or(&no_why);
+        Some(preview_from(&diff, why, &self.config.selection()))
     }
 
     fn do_sync(&mut self) {
@@ -903,7 +968,7 @@ impl App {
                             self.screen = Screen::Dashboard;
                         }
                         // the preview and This sync follow the new choice
-                        self.refresh_plan();
+                        self.replan();
                     }
                     Err(e) => self.toast = format!("could not save sync.json: {e}"),
                 }
@@ -924,6 +989,20 @@ impl App {
         }
     }
 
+    /// A new plan for a changed choice of music. Only the selection changed,
+    /// so the library and player are read from the catalog, not walked again
+    /// (a library walk is tens of seconds on a large or network library).
+    /// Sync still walks both before it copies.
+    fn replan(&mut self) {
+        self.plan_shown = true;
+        let config = self.config.clone();
+        self.spawn("Updating plan", move |p| {
+            let report = sync::build_scan_report(&config, sync::ScanOpts::CATALOG, p);
+            TaskResult::Scan { config, report }
+        });
+    }
+
+    /// `r`: walk the library and player again, then plan.
     fn refresh_plan(&mut self) {
         self.plan_shown = true;
         let mut config = self.config.clone();
@@ -935,20 +1014,18 @@ impl App {
 
     fn do_plan(&mut self) {
         self.plan_shown = true;
-        let Some(report) = &self.report else {
+        if self.report.is_none() {
             self.toast = "no scan data — press r".into();
             return;
-        };
-        self.preview = Some(preview_page(&self.config, report));
+        }
+        self.preview = self.preview_page();
         self.scroll = 0;
         self.screen = Screen::Preview;
     }
 
     fn rebuild_preview(&mut self) {
-        if self.preview.is_some() {
-            if let Some(report) = &self.report {
-                self.preview = Some(preview_page(&self.config, report));
-            }
+        if self.preview.is_some() && self.report.is_some() {
+            self.preview = self.preview_page();
         }
     }
 
@@ -1682,7 +1759,7 @@ impl App {
             Ok(_) => {
                 self.toast = format!("music on this player: {summary}");
                 if self.config.dest_is_connected() {
-                    self.refresh_plan();
+                    self.replan();
                 }
             }
             Err(e) => self.toast = format!("could not save sync.json: {e}"),
@@ -1706,7 +1783,7 @@ impl App {
             });
         } else if let Some(key) = entry.key {
             if self.config.select_saved(&key) {
-                self.report = None;
+                self.set_report(None);
                 self.plan_shown = false;
                 self.likes = None;
                 self.likes_plan = None;
@@ -2507,6 +2584,8 @@ fn likes_rows(plan: &likes::Plan) -> Vec<String> {
 }
 
 fn draw(frame: &mut Frame, app: &App) {
+    // every frame: logged only when slow enough to notice
+    let _span = crate::trace::span_over("tui.draw", 4.0);
     let area = frame.area();
     // the ink background under every screen but Devices, whose sprites and
     // pictures are drawn on the terminal's own background
@@ -3152,7 +3231,9 @@ fn sync_change_lines(app: &App) -> Vec<Line<'static>> {
             music_line(app),
         ];
     };
-    let diff = sync::plan_diff(&app.config, report);
+    let Some(diff) = app.plan_diff() else {
+        return Vec::new();
+    };
     let additions = diff.added.len();
     let modified = diff.modified.len();
     let deletions = diff.removed.len();
@@ -3466,13 +3547,6 @@ fn removal_reason(sel: &crate::selection::Selection, album: &str, chosen: bool) 
 
 /// Group a plan's changes by why they happen: newly chosen, pulled in by
 /// playlists, changed, no longer chosen, and what is kept or not copied.
-fn preview_page(config: &AppConfig, report: &ScanReport) -> PreviewPage {
-    let diff = sync::plan_diff(config, report);
-    let no_why = HashMap::new();
-    let why = report.plan.as_ref().map(|p| &p.why).unwrap_or(&no_why);
-    preview_from(&diff, why, &config.selection())
-}
-
 fn preview_from(
     diff: &sync::PlanDiff,
     why: &HashMap<String, String>,
@@ -5699,6 +5773,30 @@ mod dest_bar_tests {
         assert!(body.contains("Remove 412 of 3400 files"), "{body}");
         assert!(body.contains("iTunesDB entries"), "{body}");
         assert!(body.contains("Type yes to sync:"), "{body}");
+    }
+
+    #[test]
+    fn plan_diff_is_cached_per_report_and_config() {
+        use std::sync::Arc;
+        let mut app = super::App::new();
+        assert!(app.plan_diff().is_none());
+        let report = || crate::sync::ScanReport {
+            plan: Some(crate::sync::LibraryPlan::default()),
+            ..Default::default()
+        };
+        app.set_report(Some(report()));
+        let a = app.plan_diff().unwrap();
+        // drawing again reuses it
+        assert!(Arc::ptr_eq(&a, &app.plan_diff().unwrap()));
+        // a new report rebuilds it
+        app.set_report(Some(report()));
+        let b = app.plan_diff().unwrap();
+        assert!(!Arc::ptr_eq(&a, &b));
+        // so does a config change it depends on
+        app.config.settings.source_dir = "/elsewhere".into();
+        assert!(!Arc::ptr_eq(&b, &app.plan_diff().unwrap()));
+        app.set_report(None);
+        assert!(app.plan_diff().is_none());
     }
 
     #[test]

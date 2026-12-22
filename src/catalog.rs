@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS dirs (
     volume_id INTEGER NOT NULL REFERENCES volumes(id) ON DELETE CASCADE,
     rel_fold TEXT NOT NULL,
     mtime REAL NOT NULL,
+    rel TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (volume_id, rel_fold)
 );
 -- Which library file each track on a Zune is (a Zune has no paths): its
@@ -91,6 +92,26 @@ CREATE TABLE IF NOT EXISTS codecs (
 CREATE INDEX IF NOT EXISTS files_key ON files(content_key) WHERE content_key != '';
 CREATE INDEX IF NOT EXISTS files_tags ON files(artist, title) WHERE artist != '' AND title != '';
 "#;
+
+static LIBRARY_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Counts this process's writes to library (source) rows: a value derived
+/// from them, such as `likes::LibraryIndex::from_catalog`, is stale once it
+/// changes. Writes from another process show in the volume's `scanned_at` /
+/// `file_count` instead.
+pub fn library_generation() -> u64 {
+    LIBRARY_GENERATION.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+fn bump_library_generation() {
+    LIBRARY_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// `content_key != ''` repeats the partial `files_key` index's condition so
+/// SQLite can use it: with a bare `content_key = ?` every call scans the whole
+/// table (the Zune plan runs this once per library file).
+const LENGTH_MS_SQL: &str = "SELECT length_ms FROM files WHERE content_key = ? \
+     AND content_key != '' AND length_ms > 0 LIMIT 1";
 
 #[derive(Clone, Debug, Default)]
 pub struct RefreshStats {
@@ -144,7 +165,9 @@ pub struct FileRow {
 /// Rows read with an older tag reader are read again on a full library
 /// re-index. 1: album artist, genre and year. 2: tags of M4A, WAV, AIFF and
 /// DSD files (`keys::LOFTY_TAGGED`), which were left untagged before.
-pub const TAGS_VERSION: i32 = 2;
+/// 3: the length of formats a Zune gets converted (`keys::CONVERTED`), for
+/// the converted size.
+pub const TAGS_VERSION: i32 = 3;
 
 #[derive(Clone, Copy, Debug)]
 pub struct RefreshOpts {
@@ -172,6 +195,7 @@ pub struct Catalog {
 
 impl Catalog {
     pub fn open(path: Option<&Path>) -> rusqlite::Result<Self> {
+        let _span = crate::trace::span("catalog.open");
         let path = path
             .map(|p| p.to_path_buf())
             .unwrap_or_else(paths::catalog_path);
@@ -197,6 +221,18 @@ impl Catalog {
             .filter_map(|r| r.ok())
             .collect();
         drop(stmt);
+        let mut stmt = self.db.prepare("PRAGMA table_info(dirs)")?;
+        let dir_cols: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .collect();
+        drop(stmt);
+        if !dir_cols.iter().any(|c| c == "rel") {
+            // an older catalog: its folder list may be missing folders, so it
+            // is not trusted (no `dirs_complete:` flag) until a walk rewrites it
+            self.db
+                .execute_batch("ALTER TABLE dirs ADD COLUMN rel TEXT NOT NULL DEFAULT ''")?;
+        }
         for (col, ddl) in [
             (
                 "album_artist",
@@ -213,6 +249,10 @@ impl Catalog {
             (
                 "tags_v",
                 "ALTER TABLE files ADD COLUMN tags_v INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "length_ms",
+                "ALTER TABLE files ADD COLUMN length_ms INTEGER NOT NULL DEFAULT 0",
             ),
         ] {
             if !have.iter().any(|c| c == col) {
@@ -236,6 +276,7 @@ impl Catalog {
         if done.as_deref() == Some("1") {
             return Ok(());
         }
+        bump_library_generation();
         let mut stmt = self
             .db
             .prepare("SELECT id, volume_id, rel, rel_fold, content_key FROM files")?;
@@ -368,6 +409,13 @@ impl Catalog {
     }
 
     pub fn files_for(&self, kind: &str, root: Option<&str>) -> Vec<FileRow> {
+        let mut span = crate::trace::span("catalog.files_for");
+        let rows = self.files_for_inner(kind, root);
+        span.rows(rows.len());
+        rows
+    }
+
+    fn files_for_inner(&self, kind: &str, root: Option<&str>) -> Vec<FileRow> {
         let info = match root {
             Some(r) => self.volume_for_root(kind, r),
             None => self.volume_for_kind(kind),
@@ -470,7 +518,10 @@ impl Catalog {
         opts: RefreshOpts,
         progress: Option<ProgressFn<'_>>,
     ) -> RefreshStats {
-        self.refresh(KIND_SOURCE, source_dir, false, opts, progress)
+        let _span = crate::trace::span("catalog.refresh_source");
+        let stats = self.refresh(KIND_SOURCE, source_dir, false, opts, progress);
+        bump_library_generation();
+        stats
     }
 
     pub fn refresh_dest(
@@ -480,6 +531,7 @@ impl Catalog {
         opts: RefreshOpts,
         progress: Option<ProgressFn<'_>>,
     ) -> RefreshStats {
+        let _span = crate::trace::span("catalog.refresh_dest");
         let stats = self.refresh(kind, music_path, true, opts, progress);
         if storage::isdir(music_path) {
             walkman::ensure_fat_serial_marker(music_path);
@@ -518,19 +570,30 @@ impl Catalog {
         // A fast walk only for a local library: device folders are skipped by
         // the catalog already, and adb/mtp have no folder times to trust.
         let fast_walk = !dest && !storage::is_remote(root);
-        let mut walked_dirs: Option<Vec<(String, f64)>> = None;
+        let mut walked_dirs: Option<Vec<(String, f64, String)>> = None;
         let live_list = if fast_walk {
             let prev_dirs = if opts.fast {
                 self.dir_times(volume_id)
             } else {
                 HashMap::new()
             };
-            let walk = storage::walk_source_dirs(root, &prev_dirs);
+            let trust = opts.fast && self.dirs_complete(volume_id);
+            let walk = {
+                let _span = crate::trace::span("catalog.walk_dirs");
+                storage::walk_source_dirs(root, &prev_dirs, trust)
+            };
+            if crate::trace::enabled() {
+                crate::trace::mark(&format!(
+                    "catalog.walk listed={} not_listed={} trusted={trust}",
+                    walk.listed, walk.not_listed
+                ));
+            }
             let mut list = walk.files;
             if !walk.unchanged.is_empty() || !walk.failed.is_empty() || !walk.unreadable.is_empty()
             {
                 let unchanged: HashSet<String> = walk.unchanged.into_iter().collect();
                 let unreadable: HashSet<String> = walk.unreadable.into_iter().collect();
+                let _span = crate::trace::span("catalog.files_in_dirs");
                 list.extend(self.files_in_dirs(volume_id, &unchanged, &walk.failed, &unreadable));
             }
             walked_dirs = Some(walk.dirs);
@@ -618,6 +681,7 @@ impl Catalog {
             });
         }
         if !unchanged_ids.is_empty() {
+            let _span = crate::trace::span("catalog.mark_seen");
             let tx = self.db.transaction().ok();
             if let Some(tx) = tx {
                 for (stamp, rel, id) in &unchanged_ids {
@@ -669,15 +733,16 @@ impl Catalog {
                 if job.prev.is_none() {
                     let _ = tx.execute(
                         "INSERT INTO files(volume_id, rel, rel_fold, size, mtime, content_key, \
-                         artist, title, album, track_no, suffix, seen_at, album_artist, genre, year, tags_v) \
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                         artist, title, album, track_no, suffix, seen_at, album_artist, genre, year, tags_v, length_ms) \
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
                          ON CONFLICT(volume_id, rel_fold) DO UPDATE SET \
                          rel = excluded.rel, size = excluded.size, mtime = excluded.mtime, \
                          content_key = excluded.content_key, artist = excluded.artist, \
                          title = excluded.title, album = excluded.album, \
                          track_no = excluded.track_no, suffix = excluded.suffix, \
                          seen_at = excluded.seen_at, album_artist = excluded.album_artist, \
-                         genre = excluded.genre, year = excluded.year, tags_v = excluded.tags_v",
+                         genre = excluded.genre, year = excluded.year, tags_v = excluded.tags_v, \
+                         length_ms = excluded.length_ms",
                         params![
                             volume_id,
                             job.rel,
@@ -694,7 +759,8 @@ impl Catalog {
                             tags.album_artist,
                             tags.genre,
                             tags.year,
-                            tags_v(opts.enrich)
+                            tags_v(opts.enrich),
+                            tags.length_ms
                         ],
                     );
                     stats.added += 1;
@@ -702,8 +768,8 @@ impl Catalog {
                     let _ = tx.execute(
                         "UPDATE files SET rel = ?, size = ?, mtime = ?, content_key = ?, \
                          artist = ?, title = ?, album = ?, track_no = ?, suffix = ?, seen_at = ?, \
-                         album_artist = ?, genre = ?, year = ?, tags_v = MAX(tags_v, ?) \
-                         WHERE id = ?",
+                         album_artist = ?, genre = ?, year = ?, tags_v = MAX(tags_v, ?), \
+                         length_ms = MAX(length_ms, ?) WHERE id = ?",
                         params![
                             job.rel,
                             job.size as i64,
@@ -719,6 +785,7 @@ impl Catalog {
                             tags.genre,
                             tags.year,
                             tags_v(opts.enrich),
+                            tags.length_ms,
                             job.prev.as_ref().unwrap().id
                         ],
                     );
@@ -736,12 +803,23 @@ impl Catalog {
             );
             if let Some(dirs) = &walked_dirs {
                 let _ = tx.execute("DELETE FROM dirs WHERE volume_id = ?", params![volume_id]);
-                for (folded, mtime) in dirs {
-                    let _ = tx.execute(
-                        "INSERT OR REPLACE INTO dirs(volume_id, rel_fold, mtime) VALUES (?, ?, ?)",
-                        params![volume_id, folded, mtime],
-                    );
+                let mut saved = true;
+                for (folded, mtime, rel) in dirs {
+                    saved &= tx
+                        .execute(
+                            "INSERT OR REPLACE INTO dirs(volume_id, rel_fold, mtime, rel) \
+                             VALUES (?, ?, ?, ?)",
+                            params![volume_id, folded, mtime, rel],
+                        )
+                        .is_ok();
                 }
+                let _ = tx.execute(
+                    "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                    params![
+                        format!("dirs_complete:{volume_id}"),
+                        if saved { "1" } else { "0" }
+                    ],
+                );
             }
             let _ = tx.commit();
         }
@@ -753,19 +831,38 @@ impl Catalog {
         stats
     }
 
-    fn dir_times(&self, volume_id: i64) -> HashMap<String, f64> {
+    fn dir_times(&self, volume_id: i64) -> HashMap<String, storage::PrevDir> {
         let mut map = HashMap::new();
         if let Ok(mut stmt) = self
             .db
-            .prepare("SELECT rel_fold, mtime FROM dirs WHERE volume_id = ?")
+            .prepare("SELECT rel_fold, mtime, rel FROM dirs WHERE volume_id = ?")
         {
             if let Ok(rows) = stmt.query_map(params![volume_id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    storage::PrevDir {
+                        mtime: row.get(1)?,
+                        rel: row.get(2)?,
+                    },
+                ))
             }) {
                 map.extend(rows.flatten());
             }
         }
         map
+    }
+
+    /// The saved folder list of this volume is complete (every folder, with
+    /// its path), written by a walk that saves them all: an unchanged folder's
+    /// subfolders can be taken from it without listing the folder.
+    fn dirs_complete(&self, volume_id: i64) -> bool {
+        self.db
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?",
+                params![format!("dirs_complete:{volume_id}")],
+                |r| r.get::<_, String>(0),
+            )
+            .is_ok_and(|v| v == "1")
     }
 
     /// Catalog files directly inside `dirs`, anywhere under `subtrees`, or
@@ -833,8 +930,9 @@ impl Catalog {
              AND (content_key = '' OR (artist = '' AND title = '') OR (?2 AND (tags_v < 1 \
              OR (tags_v < ?3 AND suffix IN (SELECT value FROM json_each(?4))))))",
         ) {
-            // version 2 reads tags of M4A, WAV and the like: only those are read again
-            let lofty = serde_json::to_string(crate::keys::LOFTY_TAGGED).unwrap_or_default();
+            // versions 2 and 3 read tags and lengths of FLAC, M4A, WAV and the
+            // like: only those are read again
+            let lofty = serde_json::to_string(crate::keys::CONVERTED).unwrap_or_default();
             if let Ok(rows) = stmt.query_map(params![volume_id, retag, TAGS_VERSION, lofty], |row| {
                 Ok(EnrichJob {
                     prev: Some(Existing {
@@ -903,7 +1001,7 @@ impl Catalog {
                     stats.keyed += 1;
                     let _ = tx.execute(
                         "UPDATE files SET content_key = ?, artist = ?, title = ?, album = ?, track_no = ?, \
-                         album_artist = ?, genre = ?, year = ?, tags_v = ? WHERE id = ?",
+                         album_artist = ?, genre = ?, year = ?, tags_v = ?, length_ms = ? WHERE id = ?",
                         params![
                             key,
                             tags.best_artist(),
@@ -914,6 +1012,7 @@ impl Catalog {
                             tags.genre,
                             tags.year,
                             TAGS_VERSION,
+                            tags.length_ms,
                             id
                         ],
                     );
@@ -1145,6 +1244,21 @@ impl Catalog {
         tx.commit()
     }
 
+    /// How long a library file with this content key plays, when a full
+    /// index has read it.
+    pub fn length_ms(&self, content_key: &str) -> Option<u32> {
+        if content_key.is_empty() {
+            return None;
+        }
+        self.db
+            .query_row(
+                LENGTH_MS_SQL,
+                params![content_key],
+                |r| r.get(0),
+            )
+            .ok()
+    }
+
     pub fn set_codec(&self, content_key: &str, codec: &str) {
         if content_key.is_empty() {
             return;
@@ -1198,6 +1312,8 @@ fn prev_tags(job: &EnrichJob) -> keys::Tags {
             album_artist: p.album_artist.clone(),
             genre: p.genre.clone(),
             year: p.year,
+            // the scan keeps the row's length (`MAX(length_ms, ?)`)
+            length_ms: 0,
         },
         None => keys::Tags::default(),
     }
@@ -1263,9 +1379,11 @@ fn enrich_one(
                     if !e.key.is_empty() {
                         key = e.key;
                     }
+                    let length_ms = e.tags.length_ms;
                     if !e.tags.best_artist().is_empty() || !e.tags.title.is_empty() {
                         tags = e.tags;
                     }
+                    tags.length_ms = length_ms;
                 }
             }
         }
@@ -1332,6 +1450,41 @@ mod tests {
     use super::*;
     use std::fs::File;
     use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn a_library_refresh_bumps_the_library_generation() {
+        let dir = std::env::temp_dir().join(format!("mf-libgen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        let mut cat = Catalog::open(Some(&dir.join("c.sqlite"))).unwrap();
+        let before = library_generation();
+        cat.refresh_source(&dir.join("lib").to_string_lossy(), RefreshOpts::default(), None);
+        assert!(library_generation() > before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn length_ms_lookup_uses_the_content_key_index() {
+        let dir = std::env::temp_dir().join(format!("mf-lenidx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cat = Catalog::open(Some(&dir.join("c.sqlite"))).unwrap();
+        // the plan runs this once per library file on a Zune: a table scan
+        // there made a 25k-track plan take minutes
+        let plan: Vec<String> = cat
+            .db
+            .prepare(
+                &format!("EXPLAIN QUERY PLAN {LENGTH_MS_SQL}"),
+            )
+            .unwrap()
+            .query_map(params!["k"], |r| r.get::<_, String>(3))
+            .unwrap()
+            .filter_map(|r| r.ok())
+            .collect();
+        assert!(plan.iter().any(|d| d.contains("files_key")), "{plan:?}");
+        assert_eq!(cat.length_ms("k"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     struct NetworkPrefix;
     impl NetworkPrefix {
@@ -1448,7 +1601,27 @@ mod tests {
             (r[0].artist.as_str(), r[0].album.as_str(), r[0].title.as_str()),
             ("Iggy and The Stooges", "Raw Power", "Search and Destroy")
         );
-        assert_eq!(r[1].artist, "not read again", "FLAC tags were read right already");
+        assert_eq!(r[1].artist, "The Stooges", "FLAC is read again for its length");
+    }
+
+    #[test]
+    fn a_flac_length_is_kept_for_the_zune_estimate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib/A/B");
+        std::fs::create_dir_all(&lib).unwrap();
+        let mut bytes = crate::keys::test_flac([5; 16], &["ARTIST=A", "TITLE=T"]);
+        // three minutes at 44.1 kHz
+        let packed: u64 = (44100u64 << 44) | (15u64 << 36) | (44100 * 180);
+        bytes[18..26].copy_from_slice(&packed.to_be_bytes());
+        std::fs::write(lib.join("01 T.flac"), bytes).unwrap();
+        let src = tmp.path().join("lib").to_string_lossy().into_owned();
+        let mut cat = Catalog::open(Some(&tmp.path().join("c.sqlite"))).unwrap();
+        cat.refresh_source(&src, RefreshOpts::default(), None);
+        let key = cat.files_for(KIND_SOURCE, Some(&src))[0].content_key.clone();
+        assert_eq!(cat.length_ms(&key), Some(180_000));
+        // 180 s of 256k AAC: about 5.8 MB
+        let est = crate::zune::convert::estimated_size(180_000);
+        assert!((5_700_000..5_900_000).contains(&est), "{est}");
     }
 
     fn tiny_wav() -> Vec<u8> {
