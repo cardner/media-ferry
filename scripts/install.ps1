@@ -106,8 +106,9 @@
             Start-Process -FilePath (Join-Path $programs 'Media Ferry.lnk')
         }
     } catch {
-        # a script that ran this one hears of it; a person reads one plain line
-        if ($PSCommandPath) { throw }
+        # a script that ran this one hears of it; a person reads one plain line.
+        # The call stack tells: $PSCommandPath is empty here under `iex`
+        if (Get-PSCallStack | Where-Object { $_.ScriptName }) { throw }
         Write-Host "Media Ferry was not installed: $($_.Exception.Message)" -ForegroundColor Red
     } finally {
         if ($work -and (Test-Path -LiteralPath $work)) {
