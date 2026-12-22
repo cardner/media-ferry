@@ -4,7 +4,7 @@
 #
 # It never asks for an administrator, changes PATH or touches your settings.
 # To choose, set before running it:
-#   $env:MEDIA_FERRY_VERSION = 'v0.2.0'   this version, not the latest
+#   $env:MEDIA_FERRY_VERSION = 'v0.3.0'   this version, not the latest
 #   $env:MEDIA_FERRY_FILES = '<folder>'   release files already on this computer
 #   $env:MEDIA_FERRY_NO_OPEN = '1'        do not open the app afterwards
 #
@@ -31,7 +31,7 @@
         } elseif ($version -match '^[A-Za-z0-9.+-]+$') {
             $from = "$repo/releases/download/$version"
         } else {
-            throw 'MEDIA_FERRY_VERSION should look like v0.2.0'
+            throw 'MEDIA_FERRY_VERSION should look like v0.3.0'
         }
 
         # the folder `paths::program_dir` names, so the app can uninstall itself
