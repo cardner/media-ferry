@@ -73,7 +73,7 @@ You can read [`install.sh`](scripts/install.sh) or [`install.ps1`](scripts/insta
 
 - **First start:** it asks for your music folder, the one with a folder for each artist. Choose it in the system's folder window, type it, or drag it into the terminal. It is checked for songs, then indexed.
 - **Open it later** from the Media Ferry icon: on the Desktop, and in the Start Menu on Windows or `~/Applications` on a Mac, from where you can drag it to the Dock.
-- **Update:** quit Media Ferry and paste the same line again. Your settings are kept.
+- **Update:** when a new version is out, the menu says so: press `u`, then `⏎`. It is downloaded, checked against the release's checksums and run once before it replaces the old one, and your settings are kept. Pasting the same line again, with Media Ferry closed, also updates it.
 - **Uninstall:** paste the line for your system. It removes the program and its icons, keeps your settings and says where they are.
 
   ```
@@ -139,6 +139,7 @@ The panel beside the log is never empty while a task runs. Everything is drawn i
 | `w` | Index the player |
 | `i` / `I` | Index library (changed folders) / re-index the whole library |
 | `s` / `l` | Settings, where you left it / its accounts |
+| `u` | Go to the update, when there is one |
 | `q` | Quit |
 
 Greyed-out menu items do not apply to the active player.
@@ -284,6 +285,8 @@ ListenBrainz, AudioMuse, Navidrome and Podcast Index are set up once in Settings
 | Check podcast feeds (iPod, Zune) | Looks for new episodes. On by default. |
 | Missing artist pictures (Zune HD) | Downloads pictures for artists the library has none for, by MusicBrainz id. On by default. |
 
+**About** shows the version and looks for updates. Once a day, after it has opened, the installed copy asks GitHub for the latest version. Nothing about you, your music or your players is sent, and nothing is installed until you say so. A copy you built yourself does not look by itself.
+
 **Where secrets are kept.** Pick the place at **Keep secrets in**; Media Ferry asks before it moves anything. Saved secrets are written to the new place, read back and compared before the old copy goes, and if any step fails they stay where they were. Addresses and user names stay in the credentials file. A secret is read when a task first needs it, and stays in memory until you close the app. If you refuse, the steps that need it are skipped and the log says so; the music still syncs.
 
 - The system keychain is macOS Keychain, Windows Credential Manager, or the Linux Secret Service (needs `secret-tool`, from `libsecret-tools` or `libsecret`). macOS asks for permission again after each update of Media Ferry, because the app is not signed.
@@ -353,6 +356,7 @@ To delete it all, quit the app, then delete `sync.json`, `likesync.json`, `.env`
 | `SONY_SYNC_ROOT` | Folder for `sync.json`, `.env`, the catalog and likes state |
 | `SONY_SYNC_CREDENTIALS` | Path to `credentials.json` |
 | `SONY_SYNC_ADB` | Path to `adb` (a `platform-tools` folder next to the exe is also used) |
+| `MEDIA_FERRY_NO_UPDATE_CHECK=1` | Do not look for a new version when the app opens. Same as turning off Settings ▸ About ▸ **Check when it opens** |
 | `SONY_SYNC_NO_ADB_FETCH=1` | Do not download platform-tools. Google's Android SDK license applies to the download. |
 | `LISTENBRAINZ_TOKEN`, `LISTENBRAINZ_URL`, `AUDIOMUSE_URL`, `AUDIOMUSE_TOKEN`, `NAVIDROME_URL`, `NAVIDROME_API_KEY`, `NAVIDROME_USER`, `NAVIDROME_PASSWORD`, `PODCASTINDEX_KEY`, `PODCASTINDEX_SECRET`, `FANART_KEY` | Used when the matching Settings row is empty (environment or `.env`). A server's address is not used when its token, key or password is saved in Settings. |
 

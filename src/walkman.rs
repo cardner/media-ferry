@@ -239,6 +239,9 @@ pub struct SyncSettings {
     /// `zune::convert`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub zune_ffmpeg: String,
+    /// Look for a new version of the app when it opens. See `update`.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub update_check: bool,
     /// Why (part of) the saved file could not be read; empty when it could.
     /// Nothing is synced, or saved over it, until it is fixed.
     #[serde(skip)]
@@ -303,6 +306,7 @@ impl Default for SyncSettings {
             sync_steps: SyncSteps::default(),
             zune_key_file: String::new(),
             zune_ffmpeg: String::new(),
+            update_check: true,
             problem: String::new(),
         }
     }
@@ -471,6 +475,9 @@ impl SyncSettings {
         }
         if let Some(s) = data.get("zune_ffmpeg").and_then(|v| v.as_str()) {
             settings.zune_ffmpeg = s.to_string();
+        }
+        if let Some(b) = data.get("update_check").and_then(|v| v.as_bool()) {
+            settings.update_check = b;
         }
         // A missing switch keeps its default, so an older file still loads.
         if let Some(steps) = data.get("sync_steps").filter(|v| v.is_object()) {

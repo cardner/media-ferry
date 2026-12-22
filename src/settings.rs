@@ -73,6 +73,10 @@ pub struct Facts {
     /// An iPod that is, or may be, of the first three generations.
     pub early_ipod: bool,
     pub old_credentials: bool,
+    /// A newer version of the app is out.
+    pub update: bool,
+    /// A newer version is in place, waiting for a restart.
+    pub replaced: bool,
 }
 
 #[derive(Debug)]
@@ -234,6 +238,17 @@ pub const ROWS: &[Row] = &[
         "1 suits most players. Try 2 or more for a fast SD card."),
 
     row(About, "Media Ferry", "version", "Version", Info, "The version you are running."),
+    row(About, "Updates", "update_install", "Install update", Run("install"),
+        "Downloads and checks the new version, then puts it in place of this one. Your settings are kept.")
+        .only(|f| f.update),
+    row(About, "Updates", "update_restart", "Restart Media Ferry", Run("restart"),
+        "The new version is in place, and starts when you open Media Ferry again.").only(|f| f.replaced),
+    row(About, "Updates", "update_notes", "What's new", Open, "The new version's release notes.")
+        .only(|f| f.update),
+    row(About, "Updates", "update_now", "Check for updates", Run("check"),
+        "Asks GitHub for the latest version. Nothing about you, your music or your players is sent."),
+    row(About, "Updates", "update_check", "Check when it opens", Switch,
+        "Looks for a new version in the background, at most once a day. It is only installed when you say so."),
     row(About, "Files", "data_folder", "Data folder", Info,
         "Settings, the index of your music, logs and downloads."),
 ];
@@ -797,6 +812,8 @@ mod tests {
         card_slot: true,
         early_ipod: false,
         old_credentials: false,
+        update: false,
+        replaced: false,
     };
     const IPOD: Facts = Facts {
         ipod: true,
@@ -935,6 +952,8 @@ mod tests {
             ..Loaded::default()
         };
         loaded.facts.old_credentials = true;
+        loaded.facts.update = true;
+        loaded.facts.replaced = true;
         loaded.status[0].text = "4210 tracks".into();
         let long = "/Volumes/名前 with a long name/that goes on/and on/and on/to its very END";
         loaded.values.insert("source_dir", long.into());
