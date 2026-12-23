@@ -807,7 +807,8 @@ fn is_removable_volume(root: &str) -> bool {
             .encode_wide()
             .chain(Some(0))
             .collect();
-        return unsafe { GetDriveTypeW(wide.as_ptr()) } == DRIVE_REMOVABLE;
+        let drive_type = unsafe { GetDriveTypeW(wide.as_ptr()) };
+        drive_type == DRIVE_REMOVABLE
     }
     #[cfg(not(windows))]
     {
