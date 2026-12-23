@@ -206,24 +206,22 @@ fn platform_network_mount(path: &str) -> bool {
     }
     #[cfg(target_os = "macos")]
     {
-        use std::ffi::CString;
-        use std::os::unix::ffi::OsStrExt;
-        let root = walkman::drive_root_of(path);
-        let bytes = std::ffi::OsStr::new(&root).as_bytes();
-        let Ok(c) = CString::new(bytes) else {
-            return false;
-        };
-        let mut buf: libc::statfs = unsafe { std::mem::zeroed() };
-        if unsafe { libc::statfs(c.as_ptr(), &mut buf) } != 0 {
-            return false;
-        }
-        (buf.f_flags as i64) & (libc::MNT_LOCAL as i64) == 0
+        macos_statfs(&walkman::drive_root_of(path))
+            .is_some_and(|fs| (fs.f_flags as i64) & (libc::MNT_LOCAL as i64) == 0)
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = path;
         false
     }
+}
+
+/// What macOS says about the volume `path` is on.
+#[cfg(target_os = "macos")]
+pub(crate) fn macos_statfs(path: &str) -> Option<libc::statfs> {
+    let path = std::ffi::CString::new(path).ok()?;
+    let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
+    (unsafe { libc::statfs(path.as_ptr(), &mut fs) } == 0).then_some(fs)
 }
 
 pub fn scheme(path: &str) -> Scheme {
@@ -449,20 +447,29 @@ fn fs2_usage(path: &str) -> Option<(u64, u64)> {
             Some((total, free))
         }
     }
-    #[cfg(unix)]
+    // not `statvfs`: on macOS it counts blocks in 32 bits, so a share with 1 KB
+    // blocks reads wrong from 4 TB on, and a drive with 4 KB ones from 16 TB
+    #[cfg(target_os = "macos")]
     {
-        let out = Command::new("df").args(["-k", "-P", path]).output().ok()?;
-        let line = String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .nth(1)?
-            .to_string();
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() < 4 {
+        let fs = macos_statfs(path)?;
+        let block = u64::from(fs.f_bsize);
+        Some((
+            fs.f_blocks.saturating_mul(block),
+            fs.f_bavail.saturating_mul(block),
+        ))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let path = std::ffi::CString::new(path).ok()?;
+        let mut fs: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(path.as_ptr(), &mut fs) } != 0 {
             return None;
         }
-        let total = cols[1].parse::<u64>().ok()?.saturating_mul(1024);
-        let avail = cols[3].parse::<u64>().ok()?.saturating_mul(1024);
-        Some((total, avail))
+        let block = fs.f_frsize as u64;
+        Some((
+            (fs.f_blocks as u64).saturating_mul(block),
+            (fs.f_bavail as u64).saturating_mul(block),
+        ))
     }
     #[cfg(not(any(windows, unix)))]
     {
@@ -1772,6 +1779,24 @@ pub fn read_bytes(path: &str) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn free_space_is_what_df_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        let (total, free) = disk_usage(path).unwrap();
+        let out = Command::new("df").args(["-kP", path]).output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let cols: Vec<&str> = text.lines().nth(1).unwrap().split_whitespace().collect();
+        assert_eq!(total / 1024, cols[1].parse::<u64>().unwrap());
+        // other programs write meanwhile, so free space is not compared exactly
+        let df_free = cols[3].parse::<u64>().unwrap() * 1024;
+        assert!(free.abs_diff(df_free) < 1 << 30, "{free} {df_free}");
+
+        assert_eq!(disk_usage(&format!("{path}/not there")), None);
+        assert_eq!(disk_usage(""), None);
+    }
 
     #[test]
     fn case_twins_and_their_parent_are_always_listed() {
