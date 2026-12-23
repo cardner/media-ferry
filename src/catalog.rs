@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
-use serde_json::Value;
 
 use crate::keys;
 use crate::manifest;
@@ -1866,11 +1865,6 @@ pub fn format_age(scanned_at: f64) -> String {
     } else {
         format!("{}d ago", (elapsed / 86400.0) as i64)
     }
-}
-
-#[allow(dead_code)]
-fn import_json_keys(_path: &Path) -> HashMap<String, Value> {
-    HashMap::new()
 }
 
 #[cfg(test)]

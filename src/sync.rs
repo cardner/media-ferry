@@ -3244,14 +3244,7 @@ fn execute_copies_ordered(
         progress(&label, done, total);
     }
     let _ = manifest.save(&dest);
-    write_playlists(config);
     result
-}
-
-fn write_playlists(config: &AppConfig) {
-    // Playlists are written by the caller with a plan; this is a no-op placeholder
-    // used after copy. Real playlist write happens in sync_library.
-    let _ = config;
 }
 
 pub fn write_playlist_files(config: &AppConfig, plan: &LibraryPlan) -> Vec<String> {
