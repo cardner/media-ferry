@@ -232,10 +232,7 @@ impl AppConfig {
             return (Vec::new(), unsure);
         }
         let kind = walkman::infer_device_kind(&paths.0, &paths.1);
-        (
-            vec![DetectedDevice::new(&paths.0, &paths.1, &kind)],
-            unsure,
-        )
+        (vec![DetectedDevice::new(&paths.0, &paths.1, &kind)], unsure)
     }
 
     /// Re-detect players and bind one: the active player if it is plugged in,
@@ -304,7 +301,11 @@ impl AppConfig {
                 dropped = true;
                 self.settings.notices.push(format!(
                     "Saved folder of {} forgotten. {why}",
-                    if profile.name.is_empty() { &key } else { &profile.name }
+                    if profile.name.is_empty() {
+                        &key
+                    } else {
+                        &profile.name
+                    }
                 ));
             }
             if internal.is_some() {
@@ -1446,7 +1447,11 @@ pub type ProgressFn<'a> = &'a mut dyn FnMut(&str, u64, u64);
 /// Zune: what a library file is converted to before it goes on, or None when
 /// it goes as it is. An `.m4a` whose codec no Preview has read yet counts as
 /// AAC.
-fn zune_preset(cat: &Catalog, e: &FileEntry, lossless: bool) -> Option<crate::zune::convert::Preset> {
+fn zune_preset(
+    cat: &Catalog,
+    e: &FileEntry,
+    lossless: bool,
+) -> Option<crate::zune::convert::Preset> {
     let ext = crate::ipod::tags::ext_of(&e.rel_path);
     let converted = match ext.as_str() {
         ".mp3" | ".wma" => false,
@@ -1502,7 +1507,8 @@ fn zune_cost(
     // on the Zune already costs nothing, unless it goes again, converted
     if on_zune.is_some_and(|s| {
         s.files.contains_key(&rel)
-            && s.content_keys.get(&rel).map(String::as_str) != Some(crate::zune::library::UNCONVERTED)
+            && s.content_keys.get(&rel).map(String::as_str)
+                != Some(crate::zune::library::UNCONVERTED)
     }) {
         return 0;
     }
@@ -1571,7 +1577,10 @@ fn zune_reconvert(
     }
     if !out.is_empty() {
         let to = Preset::for_ext("", lossless).label();
-        result.log(format!("Zune: {} tracks on it are sent again as {to}", out.len()));
+        result.log(format!(
+            "Zune: {} tracks on it are sent again as {to}",
+            out.len()
+        ));
     }
     if kept > 0 {
         result.log(format!(
@@ -1722,7 +1731,11 @@ pub fn build_library_plan(
         for (folder, size) in folder_sizes.iter_mut() {
             *size = source_files
                 .get(folder)
-                .map(|v| v.iter().map(|e| zune_cost(cat, &src, e, on_zune, lossless)).sum())
+                .map(|v| {
+                    v.iter()
+                        .map(|e| zune_cost(cat, &src, e, on_zune, lossless))
+                        .sum()
+                })
                 .unwrap_or(0);
         }
     }
@@ -3498,7 +3511,9 @@ fn cleanup_zune(
         ),
         Err(e) => {
             let mut r = SyncResult::default();
-            r.log(format!("Zune: nothing changed — the catalog would not open: {e}"));
+            r.log(format!(
+                "Zune: nothing changed — the catalog would not open: {e}"
+            ));
             r
         }
     };
@@ -3766,10 +3781,7 @@ pub fn sync_library_with(
         )
     };
     // before anything comes off: what does would count as free and as held
-    let music = report
-        .device_scans
-        .get(&dest)
-        .map_or(0, |s| s.total_size());
+    let music = report.device_scans.get(&dest).map_or(0, |s| s.total_size());
     let podcasts = crate::podcast::sync::Room::of(config, music);
     let mut result = if ready.is_empty() {
         SyncResult::default()
@@ -4931,7 +4943,10 @@ mod tests {
         assert!(config.drop_refused_drives());
         let profile = config.settings.active_profile().unwrap();
         assert_eq!(profile.internal_drive, away);
-        assert_eq!((profile.sd_drive.as_str(), profile.sd_serial.as_str()), ("", ""));
+        assert_eq!(
+            (profile.sd_drive.as_str(), profile.sd_serial.as_str()),
+            ("", "")
+        );
         let said = config.settings.notices.join("\n");
         assert!(said.contains("WM1A") && said.contains(&share), "{said}");
         assert!(!config.drop_refused_drives(), "said once");
@@ -5089,9 +5104,7 @@ mod tests {
         let mut on_zune = DeviceScan::default();
         let mut objects = Vec::new();
         for (i, (rel, format)) in files.iter().zip([M4A, M4A, M4A, MP3]).enumerate() {
-            on_zune
-                .files
-                .insert(storage::fold_rel(rel), (100_000, 0.0));
+            on_zune.files.insert(storage::fold_rel(rel), (100_000, 0.0));
             objects.push(crate::catalog::ZuneObject {
                 handle: i as u32 + 1,
                 rel: rel.to_string(),
@@ -5126,7 +5139,10 @@ mod tests {
             ],
             "{logs:?}"
         );
-        assert!(logs.iter().any(|l| l.contains("1 tracks stay as AAC")), "{logs:?}");
+        assert!(
+            logs.iter().any(|l| l.contains("1 tracks stay as AAC")),
+            "{logs:?}"
+        );
 
         // once they are lossless they stay, and go back when it is turned off
         for o in &mut objects[..3] {
@@ -5135,7 +5151,11 @@ mod tests {
         cat.set_zune_objects("test-serial", &objects).unwrap();
         assert!(plan_now(&config, &cat).1.is_empty());
         config.settings.active_profile_mut().zune_lossless = false;
-        assert_eq!(plan_now(&config, &cat).1.len(), 3, "all three, never the MP3");
+        assert_eq!(
+            plan_now(&config, &cat).1.len(),
+            3,
+            "all three, never the MP3"
+        );
         // tracks other software put on are left as they are
         for o in &mut objects {
             o.adopted = true;
@@ -5425,7 +5445,11 @@ mod tests {
 
         let (zune, all) = plan.zune_playlists();
         assert!(!all, "no library playlist folder here: remove none");
-        assert_eq!(zune["Late Night.m3u8"], ["B/Two/2.flac"], "a Zune gets it too");
+        assert_eq!(
+            zune["Late Night.m3u8"],
+            ["B/Two/2.flac"],
+            "a Zune gets it too"
+        );
 
         write_playlist_files(&config, &plan);
         assert_eq!(
@@ -5501,7 +5525,11 @@ mod tests {
         let short = crate::ipod::short_path;
         fs::write(
             music.join("Liked Songs.m3u8"),
-            format!("#EXTM3U\n{}\n{}\n", short("A/X/1.flac"), short("B/Y/2.flac")),
+            format!(
+                "#EXTM3U\n{}\n{}\n",
+                short("A/X/1.flac"),
+                short("B/Y/2.flac")
+            ),
         )
         .unwrap();
         let mut config = test_config(&music.to_string_lossy(), crate::walkman::KIND_IPOD);

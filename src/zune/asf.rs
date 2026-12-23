@@ -278,12 +278,19 @@ impl<W: Write + Seek> Writer<W> {
         // made: fixed (2009-09-15), so the same song always gives the same file
         file.u64(128_974_464_000_000_000);
         file.u64(self.packets as u64).u64(full).u64(duration);
-        file.u64(PREROLL_MS).u32(2).u32(packet).u32(packet).u32(r.peak);
+        file.u64(PREROLL_MS)
+            .u32(2)
+            .u32(packet)
+            .u32(packet)
+            .u32(r.peak);
 
         let mut stream = Buf::default();
         stream.u64(0).u64(0);
         stream.u32(r.average).u32(r.average_buffer_ms).u32(0);
-        stream.u32(r.peak / 5000 * 5000).u32(r.peak_buffer_ms).u32(0);
+        stream
+            .u32(r.peak / 5000 * 5000)
+            .u32(r.peak_buffer_ms)
+            .u32(0);
         stream.u32(self.block as u32).u32(2).u16(1).u16(0);
         stream.u64(full / (self.packets as u64).max(1));
         stream.u16(0).u16(0);
@@ -336,7 +343,10 @@ impl<W: Write + Seek> Writer<W> {
         audio.u32(18 + 18).u32(8).u16(1).u32(0);
         // WAVEFORMATEX, then the codec's own 18 bytes
         audio.u16(0x0163).u16(self.channels as u16).u32(self.rate);
-        audio.u32(NOMINAL_BITRATE / 8).u16(self.block as u16).u16(16);
+        audio
+            .u32(NOMINAL_BITRATE / 8)
+            .u16(self.block as u16)
+            .u16(16);
         audio.u16(18).u16(16);
         audio.u32(if self.channels == 2 { 3 } else { 4 });
         audio.u64(0).u16(DECODE_FLAGS).u16(0);
@@ -465,7 +475,10 @@ mod tests {
         assert_eq!(&f[head + data..head + data + 16], &INDEX);
         // file properties come first: id, length, id, then the file's size
         assert_eq!(&f[30..46], &FILE);
-        assert_eq!(u64::from_le_bytes(f[70..78].try_into().unwrap()), f.len() as u64);
+        assert_eq!(
+            u64::from_le_bytes(f[70..78].try_into().unwrap()),
+            f.len() as u64
+        );
     }
 
     /// The check that matters: ffmpeg's decoder, written by other people from
@@ -478,7 +491,13 @@ mod tests {
         };
         let tmp = tempfile::tempdir().unwrap();
         let loud: Vec<i16> = (0..60_000)
-            .map(|i| if (i / 2 / 50) % 2 == 0 { i16::MAX } else { i16::MIN })
+            .map(|i| {
+                if (i / 2 / 50) % 2 == 0 {
+                    i16::MAX
+                } else {
+                    i16::MIN
+                }
+            })
             .collect();
         let mut x = 3u32;
         let noise: Vec<i16> = (0..200_000)

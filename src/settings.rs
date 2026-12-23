@@ -261,9 +261,21 @@ pub const ROWS: &[Row] = &[
 pub fn choices(id: &str) -> &'static [(&'static str, &'static str, &'static str)] {
     match id {
         "kind" => &[
-            ("cinder", "Cinder Walkman", "NW-A50 series and others with Cinder"),
-            ("android-walkman", "Android Walkman", "ZX500, A100, A300, ZX700, WM1AM2"),
-            ("stock", "Stock Walkman", "NW-WM1A and others with Sony's own system"),
+            (
+                "cinder",
+                "Cinder Walkman",
+                "NW-A50 series and others with Cinder",
+            ),
+            (
+                "android-walkman",
+                "Android Walkman",
+                "ZX500, A100, A300, ZX700, WM1AM2",
+            ),
+            (
+                "stock",
+                "Stock Walkman",
+                "NW-WM1A and others with Sony's own system",
+            ),
             ("ipod", "iPod", ""),
             ("zune", "Zune", "Zune HD and the older Zunes"),
         ],
@@ -285,7 +297,11 @@ pub fn choices(id: &str) -> &'static [(&'static str, &'static str, &'static str)
         ],
         "secret_store" => &[
             ("file", "The credentials file", "only you can read it"),
-            ("keychain", "The system keychain", "Keychain, or Credential Manager on Windows"),
+            (
+                "keychain",
+                "The system keychain",
+                "Keychain, or Credential Manager on Windows",
+            ),
             ("1password", "1Password", "needs its command-line tool"),
         ],
         _ => &[],
@@ -492,7 +508,10 @@ pub fn draw(frame: &mut Frame, area: Rect, page: &Page, loaded: &Loaded) {
             width: side,
             ..area
         };
-        frame.render_widget(Paragraph::new(side_lines(page, loaded, area.height)), column);
+        frame.render_widget(
+            Paragraph::new(side_lines(page, loaded, area.height)),
+            column,
+        );
     } else {
         let bar = Rect { height: 1, ..area };
         frame.render_widget(Paragraph::new(tab_line(page, loaded, area.width)), bar);
@@ -520,7 +539,10 @@ fn search_span(page: &Page, room: usize) -> Vec<Span<'static>> {
     while words.width() + 2 > room.max(6) {
         words.remove(0);
     }
-    let mut spans = vec![key, Span::styled(format!(" {words}"), Style::default().fg(TEXT))];
+    let mut spans = vec![
+        key,
+        Span::styled(format!(" {words}"), Style::default().fg(TEXT)),
+    ];
     if page.typing {
         spans.push(Span::styled("▏", Style::default().fg(AMBER)));
     }
@@ -664,7 +686,13 @@ fn draw_rows(frame: &mut Frame, area: Rect, page: &Page, loaded: &Loaded) {
 }
 
 /// A row, and under a highlighted one its help and what ⏎ does.
-fn row_lines(row: &Row, value: &str, here: bool, label_w: usize, width: usize) -> Vec<Line<'static>> {
+fn row_lines(
+    row: &Row,
+    value: &str,
+    here: bool,
+    label_w: usize,
+    width: usize,
+) -> Vec<Line<'static>> {
     let base = match here {
         true => Style::default().bg(CURSOR),
         false => Style::default(),
@@ -689,7 +717,11 @@ fn row_lines(row: &Row, value: &str, here: bool, label_w: usize, width: usize) -
     };
     let mut lines = Vec::new();
     for (i, v) in values.into_iter().enumerate() {
-        let label = if i == 0 { fit(row.label, label_w) } else { String::new() };
+        let label = if i == 0 {
+            fit(row.label, label_w)
+        } else {
+            String::new()
+        };
         lines.push(Line::from(vec![
             Span::styled(if i == 0 { mark } else { "  " }, label_style),
             Span::styled(pad(&label, label_w + 1), label_style),
@@ -911,7 +943,9 @@ mod tests {
         for _ in 0..3 {
             page.key(KeyCode::Down, &IPOD);
         }
-        assert!(matches!(page.key(KeyCode::Enter, &IPOD), Act::Change(r) if r.id == "ipod_firmware"));
+        assert!(
+            matches!(page.key(KeyCode::Enter, &IPOD), Act::Change(r) if r.id == "ipod_firmware")
+        );
         page.key(KeyCode::Down, &IPOD);
         page.key(KeyCode::Right, &IPOD);
         assert_eq!(page.section(), Section::Accounts);
@@ -938,9 +972,7 @@ mod tests {
     fn text(page: &Page, loaded: &Loaded, w: u16, h: u16) -> String {
         let backend = ratatui::backend::TestBackend::new(w, h);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
-        terminal
-            .draw(|f| draw(f, f.area(), page, loaded))
-            .unwrap();
+        terminal.draw(|f| draw(f, f.area(), page, loaded)).unwrap();
         let cells = &terminal.backend().buffer().content;
         cells
             .chunks(w as usize)
@@ -966,7 +998,11 @@ mod tests {
                 page.go_to(row.id);
                 let body = text(&page, &loaded, w, h);
                 let start: String = row.label.chars().take(9).collect();
-                assert!(body.contains(&format!("▸ {start}")), "{w}x{h} {}\n{body}", row.id);
+                assert!(
+                    body.contains(&format!("▸ {start}")),
+                    "{w}x{h} {}\n{body}",
+                    row.id
+                );
                 let help = row.help.split(' ').next().unwrap();
                 assert!(body.contains(help), "{w}x{h} {}\n{body}", row.id);
                 page.choose(row, "");
@@ -975,7 +1011,10 @@ mod tests {
                 }
             }
             let body = text(&Page::default(), &loaded, w, h);
-            assert!(body.contains("END"), "a highlighted value shows whole\n{body}");
+            assert!(
+                body.contains("END"),
+                "a highlighted value shows whole\n{body}"
+            );
             assert_eq!(body.contains("4210 tracks"), w >= WIDE, "{body}");
             assert!(body.contains("search") && body.contains("1"), "{body}");
         }

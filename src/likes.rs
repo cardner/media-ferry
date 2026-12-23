@@ -298,7 +298,8 @@ fn drop_numbered_twins(state: &mut State) -> usize {
         .keys()
         .filter(|k| {
             without_track_number(k).is_some_and(|clean| state.liked.contains_key(&clean))
-                || k.split_once(UNIT).is_some_and(|(a, t)| a.is_empty() && titled.contains(t))
+                || k.split_once(UNIT)
+                    .is_some_and(|(a, t)| a.is_empty() && titled.contains(t))
         })
         .cloned()
         .collect();
@@ -2072,7 +2073,9 @@ pub fn apply_plan(
                     .keys()
                     .filter_map(|k| handles.get(k).map(|h| (k.clone(), *h)))
                     .collect();
-                state.zune_handles.insert(config.device_snapshot_key(), saved);
+                state
+                    .zune_handles
+                    .insert(config.device_snapshot_key(), saved);
             }
             state.set_snapshot(&config.device_snapshot_key(), keys);
         }
@@ -2817,7 +2820,11 @@ mod stock_tests {
             ..State::default()
         };
         let done = apply_plan(&config, &Plan::default(), &mut state, None, true);
-        assert!(done.logs[0].contains("inside your music library"), "{:?}", done.logs);
+        assert!(
+            done.logs[0].contains("inside your music library"),
+            "{:?}",
+            done.logs
+        );
     }
 
     #[test]
@@ -3253,9 +3260,14 @@ mod unmatched_tests {
         let mut lb = ListenBrainz::new(&creds).unwrap();
         let first = apply_plan(&config, &plan, &mut state, Some(&mut lb), false);
         assert_eq!((first.loved, first.unmatched), (0, 2), "{:?}", first.logs);
-        assert!(first.listenbrainz_failed.is_empty(), "not counted as failures");
         assert!(
-            first.logs.iter().any(|l| l.contains("2 like(s) have no MusicBrainz match; tried again in 30 day(s)")),
+            first.listenbrainz_failed.is_empty(),
+            "not counted as failures"
+        );
+        assert!(
+            first.logs.iter().any(
+                |l| l.contains("2 like(s) have no MusicBrainz match; tried again in 30 day(s)")
+            ),
             "{:?}",
             first.logs
         );
@@ -3281,7 +3293,10 @@ mod unmatched_tests {
         let fewer = love_plan(&[("CHEWIE", "Language")]);
         let mut lb = ListenBrainz::new(&creds).unwrap();
         apply_plan(&config, &fewer, &mut state, Some(&mut lb), false);
-        assert_eq!(state.unmatched.keys().cloned().collect::<Vec<_>>(), [track_key("CHEWIE", "Language")]);
+        assert_eq!(
+            state.unmatched.keys().cloned().collect::<Vec<_>>(),
+            [track_key("CHEWIE", "Language")]
+        );
     }
 
     #[test]
@@ -3311,7 +3326,13 @@ mod unmatched_tests {
         let r = apply_plan(&config, &plan, &mut state, Some(&mut lb), false);
         assert_eq!((r.no_artist, r.listenbrainz_failed.len()), (1, 0));
         assert_eq!(hits.load(Ordering::SeqCst), 0);
-        assert!(r.logs.iter().any(|l| l.contains("1 like(s) have no artist")), "{:?}", r.logs);
+        assert!(
+            r.logs
+                .iter()
+                .any(|l| l.contains("1 like(s) have no artist")),
+            "{:?}",
+            r.logs
+        );
     }
 
     #[test]
@@ -3328,11 +3349,11 @@ mod unmatched_tests {
         };
         let mut state = State {
             liked: [
-            m("01 Courtney Barnett", "Elevator Operator"),
-            m("Courtney Barnett", "Elevator Operator"),
-            m("02 Courtney Barnett", "Pedestrian At Best"), // no twin: kept
-            m("311", "Down"),                               // a band, not a number
-            m("10cc", "I'm Not in Love"),
+                m("01 Courtney Barnett", "Elevator Operator"),
+                m("Courtney Barnett", "Elevator Operator"),
+                m("02 Courtney Barnett", "Pedestrian At Best"), // no twin: kept
+                m("311", "Down"),                               // a band, not a number
+                m("10cc", "I'm Not in Love"),
                 m("", "Elevator Operator"), // its twin has the artist: dropped
                 m("", "Lonely Title"),      // no twin: kept
             ]
@@ -3341,8 +3362,12 @@ mod unmatched_tests {
         };
         state.set_snapshot("musicbee", state.liked.clone());
         assert_eq!(drop_numbered_twins(&mut state), 2);
-        assert!(!state.liked.contains_key(&track_key("01 Courtney Barnett", "Elevator Operator")));
-        assert!(!state.liked.contains_key(&track_key("", "Elevator Operator")));
+        assert!(!state
+            .liked
+            .contains_key(&track_key("01 Courtney Barnett", "Elevator Operator")));
+        assert!(!state
+            .liked
+            .contains_key(&track_key("", "Elevator Operator")));
         assert!(state.liked.contains_key(&track_key("", "Lonely Title")));
         assert_eq!(state.liked.len(), 5);
         assert_eq!(state.snapshot("musicbee").keys.len(), 5);
@@ -3359,10 +3384,15 @@ mod real_state {
     #[ignore = "reads your likes state in SONY_SYNC_ROOT"]
     fn loading_your_state_drops_the_numbered_twins() {
         let path = crate::paths::likes_state_path();
-        let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         let before = raw["liked"].as_object().unwrap().len();
         let state = super::State::load(&path);
-        println!("{}: {before} liked, {} after loading", path.display(), state.liked.len());
+        println!(
+            "{}: {before} liked, {} after loading",
+            path.display(),
+            state.liked.len()
+        );
     }
 }
 
@@ -3413,18 +3443,37 @@ mod zune_hearts_follow_objects {
             name: "device".into(),
             available: true,
             tracks: [m("Private Eye")].into(),
-            handles: Some([(m("Private Eye").0, 1), (m("Radio").0, 2), (m("Crawl").0, 30)].into()),
+            handles: Some(
+                [
+                    (m("Private Eye").0, 1),
+                    (m("Radio").0, 2),
+                    (m("Crawl").0, 30),
+                ]
+                .into(),
+            ),
             ..SourceView::default()
         };
         let views: BTreeMap<String, SourceView> = SOURCES
             .iter()
-            .map(|n| (n.to_string(), SourceView { name: n.to_string(), ..SourceView::default() }))
+            .map(|n| {
+                (
+                    n.to_string(),
+                    SourceView {
+                        name: n.to_string(),
+                        ..SourceView::default()
+                    },
+                )
+            })
             .chain([("device".to_string(), view)])
             .collect();
         let plan = build_plan(&config, &LibraryIndex::default(), views, &state);
         let mut kept: Vec<&str> = plan.desired.values().map(|t| t.title.as_str()).collect();
         kept.sort();
-        assert_eq!(kept, ["Armageddon", "Crawl", "Private Eye"], "only Radio was un-hearted");
+        assert_eq!(
+            kept,
+            ["Armageddon", "Crawl", "Private Eye"],
+            "only Radio was un-hearted"
+        );
     }
 }
 
@@ -3450,10 +3499,18 @@ mod musicbee_playlist_tests {
         let track = "AFI\\Sing the Sorrow\\01 Miseria Cantare.flac";
         let line = |list: PathBuf| {
             assert_eq!(write_musicbee_playlist(&list, &[&entry], &source, false), 1);
-            fs::read_to_string(list).unwrap().lines().nth(1).unwrap().to_string()
+            fs::read_to_string(list)
+                .unwrap()
+                .lines()
+                .nth(1)
+                .unwrap()
+                .to_string()
         };
         assert_eq!(line(music.join("Liked.m3u8")), track);
-        assert_eq!(line(tmp.path().join("Liked.m3u8")), format!("Music\\{track}"));
+        assert_eq!(
+            line(tmp.path().join("Liked.m3u8")),
+            format!("Music\\{track}")
+        );
         let far = line(other.join("Liked.m3u8"));
         assert_eq!(far, format!("{}\\{track}", source.replace('/', "\\")));
     }

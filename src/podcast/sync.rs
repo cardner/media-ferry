@@ -60,7 +60,10 @@ pub fn unsupported(config: &AppConfig) -> &'static str {
     if config.is_zune() {
         return "";
     }
-    let profile = config.settings.active_profile().filter(|_| config.is_ipod());
+    let profile = config
+        .settings
+        .active_profile()
+        .filter(|_| config.is_ipod());
     let known = profile.and_then(|p| {
         let firmware = crate::walkman::ipod_firmware_known(&p.internal_drive, &p.ipod_firmware)?;
         let early = match firmware {

@@ -217,7 +217,10 @@ fn write_test_1_add() {
         } => {
             use media_ferry::zune::convert::Preset;
             let lossless = std::env::var_os("ZUNE_TEST_LOSSLESS").is_some();
-            let preset = Preset::for_ext(&media_ferry::ipod::tags::ext_of(&path.to_string_lossy()), lossless);
+            let preset = Preset::for_ext(
+                &media_ferry::ipod::tags::ext_of(&path.to_string_lossy()),
+                lossless,
+            );
             upload::as_preset(&mut track, preset);
             let ff = media_ferry::zune::convert::find("").expect("ffmpeg");
             let cache = std::env::temp_dir().join("media-ferry-zune-test");
@@ -847,7 +850,12 @@ fn write_lossless_album() {
         track.artist = ALBUM.into();
         track.track_no = i as u16 + 1;
         track.disc = 1;
-        println!("{}. {:?}: {:.1} MB", i + 1, track.title, bytes.len() as f64 / 1e6);
+        println!(
+            "{}. {:?}: {:.1} MB",
+            i + 1,
+            track.title,
+            bytes.len() as f64 / 1e6
+        );
         ready.push((track, bytes));
     }
 
@@ -865,7 +873,11 @@ fn write_lossless_album() {
             .push(track, bytes, None, &mut |_| {})
             .expect("upload");
         let mb = bytes.len() as f64 / 1e6;
-        println!("sent {:?} at {:.1} MB/s", track.title, mb / t.elapsed().as_secs_f64());
+        println!(
+            "sent {:?} at {:.1} MB/s",
+            track.title,
+            mb / t.elapsed().as_secs_f64()
+        );
         sent.push(pushed.handle);
         album = pushed.album;
     }
@@ -1339,13 +1351,22 @@ fn record_tracks_for_replay() {
         ("mp3", Box::new(|p| int(p, 0xDC02) == 0x3009)),
         ("wma", Box::new(|p| int(p, 0xDC02) == 0xB901)),
         ("aac", Box::new(|p| int(p, 0xDC02) == 0xB215)),
-        ("played", Box::new(|p| int(p, 0xDC91) > 0 && int(p, 0xDA9E) == 0)),
-        ("played", Box::new(|p| int(p, 0xDC91) > 2 && int(p, 0xDA9E) == 0)),
+        (
+            "played",
+            Box::new(|p| int(p, 0xDC91) > 0 && int(p, 0xDA9E) == 0),
+        ),
+        (
+            "played",
+            Box::new(|p| int(p, 0xDC91) > 2 && int(p, 0xDA9E) == 0),
+        ),
         ("heart", Box::new(|p| int(p, 0xDC8A) == 8)),
         ("broken heart", Box::new(|p| int(p, 0xDC8A) == 3)),
         ("podcast", Box::new(|p| int(p, 0xDA9E) != 0)),
         ("size 0", Box::new(|p| int(p, 0xDC04) == 0)),
-        ("no track number", Box::new(|p| int(p, 0xDC8B) == 0 && int(p, 0xDA9E) == 0)),
+        (
+            "no track number",
+            Box::new(|p| int(p, 0xDC8B) == 0 && int(p, 0xDA9E) == 0),
+        ),
         ("not ASCII", Box::new(|p| !text(p, 0xDC44).is_ascii())),
     ];
     let mut picked: Vec<u32> = Vec::new();
@@ -1427,10 +1448,17 @@ fn record_tracks_for_replay() {
             "original text left in the fixture"
         );
     }
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/zune/classic-tracks.mtp");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/zune/classic-tracks.mtp");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, &out).unwrap();
-    println!("{} tracks, {} properties, {} bytes to {}", picked.len(), items.len(), out.len(), path.display());
+    println!(
+        "{} tracks, {} properties, {} bytes to {}",
+        picked.len(),
+        items.len(),
+        out.len(),
+        path.display()
+    );
 }
 
 /// Reads the library: a full index into the catalog behind SONY_SYNC_ROOT (a
@@ -1485,7 +1513,11 @@ fn remove_podcast_episodes() {
         .filter(|t| t.podcast)
         .collect();
     let bytes: u64 = episodes.iter().map(|t| t.size).sum();
-    println!("{} episode(s), {:.1} GB", episodes.len(), bytes as f64 / 1e9);
+    println!(
+        "{} episode(s), {:.1} GB",
+        episodes.len(),
+        bytes as f64 / 1e9
+    );
     let mut w = Writer::new(&mut session, storage);
     let mut failed = 0;
     for t in &episodes {
@@ -1540,7 +1572,13 @@ fn remove_album_tracks() {
         .filter(|t| t.album == album && ours.get(&t.handle).is_none_or(|o| o.adopted))
         .collect();
     for t in &doomed {
-        println!("  {:#010x} {:02} {} ({:.1} MB)", t.handle, t.track_no, t.title, t.size as f64 / 1e6);
+        println!(
+            "  {:#010x} {:02} {} ({:.1} MB)",
+            t.handle,
+            t.track_no,
+            t.title,
+            t.size as f64 / 1e6
+        );
     }
     assert!(!doomed.is_empty(), "no tracks of {album:?}");
     let handles: Vec<u32> = doomed.iter().map(|t| t.handle).collect();
@@ -1551,7 +1589,11 @@ fn remove_album_tracks() {
         .iter()
         .filter(|t| t.album == album)
         .count();
-    println!("deleted {} of {}; {left} left on the Zune", gone.len(), handles.len());
+    println!(
+        "deleted {} of {}; {left} left on the Zune",
+        gone.len(),
+        handles.len()
+    );
     assert_eq!((gone.len(), left), (handles.len(), 0));
 }
 
@@ -1599,7 +1641,10 @@ fn remove_empty_podcast_series() {
         .into_iter()
         .map(|(_, n)| n)
         .collect();
-    println!("deleted {}, failed {failed}; left in Podcasts: {left:?}", empty.len() - failed);
+    println!(
+        "deleted {}, failed {failed}; left in Podcasts: {left:?}",
+        empty.len() - failed
+    );
     assert_eq!(failed, 0);
 }
 
@@ -1634,17 +1679,32 @@ fn clear_zune() {
     use media_ferry::zune::objects::{format, Writer};
     let (mut session, storage) = open_trusted();
     let serial = session.found.serial.clone();
-    let tracks: Vec<u32> = session.music_tracks(&mut |_| {}).unwrap().iter().map(|t| t.handle).collect();
+    let tracks: Vec<u32> = session
+        .music_tracks(&mut |_| {})
+        .unwrap()
+        .iter()
+        .map(|t| t.handle)
+        .collect();
     let count = |inv: &[(u32, u16, String)]| {
         let mut by: std::collections::BTreeMap<u16, usize> = Default::default();
         for (_, f, _) in inv {
             *by.entry(*f).or_default() += 1;
         }
-        by.iter().map(|(f, n)| format!("{f:#06x}×{n}")).collect::<Vec<_>>().join(" ")
+        by.iter()
+            .map(|(f, n)| format!("{f:#06x}×{n}"))
+            .collect::<Vec<_>>()
+            .join(" ")
     };
-    let free = |s: &mut device::Session| s.storage().unwrap().iter().map(|x| x.free).sum::<u64>() as f64 / 1e9;
+    let free = |s: &mut device::Session| {
+        s.storage().unwrap().iter().map(|x| x.free).sum::<u64>() as f64 / 1e9
+    };
     let inv = zune_inventory(&mut session, storage);
-    println!("{serial}: {} tracks; objects {}; {:.2} GB free", tracks.len(), count(&inv), free(&mut session));
+    println!(
+        "{serial}: {} tracks; objects {}; {:.2} GB free",
+        tracks.len(),
+        count(&inv),
+        free(&mut session)
+    );
     if std::env::var("CLEAR_ZUNE").ok().as_deref() != Some(serial.as_str()) {
         println!("set CLEAR_ZUNE={serial} to delete them");
         return;
@@ -1686,7 +1746,11 @@ fn usb_reset_brings_the_zune_back() {
     println!("back on the bus after {:.1}s", t.elapsed().as_secs_f64());
     let (mut session, _) = open_trusted();
     let free: u64 = session.storage().unwrap().iter().map(|s| s.free).sum();
-    println!("session open: {} · {:.2} GB free", session.found.serial, free as f64 / 1e9);
+    println!(
+        "session open: {} · {:.2} GB free",
+        session.found.serial,
+        free as f64 / 1e9
+    );
 }
 
 /// What the plugged-in Zune says it supports of what artist backgrounds need:
@@ -1736,7 +1800,10 @@ fn add_test_song_for_artists() {
         t.album_artist = artist.into();
         t.album = TEST_ALBUM.into();
         let p = w.push(&t, &bytes, None, &mut |_| {}).expect("upload");
-        println!("{artist}: track {:#010x}, album {:#010x}", p.handle, p.album);
+        println!(
+            "{artist}: track {:#010x}, album {:#010x}",
+            p.handle, p.album
+        );
     }
     for a in session.artists().unwrap() {
         if let Some((_, id)) = ids.iter().find(|(n, id)| *n == a.name && !id.is_empty()) {
@@ -1762,9 +1829,14 @@ fn send_artist_pictures() {
     let app = std::env::var("ZUNE_APP_CATALOG").is_ok();
     let mut cat = media_ferry::catalog::Catalog::open((!app).then_some(own.as_path())).unwrap();
     let started = std::time::Instant::now();
-    let report = media_ferry::zune::artists::sync(&root, "", &library, finder.as_ref(), &mut cat, &mut |l, _, _| {
-        println!("{:6.1}s {l}", started.elapsed().as_secs_f64())
-    })
+    let report = media_ferry::zune::artists::sync(
+        &root,
+        "",
+        &library,
+        finder.as_ref(),
+        &mut cat,
+        &mut |l, _, _| println!("{:6.1}s {l}", started.elapsed().as_secs_f64()),
+    )
     .expect("artist pictures");
     println!("{report:?} in {:.1}s", started.elapsed().as_secs_f64());
     println!("{:?}", report.summary());
@@ -1875,7 +1947,10 @@ fn write_podcast_2_remove() {
     let before = podcasts::list(&mut session).unwrap();
     let ours: Vec<_> = before.iter().filter(|e| e.show == TEST_PODCAST).collect();
     for e in &ours {
-        println!("{}: {} play(s), left at {} ms", e.title, e.plays, e.place_ms);
+        println!(
+            "{}: {} play(s), left at {} ms",
+            e.title, e.plays, e.place_ms
+        );
         Writer::new(&mut session, storage)
             .remove_episode(e.handle)
             .expect("delete");

@@ -150,10 +150,21 @@ J+gTJBVNTxQrwu24afLBIA
         for i in 0..blob.len() {
             let mut changed = blob.clone();
             changed[i] ^= 1;
-            assert!(!is_good(MESSAGE, &armored(&changed), "media-ferry", &trusted), "{i}");
-            assert!(!is_good(MESSAGE, &armored(&blob[..i]), "media-ferry", &trusted), "{i}");
+            assert!(
+                !is_good(MESSAGE, &armored(&changed), "media-ferry", &trusted),
+                "{i}"
+            );
+            assert!(
+                !is_good(MESSAGE, &armored(&blob[..i]), "media-ferry", &trusted),
+                "{i}"
+            );
         }
         let longer = [&blob[..], b"x"].concat();
-        assert!(!is_good(MESSAGE, &armored(&longer), "media-ferry", &trusted));
+        assert!(!is_good(
+            MESSAGE,
+            &armored(&longer),
+            "media-ferry",
+            &trusted
+        ));
     }
 }

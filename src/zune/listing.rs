@@ -205,7 +205,9 @@ mod tests {
             Ok(self
                 .objects
                 .iter()
-                .filter(|(h, p)| (handle == EVERY_OBJECT || **h == handle) && (format == 0 || is(p)))
+                .filter(|(h, p)| {
+                    (handle == EVERY_OBJECT || **h == handle) && (format == 0 || is(p))
+                })
                 .map(|(h, p)| {
                     let mut p = p.clone();
                     p.retain(|c, _| code == EVERY_PROP || *c as u32 == code);
@@ -217,13 +219,19 @@ mod tests {
     }
 
     fn known() -> HashMap<u32, DeviceTrack> {
-        classic_tracks().into_iter().map(|t| (t.handle, t)).collect()
+        classic_tracks()
+            .into_iter()
+            .map(|t| (t.handle, t))
+            .collect()
     }
 
     #[test]
     fn an_unchanged_zune_gives_the_same_list_without_reading_tags() {
         let mut dev = Replay::new();
-        assert_eq!(refresh(&mut dev, &known()).unwrap().unwrap(), classic_tracks());
+        assert_eq!(
+            refresh(&mut dev, &known()).unwrap().unwrap(),
+            classic_tracks()
+        );
         assert!(dev.singles.is_empty());
     }
 
@@ -252,7 +260,10 @@ mod tests {
         let mut dev = Replay::new();
         dev.objects.get_mut(&0x0100_010d).unwrap().remove(&RATING);
         assert!(refresh(&mut dev, &known()).unwrap().is_none());
-        dev.objects.get_mut(&0x0100_010d).unwrap().remove(&USE_COUNT);
+        dev.objects
+            .get_mut(&0x0100_010d)
+            .unwrap()
+            .remove(&USE_COUNT);
         assert!(refresh(&mut dev, &known()).unwrap().is_none());
         dev.objects.remove(&0x0100_010d);
         assert!(refresh(&mut dev, &known()).unwrap().is_none());

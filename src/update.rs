@@ -204,7 +204,9 @@ fn release_in(data: &serde_json::Value, file: &str) -> Option<Release> {
 /// anything a terminal would obey.
 fn notes(body: &str) -> String {
     let news = body.find("## What's Changed").unwrap_or(0);
-    let clean = body[news..].chars().filter(|c| *c == '\n' || !c.is_control());
+    let clean = body[news..]
+        .chars()
+        .filter(|c| *c == '\n' || !c.is_control());
     let clean: String = clean.take(20_000).collect();
     let lines: Vec<String> = clean.trim().lines().map(plain).collect();
     lines.join("\n")
@@ -224,7 +226,10 @@ fn plain(line: &str) -> String {
     } else {
         ("", text)
     };
-    let text = link.replace_all(text, "$1").replace("**", "").replace('`', "");
+    let text = link
+        .replace_all(text, "$1")
+        .replace("**", "")
+        .replace('`', "");
     format!("{indent}{mark}{}", text.trim_end())
 }
 
@@ -323,8 +328,8 @@ impl Updates {
 
     /// Whether to look without being asked: the installed copy, once a day.
     pub fn is_due(&self) -> bool {
-        let off = std::env::var("MEDIA_FERRY_NO_UPDATE_CHECK")
-            .is_ok_and(|v| !v.is_empty() && v != "0");
+        let off =
+            std::env::var("MEDIA_FERRY_NO_UPDATE_CHECK").is_ok_and(|v| !v.is_empty() && v != "0");
         self.installed && !off && self.is_old(now())
     }
 
@@ -416,7 +421,8 @@ pub fn install(
     numbers(&release.version).ok_or("that is not a version")?;
     // beside the program, so that moving the new one into place is one step
     let work = Work(program.join(format!("{WORK}{}-{}", std::process::id(), now())));
-    fs::create_dir(&work.0).map_err(|e| format!("could not write to {}: {e}", program.display()))?;
+    fs::create_dir(&work.0)
+        .map_err(|e| format!("could not write to {}: {e}", program.display()))?;
 
     let from = format!("{}/v{}", source.downloads, release.version);
     let agent = source.agent().build();
@@ -436,7 +442,9 @@ pub fn install(
 
     let packed = work.0.join(file);
     let response = get(file)?;
-    let total = response.header("Content-Length").and_then(|v| v.parse().ok());
+    let total = response
+        .header("Content-Length")
+        .and_then(|v| v.parse().ok());
     let total = total.unwrap_or(release.size);
     let got = download(response.into_reader(), &packed, cancel, &mut |done| {
         progress("Downloading Media Ferry (esc cancels)...", done, total)
@@ -637,7 +645,15 @@ mod tests {
             assert!(is_newer(new, old) && !is_newer(old, new), "{new}");
         }
         assert!(!is_newer("0.2.0", "0.2.0"));
-        for odd in ["0.3", "0.3.0-beta", "0.3.0.1", "", "0.+3.0", "../0.3.0", "9999999999.0.0"] {
+        for odd in [
+            "0.3",
+            "0.3.0-beta",
+            "0.3.0.1",
+            "",
+            "0.+3.0",
+            "../0.3.0",
+            "9999999999.0.0",
+        ] {
             assert!(!is_newer(odd, "0.2.0"), "{odd}");
         }
         assert!(numbers(CURRENT).is_some());
@@ -696,7 +712,10 @@ mod tests {
         assert!(updates.is_old(1_000_000 + DAY));
         assert!(updates.is_old(5), "the clock was wrong");
         updates.saved.checked_at = 0;
-        assert!(!updates.is_due(), "a build in the repo never looks by itself");
+        assert!(
+            !updates.is_due(),
+            "a build in the repo never looks by itself"
+        );
     }
 
     #[test]
@@ -743,7 +762,10 @@ mod tests {
         updates.start(Source::on_this_computer(&base, ""), true);
         assert_eq!(wait(&mut updates), "Media Ferry 999.0.0 is ready");
         let asked = seen.lock().unwrap().join("");
-        assert!(asked.contains(&format!("user-agent: {USER_AGENT}\r\n")), "{asked}");
+        assert!(
+            asked.contains(&format!("user-agent: {USER_AGENT}\r\n")),
+            "{asked}"
+        );
 
         // nothing published yet; and a failure keeps what was known
         let (none, _) = serve(|_, _| response("404 Not Found", &[], b""));
@@ -776,6 +798,9 @@ mod tests {
         fs::create_dir(program.join(format!("{WORK}1"))).unwrap();
         tidy(&program);
         assert!(exe.exists() && !program.join(OLD).exists());
-        assert!(program.join(format!("{WORK}1")).exists(), "it may be in use");
+        assert!(
+            program.join(format!("{WORK}1")).exists(),
+            "it may be in use"
+        );
     }
 }

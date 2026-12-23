@@ -206,9 +206,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
-        let built = |below: &str| {
-            checkout_of(&below.split('/').fold(repo.clone(), |p, n| p.join(n)))
-        };
+        let built =
+            |below: &str| checkout_of(&below.split('/').fold(repo.clone(), |p, n| p.join(n)));
         assert_eq!(built("target/release/media-ferry"), None, "no Cargo.toml");
         for file in ["Cargo.toml", "sync.json"] {
             std::fs::write(repo.join(file), "").unwrap();

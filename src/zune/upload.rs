@@ -718,14 +718,28 @@ mod tests {
             .collect()
     }
 
-    fn send(dev: &mut Fake, table: &mut HashMap<u32, ZuneObject>, cat: &mut Catalog, uploads: Vec<Upload>) -> SyncResult {
+    fn send(
+        dev: &mut Fake,
+        table: &mut HashMap<u32, ZuneObject>,
+        cat: &mut Catalog,
+        uploads: Vec<Upload>,
+    ) -> SyncResult {
         let mut result = SyncResult::default();
         let work = Work {
             uploads,
             ..Work::default()
         };
         let mut w = Writer::new(dev, 1);
-        apply("s", &mut w, table, &work, None, cat, &mut result, &mut |_, _, _| {});
+        apply(
+            "s",
+            &mut w,
+            table,
+            &work,
+            None,
+            cat,
+            &mut result,
+            &mut |_, _, _| {},
+        );
         result
     }
 
@@ -743,12 +757,18 @@ mod tests {
         let result = send(&mut dev, &mut table, &mut cat, uploads.clone());
         assert_eq!((result.copied, result.failed), (2, 3), "{:?}", result.logs);
         assert!(
-            result.logs.iter().any(|l| l == "Zune: stopped after 3 failures in a row; 1 not sent"),
+            result
+                .logs
+                .iter()
+                .any(|l| l == "Zune: stopped after 3 failures in a row; 1 not sent"),
             "{:?}",
             result.logs
         );
         assert!(
-            result.logs.iter().any(|l| l.starts_with("! Art/Alb/03 Song.mp3: the Zune was unplugged")),
+            result
+                .logs
+                .iter()
+                .any(|l| l.starts_with("! Art/Alb/03 Song.mp3: the Zune was unplugged")),
             "{:?}",
             result.logs
         );
@@ -781,15 +801,30 @@ mod tests {
         let mut cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
         // busy, busy, ok, busy, busy, ok: never three in a row
         let mut dev = Fake {
-            send_script: [Some(0x2019), Some(0x2019), None, Some(0x2019), Some(0x2019), None].into(),
+            send_script: [
+                Some(0x2019),
+                Some(0x2019),
+                None,
+                Some(0x2019),
+                Some(0x2019),
+                None,
+            ]
+            .into(),
             ..Fake::default()
         };
         let mut table = HashMap::new();
         let result = send(&mut dev, &mut table, &mut cat, six_tracks(&lib));
         assert_eq!((result.copied, result.failed), (2, 4), "{:?}", result.logs);
-        assert!(!result.logs.iter().any(|l| l.contains("stopped")), "{:?}", result.logs);
         assert!(
-            result.logs.iter().any(|l| l.starts_with("! Art/Alb/01 Song.mp3: the Zune is busy")),
+            !result.logs.iter().any(|l| l.contains("stopped")),
+            "{:?}",
+            result.logs
+        );
+        assert!(
+            result
+                .logs
+                .iter()
+                .any(|l| l.starts_with("! Art/Alb/01 Song.mp3: the Zune is busy")),
             "{:?}",
             result.logs
         );
@@ -808,7 +843,10 @@ mod tests {
         let result = send(&mut dev, &mut table, &mut cat, six_tracks(&lib));
         assert_eq!((result.copied, result.failed), (1, 3), "{:?}", result.logs);
         assert!(
-            result.logs.iter().any(|l| l.starts_with("! Art/Alb/02 Song.mp3: the Zune is full")),
+            result
+                .logs
+                .iter()
+                .any(|l| l.starts_with("! Art/Alb/02 Song.mp3: the Zune is full")),
             "{:?}",
             result.logs
         );
@@ -834,12 +872,23 @@ mod tests {
         let result = send(&mut dev, &mut table, &mut cat, uploads);
         assert_eq!((result.copied, result.failed), (2, 1), "{:?}", result.logs);
         assert!(
-            result.logs.iter().any(|l| l.starts_with("! Art/Alb/02 Song.mp3: the Zune is busy")),
+            result
+                .logs
+                .iter()
+                .any(|l| l.starts_with("! Art/Alb/02 Song.mp3: the Zune is busy")),
             "{:?}",
             result.logs
         );
-        assert!(dev.by_path("Music/Art/Alb/02 Song.mp3").is_none(), "{:?}", dev.paths());
-        let album = dev.objects.values().find(|o| o.format == format::ALBUM).unwrap();
+        assert!(
+            dev.by_path("Music/Art/Alb/02 Song.mp3").is_none(),
+            "{:?}",
+            dev.paths()
+        );
+        let album = dev
+            .objects
+            .values()
+            .find(|o| o.format == format::ALBUM)
+            .unwrap();
         assert_eq!(album.refs.len(), 2, "the two sent tracks are in the album");
     }
 
@@ -1082,8 +1131,12 @@ mod tests {
             .by_path(&format!("Music/Art/Alb/01 Tone.{}", preset.extension()))
             .expect("sent with its new extension");
         assert_eq!(dev.objects[&h].format, preset.format());
-        let cached =
-            crate::zune::convert::cache_path(&conv.cache, &format!("key-{rel}"), Path::new(""), preset);
+        let cached = crate::zune::convert::cache_path(
+            &conv.cache,
+            &format!("key-{rel}"),
+            Path::new(""),
+            preset,
+        );
         assert_eq!(
             std::fs::read(&cached).unwrap(),
             dev.objects[&h].data,

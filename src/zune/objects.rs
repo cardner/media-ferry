@@ -295,7 +295,11 @@ pub fn long_text(v: &AnyValue) -> String {
     match v {
         AnyValue::Str(s) => s.clone(),
         AnyValue::Array(a) => {
-            let chars: Vec<u16> = a.iter().map(|&c| c as u16).take_while(|&c| c != 0).collect();
+            let chars: Vec<u16> = a
+                .iter()
+                .map(|&c| c as u16)
+                .take_while(|&c| c != 0)
+                .collect();
             String::from_utf16_lossy(&chars)
         }
         _ => String::new(),
@@ -721,9 +725,9 @@ impl<'a, L: Link> Writer<'a, L> {
         if let Err(e) = linked {
             return Err(match self.link.delete(handle) {
                 Ok(()) => e,
-                Err(_) => ZuneError::Protocol(format!(
-                    "{e}; the track was sent but is not in its album"
-                )),
+                Err(_) => {
+                    ZuneError::Protocol(format!("{e}; the track was sent but is not in its album"))
+                }
             });
         }
         let mut cover_set = false;
@@ -780,7 +784,10 @@ impl<'a, L: Link> Writer<'a, L> {
             dir,
             format::SHOW,
             &[
-                s(prop::OBJECT_FILE_NAME, &format!("{}.ser", cut(&safe_name(&title), 100))),
+                s(
+                    prop::OBJECT_FILE_NAME,
+                    &format!("{}.ser", cut(&safe_name(&title), 100)),
+                ),
                 s(prop::NAME, &title),
                 s(prop::ARTIST, &cut(&show.author, 200)),
                 (zprop::SHOW_KIND, PropValue::U8(1)),
@@ -798,7 +805,10 @@ impl<'a, L: Link> Writer<'a, L> {
     fn set_cover(&mut self, object: u32, jpeg: &[u8]) -> bool {
         let mut data = (jpeg.len() as u32).to_le_bytes().to_vec();
         data.extend_from_slice(jpeg);
-        let set = self.link.set_prop(object, zprop::SAMPLE_DATA, &data).is_ok();
+        let set = self
+            .link
+            .set_prop(object, zprop::SAMPLE_DATA, &data)
+            .is_ok();
         if set {
             let format = format::JPEG.to_le_bytes();
             let _ = self.link.set_prop(object, zprop::SAMPLE_FORMAT, &format);
@@ -1106,7 +1116,9 @@ pub mod fake {
             }
             if data.is_some() {
                 if let Some(code) = self.send_script.pop_front().flatten() {
-                    return Err(ZuneError::Protocol(format!("SendObject: response {code:#06x}")));
+                    return Err(ZuneError::Protocol(format!(
+                        "SendObject: response {code:#06x}"
+                    )));
                 }
                 self.sent += 1;
             }
@@ -1445,7 +1457,9 @@ mod podcast_tests {
             ..Episode::default()
         };
         let mut w = Writer::new(&mut z, 1);
-        let one = w.push_episode(&show, &e, b"abc", Some(b"jpg"), &mut |_| {}).unwrap();
+        let one = w
+            .push_episode(&show, &e, b"abc", Some(b"jpg"), &mut |_| {})
+            .unwrap();
         // another session, and a second episode of the same name
         let two = Writer::new(&mut z, 1)
             .push_episode(&show, &e, b"abc", None, &mut |_| {})
@@ -1455,12 +1469,21 @@ mod podcast_tests {
         let series = z.by_path("Series/Salt_ Tide.ser").unwrap();
         assert_eq!(z.objects[&one].u32(zprop::SHOW_REF), series);
         assert_eq!(z.objects[&two].u32(zprop::SHOW_REF), series);
-        assert_eq!(z.objects.values().filter(|o| o.format == format::SHOW).count(), 1);
+        assert_eq!(
+            z.objects
+                .values()
+                .filter(|o| o.format == format::SHOW)
+                .count(),
+            1
+        );
     }
 
     #[test]
     fn long_text_ends_in_a_nul() {
-        assert_eq!(PropValue::Long("ab".into()).encode(), [3, 0, 0, 0, 97, 0, 98, 0, 0, 0]);
+        assert_eq!(
+            PropValue::Long("ab".into()).encode(),
+            [3, 0, 0, 0, 97, 0, 98, 0, 0, 0]
+        );
         let list = encode_prop_list(&[(0xDA9C, PropValue::U8(1))]);
         assert_eq!(list, [1, 0, 0, 0, 0, 0, 0, 0, 0x9C, 0xDA, 2, 0, 1]);
     }

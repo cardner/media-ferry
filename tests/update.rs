@@ -9,8 +9,8 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use media_ferry::update::{install, Release, Source, CANCELLED, CURRENT};
 use base64::Engine;
+use media_ferry::update::{install, Release, Source, CANCELLED, CURRENT};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use sha2::{Digest, Sha256};
 
@@ -87,9 +87,8 @@ fn serve_signed(
             } else {
                 (&archive[..], length)
             };
-            let head = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
-            );
+            let head =
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
             let _ = stream.write_all(head.as_bytes());
             let _ = stream.write_all(body);
         }
@@ -109,7 +108,8 @@ fn packed(tmp: &Path) -> Vec<u8> {
     if cfg!(windows) {
         let mut zip = zip::ZipWriter::new(fs::File::create(&to).unwrap());
         for name in files {
-            zip.start_file(name, zip::write::FileOptions::default()).unwrap();
+            zip.start_file(name, zip::write::FileOptions::default())
+                .unwrap();
             zip.write_all(&fs::read(from.join(name)).unwrap()).unwrap();
         }
         zip.finish().unwrap();
@@ -150,7 +150,8 @@ fn an_update_goes_in_whole_or_not_at_all() {
     fs::write(&exe, "the old one").unwrap();
     let before = fs::read(&exe).unwrap();
 
-    let list = |version: &str, hash: &str| format!("# Media Ferry {version}\n{hash}  {}\n", NAMES.1);
+    let list =
+        |version: &str, hash: &str| format!("# Media Ferry {version}\n{hash}  {}\n", NAMES.1);
     let hash = hex::encode(Sha256::digest(&archive));
     let sums = list(CURRENT, &hash);
     let wrong = list(CURRENT, &"0".repeat(64));

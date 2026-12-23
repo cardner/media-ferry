@@ -1778,9 +1778,21 @@ mod tests {
         let mut dirs = vec![
             ("cake".to_string(), 10.0, "CAKE".to_string()),
             ("cake".to_string(), 11.0, "Cake".to_string()),
-            ("tv on the radio".to_string(), 12.0, "TV on the Radio".to_string()),
-            ("tv on the radio/dear science".to_string(), 13.0, "TV on the Radio/Dear Science".to_string()),
-            ("tv on the radio/dear science".to_string(), 14.0, "TV On The Radio/Dear Science".to_string()),
+            (
+                "tv on the radio".to_string(),
+                12.0,
+                "TV on the Radio".to_string(),
+            ),
+            (
+                "tv on the radio/dear science".to_string(),
+                13.0,
+                "TV on the Radio/Dear Science".to_string(),
+            ),
+            (
+                "tv on the radio/dear science".to_string(),
+                14.0,
+                "TV On The Radio/Dear Science".to_string(),
+            ),
             ("other".to_string(), 15.0, "Other".to_string()),
             ("".to_string(), 16.0, String::new()),
         ];

@@ -111,7 +111,11 @@ const TRACK_PROPS: &[u16] = &[
     super::stats::PODCAST_REF,
 ];
 
-pub(super) fn track_from_props(handle: u32, format: u16, p: &HashMap<u16, AnyValue>) -> DeviceTrack {
+pub(super) fn track_from_props(
+    handle: u32,
+    format: u16,
+    p: &HashMap<u16, AnyValue>,
+) -> DeviceTrack {
     let s = |code: u16| match p.get(&code) {
         Some(AnyValue::Str(v)) => v.trim().to_string(),
         _ => String::new(),
@@ -382,7 +386,11 @@ fn mark_unconverted(cat: &Catalog, m: &mut Matching) -> usize {
     {
         let o = &mut found.object;
         if o.content_key != UNCONVERTED
-            && unconverted_copy(o.size, needs_converting(cat, &o.rel, &o.content_key), &found.track)
+            && unconverted_copy(
+                o.size,
+                needs_converting(cat, &o.rel, &o.content_key),
+                &found.track,
+            )
         {
             o.content_key = UNCONVERTED.into();
         }
@@ -589,11 +597,19 @@ mod tests {
         // a track on a various-artists album
         let t = replayed(0x0100_010d);
         assert_eq!(
-            (t.format, t.title.as_str(), t.artist.as_str(), t.album_artist.as_str()),
+            (
+                t.format,
+                t.title.as_str(),
+                t.artist.as_str(),
+                t.album_artist.as_str()
+            ),
             (0x3009, "Títle 1 — ünïcode", "Artist 5", "Artist 3")
         );
         assert_eq!((t.album.as_str(), t.track_no), ("Album 4", 9));
-        assert_eq!((t.plays, t.rating, t.duration_ms, t.size), (1, 0, 146_329, 5_853_184));
+        assert_eq!(
+            (t.plays, t.rating, t.duration_ms, t.size),
+            (1, 0, 146_329, 5_853_184)
+        );
         assert_eq!(t.file_name, "File 2.mp3");
         assert!(!t.podcast);
         // a hearted WMA, an AAC, a podcast episode
@@ -614,7 +630,10 @@ mod tests {
             .iter()
             .filter(|t| !t.podcast)
             .map(|t| {
-                let rel = format!("{}/{}/{:02} {}.flac", t.album_artist, t.album, t.track_no, t.title);
+                let rel = format!(
+                    "{}/{}/{:02} {}.flac",
+                    t.album_artist, t.album, t.track_no, t.title
+                );
                 lib(&rel, &t.artist, &t.album, &t.title, t.track_no as i32)
             })
             .collect();
@@ -627,14 +646,23 @@ mod tests {
             .iter()
             .filter(|a| a.object.rel.starts_with("Artist 3/Album 4/"))
             .count();
-        assert_eq!(various, 5, "the various-artists album, under its album artist");
+        assert_eq!(
+            various, 5,
+            "the various-artists album, under its album artist"
+        );
     }
 
     #[test]
     fn a_lossless_file_copied_over_as_is_is_not_kept() {
         let t = |size| DeviceTrack {
             size,
-            ..dev(1, "Alkaline Trio", "From Here to Infirmary", "Mr. Chainsaw", 2)
+            ..dev(
+                1,
+                "Alkaline Trio",
+                "From Here to Infirmary",
+                "Mr. Chainsaw",
+                2,
+            )
         };
         // the library's ALAC file is 26.4 MB; the Zune's copy is it, tags off
         assert!(unconverted_copy(26_360_538, true, &t(26_300_045)));
@@ -654,11 +682,23 @@ mod tests {
     fn matched_alac_copies_are_marked_and_aac_ones_kept() {
         let tmp = tempfile::tempdir().unwrap();
         let cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
-        let mut alac = lib("Alkaline Trio/Infirmary/02 Mr. Chainsaw.m4a", "Alkaline Trio", "Infirmary", "Mr. Chainsaw", 2);
+        let mut alac = lib(
+            "Alkaline Trio/Infirmary/02 Mr. Chainsaw.m4a",
+            "Alkaline Trio",
+            "Infirmary",
+            "Mr. Chainsaw",
+            2,
+        );
         alac.size = 26_360_538;
         alac.content_key = "mp4-alac".into();
         cat.set_codec("mp4-alac", "alac");
-        let mut aac = lib("Doughboys/Crush/01 Shine.m4a", "Doughboys", "Crush", "Shine", 1);
+        let mut aac = lib(
+            "Doughboys/Crush/01 Shine.m4a",
+            "Doughboys",
+            "Crush",
+            "Shine",
+            1,
+        );
         aac.size = 5_000_000;
         aac.content_key = "mp4-aac".into();
         cat.set_codec("mp4-aac", "aac");
@@ -671,11 +711,20 @@ mod tests {
         let mut m = match_tracks(&on_zune, &HashMap::new(), &[alac, aac]);
         assert_eq!(m.adopted.len(), 2);
         assert_eq!(mark_unconverted(&cat, &mut m), 1);
-        let key = |h: u32| m.adopted.iter().find(|a| a.object.handle == h).unwrap().object.content_key.clone();
+        let key = |h: u32| {
+            m.adopted
+                .iter()
+                .find(|a| a.object.handle == h)
+                .unwrap()
+                .object
+                .content_key
+                .clone()
+        };
         assert_eq!(key(1), UNCONVERTED);
         assert_eq!(key(2), "mp4-aac");
         // a later listing finds the row in the table: still marked
-        let table: HashMap<u32, ZuneObject> = m.objects().into_iter().map(|o| (o.handle, o)).collect();
+        let table: HashMap<u32, ZuneObject> =
+            m.objects().into_iter().map(|o| (o.handle, o)).collect();
         let mut again = match_tracks(&on_zune, &table, &[]);
         assert_eq!(mark_unconverted(&cat, &mut again), 1);
     }
