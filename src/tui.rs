@@ -223,6 +223,14 @@ enum TaskResult {
     },
     /// Players found by the Devices screen.
     Devices(Vec<DetectedDevice>),
+    /// Players were looked for (see `look_then`): whether the one in use is
+    /// another or in another place now, and what comes next.
+    Looked {
+        config: AppConfig,
+        drives: DriveView,
+        changed: bool,
+        then: fn(&mut App, bool),
+    },
     /// The active player was ejected: rescanned, then the Devices screen opens.
     Ejected {
         name: String,
@@ -756,6 +764,16 @@ impl App {
                 self.devices_idx = self.devices_idx.min(count.saturating_sub(1));
                 self.screen = Screen::Devices;
             }
+            Ok(TaskResult::Looked {
+                config,
+                drives,
+                changed,
+                then,
+            }) => {
+                self.config = config;
+                self.drives.know(&self.config, drives);
+                then(self, changed);
+            }
             Ok(TaskResult::TokenChecked { token, result }) => {
                 self.screen = Screen::Settings;
                 self.finish_token_check(token, result);
@@ -1000,7 +1018,7 @@ impl App {
             "index_library" => self.do_index_library(false),
             "index_library_full" => self.do_index_library(true),
             "index_walkman" => self.do_index_walkman(),
-            "ipod_db" => self.do_ipod_db(),
+            "ipod_db" => self.look_then(|app, _| app.ask_ipod_db()),
             "eject" => self.do_eject(),
             "settings" => self.open_settings(),
             "devices" => self.open_devices(),
@@ -1480,8 +1498,25 @@ impl App {
         );
     }
 
-    fn do_ipod_db(&mut self) {
-        let _ = self.config.refresh_drives();
+    /// Looks for players, then goes on with `then` on the screen shown now.
+    /// Looking can take seconds, so a task does it.
+    fn look_then(&mut self, then: fn(&mut App, bool)) {
+        let mut config = self.config.clone();
+        self.spawn("Looking for players", move |p| {
+            p("Detecting Walkmans and iPods...", 0, 0);
+            let _look = walkman::OneLook::start();
+            let changed = config.refresh_drives();
+            let source = config.source_dir();
+            TaskResult::Looked {
+                drives: DriveView::read(&config, source, &DriveView::default()),
+                config,
+                changed,
+                then,
+            }
+        });
+    }
+
+    fn ask_ipod_db(&mut self) {
         let music = self.config.internal_drive();
         if music.is_empty() || !std::path::Path::new(&music).is_dir() {
             self.toast = "iPod not connected — plug it in and try again".into();
@@ -1506,7 +1541,10 @@ impl App {
             self.toast = "wait for the current task to finish before ejecting".into();
             return;
         }
-        let _ = self.config.refresh_drives();
+        self.look_then(|app, _| app.ask_eject());
+    }
+
+    fn ask_eject(&mut self) {
         let volumes = match eject::player_volumes(&self.config) {
             Ok(volumes) => volumes,
             Err(why) => {
@@ -2198,6 +2236,30 @@ impl App {
         }
     }
 
+    /// After "Find the player" in Settings.
+    fn say_what_was_found(&mut self, changed: bool) {
+        if self.save_settings() {
+            self.say_mounts(changed);
+        }
+    }
+
+    fn say_mounts(&mut self, changed: bool) {
+        let (internal, sd) = (self.config.internal_drive(), self.config.sd_drive());
+        self.toast = if internal.is_empty() && sd.is_empty() {
+            "Walkman not found — plug it in and press Enter again".into()
+        } else if !self.config.settings.notices.is_empty() {
+            std::mem::take(&mut self.config.settings.notices).join(" · ")
+        } else {
+            let drives = self.drives.view();
+            format!(
+                "{}  |  {}{}",
+                drives.mount(&internal),
+                drives.mount(&sd),
+                if changed { " (updated)" } else { "" }
+            )
+        };
+    }
+
     /// ⏎ on a row of Settings.
     fn change_setting(&mut self, row: &'static settings::Row) {
         let kind = row.id;
@@ -2207,24 +2269,7 @@ impl App {
             "index_walkman" => self.do_index_walkman(),
             "detect" => {
                 self.config.settings.auto_detect_drives = true;
-                let changed = self.config.refresh_drives();
-                let saved = self.save_settings();
-                self.toast = if !saved {
-                    std::mem::take(&mut self.toast)
-                } else if self.config.internal_drive().is_empty()
-                    && self.config.sd_drive().is_empty()
-                {
-                    "Walkman not found — plug it in and press Enter again".into()
-                } else if !self.config.settings.notices.is_empty() {
-                    std::mem::take(&mut self.config.settings.notices).join(" · ")
-                } else {
-                    format!(
-                        "{}  |  {}{}",
-                        walkman::describe_mount(&self.config.internal_drive()),
-                        walkman::describe_mount(&self.config.sd_drive()),
-                        if changed { " (updated)" } else { "" }
-                    )
-                };
+                self.look_then(Self::say_what_was_found);
             }
             "known" => self.open_devices(),
             "selection" => self.open_picker(),
@@ -3594,8 +3639,8 @@ fn settings_value(app: &App, kind: &str) -> String {
                 "stays where you typed it".into()
             }
         }
-        "internal" => walkman::describe_mount(&app.config.internal_drive()),
-        "sd" => walkman::describe_mount(&app.config.sd_drive()),
+        "internal" => app.drives.view().mount(&app.config.internal_drive()),
+        "sd" => app.drives.view().mount(&app.config.sd_drive()),
         "internal_max" | "sd_max" | "podcast_max" => match limit(&app.config, kind) {
             gb if gb > 0.0 => format!("{gb} GB"),
             _ if kind == "podcast_max" => "no limit".into(),
@@ -6730,8 +6775,10 @@ pub fn run() -> Result<Next> {
         app.poll_task();
         app.poll_podcasts();
         app.poll_updates();
+        if app.drives.poll(&app.config, app.busy) {
+            app.page.loaded = None;
+        }
         app.load_settings();
-        app.drives.poll(&app.config, app.busy);
         if app.plan_shown && !app.busy {
             // built here when a setting it depends on changed, not in `draw`
             let _ = app.plan_diff();
@@ -7433,6 +7480,56 @@ mod dest_bar_tests {
                 "{kind}: {body}"
             );
         }
+    }
+
+    /// Asking what a volume is starts `diskutil` on a Mac, which takes about
+    /// 90 ms for each: a task does that, never the thread that draws.
+    #[test]
+    fn no_key_asks_what_a_volume_is() {
+        use super::{ConfirmAction, Screen};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let press = |app: &mut super::App, code| {
+            app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+            while app.task.is_some() {
+                app.poll_task();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let music = dir.path().join("IPOD/iPod_Control/Music");
+        std::fs::create_dir_all(&music).unwrap();
+        let mut app = settings_app("ipod");
+        // typed, so no search for the players of this computer starts
+        app.config.set_internal_drive(&music.to_string_lossy());
+
+        press(&mut app, KeyCode::Char('b'));
+        assert!(app.screen == Screen::Confirm && app.confirm_action == ConfirmAction::IpodDb);
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('e'));
+        assert!(app.screen == Screen::Confirm && app.confirm_action == ConfirmAction::Eject);
+        assert!(app.text_rows.iter().any(|r| r.contains("internal")));
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Esc);
+
+        // Settings names the drive as the task found it
+        app.open_settings();
+        app.load_settings();
+        let named = app.page.loaded.as_ref().unwrap().values["internal"].clone();
+        assert!(named.ends_with(']'), "{named}");
+        app.say_mounts(false);
+        assert!(app.toast.starts_with(&named), "{}", app.toast);
+        assert_eq!(crate::walkman::DISK_QUESTIONS.get(), 0);
+
+        // gone: said on the screen it was asked from
+        std::fs::remove_dir_all(dir.path().join("IPOD")).unwrap();
+        app.screen = Screen::Dashboard;
+        for (key, said) in [('b', "not connected"), ('e', "nothing to eject")] {
+            press(&mut app, KeyCode::Char(key));
+            assert!(app.screen == Screen::Dashboard && !app.busy);
+            assert!(app.toast.contains(said), "{}", app.toast);
+        }
+        assert_eq!(crate::walkman::DISK_QUESTIONS.get(), 0);
     }
 
     #[test]
