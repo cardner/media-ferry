@@ -79,6 +79,8 @@ pub(super) struct DriveView {
     pub connected: Option<bool>,
     /// Folder, total bytes and free bytes, of each drive that answered.
     space: Vec<(String, u64, u64)>,
+    /// Folder of each drive, and how Settings names it: with label and serial.
+    mounts: Vec<(String, String)>,
     /// What the files of the players that are there say of an iPod's firmware.
     firmware: Vec<(String, Firmware)>,
 }
@@ -99,14 +101,24 @@ impl DriveView {
         }
     }
 
-    /// Asks the drives, which can take seconds.
-    fn read(config: &AppConfig, source: String) -> Self {
+    /// Asks the drives, which can take seconds. A drive keeps the name it has in
+    /// `last` while its size stays the same: asking for its serial can mean
+    /// starting a program.
+    pub fn read(config: &AppConfig, source: String, last: &Self) -> Self {
         let _span = crate::trace::span_over("tui.read_drives", 4.0);
         let (internal, sd) = (config.internal_drive(), config.sd_drive());
-        let space = [&internal, &sd]
-            .into_iter()
-            .filter_map(|path| storage::disk_usage(path).map(|(t, f)| (path.clone(), t, f)))
-            .collect();
+        let mut space = Vec::new();
+        let mut mounts = Vec::new();
+        for path in [&internal, &sd].into_iter().filter(|p| !p.is_empty()) {
+            let usage = storage::disk_usage(path);
+            space.extend(usage.map(|(total, free)| (path.clone(), total, free)));
+            let size = |usage: Option<(u64, u64)>| usage.map(|(total, _)| total);
+            let name = last
+                .named(path)
+                .filter(|_| size(last.space(path)) == size(usage))
+                .unwrap_or_else(|| walkman::describe_mount(path));
+            mounts.push((path.clone(), name));
+        }
         let player = config.settings.active_profile();
         let firmware = config
             .detected
@@ -126,6 +138,7 @@ impl DriveView {
             internal,
             sd,
             space,
+            mounts,
             firmware,
         }
     }
@@ -134,6 +147,19 @@ impl DriveView {
     pub fn space(&self, path: &str) -> Option<(u64, u64)> {
         let found = self.space.iter().find(|(p, _, _)| p == path);
         found.map(|(_, total, free)| (*total, *free))
+    }
+
+    fn named(&self, path: &str) -> Option<String> {
+        let found = self.mounts.iter().find(|(p, _)| p == path);
+        found.map(|(_, name)| name.clone())
+    }
+
+    /// `path` with the label and serial of its drive, once that was asked.
+    pub fn mount(&self, path: &str) -> String {
+        self.named(path).unwrap_or_else(|| match path {
+            "" => "(none)".into(),
+            _ => path.into(),
+        })
     }
 
     /// Short name of the firmware of the iPod at `path`: the one its settings
@@ -174,8 +200,15 @@ impl Drives {
     }
 
     /// Before each frame: takes in an answer that came, and asks again when it
-    /// is time. While a task runs the player is the task's alone.
-    pub fn poll(&mut self, config: &AppConfig, busy: bool) {
+    /// is time. While a task runs the player is the task's alone. True when a
+    /// drive goes by another name now, which Settings keeps.
+    pub fn poll(&mut self, config: &AppConfig, busy: bool) -> bool {
+        let names = self.view.mounts.clone();
+        self.renew(config, busy);
+        names != self.view.mounts
+    }
+
+    fn renew(&mut self, config: &AppConfig, busy: bool) {
         let now = Asked::of(config);
         let changed = now != self.asked;
         if changed {
@@ -204,6 +237,11 @@ impl Drives {
         let (send, answer) = mpsc::channel();
         let player = self.player();
         self.waiting = Some((self.asked.clone(), answer));
+        // after a task any drive may be another one
+        let last = match self.read_at {
+            Some(_) => self.view.clone(),
+            None => DriveView::default(),
+        };
         thread::spawn(move || {
             let source = config.source_dir();
             // a task that has it needs it for longer than this can wait: with
@@ -213,7 +251,7 @@ impl Drives {
                 Err(TryLockError::Poisoned(held)) => held.into_inner(),
                 Err(TryLockError::WouldBlock) => return,
             };
-            let _ = send.send(DriveView::read(&config, source));
+            let _ = send.send(DriveView::read(&config, source, &last));
         });
     }
 
@@ -245,13 +283,19 @@ impl Drives {
         self.take_answer(Duration::from_secs(2));
     }
 
+    /// Takes in what a task read with these settings.
+    pub fn know(&mut self, config: &AppConfig, view: DriveView) {
+        self.waiting = None;
+        self.asked = Asked::of(config);
+        self.view = view;
+        self.read_at = Some(Instant::now());
+    }
+
     /// Asks at once and waits, for tests and the README's pictures.
     #[cfg(test)]
     pub fn read_now(&mut self, config: &AppConfig) {
-        self.waiting = None;
-        self.asked = Asked::of(config);
-        self.view = DriveView::read(config, config.source_dir());
-        self.read_at = Some(Instant::now());
+        let view = DriveView::read(config, config.source_dir(), &DriveView::default());
+        self.know(config, view);
     }
 }
 
@@ -374,6 +418,37 @@ mod tests {
         assert_eq!(drives.view().connected, Some(true));
         assert!(drives.read_at.is_none());
         poll_until(&mut drives, &config, |d| d.read_at.is_some());
+    }
+
+    #[test]
+    fn a_drive_is_named_once_and_anew_when_it_may_be_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config(dir.path());
+        let one = config.internal_drive();
+        let mut drives = Drives::default();
+        assert_eq!(drives.view().mount(&one), one);
+        assert_eq!(drives.view().mount(""), "(none)");
+        assert!(!drives.poll(&config, true), "nothing was read yet");
+        drives.read_now(&config);
+        let name = drives.view().mount(&one);
+        assert!(name.starts_with(&one) && name.ends_with(']'), "{name}");
+
+        let read = |last: &DriveView| DriveView::read(&config, String::new(), last).mount(&one);
+        let mut last = drives.view().clone();
+        last.mounts[0].1 = "as before".into();
+        assert_eq!(read(&last), "as before");
+        // the size tells that another drive is there now
+        last.space[0].1 += 1;
+        assert_eq!(read(&last), name);
+        // and so may a task have put one there
+        drives.view.mounts[0].1 = "as before".into();
+        drives.poll(&config, true);
+        let began = Instant::now();
+        while !drives.poll(&config, false) {
+            assert!(began.elapsed() < Duration::from_secs(20), "no answer");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(drives.view().mount(&one), name);
     }
 
     #[test]
