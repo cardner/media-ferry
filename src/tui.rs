@@ -1032,7 +1032,8 @@ impl App {
             }
             let result = session.apply(dry_run, &mut status);
             let mut logs = result.logs;
-            // iPod: Liked Songs lists liked tracks it lacks; copy them now
+            // iPod: write the new ratings to the iTunesDB, and with liked songs
+            // always on copy the liked tracks it lacks
             if !dry_run && config.is_ipod() {
                 logs.extend(sync::sync_playlist_tracks(&config, p).logs);
             }
