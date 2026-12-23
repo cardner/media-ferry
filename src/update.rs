@@ -13,9 +13,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -199,21 +200,40 @@ fn release_in(data: &serde_json::Value, file: &str) -> Option<Release> {
     })
 }
 
-/// What a release says is new, without how to install it, nor anything a
-/// terminal would obey.
+/// What a release says is new, as plain text, without how to install it, nor
+/// anything a terminal would obey.
 fn notes(body: &str) -> String {
     let news = body.find("## What's Changed").unwrap_or(0);
     let clean = body[news..].chars().filter(|c| *c == '\n' || !c.is_control());
-    clean.take(20_000).collect::<String>().trim().to_string()
+    let clean: String = clean.take(20_000).collect();
+    let lines: Vec<String> = clean.trim().lines().map(plain).collect();
+    lines.join("\n")
+}
+
+/// A line of Markdown without its marks. A list's items start with `•`.
+fn plain(line: &str) -> String {
+    static LINK: OnceLock<Regex> = OnceLock::new();
+    let link = LINK.get_or_init(|| Regex::new(r"\[([^\]]*)\]\([^)\s]*\)").expect("valid regex"));
+    let text = line.trim_start();
+    let indent = &line[..line.len() - text.len()];
+    let heading = text.trim_start_matches('#');
+    let (mark, text) = if let Some(item) = text.strip_prefix("* ").or(text.strip_prefix("- ")) {
+        ("• ", item)
+    } else if heading.starts_with(' ') {
+        ("", heading.trim_start())
+    } else {
+        ("", text)
+    };
+    let text = link.replace_all(text, "$1").replace("**", "").replace('`', "");
+    format!("{indent}{mark}{}", text.trim_end())
 }
 
 impl Release {
     /// The first change, for one line.
     pub fn headline(&self) -> String {
         let mut lines = self.notes.lines().map(str::trim);
-        let first = lines.find(|l| !l.is_empty() && !l.starts_with('#'));
-        let first = first.unwrap_or("read the release notes");
-        first.trim_start_matches(['*', '-', ' ']).to_string()
+        let first = lines.find_map(|l| l.strip_prefix("• "));
+        first.unwrap_or("read the release notes").to_string()
     }
 }
 
@@ -280,7 +300,7 @@ impl Updates {
         updates.saved.release = Some(Release {
             version: version.into(),
             size,
-            notes: "## What's Changed\n* Something".into(),
+            notes: notes("## What's Changed\n* Something"),
         });
         updates
     }
@@ -651,6 +671,20 @@ mod tests {
             assert_eq!(release_in(&github(tag, &files), "a.zip"), None, "{tag}");
         }
         assert_eq!(Release::default().headline(), "read the release notes");
+    }
+
+    #[test]
+    fn notes_are_plain_text() {
+        let body = "Hello.\n## What's Changed\n\n- **Sync your library** to a player\n  * `u` updates, see [the guide](https://x.example/a#b)\n\n### Not tried\n#1 stays, 2 * 3 too\n";
+        let release = Release {
+            notes: notes(body),
+            ..Release::default()
+        };
+        assert_eq!(
+            release.notes,
+            "What's Changed\n\n• Sync your library to a player\n  • u updates, see the guide\n\nNot tried\n#1 stays, 2 * 3 too"
+        );
+        assert_eq!(release.headline(), "Sync your library to a player");
     }
 
     #[test]
