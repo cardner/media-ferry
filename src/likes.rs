@@ -419,6 +419,9 @@ pub struct LikesConfig {
     pub zune_root: String,
     #[serde(skip)]
     pub zune_key_file: String,
+    /// The player's `allow_same_volume`, copied in at load.
+    #[serde(skip)]
+    pub allow_same_volume: bool,
 }
 
 fn default_true() -> bool {
@@ -452,6 +455,7 @@ impl Default for LikesConfig {
             always_liked: false,
             zune_root: String::new(),
             zune_key_file: String::new(),
+            allow_same_volume: false,
         }
     }
 }
@@ -495,6 +499,9 @@ impl LikesConfig {
             .active_profile()
             .is_some_and(|p| p.ipod_on_the_go_likes);
         config.always_liked = settings.active_profile().is_some_and(|p| p.selection.likes);
+        config.allow_same_volume = settings
+            .active_profile()
+            .is_some_and(|p| p.allow_same_volume);
         if config.internal_root.is_empty() {
             config.internal_root = walkman::volume_root(&settings.internal_drive());
         }
@@ -896,8 +903,18 @@ fn config_volumes(config: &LikesConfig) -> Vec<DeviceVolume> {
     }
     volumes_of(&config.internal_root, &config.sd_root, &kind)
         .into_iter()
-        .filter(|v| v.present())
+        .filter(|v| v.present() && refusal(config, v).is_none())
         .collect()
+}
+
+/// Why this volume may not be written to. It counts as unplugged then:
+/// nothing is read from it either, so no like is lost.
+fn refusal(config: &LikesConfig, volume: &DeviceVolume) -> Option<String> {
+    let guard = crate::target::Guard {
+        library: vec![config.source_dir.clone(), config.playlist_dir.clone()],
+        allow_same_volume: config.allow_same_volume,
+    };
+    guard.refusal(&volume.music_dir()).map(|r| r.to_string())
 }
 
 fn read_loved(volume: &DeviceVolume) -> BTreeMap<String, TrackMeta> {
@@ -1946,6 +1963,12 @@ pub fn apply_plan(
         }
     }
     let vols = config_volumes(config);
+    if config.device_kind != KIND_ZUNE {
+        let saved = volumes_of(&config.internal_root, &config.sd_root, &config.device_kind);
+        for why in saved.iter().filter_map(|v| refusal(config, v)) {
+            result.log(format!("Device: {why}"));
+        }
+    }
     let tracks: Vec<TrackMeta> = plan.desired.values().cloned().collect();
     let device_sink = plan.sinks.get("device").cloned().unwrap_or_default();
     let device_needs = !device_sink.add.is_empty() || !device_sink.remove.is_empty();
@@ -2373,6 +2396,12 @@ pub fn upload_scrobbles(config: &crate::sync::AppConfig, dry_run: bool) -> crate
         if dry_run || pending == 0 {
             continue;
         }
+        // before the plays are sent: a log that cannot be cleared would send
+        // them again. A Zune's waits on this computer.
+        if let Some(why) = config.refusal_for(&file.path).filter(|_| !config.is_zune()) {
+            result.log(format!("  not uploaded: {why}"));
+            continue;
+        }
         let player = log_media_player(&header, config.is_ipod());
         let (sent, err) =
             submit_scrobbles(&entries, &player, &mut |batch| lb.submit_listens(batch));
@@ -2771,6 +2800,24 @@ mod stock_tests {
         want.sort();
         assert_eq!(listed, want);
         assert_eq!(plan.off_device.len(), 1);
+    }
+
+    /// A player's volume that is the library's counts as unplugged.
+    #[test]
+    fn likes_never_go_into_the_library() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("MUSIC")).unwrap();
+        let root = tmp.path().to_string_lossy().into_owned();
+        let mut config = stock_config(&root);
+        assert_eq!(config_volumes(&config).len(), 1);
+        config.source_dir = root;
+        assert!(config_volumes(&config).is_empty());
+        let mut state = State {
+            path: tmp.path().join("state.json"),
+            ..State::default()
+        };
+        let done = apply_plan(&config, &Plan::default(), &mut state, None, true);
+        assert!(done.logs[0].contains("inside your music library"), "{:?}", done.logs);
     }
 
     #[test]

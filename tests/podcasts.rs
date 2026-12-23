@@ -203,6 +203,7 @@ impl Pretend {
         };
         let mut profile = media_ferry::walkman::DeviceProfile {
             name: "ipod".into(),
+            allow_same_volume: true,
             internal_drive: ipod.join(music).to_string_lossy().into_owned(),
             internal_serial: "PRETEND".into(),
             dest: "internal".into(),

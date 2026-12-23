@@ -621,6 +621,7 @@ impl App {
                 let planned = report.plan.is_some();
                 self.confirmed = shown_removals(&report);
                 self.apply_dest_report(config, report);
+                self.show_notices();
                 self.show_text("Sync preview — nothing written yet", logs);
                 if !planned {
                     return;
@@ -638,6 +639,10 @@ impl App {
                         self.confirm_note = shrink_note(self.config.is_ipod());
                     }
                     None => self.ask("Run the real sync now?", ConfirmAction::Sync),
+                }
+                if self.config.target_is_new() {
+                    let first = format!("First sync to {}.", self.config.target_line());
+                    self.confirm_note = format!("{first} {}", self.confirm_note);
                 }
             }
             Ok(TaskResult::CleanupPreview {
@@ -657,6 +662,7 @@ impl App {
                     "Delete the stale files listed above?",
                     ConfirmAction::Cleanup,
                 );
+                self.confirm_note = format!("They are in {}.", self.config.target_line());
             }
             Ok(TaskResult::AudioMuse(preview)) => {
                 if !preview.skipped.is_empty() {
@@ -917,6 +923,15 @@ impl App {
         self.refresh_scrobble_cache();
         if !self.config.new_walkman.is_empty() {
             self.toast = format!("new Walkman: {}", self.config.new_walkman);
+        }
+        self.show_notices();
+    }
+
+    /// Says what the last look for players found wrong, once.
+    fn show_notices(&mut self) {
+        let notices = std::mem::take(&mut self.config.settings.notices);
+        if !notices.is_empty() {
+            self.toast = notices.join(" · ");
         }
     }
 
@@ -1534,7 +1549,8 @@ impl App {
                     // iPod playlists first (library, plus Navidrome / AudioMuse when
                     // switched on in Settings), so their tracks join the plan
                     let _ = config.refresh_drives();
-                    if let Some(why) = sync::library_problem(&config) {
+                    let stop = sync::library_problem(&config).or_else(|| config.target_refusal());
+                    if let Some(why) = stop {
                         return TaskResult::Logs {
                             title: "Sync stopped".into(),
                             logs: vec![why, "Nothing was changed.".into()],
@@ -1670,7 +1686,14 @@ impl App {
                 self.spawn("Writing playlists", move |p| {
                     let _ = config.refresh_drives();
                     let mut logs = Vec::new();
-                    let written = match crate::playlists::apply(&plan) {
+                    let done = match config.target_refusal() {
+                        Some(why) => Err(why),
+                        None => match config.refusal_for(&plan.root.join(&plan.dir).to_string_lossy()) {
+                            Some(why) => Err(why),
+                            None => crate::playlists::apply(&plan),
+                        },
+                    };
+                    let written = match done {
                         Ok((written, removed)) => {
                             logs.push(format!(
                                 "{written} playlist file(s) written, {} unchanged, {removed} removed",
@@ -1855,8 +1878,22 @@ impl App {
                 };
                 self.config.settings.active_profile_mut().ipod_firmware = saved;
             }
-            "internal" => self.config.set_internal_drive(&answer),
-            "sd" => self.config.set_sd_drive(&answer),
+            "internal" | "sd" => {
+                let refusal = self.config.guard().refusal(&answer);
+                if let Some(why) = refusal.as_ref().filter(|r| r.is_final()) {
+                    self.toast = format!("not saved: {why}");
+                    self.screen = back;
+                    return;
+                }
+                if kind == "sd" {
+                    self.config.set_sd_drive(&answer);
+                } else {
+                    self.config.set_internal_drive(&answer);
+                }
+                if let Some(why) = refusal {
+                    self.toast = format!("saved, but: {why}");
+                }
+            }
             "internal_max" => {
                 if let Ok(n) = answer.parse() {
                     self.config.set_internal_max_gb(n);
@@ -2169,6 +2206,8 @@ impl App {
                     && self.config.sd_drive().is_empty()
                 {
                     "Walkman not found — plug it in and press Enter again".into()
+                } else if !self.config.settings.notices.is_empty() {
+                    std::mem::take(&mut self.config.settings.notices).join(" · ")
                 } else {
                     format!(
                         "{}  |  {}{}",
@@ -2219,6 +2258,14 @@ impl App {
             "update_restart" => self.ask_to_restart(),
             "zune_check" => self.check_zune(),
             "ipod_by_show" => self.toast = toggle_podcasts_by_show(&mut self.config),
+            "same_volume" => {
+                let profile = self.config.settings.active_profile_mut();
+                profile.allow_same_volume = !profile.allow_same_volume;
+                let on = profile.allow_same_volume;
+                if self.save_settings() {
+                    self.toast = format!("{}: {}", row.label, if on { "on" } else { "off" });
+                }
+            }
             "lb_user" => {
                 if self.config.credentials.listenbrainz_ready() {
                     // the saved one, wherever it is
@@ -3628,6 +3675,7 @@ fn settings_value(app: &App, kind: &str) -> String {
         },
         "zune_keys" => crate::zune::keys::status(&app.config.settings.zune_key_file),
         "ipod_by_show" => podcasts_by_show_value(&app.config),
+        "same_volume" => if app.config.guard().allow_same_volume { "on" } else { "off" }.into(),
         "zune_ffmpeg" => {
             let line = crate::zune::convert::status(&app.config.settings.zune_ffmpeg);
             line.trim_start_matches("· ").into()

@@ -101,6 +101,10 @@ impl Job {
         if !unsupported(config).is_empty() || !config.dest_is_connected() {
             return Ok(None);
         }
+        // asked before each step, as each opens the player anew
+        if let Some(why) = config.target_refusal() {
+            return Err(why);
+        }
         let zune = config.is_zune().then(|| zune::ZunePlayer {
             uri: config.dest_drive(),
             key_file: config.settings.zune_key_file.clone(),

@@ -320,7 +320,9 @@ Press `d` to see every player, plugged in or saved:
 
 Terminals that show pictures draw each player's own artwork: iTerm2 and WezTerm (inline images), kitty and Ghostty (the kitty graphics protocol). Other terminals, and tmux or screen, get the same players as pixel sprites made of text. Podcast covers work the same way. Set `MEDIA_FERRY_IMAGES` to `iterm`, `kitty` or `off` to choose by hand.
 
-`←→` move, `⏎` makes a player active, `r` looks again, `c` copies another player's chosen music to the active one, `esc` goes back. The active player has a green ●. A rescan keeps the active player while it is plugged in, otherwise it picks the first one found. An SD card is paired with its player only through the card serial saved in that player's profile.
+`←→` move, `⏎` makes a player active, `r` looks again, `c` copies another player's chosen music to the active one, `esc` goes back. The active player has a green ●. A rescan keeps the active player while it is plugged in, otherwise it picks the first one found. With one player plugged in, a drive counts as its SD card only if it is on the player's own USB device, its serial is saved in the player's profile, it is labelled as a card, or it is removable media. If several fit equally well, none is used and you are asked to type the right one in Settings. With two or more players, an unmarked card is paired only through its saved serial.
+
+**Where a sync may write:** never to a network share, nor to your music or playlist folder, a folder in one, or a folder that holds one. A folder on the same drive as your library is refused too, unless you switch on **Settings ▸ Player ▸ Allow the library's own drive** (`allow_same_volume` on the device in `sync.json`). The preview shows the full target path and volume, and the confirmation repeats it on the first sync to a new place.
 
 ## Files and environment variables
 
