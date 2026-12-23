@@ -1715,7 +1715,7 @@ pub fn build_plan(
                 .is_some_and(|h| now.get(key) == Some(h)),
         };
         // an iPod: only stars lowered on a track still there
-        let still_held = |key: &str| view.held.as_ref().map_or(true, |held| held.contains(key));
+        let still_held = |key: &str| view.held.as_ref().is_none_or(|held| held.contains(key));
         if seen_before && !view.additive_only {
             for key in previous.keys.keys() {
                 if !view.tracks.contains_key(key) && same_object(key) && still_held(key) {
@@ -2788,7 +2788,7 @@ mod stock_tests {
         let views = gather(&config, &index, None, &state);
         let plan = build_plan(&config, &index, views.clone(), &state);
         // 02 is not on the iPod, and nothing puts it there
-        assert_eq!(plan.playlist[&root_s], [on_ipod.clone()]);
+        assert_eq!(plan.playlist[&root_s], std::slice::from_ref(&on_ipod));
         assert_eq!(plan.off_device.len(), 1);
 
         // liked songs always on: listed too, the sync that follows copies it

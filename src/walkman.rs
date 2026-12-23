@@ -2573,13 +2573,15 @@ mod kind_tests {
     fn sync_switches_survive_a_save_and_load() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sync.json");
-        let mut settings = SyncSettings::default();
-        settings.sync_steps = SyncSteps {
-            likes: false,
-            navidrome: false,
-            audiomuse: true,
-            artist_pictures: false,
-            podcast_feeds: true,
+        let settings = SyncSettings {
+            sync_steps: SyncSteps {
+                likes: false,
+                navidrome: false,
+                audiomuse: true,
+                artist_pictures: false,
+                podcast_feeds: true,
+            },
+            ..SyncSettings::default()
         };
         settings.save_to(&path).unwrap();
         assert_eq!(

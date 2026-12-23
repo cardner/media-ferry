@@ -3233,7 +3233,7 @@ fn loaded_settings(app: &App) -> settings::Loaded {
         zune: config.is_zune(),
         // one not plugged in since models were saved may be either
         zune_hd: config.is_zune()
-            && model.map_or(true, |m| {
+            && model.is_none_or(|m| {
                 m.is_empty()
                     || sprites::picture(walkman::KIND_ZUNE, m) == sprites::PICTURE_ZUNE_HD
             }),
@@ -3421,7 +3421,7 @@ fn sync_step_on(config: &AppConfig, kind: &str) -> bool {
         "step_lb_plays" => config
             .settings
             .active_profile()
-            .map_or(true, |p| p.ipod_listenbrainz_plays),
+            .is_none_or(|p| p.ipod_listenbrainz_plays),
         _ => false,
     }
 }

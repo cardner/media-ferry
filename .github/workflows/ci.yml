@@ -26,6 +26,22 @@ jobs:
       # Tests that need a player plugged in are #[ignore]d
       - run: cargo test --locked
 
+  # On both systems, as each builds code that the other leaves out
+  lint:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      # A set version, or each new Rust could refuse code that did not change
+      RUSTUP_TOOLCHAIN: "1.89.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install "1.89.0" --profile minimal --component clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo clippy --all-targets --locked -- -D warnings
+
   scripts:
     runs-on: ubuntu-latest
     steps:

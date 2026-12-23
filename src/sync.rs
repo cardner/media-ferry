@@ -1423,7 +1423,7 @@ pub fn catalog_index_line(config: &AppConfig, report: &ScanReport) -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
-    let lib_old = src.map_or(true, |s| now - s.scanned_at > 24.0 * 3600.0);
+    let lib_old = src.is_none_or(|s| now - s.scanned_at > 24.0 * 3600.0);
     if !report.library_walked && lib_old {
         hints.push("i to re-index library");
     }

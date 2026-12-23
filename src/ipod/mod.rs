@@ -1049,7 +1049,7 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
     out.moved += relocate_rows(&mut rows, &found, &opts.folders, &cache);
     let todo: Vec<String> = found
         .iter()
-        .filter(|(p, (s, m))| rows.get(*p).map_or(true, |r| !unchanged(r, *s, *m)))
+        .filter(|(p, (s, m))| rows.get(*p).is_none_or(|r| !unchanged(r, *s, *m)))
         .map(|(p, _)| p.clone())
         .collect();
     out.log(format!(
