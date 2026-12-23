@@ -1,0 +1,5 @@
+# Commits that changed only layout. GitHub leaves them out of blame by itself.
+# For git here: git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# Format the code with cargo fmt
+11e25bae9ec2b7d334ea3a1be357bd7af09ac6a1
