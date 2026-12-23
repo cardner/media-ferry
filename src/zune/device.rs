@@ -6,7 +6,7 @@
 //! and it can be unplugged whenever no task is running.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use squirt_mtp::container::op;
@@ -644,19 +644,20 @@ const USAGE_FAIL_TTL: Duration = Duration::from_secs(5);
 static USAGE: Mutex<Option<UsageCache>> = Mutex::new(None);
 
 /// Total and free bytes on the Zune behind this path, summed over its
-/// storage. Kept for a short while, since reading it opens the device.
+/// storage. Kept for a short while, since reading it opens the device. One
+/// caller reads at a time and the others wait for its answer: a Zune that is
+/// open cannot be opened again.
 pub fn disk_usage(path: &str) -> Option<(u64, u64)> {
     let serial = serial_of(path)?.to_string();
-    if let Ok(cache) = USAGE.lock() {
-        if let Some((at, usage)) = cache.as_ref().and_then(|c| c.get(&serial)) {
-            let ttl = if usage.is_some() {
-                USAGE_TTL
-            } else {
-                USAGE_FAIL_TTL
-            };
-            if at.elapsed() < ttl {
-                return *usage;
-            }
+    let mut cache = USAGE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((at, usage)) = cache.as_ref().and_then(|c| c.get(&serial)) {
+        let ttl = if usage.is_some() {
+            USAGE_TTL
+        } else {
+            USAGE_FAIL_TTL
+        };
+        if at.elapsed() < ttl {
+            return *usage;
         }
     }
     let _span = crate::trace::span("zune.disk_usage_read");
@@ -668,11 +669,9 @@ pub fn disk_usage(path: &str) -> Option<(u64, u64)> {
                 .fold((0u64, 0u64), |(t, f), st| (t + st.total, f + st.free)),
         )
     });
-    if let Ok(mut cache) = USAGE.lock() {
-        cache
-            .get_or_insert_with(HashMap::new)
-            .insert(serial, (Instant::now(), usage));
-    }
+    cache
+        .get_or_insert_with(HashMap::new)
+        .insert(serial, (Instant::now(), usage));
     usage
 }
 

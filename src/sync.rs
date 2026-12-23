@@ -351,20 +351,31 @@ impl AppConfig {
     }
 
     pub fn dest_budget_bytes(&self, held: u64) -> u64 {
-        let dest = self.dest_drive();
-        let profile = self.settings.active_profile();
-        if self.dest_is_internal() {
-            if let Some(p) = profile {
-                if p.internal_max_gb > 0.0 {
-                    return (p.internal_max_gb * 1024.0 * 1024.0 * 1024.0) as u64;
-                }
-            }
-        } else if let Some(p) = profile {
-            if p.sd_max_gb > 0.0 {
-                return (p.sd_max_gb * 1024.0 * 1024.0 * 1024.0) as u64;
-            }
+        self.budget_bytes(self.dest_is_internal(), held, || {
+            Some(storage::disk_usage(&self.dest_drive())?.1)
+        })
+    }
+
+    /// How much music may be on the drive: the player's own limit, or what is
+    /// free with the `held` bytes a sync may replace. 0 when neither is known.
+    /// `free` is asked only without a limit, as that can mean opening a Zune.
+    pub fn budget_bytes(
+        &self,
+        internal: bool,
+        held: u64,
+        free: impl FnOnce() -> Option<u64>,
+    ) -> u64 {
+        let limit = self
+            .settings
+            .active_profile()
+            .map_or(0.0, |p| match internal {
+                true => p.internal_max_gb,
+                false => p.sd_max_gb,
+            });
+        if limit > 0.0 {
+            return (limit * 1024.0 * 1024.0 * 1024.0) as u64;
         }
-        walkman::live_budget_bytes(&dest, held)
+        free().map_or(0, |free| walkman::budget_from_free(free, held))
     }
 
     /// Size of the random album sample, in bytes (0 = whole library).
@@ -1391,12 +1402,17 @@ fn collect_stale_files(
     }
 }
 
-pub fn catalog_index_line(config: &AppConfig, report: &ScanReport) -> String {
+/// `connected` is `None` until the player was looked for.
+pub fn catalog_index_line(
+    report: &ScanReport,
+    dest_is_internal: bool,
+    connected: Option<bool>,
+) -> String {
     let src = report
         .catalog_coverage
         .get(catalog::KIND_SOURCE)
         .and_then(|v| v.as_ref());
-    let dest_kind = if config.dest_is_internal() {
+    let dest_kind = if dest_is_internal {
         catalog::KIND_INTERNAL
     } else {
         catalog::KIND_SD
@@ -1413,10 +1429,10 @@ pub fn catalog_index_line(config: &AppConfig, report: &ScanReport) -> String {
     let wm_cov = dest
         .map(|s| format!("{}/{}", s.key_count, s.file_count))
         .unwrap_or_else(|| "0/0".into());
-    let plugged = if config.dest_is_connected() {
-        "connected"
-    } else {
-        "unplugged"
+    let plugged = match connected {
+        Some(true) => "connected",
+        Some(false) => "unplugged",
+        None => "…",
     };
     let mut hints = Vec::new();
     // Say so once the library index is a day old: it is no longer walked on launch.

@@ -45,6 +45,13 @@ The first index is slow if every MP3 is hashed end to end, and the dashboard is 
 - It walks on Index player (`w`), Sync, Preview, Cleanup, and `r` after `i` / `w`. After `i` / `w` the report rebuilds from sqlite.
 - An SD card and an `adb://` / `mtp://` mount of the same player are different serials.
 
+## What the screens show of the drives
+
+- Screens never ask a drive anything. A thread asks every 2 seconds, when another player is chosen and when a task ends, and `App` keeps the answer (`src/tui/drives.rs`): the folders, free space, whether the player is there, an iPod's firmware. A screen draws the last answer.
+- That answer is for showing only. A sync asks the drives itself, just before it writes.
+- A task has the player to itself. The thread asks nothing while one runs, and a task waits for a question already on its way: a Zune can be open only once.
+- In tests, a screen that asks a drive panics (`storage::Drawing`). The progress screen is left out: it still reads free space.
+
 ## Player id
 
 - FAT/exFAT volumes keep the 8-hex Windows volume serial. macOS reads that serial from the boot sector before falling back to a diskutil UUID.

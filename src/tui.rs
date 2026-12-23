@@ -46,6 +46,10 @@ use crate::update;
 use crate::walkman::{self, DetectedDevice};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+mod drives;
+
+use drives::{DriveView, Drives, Places};
+
 const AMBER: Color = Color::Rgb(255, 176, 32);
 // The palette every screen shares (`theme.rs`, from the design mockup).
 const UI_TEXT: Color = theme::TEXT;
@@ -147,6 +151,8 @@ struct App {
     /// The dashboard's plan diff, computed once per report (and per the
     /// config fields it reads), not on every frame.
     diff_cache: Mutex<Option<(DiffKey, Arc<sync::PlanDiff>)>>,
+    /// The player's drives as last read, for every screen to draw.
+    drives: Drives,
     art: Mutex<ArtCache>,
 }
 
@@ -155,9 +161,7 @@ struct App {
 #[derive(Clone, PartialEq, Eq)]
 struct DiffKey {
     report_gen: u64,
-    dest: String,
-    other: String,
-    source: String,
+    places: Places,
     keep_existing: bool,
 }
 
@@ -418,6 +422,7 @@ impl App {
             copy_jobs: 0,
             report_gen: 0,
             diff_cache: Mutex::new(None),
+            drives: Drives::default(),
             art: Mutex::new(ArtCache::default()),
         }
     }
@@ -487,7 +492,11 @@ impl App {
             UPDATING => String::new(),
             _ => self.config.dest_drive(),
         };
-        let (dest_total, dest_used) = storage::disk_usage(&dest)
+        let (dest_total, dest_used) = self
+            .drives
+            .view()
+            .space(&dest)
+            .or_else(|| storage::disk_usage(&dest))
             .map(|(total, free)| (total, total.saturating_sub(free)))
             .unwrap_or((0, volume_used(self, &dest)));
         let (add, remove) = match title {
@@ -548,7 +557,9 @@ impl App {
         self.begin(title);
         let progress = Arc::clone(&self.progress);
         crate::trace::mark(&format!("task.start {title}"));
+        let player = self.drives.player();
         self.task = Some(thread::spawn(move || {
+            let _player = drives::hold(&player);
             let _span = crate::trace::span("task");
             // Sleep suspends USB and drops a disk-mode player mid-copy.
             let _awake = crate::keepawake::KeepAwake::new();
@@ -741,7 +752,7 @@ impl App {
             }
             Ok(TaskResult::Devices(found)) => {
                 self.config.detected = found;
-                let count = device_entries(&self.config).len();
+                let count = device_entries(&self.config, self.drives.view()).len();
                 self.devices_idx = self.devices_idx.min(count.saturating_sub(1));
                 self.screen = Screen::Devices;
             }
@@ -1125,9 +1136,7 @@ impl App {
     fn diff_key(&self) -> DiffKey {
         DiffKey {
             report_gen: self.report_gen,
-            dest: self.config.dest_drive(),
-            other: self.config.other_drive(),
-            source: self.config.source_dir(),
+            places: Places::of(&self.config),
             keep_existing: self.config.keep_existing(),
         }
     }
@@ -2452,7 +2461,7 @@ impl App {
     }
 
     fn open_devices(&mut self) {
-        self.devices_idx = device_entries(&self.config)
+        self.devices_idx = device_entries(&self.config, self.drives.view())
             .iter()
             .position(|e| e.active)
             .unwrap_or(0);
@@ -2469,7 +2478,7 @@ impl App {
     }
 
     fn handle_devices(&mut self, code: KeyCode) {
-        let entries = device_entries(&self.config);
+        let entries = device_entries(&self.config, self.drives.view());
         let last = entries.len().saturating_sub(1);
         match code {
             KeyCode::Left | KeyCode::Up | KeyCode::Char('h') | KeyCode::Char('k') => {
@@ -3166,10 +3175,6 @@ fn tagged_line(raw: &str) -> Line<'static> {
     ])
 }
 
-fn is_internal(path: &str, internal: &str) -> bool {
-    storage::fold_path(path) == storage::fold_path(internal)
-}
-
 fn dest_scan_report(
     config: &mut AppConfig,
     progress: &mut dyn FnMut(&str, u64, u64),
@@ -3763,6 +3768,9 @@ fn draw(frame: &mut Frame, app: &App) {
         draw_progress(frame, area, app);
         return;
     }
+    // in tests, a screen that asks a drive panics; the progress screen still does
+    #[cfg(test)]
+    let _drawing = storage::Drawing::start();
     match app.screen {
         Screen::Welcome => draw_welcome(frame, area, app),
         Screen::Dashboard => draw_dashboard(frame, area, app),
@@ -3861,7 +3869,8 @@ fn header_title() -> Line<'static> {
 
 /// Player and ListenBrainz status, drawn on the right of the header row.
 fn header<'a>(app: &'a App) -> Line<'a> {
-    let connected = app.config.dest_is_connected();
+    let link = app.drives.view().connected;
+    let connected = link == Some(true);
     let lb_ready = app.config.credentials.listenbrainz_ready();
     let lb_user = app.config.credentials.listenbrainz_user.as_str();
     let (lb_text, lb_style) = match (lb_ready, lb_user.is_empty()) {
@@ -3881,10 +3890,10 @@ fn header<'a>(app: &'a App) -> Line<'a> {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            if connected {
-                " connected"
-            } else {
-                " not connected"
+            match link {
+                Some(true) => " connected",
+                Some(false) => " not connected",
+                None => " checking…",
             },
             Style::default().fg(if connected { UI_GREEN } else { UI_MUTED }),
         ),
@@ -4000,7 +4009,7 @@ fn should_probe_dest(busy: bool, dest: &str) -> bool {
 }
 
 fn maybe_probe_dest(app: &App) {
-    let dest = app.config.dest_drive();
+    let dest = app.drives.view().dest.clone();
     if !should_probe_dest(app.busy, &dest) {
         return;
     }
@@ -4044,7 +4053,7 @@ fn volume_used(app: &App, path: &str) -> u64 {
     if path.is_empty() {
         return 0;
     }
-    if let Some((total, free)) = storage::disk_usage(path) {
+    if let Some((total, free)) = app.drives.view().space(path) {
         return total.saturating_sub(free);
     }
     app.report
@@ -4054,11 +4063,12 @@ fn volume_used(app: &App, path: &str) -> u64 {
         .unwrap_or(0)
 }
 
-fn volume_cap(path: &str, used: u64, max_gb: f64) -> u64 {
+fn volume_cap(app: &App, path: &str, used: u64, max_gb: f64) -> u64 {
     if max_gb > 0.0 {
         (max_gb * 1024.0 * 1024.0 * 1024.0) as u64
     } else {
-        walkman::live_total_bytes(path).max(used)
+        let total = app.drives.view().space(path).map_or(0, |(total, _)| total);
+        total.max(used)
     }
 }
 
@@ -4211,19 +4221,24 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     let narrow = area.width < 72;
     // A tall screen has a 2-row header, with the ferry beside the title.
     let header_h = 1 + u16::from(area.height >= 30);
-    let dest = app.config.dest_drive();
-    let internal = app.config.internal_drive();
-    let sd = app.config.sd_drive();
-    let dest_internal = is_internal(&dest, &internal);
-    let internal_used = volume_used(app, &internal);
-    let sd_used = volume_used(app, &sd);
+    let drives = app.drives.view();
+    let (internal, sd) = (&drives.internal, &drives.sd);
+    let dest_internal = drives.dest_is_internal();
+    let internal_used = volume_used(app, internal);
+    let sd_used = volume_used(app, sd);
     let profile = app.config.settings.active_profile();
     let internal_cap = volume_cap(
-        &internal,
+        app,
+        internal,
         internal_used,
         profile.map(|p| p.internal_max_gb).unwrap_or(0.0),
     );
-    let sd_cap = volume_cap(&sd, sd_used, profile.map(|p| p.sd_max_gb).unwrap_or(0.0));
+    let sd_cap = volume_cap(
+        app,
+        sd,
+        sd_used,
+        profile.map(|p| p.sd_max_gb).unwrap_or(0.0),
+    );
     let albums = app
         .report
         .as_ref()
@@ -4238,7 +4253,7 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     let index_line = app
         .report
         .as_ref()
-        .map(|r| sync::catalog_index_line(&app.config, r))
+        .map(|r| sync::catalog_index_line(r, dest_internal, drives.connected))
         .unwrap_or_else(|| "Library index never · Walkman index never".into());
     let excluded = app.config.excluded_albums();
     let mut storage_lines = vec![
@@ -4246,7 +4261,7 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
             "Internal",
             internal_used,
             internal_cap,
-            volume_file_count(app, &internal, catalog::KIND_INTERNAL),
+            volume_file_count(app, internal, catalog::KIND_INTERNAL),
             dest_internal,
         ),
         if app.config.settings.has_sd_slot() {
@@ -4254,7 +4269,7 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
                 "SD card",
                 sd_used,
                 sd_cap,
-                volume_file_count(app, &sd, catalog::KIND_SD),
+                volume_file_count(app, sd, catalog::KIND_SD),
                 !dest_internal && !sd.is_empty(),
             )
         } else {
@@ -4653,13 +4668,16 @@ fn music_change_lines(app: &App) -> Vec<Line<'static>> {
         if net >= 0 { "+" } else { "" },
         net
     );
-    let dest = app.config.dest_drive();
+    let drives = app.drives.view();
     let held = report
         .device_scans
-        .get(&dest)
+        .get(&drives.dest)
         .map(|s| s.total_size())
         .unwrap_or(0);
-    let budget = app.config.dest_budget_bytes(held);
+    let free = || Some(drives.space(&drives.dest)?.1);
+    let budget = app
+        .config
+        .budget_bytes(drives.dest_is_internal(), held, free);
     let planned = source_planned_bytes(plan);
     lines.push(Line::from(vec![
         label("Size"),
@@ -5129,8 +5147,10 @@ fn player_kind_label(app: &App) -> String {
     let kind = profile.map(|p| p.device_kind.as_str()).unwrap_or_default();
     let firmware = profile
         .filter(|p| p.device_kind == walkman::KIND_IPOD)
-        .and_then(|p| walkman::ipod_firmware_known(&p.internal_drive, &p.ipod_firmware))
-        .map(|f| f.short_label())
+        .map(|p| {
+            let drives = app.drives.view();
+            drives.firmware(&p.internal_drive, &p.ipod_firmware)
+        })
         .unwrap_or_default();
     sprites::device_label(
         kind,
@@ -5446,7 +5466,7 @@ fn music_badge(profile: Option<&walkman::DeviceProfile>) -> String {
 
 /// Plugged-in players first (in detection order), then saved players that are
 /// not connected.
-fn device_entries(config: &AppConfig) -> Vec<DeviceEntry> {
+fn device_entries(config: &AppConfig, drives: &DriveView) -> Vec<DeviceEntry> {
     let settings = &config.settings;
     let mut entries = Vec::new();
     let mut seen = Vec::new();
@@ -5462,12 +5482,8 @@ fn device_entries(config: &AppConfig) -> Vec<DeviceEntry> {
         // the profile's kind stands.
         let kind = device.shown_kind(profile.map(|p| p.device_kind.as_str()));
         let firmware = if kind == walkman::KIND_IPOD {
-            walkman::ipod_firmware_known(
-                &device.internal,
-                profile.map(|p| p.ipod_firmware.as_str()).unwrap_or(""),
-            )
-            .map(|f| f.short_label().to_string())
-            .unwrap_or_default()
+            let setting = profile.map_or("", |p| p.ipod_firmware.as_str());
+            drives.firmware(&device.internal, setting).to_string()
         } else {
             String::new()
         };
@@ -5738,7 +5754,7 @@ fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
         ])
         .split(area);
     draw_header(frame, chunks[0], app);
-    let entries = device_entries(&app.config);
+    let entries = device_entries(&app.config, app.drives.view());
     let plugged = entries.iter().filter(|e| e.device.is_some()).count();
     let block = Block::default()
         .title(format!(
@@ -6032,13 +6048,13 @@ fn meter_stack_height(show_dest: bool) -> u16 {
     3 + 3 + if show_dest { 3 } else { 0 }
 }
 
-fn current_audio_path(config: &AppConfig, message: &str) -> Option<PathBuf> {
+fn current_audio_path(drives: &DriveView, message: &str) -> Option<PathBuf> {
     let (root, rel) = if let Some(rel) = message.strip_prefix("+ ") {
-        (config.source_dir(), rel)
+        (&drives.source, rel)
     } else if let Some(rel) = message.strip_prefix("~ ") {
-        (config.source_dir(), rel)
+        (&drives.source, rel)
     } else if let Some(rel) = message.strip_prefix("- ") {
-        (config.dest_drive(), rel)
+        (&drives.dest, rel)
     } else {
         return None;
     };
@@ -6046,7 +6062,7 @@ fn current_audio_path(config: &AppConfig, message: &str) -> Option<PathBuf> {
     if !storage::is_audio(name) {
         return None;
     }
-    Some(PathBuf::from(storage::join(&root, &[rel])))
+    Some(PathBuf::from(storage::join(root, &[rel])))
 }
 
 fn prepare_art(app: &App, path: &Path, width: u16, height: u16) {
@@ -6304,7 +6320,7 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
             inner,
         );
     } else if let Some(art_area) = art_area {
-        let path = current_audio_path(&app.config, &p.message);
+        let path = current_audio_path(app.drives.view(), &p.message);
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::default().fg(Color::DarkGray));
@@ -6594,8 +6610,10 @@ fn action_enabled(config: &AppConfig, action: &str) -> bool {
     }
     if action == "eject" {
         // ADB/MTP players are not mounted volumes; there is nothing to eject.
-        return !storage::is_remote(&config.internal_drive())
-            && !storage::is_remote(&config.dest_drive());
+        // Both folders of one are such addresses, so no drive has to be asked.
+        let saved = config.settings.active_profile();
+        return !saved.is_some_and(|p| storage::is_remote(&p.internal_drive))
+            && !storage::is_remote(&config.sd_drive());
     }
     // Rockbox writes `.scrobbler.log`; AudioMuse mixes become iPod playlists.
     !(cinder_only(action) && config.is_android())
@@ -6713,6 +6731,11 @@ pub fn run() -> Result<Next> {
         app.poll_podcasts();
         app.poll_updates();
         app.load_settings();
+        app.drives.poll(&app.config, app.busy);
+        if app.plan_shown && !app.busy {
+            // built here when a setting it depends on changed, not in `draw`
+            let _ = app.plan_diff();
+        }
         PLACEMENTS.with_borrow_mut(Vec::clear);
         COVERS.with_borrow_mut(Vec::clear);
         terminal.draw(|f| draw(f, &app))?;
@@ -6749,6 +6772,7 @@ pub fn run() -> Result<Next> {
     if let Some(images) = images.as_mut() {
         let _ = images.clear(&mut std::io::stdout());
     }
+    app.drives.finish();
     result.map(|()| match app.restart {
         true => Next::Restart,
         false => Next::Quit,
@@ -7351,6 +7375,83 @@ mod dest_bar_tests {
         assert!(app.plan_diff().is_none());
     }
 
+    /// `draw` panics in tests when a screen asks a drive (`storage::Drawing`),
+    /// so this only has to give each screen something to show.
+    #[test]
+    fn no_screen_asks_a_drive() {
+        use super::Screen;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let library = folder("library");
+        let (internal, sd) = (folder("WALKMAN/MUSIC"), folder("CARD/MUSIC"));
+        for kind in ["cinder", "stock", "android-walkman", "ipod", "zune"] {
+            let mut app = settings_app(kind);
+            app.config.settings.source_dir = library.clone();
+            app.config.set_internal_drive(&internal);
+            app.config.set_sd_drive(&sd);
+            app.config.detected = devices_app().config.detected;
+            app.config.detected[1].internal = internal.clone();
+            app.set_report(Some(crate::sync::ScanReport {
+                plan: Some(crate::sync::LibraryPlan::default()),
+                ..Default::default()
+            }));
+            app.plan_shown = true;
+            app.preview = app.preview_page();
+            let (held, budget) = crate::picker::Picker::inputs(&app.config, app.report.as_ref());
+            app.picker = Some(crate::picker::Picker::load(&app.config, &held, budget));
+            for read in [false, true] {
+                if read {
+                    app.drives.read_now(&app.config);
+                }
+                for screen in [
+                    Screen::Welcome,
+                    Screen::Dashboard,
+                    Screen::Settings,
+                    Screen::Text,
+                    Screen::Likes,
+                    Screen::Devices,
+                    Screen::Picker,
+                    Screen::Podcasts,
+                    Screen::Preview,
+                    Screen::Prompt,
+                    Screen::Confirm,
+                ] {
+                    app.overlay_parent = Screen::Dashboard;
+                    app.screen = screen;
+                    app.load_settings();
+                    render(&app, 140, 45);
+                }
+            }
+            app.screen = Screen::Dashboard;
+            let body = render(&app, 140, 45);
+            assert!(
+                body.contains(" connected") && !body.contains("not connected"),
+                "{kind}: {body}"
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "a drive was asked while drawing")]
+    fn asking_a_drive_while_drawing_fails_a_test() {
+        let _drawing = crate::storage::Drawing::start();
+        crate::storage::disk_usage("/");
+    }
+
+    #[test]
+    fn a_drive_with_a_limit_is_not_asked_for_its_free_space() {
+        let mut app = settings_app("cinder");
+        app.config.set_internal_max_gb(2.0);
+        let asked = || panic!("asked");
+        assert_eq!(app.config.budget_bytes(true, 0, asked), 2 << 30);
+        // no limit on the card; a drive that says nothing sets none either
+        assert_eq!(app.config.budget_bytes(false, 5, || None), 0);
+    }
+
     #[test]
     fn this_sync_waits_for_a_preview_or_a_music_change() {
         let mut app = super::App::new();
@@ -7537,7 +7638,7 @@ mod dest_bar_tests {
             .get_mut("cccc0003")
             .unwrap()
             .selection = chosen.clone();
-        let entries = super::device_entries(&app.config);
+        let entries = super::device_entries(&app.config, app.drives.view());
         let wm1a = entries.iter().position(|e| e.name == "WM1A").unwrap();
         assert_eq!(
             entries[wm1a].music, "chosen: 1 artist",
@@ -7577,7 +7678,7 @@ mod dest_bar_tests {
     #[test]
     fn devices_screen_lists_plugged_then_saved_players() {
         let app = devices_app();
-        let entries = super::device_entries(&app.config);
+        let entries = super::device_entries(&app.config, app.drives.view());
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["Black Walkman", "IPOD", "WM1A"]);
         assert!(entries[0].active && entries[0].device.is_some());
@@ -7714,7 +7815,7 @@ mod dest_bar_tests {
         profile.device_kind = KIND_ANDROID.into();
         app.config.detected[0].kind = KIND_IPOD.into();
         app.config.detected[0].evident_kind = KIND_IPOD.into();
-        let entries = super::device_entries(&app.config);
+        let entries = super::device_entries(&app.config, app.drives.view());
         assert_eq!(entries[0].kind, KIND_IPOD);
         // With no marker to prove a kind, the profile's kind still wins.
         app.config.detected[0] = DetectedDevice {
@@ -7722,7 +7823,10 @@ mod dest_bar_tests {
             evident_kind: String::new(),
             ..app.config.detected[0].clone()
         };
-        assert_eq!(super::device_entries(&app.config)[0].kind, KIND_ANDROID);
+        assert_eq!(
+            super::device_entries(&app.config, app.drives.view())[0].kind,
+            KIND_ANDROID
+        );
     }
 
     #[test]

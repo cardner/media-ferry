@@ -315,10 +315,45 @@ pub fn parent(path: &str) -> String {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static DRAWING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Test seam. While it is kept, asking a drive on this thread panics.
+#[cfg(test)]
+pub(crate) struct Drawing;
+
+#[cfg(test)]
+impl Drawing {
+    pub fn start() -> Self {
+        DRAWING.set(true);
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for Drawing {
+    fn drop(&mut self) {
+        DRAWING.set(false);
+    }
+}
+
+/// Called before a drive is asked anything, which can take seconds: not to be
+/// done while drawing (see `tui/drives.rs`). Checked in tests only.
+#[track_caller]
+pub(crate) fn asks_a_drive(path: &str) {
+    #[cfg(test)]
+    assert!(!DRAWING.get(), "a drive was asked while drawing: {path}");
+    let _ = path;
+}
+
+#[track_caller]
 pub fn isdir(path: &str) -> bool {
     if path.is_empty() {
         return false;
     }
+    asks_a_drive(path);
     match scheme(path) {
         Scheme::Adb => adb_isdir(path),
         Scheme::Mtp => mtp_isdir(path),
@@ -327,10 +362,12 @@ pub fn isdir(path: &str) -> bool {
     }
 }
 
+#[track_caller]
 pub fn exists(path: &str) -> bool {
     if path.is_empty() {
         return false;
     }
+    asks_a_drive(path);
     match scheme(path) {
         Scheme::Adb => adb_exists(path),
         Scheme::Mtp => mtp_isdir(path),
@@ -372,10 +409,12 @@ pub fn label(path: &str) -> String {
     }
 }
 
+#[track_caller]
 pub fn disk_usage(path: &str) -> Option<(u64, u64)> {
     if path.is_empty() {
         return None;
     }
+    asks_a_drive(path);
     match scheme(path) {
         Scheme::Fs => fs2_usage(path),
         Scheme::Mtp => mtp_disk_usage(path),
