@@ -713,6 +713,46 @@ impl Podcasts {
         }
     }
 
+    /// Gives the episodes listed by show their real dates, where the database
+    /// has none or only 1 January of the year, which iTunes writes when it
+    /// can't read the date in the file. `date_of` reads it, by path.
+    pub fn date_by_file(&mut self, date_of: impl Fn(&str) -> Option<i64>) {
+        for m in &mut self.mhits {
+            let path = location_of(m);
+            if !self.by_show.contains(&path.to_lowercase()) {
+                continue;
+            }
+            let new_year = format!("{:04}-01-01T00:00:00Z", m.get_u32(0x34));
+            let new_year = crate::podcast::xml::date(&new_year).map_or(0, mac);
+            if [0, new_year].contains(&m.get_u32(RELEASED)) {
+                if let Some(date) = date_of(&path) {
+                    m.set_u32(RELEASED, mac(date));
+                }
+            }
+        }
+    }
+
+    /// Numbers the episodes of each show listed by show from 1, the newest:
+    /// Composers, Artists and Albums list an album by disc and track number.
+    fn number_newest_first(&mut self) {
+        let mut shows: HashMap<String, Vec<&mut Chunk>> = HashMap::new();
+        for m in &mut self.mhits {
+            let show = Self::show_of(m).to_lowercase();
+            if !show.is_empty() && self.by_show.contains(&location_of(m).to_lowercase()) {
+                shows.entry(show).or_default().push(m);
+            }
+        }
+        for mut episodes in shows.into_values() {
+            episodes.sort_by_key(|m| newest_first(m));
+            for (nr, m) in (1..).zip(episodes) {
+                m.set_u32(0x2C, nr);
+                for total_or_disc in [0x30, 0x5C, 0x60] {
+                    m.set_u32(total_or_disc, 0);
+                }
+            }
+        }
+    }
+
     /// Takes out playlists made elsewhere that only repeat the one of a show:
     /// all its episodes, or all but those this app added since. Returns their
     /// names. Call it after `apply_tracks`.
@@ -834,6 +874,7 @@ impl Podcasts {
             self.live.insert(id);
             m.set_u32(0x10, id);
         }
+        self.number_newest_first();
     }
 
     /// The new id of a track of the old database; None for an episode that is
@@ -1485,5 +1526,43 @@ mod tests {
             2
         );
         assert!(podcasts.drop_repeats(&mut db).is_empty());
+    }
+
+    #[test]
+    fn episodes_listed_by_show_are_numbered_newest_first() {
+        let mut podcasts = Podcasts::default();
+        // (file, show, track number, disc, released, year)
+        let day = |d: &str| crate::podcast::xml::date(d).unwrap();
+        for (file, show, nr, disc, released, year) in [
+            ("old", "A", 1, 2, day("2024-03-01T00:00:00Z"), 2024),
+            ("new", "A", 7, 1, day("2025-03-01T00:00:00Z"), 2025),
+            ("guess", "A", 1, 0, day("2022-01-01T00:00:00Z"), 2022),
+            ("unknown", "A", 3, 0, 0, 0),
+            ("b", "B", 9, 0, day("2025-01-02T00:00:00Z"), 2025),
+            ("theirs", "C", 5, 1, day("2022-01-01T00:00:00Z"), 2022),
+        ] {
+            let mut t = track(&format!("Music/{file}.mp3"), file, "Host", show);
+            (t.podcast, t.track_nr, t.disc_nr) = (true, nr, disc);
+            (t.released, t.year) = (released, year);
+            podcasts.add(&t, &[0; 8]);
+        }
+        let mine = ["old", "new", "guess", "unknown", "b"].map(|f| format!("music/{f}.mp3"));
+        podcasts.by_show(&HashSet::from(mine), false);
+        podcasts.date_by_file(|path| match path {
+            "Music/guess.mp3" => Some(day("2024-12-26T06:10:00Z")),
+            "Music/unknown.mp3" => None,
+            _ => panic!("{path} has a date, or is not listed by show"),
+        });
+        podcasts.number_from(1000);
+        let listed = podcasts.master_tracks();
+        let named = |i: &u32| listed[*i as usize].title.as_str();
+        // the index behind Composers
+        let order = sort_order(0x12, &listed);
+        let order: Vec<&str> = order.iter().map(named).collect();
+        assert_eq!(order, ["new", "guess", "old", "unknown", "b"]);
+        let numbers = |m: &Chunk| (text_of(m, TITLE), m.get_u32(0x2C), m.get_u32(0x5C));
+        let all: Vec<_> = podcasts.mhits.iter().map(numbers).collect();
+        assert!(all.contains(&("theirs".into(), 5, 1)), "{all:?}");
+        assert!(all.contains(&("b".into(), 1, 0)), "{all:?}");
     }
 }
