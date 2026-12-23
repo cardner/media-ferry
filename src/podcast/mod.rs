@@ -25,7 +25,7 @@ pub mod screen;
 pub mod search;
 pub mod store;
 pub mod sync;
-mod xml;
+pub(crate) mod xml;
 
 use sha2::{Digest, Sha256};
 

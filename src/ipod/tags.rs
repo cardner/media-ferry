@@ -318,6 +318,75 @@ pub fn artist_ids(path: &Path) -> (Option<String>, Option<String>) {
     )
 }
 
+/// When an episode came out (Unix seconds), from its ID3 tag's release time.
+/// Some podcast apps write that as "2/6/2025 11:43 AM", which is no ID3 time:
+/// `lofty` leaves it out, and iTunes then takes 1 January of the year.
+pub fn release_time(path: &Path) -> Option<i64> {
+    let mut f = File::open(path).ok()?;
+    let mut head = [0u8; 10];
+    f.read_exact(&mut head).ok()?;
+    let syncsafe = |b: &[u8]| b.iter().fold(0u32, |n, b| n << 7 | u32::from(b & 0x7F));
+    // not one whose frames are scrambled or that has an extended header
+    if &head[..3] != b"ID3" || !(3..=4).contains(&head[3]) || head[5] & 0xC0 != 0 {
+        return None;
+    }
+    let mut left = u64::from(syncsafe(&head[6..]));
+    while left > 10 {
+        let mut frame = [0u8; 10];
+        f.read_exact(&mut frame).ok()?;
+        if frame[0] == 0 {
+            return None; // padding
+        }
+        let size = if head[3] == 4 {
+            syncsafe(&frame[4..8])
+        } else {
+            u32::from_be_bytes([frame[4], frame[5], frame[6], frame[7]])
+        };
+        left = left.checked_sub(10 + u64::from(size))?;
+        if &frame[..4] != b"TDRL" {
+            f.seek(SeekFrom::Current(i64::from(size))).ok()?;
+            continue;
+        }
+        let mut text = vec![0u8; size.min(200) as usize];
+        f.read_exact(&mut text).ok()?;
+        // ASCII in any of ID3's encodings, past the byte that names it
+        let text: String = text
+            .iter()
+            .skip(1)
+            .filter(|b| b.is_ascii() && **b != 0)
+            .map(|b| char::from(*b))
+            .collect();
+        return release_text(text.trim());
+    }
+    None
+}
+
+/// "2025-02-06T11:43:00" or "2/6/2025 11:43 AM", the month first. A bare year
+/// says too little.
+fn release_text(text: &str) -> Option<i64> {
+    if !text.contains('/') {
+        return text.get(..10).and_then(|_| crate::podcast::xml::date(text));
+    }
+    let mut words = text.split_whitespace();
+    let mut day = words.next()?.split('/').map(|n| n.parse::<u32>().ok());
+    let (m, d, y) = (day.next()??, day.next()??, day.next()??);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || !(1970..=2100).contains(&y) {
+        return None;
+    }
+    let mut time = words.next().unwrap_or("0:00").split(':');
+    let mut hour = time.next()?.parse::<u32>().ok()?;
+    let minute = time.next()?.parse::<u32>().ok()?;
+    match words.next().map(str::to_ascii_uppercase).as_deref() {
+        Some("AM") => hour %= 12,
+        Some("PM") => hour = hour % 12 + 12,
+        _ => {}
+    }
+    if hour > 23 || minute > 59 {
+        return None;
+    }
+    crate::podcast::xml::date(&format!("{y:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:00Z"))
+}
+
 pub fn read(path: &Path) -> Result<TagInfo> {
     let ext = ext_of(&path.to_string_lossy());
     let tagged = open_tagged(path)?;
@@ -564,5 +633,54 @@ mod tests {
             split(["Rock; Pop".to_string(), "Pop".to_string()].into_iter()),
             vec!["Rock", "Pop"]
         );
+    }
+
+    #[test]
+    fn release_times_podcast_apps_write() {
+        let at = |s: &str| crate::podcast::xml::date(s);
+        assert_eq!(
+            release_text("2/6/2025 11:43 AM"),
+            at("2025-02-06T11:43:00Z")
+        );
+        assert_eq!(
+            release_text("12/26/2024 3:50 PM"),
+            at("2024-12-26T15:50:00Z")
+        );
+        assert_eq!(
+            release_text("6/5/2025 12:05 AM"),
+            at("2025-06-05T00:05:00Z")
+        );
+        assert_eq!(
+            release_text("2025-02-06T11:43:00"),
+            at("2025-02-06T11:43:00Z")
+        );
+        for no in [
+            "",
+            "2025",
+            "26/12/2024 6:00 AM",
+            "2/6",
+            "2/6/2025 x:1",
+            "soon",
+        ] {
+            assert_eq!(release_text(no), None, "{no}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("e.mp3");
+        let mut frames = Vec::new();
+        for (id, text) in [(b"TYER", "\x002022"), (b"TDRL", "\x002/6/2025 11:43 AM")] {
+            frames.extend(id);
+            frames.extend((text.len() as u32).to_be_bytes());
+            frames.extend([0, 0]);
+            frames.extend(text.as_bytes());
+        }
+        frames.extend([0; 30]);
+        let mut file = b"ID3\x03\0\0\0\0\0".to_vec();
+        file.push(frames.len() as u8);
+        file.extend(&frames);
+        std::fs::write(&path, &file).unwrap();
+        assert_eq!(release_time(&path), at("2025-02-06T11:43:00Z"));
+        std::fs::write(&path, &file[..40]).unwrap();
+        assert_eq!(release_time(&path), None);
     }
 }

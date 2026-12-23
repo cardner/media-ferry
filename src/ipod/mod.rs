@@ -1298,6 +1298,7 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
     if early {
         let mine = opts.episodes.iter().map(|e| e.path.to_lowercase());
         podcasts.by_show(&mine.collect(), opts.all_podcasts_by_show);
+        podcasts.date_by_file(|path| tags::release_time(&root.join(path)));
     }
     podcasts.number_from(last_id.max(999) + 1);
 
