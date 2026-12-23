@@ -409,6 +409,10 @@ pub struct LikesConfig {
     /// `ipod_on_the_go_likes`, copied in at load).
     #[serde(skip)]
     pub ipod_otg_likes: bool,
+    /// The player always takes its liked songs (`Selection::likes`, copied in
+    /// at load), so an iPod's Liked Songs also lists those still to be copied.
+    #[serde(skip)]
+    pub always_liked: bool,
     /// Zune: the player (`zune://<serial>`) and the MTPZ key file setting,
     /// copied in at load. Its hearts are the device's likes.
     #[serde(skip)]
@@ -448,6 +452,7 @@ impl Default for LikesConfig {
             device_import: true,
             device_kind: String::new(),
             ipod_otg_likes: false,
+            always_liked: false,
             zune_root: String::new(),
             zune_key_file: String::new(),
             allow_same_volume: false,
@@ -493,6 +498,7 @@ impl LikesConfig {
         config.ipod_otg_likes = settings
             .active_profile()
             .is_some_and(|p| p.ipod_on_the_go_likes);
+        config.always_liked = settings.active_profile().is_some_and(|p| p.selection.likes);
         config.allow_same_volume = settings
             .active_profile()
             .is_some_and(|p| p.allow_same_volume);
@@ -1428,6 +1434,10 @@ pub struct SourceView {
     /// (`State::zune_handles`) can count as un-hearted: a track deleted or
     /// sent again (a new object, no rating) is not one you took the heart off.
     pub handles: Option<BTreeMap<String, u32>>,
+    /// An iPod: the keys of every track on it, liked or not. Only one of these
+    /// can count as unliked there: a track a sync took off is not one whose
+    /// stars you lowered.
+    pub held: Option<HashSet<String>>,
 }
 
 impl SourceView {
@@ -1598,7 +1608,9 @@ pub fn gather(
                     .map(|t| t.row.id)
                     .collect();
                 view.available = true;
-                view.tracks = ipod_keys(&tracks, &state.liked)
+                let keys = ipod_keys(&tracks, &state.liked);
+                view.held = Some(keys.values().map(|(k, _)| k.clone()).collect());
+                view.tracks = keys
                     .into_iter()
                     .filter(|(id, _)| five_star.contains(id))
                     .map(|(_, km)| km)
@@ -1702,9 +1714,11 @@ pub fn build_plan(
                 .and_then(|then| then.get(key))
                 .is_some_and(|h| now.get(key) == Some(h)),
         };
+        // an iPod: only stars lowered on a track still there
+        let still_held = |key: &str| view.held.as_ref().map_or(true, |held| held.contains(key));
         if seen_before && !view.additive_only {
             for key in previous.keys.keys() {
-                if !view.tracks.contains_key(key) && same_object(key) {
+                if !view.tracks.contains_key(key) && same_object(key) && still_held(key) {
                     removed_by
                         .entry(key.clone())
                         .or_default()
@@ -1803,8 +1817,8 @@ pub fn build_plan(
                 }
                 if !vols.is_empty() && !placed {
                     plan.off_device.push(key.clone());
-                    // an iPod lists it anyway: the sync that follows copies it
-                    if config.device_kind == KIND_IPOD {
+                    // liked songs always on: the sync that follows copies it
+                    if config.device_kind == KIND_IPOD && config.always_liked {
                         plan.playlist
                             .entry(vols[0].root.clone())
                             .or_default()
@@ -2714,7 +2728,33 @@ mod stock_tests {
     }
 
     #[test]
-    fn ipod_liked_songs_live_in_ipod_control_and_list_missing_tracks() {
+    fn a_liked_track_taken_off_an_ipod_stays_liked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        // Song 0 is still liked, Song 1 had its stars lowered
+        rated_ipod(root, [100, 40, 0]);
+        let config = LikesConfig {
+            device_kind: KIND_IPOD.into(),
+            ..stock_config(&root.to_string_lossy())
+        };
+        let index = LibraryIndex::default();
+        let mut state = State::default();
+        for title in ["Song 0", "Song 1", "Gone"] {
+            let (key, m) = meta("Queen", title);
+            state.liked.insert(key, m);
+        }
+        // all three were liked on the iPod; a sync has since removed Gone
+        state.set_snapshot(&config.device_snapshot_key(), state.liked.clone());
+        let views = gather(&config, &index, None, &state);
+        let plan = build_plan(&config, &index, views, &state);
+        let liked = |title: &str| plan.desired.contains_key(&meta("Queen", title).0);
+        assert!(liked("Song 0"));
+        assert!(!liked("Song 1"), "unliked on the iPod");
+        assert!(liked("Gone"), "taken off, not unliked");
+    }
+
+    #[test]
+    fn ipod_liked_songs_live_in_ipod_control_and_list_what_is_on_it() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let music = root.join("iPod_Control").join("Music");
@@ -2722,7 +2762,7 @@ mod stock_tests {
         fs::create_dir_all(music.join(&on_ipod).parent().unwrap()).unwrap();
         fs::write(music.join(&on_ipod), b"x").unwrap();
         let root_s = root.to_string_lossy().into_owned();
-        let config = LikesConfig {
+        let mut config = LikesConfig {
             device_kind: KIND_IPOD.into(),
             ..stock_config(&root_s)
         };
@@ -2746,8 +2786,14 @@ mod stock_tests {
             state.liked.insert(key, m);
         }
         let views = gather(&config, &index, None, &state);
+        let plan = build_plan(&config, &index, views.clone(), &state);
+        // 02 is not on the iPod, and nothing puts it there
+        assert_eq!(plan.playlist[&root_s], [on_ipod.clone()]);
+        assert_eq!(plan.off_device.len(), 1);
+
+        // liked songs always on: listed too, the sync that follows copies it
+        config.always_liked = true;
         let plan = build_plan(&config, &index, views, &state);
-        // 02 is not on the iPod yet: listed anyway, the sync that follows copies it
         let mut listed = plan.playlist[&root_s].clone();
         listed.sort();
         let mut want = vec![on_ipod.clone(), crate::ipod::short_path("Artist/02.flac")];

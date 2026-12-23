@@ -2097,6 +2097,7 @@ fn add_selection(
     };
     let mut lists = lists;
     lists.extend(crate::playlists::RemoteCache::load_matched(src).resolver_lists());
+    let mut liked: HashSet<String> = HashSet::new();
     if sel.likes {
         let index = crate::likes::LibraryIndex::from_catalog(src);
         let state = crate::likes::State::load(&crate::paths::likes_state_path());
@@ -2106,6 +2107,7 @@ fn add_selection(
             tracks.len(),
             state.liked.len()
         ));
+        liked.extend(tracks.iter().map(|t| storage::fold_rel(t)));
         lists.push(LibraryPlaylist {
             origin: crate::selection::LIKES.into(),
             name: "Liked Songs".into(),
@@ -2132,6 +2134,11 @@ fn add_selection(
         if reason != Reason::Library {
             plan.why
                 .insert(storage::fold_rel(&entry.rel_path), reason.describe());
+        }
+        if ipod && liked.contains(&storage::fold_rel(&entry.rel_path)) {
+            // the iPod's Liked Songs names it: a likes apply copies it at once
+            let device = plan.device_rel(&entry.rel_path);
+            plan.playlist_refs.insert(storage::fold_rel(&device));
         }
         plan.desired_files.insert(entry.rel_path.clone());
         plan.extra_files.push(entry);
@@ -2198,8 +2205,10 @@ pub(crate) fn library_playlist_files(playlist_dir: &str) -> Vec<PathBuf> {
 
 /// iPod: the library tracks that playlists will reference on the device (the
 /// library playlists, `/Playlists`, and playlists in the music folder such as
-/// Liked Songs and AudioMuse mixes) join the plan even when their folder was
-/// excluded or did not fit, so no playlist points at a missing file.
+/// AudioMuse mixes) join the plan even when their folder was excluded or did
+/// not fit, so no playlist points at a missing file. Not Liked Songs: the likes
+/// sync writes it unasked, so liked tracks go on only when something else
+/// chooses them or the selection's `likes` is on (`add_selection`).
 #[allow(clippy::too_many_arguments)]
 fn add_playlist_tracks(
     selection: &crate::selection::Selection,
@@ -2235,7 +2244,8 @@ fn add_playlist_tracks(
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            left_out.contains(&playlist_stem(&name))
+            MANAGED_PLAYLISTS.contains(&name.to_lowercase().as_str())
+                || left_out.contains(&playlist_stem(&name))
         };
         refs.extend(device_playlist_refs(&root, &folder, &skip));
     }
@@ -5480,6 +5490,60 @@ mod tests {
         );
         assert_eq!(ipod_entry_rel("#EXTINF:1,x", f, f), None);
         assert_eq!(ipod_entry_rel("/Podcasts/x.mp3", f, "Playlists"), None);
+    }
+
+    #[test]
+    fn liked_songs_on_an_ipod_bring_no_tracks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        for rel in ["A/X/1.flac", "B/Y/2.flac"] {
+            let p = lib.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, b"fLaC").unwrap();
+        }
+        let ipod = tmp.path().join("ipod");
+        crate::ipod::tests::fixture_ipod(&ipod, "000A27001234ABCD");
+        let music = ipod.join("iPod_Control/Music");
+        fs::create_dir_all(&music).unwrap();
+        let short = crate::ipod::short_path;
+        fs::write(
+            music.join("Liked Songs.m3u8"),
+            format!("#EXTM3U\n{}\n{}\n", short("A/X/1.flac"), short("B/Y/2.flac")),
+        )
+        .unwrap();
+        let mut config = test_config(&music.to_string_lossy(), crate::walkman::KIND_IPOD);
+        config.settings.source_dir = lib.to_string_lossy().into_owned();
+        config.settings.playlist_dir = String::new();
+        // only chosen music, and nothing chosen (just podcasts, say)
+        config.settings.active_profile_mut().selection.mode = crate::selection::Mode::Chosen;
+        let cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
+        let planned = |config: &AppConfig| {
+            let mut r = SyncResult::default();
+            build_library_plan(config, &mut r, &HashMap::new(), &cat, None).unwrap()
+        };
+        let plan = planned(&config);
+        assert!(plan.desired_files.is_empty(), "{:?}", plan.desired_files);
+        assert!(build_copy_jobs(&config, &plan, &HashMap::new()).is_empty());
+
+        // a liked song this app copied earlier is no longer kept for the list
+        let mut scan = DeviceScan::default();
+        scan.files
+            .insert(storage::fold_rel(&short("B/Y/2.flac")), (4, 1.0));
+        let mut stale = Vec::new();
+        collect_stale_files(&plan, &scan, &|_| true, &mut stale, &mut |_, _, _| {});
+        assert_eq!(stale, [storage::fold_rel(&short("B/Y/2.flac"))]);
+
+        // choosing one of them brings that one
+        config.settings.active_profile_mut().selection.include =
+            vec![crate::selection::Rule::Artist { artist: "A".into() }];
+        let plan = planned(&config);
+        // on Windows a walked path can mix the two separators
+        let desired: Vec<String> = plan
+            .desired_files
+            .iter()
+            .map(|d| d.replace('\\', "/"))
+            .collect();
+        assert_eq!(desired, ["A/X/1.flac"]);
     }
 
     #[test]

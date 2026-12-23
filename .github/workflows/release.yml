@@ -3,7 +3,8 @@ name: release
 # A v* tag builds, tests the installers and leaves a draft release, to be
 # signed (scripts/sign-release.sh) and published by hand: that is what makes
 # `releases/latest` move. A pull request that changes any of this does the same
-# without the release.
+# without the release. Builds made in GitHub Actions are the production app; any
+# other is Media Ferry Dev (src/channel.rs), which the installer tests refuse.
 on:
   push:
     tags: ["v*"]

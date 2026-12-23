@@ -24,6 +24,11 @@ pub const CAP: Color = Color::Rgb(22, 27, 34);
 /// The row under the cursor.
 pub const CURSOR: Color = Color::Rgb(43, 36, 18);
 pub const AMBER: Color = Color::Rgb(255, 176, 32);
+/// The app's name in the title rows: amber, or blue in a dev build.
+pub const LOGO: Color = {
+    let (r, g, b) = crate::channel::LOGO;
+    Color::Rgb(r, g, b)
+};
 pub const AMBER_SOFT: Color = Color::Rgb(255, 207, 115);
 pub const GREEN: Color = Color::Rgb(74, 222, 128);
 pub const RED: Color = Color::Rgb(255, 138, 138);
@@ -94,7 +99,7 @@ pub fn page_title(name: &str, detail: &str) -> Line<'static> {
         Span::styled(" ‹ Menu   ", Style::default().fg(TEXT)),
         Span::styled(
             "MEDIA FERRY",
-            Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+            Style::default().fg(LOGO).add_modifier(Modifier::BOLD),
         ),
         Span::styled(" › ", Style::default().fg(SEP)),
         Span::styled(

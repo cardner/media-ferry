@@ -59,7 +59,8 @@ On an iPod (RepriseOS, Apple firmware or RockWheel) a like is a **5-star rating*
 - Tracks liked elsewhere are set to 5 stars, overwriting a lower rating. The old rating is remembered and put back if the track is unliked later.
 - A 5-star rating you gave on the iPod is never cleared by an unlike made elsewhere (the log says so).
 - New ratings reach the iPod with the next iTunesDB write: **Sync library** runs the likes sync just before writing the iTunesDB, and **5 Likes ▸ apply** rewrites it straight after.
-- `Liked Songs.m3u8` is still written as a playlist to browse.
+- Only lowering the stars of a track still on the iPod unlikes it. A track a sync takes off stays liked.
+- `Liked Songs.m3u8` is still written as a playlist to browse. It lists the liked tracks on the iPod; it copies none unless *liked songs always on* (`L` in Choose music) is on for that iPod.
 
 **On RockWheel:** there is no iTunesDB, so ratings live in RockWheel's own library database (`/.rockbox/database_idx.tcd`, 0–10 half stars; 10 is 5 stars). The likes sync reads them from there (`ipod::tagcache`) and writes 5-star likes straight back, at once, as the firmware itself marks a change. The same rules as above apply. The ratings it raised are remembered in `.walkman-sync/rockwheel_likes.json`, and a copy of the database from before each write is kept in `.walkman-sync/rockwheel/database_idx.tcd.prev`. RockWheel picks the new ratings up when it leaves USB mode. `Liked Songs.m3u8` goes to `/Music`. On-The-Go likes do not apply.
 

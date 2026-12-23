@@ -92,6 +92,8 @@ cat > "$work/root/sync.json" <<EOF
 EOF
 
 cd "$repo"
+# built as GitHub would, so the README shows the production app
+GITHUB_ACTIONS=true \
 SONY_SYNC_ROOT="$work/root" \
 SONY_SYNC_CATALOG="$work/root/catalog.sqlite" \
 SONY_SYNC_CREDENTIALS="$media/.media-ferry/credentials.json" \
