@@ -34,6 +34,9 @@ pub const APP_TITLE: &str = "Media Ferry";
 pub const OLD_APP_TITLE: &str = "Walkman Sync";
 
 const DRIVE_REMOVABLE: u32 = 2;
+/// Built in, or an external hard disk or SSD: no SD card.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const DRIVE_FIXED: u32 = 3;
 const CINDER_MARKERS: &[&str] = &[
     "cinder_loved.tsv",
     "cinder_liked.conf",
@@ -119,6 +122,10 @@ pub struct DeviceProfile {
     /// Never remove or move files on the player: a sync only adds and updates.
     #[serde(default, skip_serializing_if = "is_false")]
     pub keep_existing: bool,
+    /// Sync even when this player's folder is on the drive the library is on.
+    /// See `target::Guard`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_same_volume: bool,
     /// What goes on this player: the whole library (default) or chosen
     /// artists, albums, tracks and playlists. See `selection.rs`.
     #[serde(
@@ -179,6 +186,7 @@ impl Default for DeviceProfile {
             sample_gb: 0.0,
             sample_seed: 0,
             keep_existing: false,
+            allow_same_volume: false,
             selection: crate::selection::Selection::default(),
             podcasts: Default::default(),
             ipod_podcasts_by_show: false,
@@ -246,6 +254,10 @@ pub struct SyncSettings {
     /// Nothing is synced, or saved over it, until it is fixed.
     #[serde(skip)]
     pub problem: String,
+    /// What the last look for players has to tell the user: a saved folder
+    /// dropped, or drives that may be the SD card. Shown once.
+    #[serde(skip)]
+    pub notices: Vec<String>,
 }
 
 /// Sync's per-service switches (Settings ▸ Sync).
@@ -308,6 +320,7 @@ impl Default for SyncSettings {
             zune_ffmpeg: String::new(),
             update_check: true,
             problem: String::new(),
+            notices: Vec::new(),
         }
     }
 }
@@ -761,7 +774,7 @@ pub fn ensure_fat_serial_marker(music_path: &str) {
         return;
     }
     let root = drive_root_of(music_path);
-    if !is_removable_volume(&root) {
+    if !is_removable_volume(&root) || storage::is_network_fs(&root) {
         return;
     }
     let serial = get_volume_serial(music_path);
@@ -1306,6 +1319,8 @@ pub struct VolumeCandidate {
     pub label: String,
     pub total: u64,
     pub free: u64,
+    /// `DRIVE_REMOVABLE` for media that comes out, as an SD card does; an
+    /// external hard disk or SSD is not, though it can be unplugged.
     pub drive_type: u32,
     /// `(USB device, logical unit)` the volume sits on, when the OS says.
     /// A Walkman shows its internal storage and SD card as two units of one
@@ -1313,7 +1328,8 @@ pub struct VolumeCandidate {
     pub physical: Option<(String, u32)>,
 }
 
-fn collect_candidates() -> Vec<VolumeCandidate> {
+/// Every mounted volume that could be a player or its SD card.
+pub fn mounted_volumes() -> Vec<VolumeCandidate> {
     #[cfg(windows)]
     {
         collect_windows()
@@ -1402,16 +1418,45 @@ fn collect_macos() -> Vec<VolumeCandidate> {
             let map = usb.get_or_insert_with(macos_usb_units);
             map.get(&bsd).or_else(|| map.get(whole_disk(&bsd))).cloned()
         });
+        // asked only of a volume that is not a player by its files
+        let drive_type = if has_walkman_marker(&root) || macos_removable_media(&root) {
+            DRIVE_REMOVABLE
+        } else {
+            DRIVE_FIXED
+        };
         found.push(VolumeCandidate {
             label: entry.file_name().to_string_lossy().into_owned(),
             root,
             total,
             free,
-            drive_type: DRIVE_REMOVABLE,
+            drive_type,
             physical,
         });
     }
     found
+}
+
+/// Whether the medium at `root` comes out of its drive.
+#[cfg(target_os = "macos")]
+fn macos_removable_media(root: &str) -> bool {
+    Command::new("diskutil")
+        .args(["info", root])
+        .output()
+        .is_ok_and(|out| removable_media(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Read `diskutil info`. A disk image says it is removable too.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn removable_media(info: &str) -> bool {
+    let value = |name: &str| {
+        info.lines()
+            .find_map(|l| l.trim().strip_prefix(name))
+            .map_or("", str::trim)
+    };
+    let protocol = value("Protocol:");
+    protocol == "Secure Digital"
+        || (protocol != "Disk Image"
+            && ["Removable", "Yes"].contains(&value("Removable Media:")))
 }
 
 /// What a Sony volume's `default-capability.xml` says about it.
@@ -1609,17 +1654,30 @@ fn is_walkman(c: &VolumeCandidate) -> bool {
     has_walkman_marker(&c.root)
 }
 
-pub fn detect_walkman_roots() -> (String, String) {
-    pick_walkman_roots(&collect_candidates())
+/// The one marked player among `volumes` and its SD card.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WalkmanRoots {
+    pub internal: String,
+    pub sd: String,
+    /// Volumes of which any could be the SD card: the user has to say.
+    pub unsure: Vec<String>,
 }
 
-/// `(player volume, SD card volume)` among mounted `candidates`.
-fn pick_walkman_roots(candidates: &[VolumeCandidate]) -> (String, String) {
-    let walkman = candidates.iter().find(|c| is_walkman(c));
-    let internal = walkman.map(|c| c.root.clone()).unwrap_or_default();
+/// The player volume and its SD card among mounted `candidates`. A volume is
+/// taken for the card only on evidence, the best first: it is on the player's
+/// own USB device, its serial is saved as this player's card, it says it is a
+/// card, or its medium comes out. Size says nothing: the largest volume is as
+/// likely a backup disk. Two that are as likely are left to the user.
+fn pick_walkman_roots(candidates: &[VolumeCandidate], settings: &SyncSettings) -> WalkmanRoots {
+    let player = candidates.iter().find(|c| is_walkman(c));
+    let internal = player.map(|c| c.root.clone()).unwrap_or_default();
+    let mut found = WalkmanRoots {
+        internal: internal.clone(),
+        ..WalkmanRoots::default()
+    };
     // An iPod has no card slot: never pair another volume with it.
     if !internal.is_empty() && has_named_marker(&internal, IPOD_MARKERS) {
-        return (internal, String::new());
+        return found;
     }
     let others: Vec<&VolumeCandidate> = candidates
         .iter()
@@ -1627,45 +1685,56 @@ fn pick_walkman_roots(candidates: &[VolumeCandidate]) -> (String, String) {
             internal.is_empty() || storage::fold_path(&c.root) != storage::fold_path(&internal)
         })
         .collect();
-    let mut card: Option<&VolumeCandidate> = None;
-    if !internal.is_empty() {
-        card = others
-            .iter()
-            .copied()
-            .filter(|c| c.drive_type == DRIVE_REMOVABLE)
-            .max_by_key(|c| c.total);
+    if others.is_empty() {
+        return found;
     }
-    if card.is_none() {
-        card = others
-            .iter()
-            .copied()
-            .filter(|c| SD_LABELS.iter().any(|l| c.label.eq_ignore_ascii_case(l)))
-            .max_by_key(|c| c.total);
+    let serial = |root: &str| get_volume_serial(&resolve_music_path(root, false));
+    let live = if internal.is_empty() {
+        String::new()
+    } else {
+        serial(&internal)
+    };
+    let cards: Vec<&str> = settings
+        .devices
+        .values()
+        .filter(|p| internal.is_empty() || (!live.is_empty() && p.internal_serial == live))
+        .map(|p| p.sd_serial.as_str())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let usb = player.and_then(|p| p.physical.as_ref()).map(|(d, _)| d);
+    let evidence: [&dyn Fn(&VolumeCandidate) -> bool; 4] = [
+        &|c| usb.is_some() && c.physical.as_ref().map(|(d, _)| d) == usb,
+        &|c| !cards.is_empty() && cards.contains(&serial(&c.root).as_str()),
+        &is_card_volume,
+        &|c| {
+            c.drive_type == DRIVE_REMOVABLE && (!internal.is_empty() || has_music_folder(&c.root))
+        },
+    ];
+    for shows in evidence {
+        let likely: Vec<&&VolumeCandidate> = others.iter().filter(|c| shows(c)).collect();
+        match likely.as_slice() {
+            [] => continue,
+            [card] => found.sd = card.root.clone(),
+            several => found.unsure = several.iter().map(|c| c.root.clone()).collect(),
+        }
+        break;
     }
-    if card.is_none() {
-        card = others
-            .iter()
-            .copied()
-            .filter(|c| c.drive_type == DRIVE_REMOVABLE && has_music_folder(&c.root))
-            .max_by_key(|c| c.total);
-    }
-    let sd = card.map(|c| c.root.clone()).unwrap_or_default();
-    (internal, sd)
+    found
 }
 
-pub fn detect_walkman_paths(android: bool) -> (String, String) {
-    let (internal_root, sd_root) = detect_walkman_roots();
-    let internal = if internal_root.is_empty() {
-        String::new()
-    } else {
-        resolve_music_path(&internal_root, android)
-    };
-    let sd = if sd_root.is_empty() {
-        String::new()
-    } else {
-        resolve_music_path(&sd_root, android)
-    };
-    (internal, sd)
+/// [`pick_walkman_roots`], with the music folders of the player and its card.
+pub fn detect_walkman_paths(
+    volumes: &[VolumeCandidate],
+    settings: &SyncSettings,
+    android: bool,
+) -> WalkmanRoots {
+    let mut found = pick_walkman_roots(volumes, settings);
+    for root in [&mut found.internal, &mut found.sd] {
+        if !root.is_empty() {
+            *root = resolve_music_path(root, android);
+        }
+    }
+    found
 }
 
 /// One player found on this computer right now.
@@ -1745,12 +1814,22 @@ impl DetectedDevice {
     }
 }
 
-/// Every volume that carries a player marker (Cinder, stock Sony, iPod, …).
-pub fn marked_volumes() -> Vec<VolumeCandidate> {
-    collect_candidates()
-        .into_iter()
-        .filter(is_walkman)
-        .collect()
+/// How many volumes carry a player marker (Cinder, stock Sony, iPod, …).
+pub fn marked_volumes(volumes: &[VolumeCandidate]) -> usize {
+    volumes.iter().filter(|c| is_walkman(c)).count()
+}
+
+/// Takes out the volumes a sync must not write to, such as the one the
+/// library is on. A volume with a player's files stays: it is a player, and
+/// the sync says why it will not write there.
+pub fn without_refused(
+    mut volumes: Vec<VolumeCandidate>,
+    guard: &crate::target::Guard,
+) -> Vec<VolumeCandidate> {
+    volumes.retain(|v| {
+        is_walkman(v) || guard.refusal(&resolve_music_path(&v.root, false)).is_none()
+    });
+    volumes
 }
 
 /// Players when more than one marked volume is mounted. Cinder and stock
@@ -1760,9 +1839,11 @@ pub fn marked_volumes() -> Vec<VolumeCandidate> {
 /// card (capability file `CARD`, or labelled like one) goes with the player whose saved profile
 /// knows its serial, or else with the only player that has no card. An
 /// unmarked card is paired only through a saved profile.
-pub fn detect_marked_devices(settings: &SyncSettings) -> Vec<DetectedDevice> {
-    let candidates = collect_candidates();
-    group_marked_devices(&candidates, settings)
+pub fn detect_marked_devices(
+    volumes: &[VolumeCandidate],
+    settings: &SyncSettings,
+) -> Vec<DetectedDevice> {
+    group_marked_devices(volumes, settings)
 }
 
 fn is_card_label(label: &str) -> bool {
@@ -1830,7 +1911,7 @@ fn group_marked_devices(
     let marked: Vec<&VolumeCandidate> = candidates.iter().filter(|c| is_walkman(c)).collect();
     let unmarked: Vec<(String, String)> = candidates
         .iter()
-        .filter(|c| !is_walkman(c) && c.drive_type == DRIVE_REMOVABLE)
+        .filter(|c| !is_walkman(c))
         .map(|c| {
             let music = resolve_music_path(&c.root, false);
             let serial = get_volume_serial(&music);
@@ -2590,9 +2671,104 @@ mod kind_tests {
             volume(&ipod, "SKINNY-BOY", 1 << 30),
             volume(&other, "SD", 8 << 40),
         ];
-        let (internal, sd) = pick_walkman_roots(&candidates);
-        assert_eq!(internal, ipod.to_string_lossy());
-        assert_eq!(sd, "");
+        let found = pick_walkman_roots(&candidates, &SyncSettings::default());
+        assert_eq!(found.internal, ipod.to_string_lossy());
+        assert_eq!(found.sd, "");
+    }
+
+    fn plain_volume(root: &Path, label: &str, total: u64, drive_type: u32) -> VolumeCandidate {
+        fs::create_dir_all(root.join("MUSIC")).unwrap();
+        VolumeCandidate {
+            root: root.to_string_lossy().into_owned(),
+            label: label.into(),
+            total,
+            free: 0,
+            drive_type,
+            physical: None,
+        }
+    }
+
+    /// December 2026: a player and the library's share, far bigger than any
+    /// card. The share was taken for the card, and 400 songs went into it.
+    #[test]
+    fn a_share_or_a_big_drive_is_never_taken_for_the_card() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |name: &str| tmp.path().join(name);
+        let cinder = cinder_volume(&at("WALKMAN"), "daf707e5", "WALKMAN", None);
+        let share = plain_volume(&at("Music"), "Music", 8 << 40, DRIVE_REMOVABLE);
+        let backup = plain_volume(&at("Backup"), "Backup", 4 << 40, DRIVE_FIXED);
+        let library = plain_volume(&at("Library"), "Library", 2 << 40, DRIVE_REMOVABLE);
+        storage::set_network_prefix_for_test(Some(share.root.clone()));
+        let guard = crate::target::Guard {
+            library: vec![library.root.clone()],
+            allow_same_volume: true, // all of it is in one temporary folder
+        };
+        let none = SyncSettings::default();
+        let look = |volumes: Vec<VolumeCandidate>| {
+            pick_walkman_roots(&without_refused(volumes, &guard), &none)
+        };
+        let others = || vec![share.clone(), backup.clone(), library.clone()];
+
+        let found = look([vec![cinder.clone()], others()].concat());
+        assert_eq!(found.internal, cinder.root);
+        assert_eq!((found.sd.as_str(), found.unsure.len()), ("", 0));
+        // no player at all, and each of them has a MUSIC folder
+        assert_eq!(look(others()), WalkmanRoots::default());
+        storage::set_network_prefix_for_test(None);
+    }
+
+    #[test]
+    fn a_card_is_known_by_evidence_not_by_size() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |name: &str| tmp.path().join(name);
+        let mut cinder = cinder_volume(&at("WALKMAN"), "daf707e5", "WALKMAN", None);
+        let backup = plain_volume(&at("Backup"), "Backup", 4 << 40, DRIVE_FIXED);
+        let card = plain_volume(&at("Untitled"), "Untitled", 1 << 36, DRIVE_REMOVABLE);
+        let none = SyncSettings::default();
+        let sd = |volumes: &[&VolumeCandidate], settings: &SyncSettings| {
+            let volumes: Vec<_> = volumes.iter().map(|v| (*v).clone()).collect();
+            pick_walkman_roots(&volumes, settings)
+        };
+
+        // media that comes out
+        assert_eq!(sd(&[&cinder, &backup, &card], &none).sd, card.root);
+        assert_eq!(sd(&[&backup, &card], &none).sd, card.root);
+        // two of them: the user has to say
+        let stick = plain_volume(&at("Stick"), "Stick", 1 << 38, DRIVE_REMOVABLE);
+        let found = sd(&[&cinder, &card, &stick], &none);
+        assert_eq!(found.sd, "");
+        assert_eq!(found.unsure, [card.root.clone(), stick.root.clone()]);
+        // a label, though the reader says the medium is fixed
+        let mut named = card.clone();
+        (named.label, named.drive_type) = ("SD_CARD".into(), DRIVE_FIXED);
+        assert_eq!(sd(&[&cinder, &backup, &named, &stick], &none).sd, named.root);
+        // the serial saved as this player's card, against a bigger stick
+        fs::write(at("Untitled").join(".sony-sync-serial"), "882c5dc4").unwrap();
+        let mut saved = SyncSettings::default();
+        let profile = DeviceProfile {
+            internal_serial: "daf707e5".into(),
+            sd_serial: "882c5dc4".into(),
+            ..DeviceProfile::default()
+        };
+        saved.devices.insert("daf707e5".into(), profile);
+        assert_eq!(sd(&[&cinder, &stick, &card], &saved).sd, card.root);
+        // the other unit of the player's own USB device
+        cinder.physical = Some(("usb-1".into(), 0));
+        let mut unit = card.clone();
+        unit.physical = Some(("usb-1".into(), 1));
+        assert_eq!(sd(&[&cinder, &stick, &unit], &none).sd, unit.root);
+    }
+
+    #[test]
+    fn media_that_comes_out_is_told_from_disks_and_images() {
+        let info = |protocol: &str, media: &str| {
+            format!("   Volume Name:   X\n   Protocol:                  {protocol}\n   Removable Media:           {media}\n")
+        };
+        assert!(removable_media(&info("Secure Digital", "Removable")));
+        assert!(removable_media(&info("USB", "Removable")));
+        assert!(!removable_media(&info("USB", "Fixed")));
+        assert!(!removable_media(&info("Disk Image", "Removable")));
+        assert!(!removable_media("Could not find disk: /Volumes/Music"));
     }
 
     /// The tree `ioreg -l -r -c IOUSBHostDevice` gives for a Walkman in USB

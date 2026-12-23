@@ -631,6 +631,7 @@ fn test_app_config(src: &Path, music: &Path, playlists: &Path) -> AppConfig {
         walkman::DeviceProfile {
             name: "test".into(),
             internal_serial: "serial-stale".into(),
+            allow_same_volume: true,
             internal_drive: music.to_string_lossy().into_owned(),
             dest: "internal".into(),
             internal_max_gb: 64.0,
@@ -977,4 +978,119 @@ fn trusted_fast_walks_keep_and_find_nested_files() {
     let shrunk = cat.refresh_source(root, fast, None);
     assert_eq!((shrunk.added, shrunk.removed), (0, 1));
     assert_eq!(cat.files_for(catalog::KIND_SOURCE, Some(root)).len(), 2);
+}
+
+/// Every file and folder under `root`, with what is in the files.
+fn everything(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut all: Vec<_> = walkdir::WalkDir::new(root)
+        .into_iter()
+        .flatten()
+        .map(|e| (e.path().to_path_buf(), fs::read(e.path()).unwrap_or_default()))
+        .collect();
+    all.sort();
+    all
+}
+
+/// The sync of 16 December 2026: the saved SD card is a folder in the
+/// library. Each step is also run by itself on a plan made for that folder,
+/// so none relies on another having looked.
+#[test]
+fn a_target_in_the_library_is_never_written_to() {
+    let tmp = TempDir::new().unwrap();
+    let _env = CatalogEnv::at(tmp.path());
+    let (mut config, src, _) = synced_player(tmp.path());
+    let copy = src.join("MUSIC");
+    for made in [false, true] {
+        if made {
+            fs::create_dir_all(copy.join("Old")).unwrap();
+            fs::write(copy.join("Old/gone.flac"), minimal_flac([9; 16])).unwrap();
+        }
+        for kind in [walkman::KIND_CINDER, walkman::KIND_STOCK, walkman::KIND_ANDROID] {
+            let profile = config.settings.active_profile_mut();
+            profile.device_kind = kind.into();
+            profile.internal_drive.clear();
+            profile.sd_drive = copy.to_string_lossy().into_owned();
+            profile.dest = "sd".into();
+            let before = everything(&src);
+
+            let mut report = scan(&config);
+            assert!(report.plan.is_none());
+            assert!(report.blocked.contains("inside your music library"), "{}", report.blocked);
+            let done = sync::sync_library(&config, &report, false, &mut |_, _, _| {});
+            assert_eq!(done.logs[1], "Nothing was changed.");
+
+            let job = CopyJob {
+                src: src.join("A/x/1.flac").to_string_lossy().into_owned(),
+                dst: copy.join("A/x/1.flac").to_string_lossy().into_owned(),
+                rel_path: "A/x/1.flac".into(),
+                ..CopyJob::default()
+            };
+            let copied = sync::execute_copies(&config, &[job], &mut |_, _, _| {});
+            assert_eq!((copied.copied, copied.failed), (0, 1));
+            let mut plan = LibraryPlan::default();
+            plan.playlist.insert("Mix.m3u8".into(), vec!["A/x/1.flac".into()]);
+            plan.library_playlists_read = true;
+            assert!(sync::write_playlist_files(&config, &plan)[0].contains("Will not write"));
+            report.stale_files = vec!["Old/gone.flac".into()];
+            report.plan = Some(plan);
+            sync::cleanup_stale(&config, &report, false, &mut |_, _, _| {});
+            let done = sync::sync_library(&config, &report, false, &mut |_, _, _| {});
+            assert!(done.logs[0].contains("Will not write"), "{:?}", done.logs);
+            assert!(everything(&src) == before, "{kind}: the library was changed");
+        }
+    }
+}
+
+/// The library's own drive: refused until it is allowed, then it works.
+#[test]
+fn the_librarys_drive_is_synced_to_only_when_allowed() {
+    let tmp = TempDir::new().unwrap();
+    let _env = CatalogEnv::at(tmp.path());
+    let (mut config, src, music) = synced_player(tmp.path());
+    fs::remove_file(music.join("B/y/3.flac")).unwrap();
+    config.settings.active_profile_mut().allow_same_volume = false;
+    let report = scan(&config);
+    assert!(report.blocked.contains("same drive"), "{}", report.blocked);
+    config.settings.active_profile_mut().allow_same_volume = true;
+    assert!(config.target_is_new());
+    let report = scan(&config);
+    let preview = sync::sync_library(&config, &report, true, &mut |_, _, _| {});
+    let line = format!("Writes to {}", music.display());
+    assert!(preview.logs.iter().any(|l| l.starts_with(&line)), "{:?}", preview.logs);
+    sync::sync_library(&config, &report, false, &mut |_, _, _| {});
+    assert_eq!(songs(&music), 3);
+    assert!(!config.target_is_new());
+    assert!(src.join("B/y/3.flac").is_file());
+}
+
+/// What the sync of December 2026 left in the library is not music of the
+/// library, also where the folder was indexed before and has not changed.
+#[test]
+fn a_synced_copy_in_the_library_is_left_out_of_it() {
+    let tmp = TempDir::new().unwrap();
+    let _env = CatalogEnv::at(tmp.path());
+    let (config, src, _) = synced_player(tmp.path());
+    let copy = src.join("MUSIC");
+    fs::create_dir_all(copy.join("A/x")).unwrap();
+    fs::write(copy.join("A/x/1.flac"), minimal_flac([0; 16])).unwrap();
+    for dir in [copy.join("A/x"), copy.join("A"), copy.clone(), src.clone()] {
+        age_dir(&dir, 1_700_000_000);
+    }
+    let count = || {
+        let cat = Catalog::open(None).unwrap();
+        cat.files_for(catalog::KIND_SOURCE, Some(&config.source_dir())).len()
+    };
+    scan(&config);
+    assert_eq!(count(), 4, "a folder of that name can be the library's");
+    let manifest = media_ferry::manifest::MANIFEST_NAME;
+    fs::write(copy.join(manifest), "#\n").unwrap();
+    age_dir(&copy, 1_700_000_000);
+    let report = scan(&config);
+    assert_eq!(count(), 3);
+    assert!(!report.plan.unwrap().source_files.contains_key("MUSIC"));
+    assert!(copy.join("A/x/1.flac").is_file(), "never deleted");
+    // without the manifest it is music again
+    fs::remove_file(copy.join(manifest)).unwrap();
+    scan(&config);
+    assert_eq!(count(), 4);
 }

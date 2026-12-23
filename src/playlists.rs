@@ -1072,6 +1072,11 @@ pub fn sync_step(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Vec<Stri
         );
         return logs;
     }
+    let target = root.join(&folder).to_string_lossy().into_owned();
+    if let Some(why) = config.refusal_for(&target) {
+        logs.push(format!("  {why}"));
+        return logs;
+    }
     let mut notes = Vec::new();
     let mut sources = Vec::new();
     match chosen_library_source(config, &index) {
@@ -1115,7 +1120,12 @@ pub fn sync_step(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Vec<Stri
     }
     remember(config, &sources, &mut notes);
     let plan = plan_chosen(config, &Device::ipod(&root, &folder), sources, &mut notes);
-    match apply_changes(&plan) {
+    // the services took a while to answer
+    let done = match config.refusal_for(&target) {
+        Some(why) => Err(why),
+        None => apply_changes(&plan),
+    };
+    match done {
         Ok((written, removed)) => {
             logs.push(format!(
                 "  {} playlist(s): {} written, {} unchanged, {removed} removed",
