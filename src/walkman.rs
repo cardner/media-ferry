@@ -980,17 +980,14 @@ pub fn drive_root_of(path: &str) -> String {
 }
 
 pub fn resolve_library_path(path: &str) -> String {
-    if path.is_empty() {
-        return path.to_string();
-    }
-    if Path::new(path).is_dir() || Path::new(path).is_file() {
-        return path.to_string();
-    }
-    if cfg!(windows) {
-        return path.to_string();
-    }
+    // asks the disk only about the one kind of path it could change: the
+    // library can be on a share, and every screen wants to know where it is
     let folded = path.replace('/', "\\");
-    if !folded.starts_with("\\\\") {
+    if cfg!(windows) || !folded.starts_with("\\\\") {
+        return path.to_string();
+    }
+    storage::asks_a_drive(path);
+    if Path::new(path).is_dir() || Path::new(path).is_file() {
         return path.to_string();
     }
     let parts: Vec<&str> = folded.split('\\').filter(|p| !p.is_empty()).collect();
@@ -1111,6 +1108,7 @@ pub fn ipod_firmware_known(saved: &str, setting: &str) -> Option<crate::ipod::Fi
     if saved.trim().is_empty() || storage::is_remote(saved) {
         return None;
     }
+    storage::asks_a_drive(saved);
     let root = ipod_volume_of(saved);
     root.is_dir()
         .then(|| crate::ipod::device::detect_firmware(&root))
@@ -2207,17 +2205,10 @@ pub fn bind_live_device(
     (created, created || before != after)
 }
 
-pub fn live_budget_bytes(path: &str, held: u64) -> u64 {
-    let Some((_, free)) = storage::disk_usage(path) else {
-        return 0;
-    };
-    budget_from_free(free, held)
-}
-
 /// The room a sync may fill: free space and what the plan replaces, less
 /// headroom. A budget of 0 means "unknown, no limit", so a player too full to
 /// take anything gets 1 byte: nothing fits.
-fn budget_from_free(free: u64, held: u64) -> u64 {
+pub fn budget_from_free(free: u64, held: u64) -> u64 {
     (free + held).saturating_sub(HEADROOM_BYTES).max(1)
 }
 

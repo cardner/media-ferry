@@ -41,7 +41,9 @@ fn escape(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
-fn shot(app: &App, name: &str) {
+fn shot(app: &mut App, name: &str) {
+    app.drives.read_now(&app.config);
+    let app = &*app;
     let out = std::env::var("README_SHOTS_OUT").expect("README_SHOTS_OUT");
     let mut terminal = Terminal::new(TestBackend::new(W, H)).unwrap();
     super::PLACEMENTS.with_borrow_mut(Vec::clear);
@@ -160,23 +162,23 @@ fn readme_shots() {
     seed_player();
     // Home: the active player, its space, and what a sync would change.
     let mut app = scanned();
-    shot(&app, "home");
+    shot(&mut app, "home");
 
     // Preview: the changes, grouped by why.
     app.do_plan();
-    shot(&app, "preview");
+    shot(&mut app, "preview");
 
     // Choose music.
     let (held, budget) = crate::picker::Picker::inputs(&app.config, app.report.as_ref());
     app.picker = Some(crate::picker::Picker::load(&app.config, &held, budget));
     app.screen = Screen::Picker;
-    shot(&app, "choose-music");
+    shot(&mut app, "choose-music");
 
     // Settings.
     app.page.go_to("selection");
     app.open_settings();
     app.load_settings();
-    shot(&app, "settings");
+    shot(&mut app, "settings");
 
     // A sync under way.
     let mut app = scanned();
@@ -231,7 +233,7 @@ fn readme_shots() {
     }
     app.busy = true;
     app.screen = Screen::Loading;
-    shot(&app, "syncing");
+    shot(&mut app, "syncing");
 
     // Devices, with the player pictures a terminal like iTerm2 shows.
     super::IMAGE_PROTOCOL.set(Some(crate::termimg::Protocol::Iterm));
@@ -262,7 +264,7 @@ fn readme_shots() {
         },
     ];
     app.screen = Screen::Devices;
-    shot(&app, "devices");
+    shot(&mut app, "devices");
     super::IMAGE_PROTOCOL.set(None);
 
     gifs(&app);
