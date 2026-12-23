@@ -69,6 +69,9 @@ pub struct PullResult {
     pub playlist_dir: String,
     /// The player's selection: playlists it leaves out are not written.
     pub selection: crate::selection::Selection,
+    /// The player's music folder, and what it is checked against at the write.
+    pub target: String,
+    pub guard: crate::target::Guard,
 }
 
 impl PullResult {
@@ -409,6 +412,12 @@ pub fn prepare(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> PullResult
         result.error = "Walkman internal volume is not connected".into();
         return result;
     }
+    if let Some(why) = config.refusal_for(&dest) {
+        result.error = why;
+        return result;
+    }
+    result.target.clone_from(&dest);
+    result.guard = config.guard();
     let root = walkman::volume_root(&dest);
     result.playlist_path = storage::join(&root, &[PLAYLIST_IMPORT]);
     result.score_path = storage::join(&root, &[SCORE_IMPORT]);
@@ -480,6 +489,12 @@ fn prepare_stock(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> PullResu
         result.error = "Walkman is not connected".into();
         return result;
     }
+    if let Some(why) = config.refusal_for(&dest) {
+        result.error = why;
+        return result;
+    }
+    result.target.clone_from(&dest);
+    result.guard = config.guard();
     result.stock = true;
     if config.is_ipod() {
         let Some((root, folder)) = crate::sync::ipod_layout(&dest) else {
@@ -584,6 +599,10 @@ fn ipod_plan(
 pub fn commit(preview: &PullResult, dry_run: bool) -> PullResult {
     let mut result = preview.clone();
     if !result.error.is_empty() || !result.skipped.is_empty() {
+        return result;
+    }
+    if let (Some(why), false) = (result.guard.refusal(&result.target), dry_run) {
+        result.error = why.to_string();
         return result;
     }
     if result.stock {

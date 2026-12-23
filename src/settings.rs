@@ -184,6 +184,9 @@ pub const ROWS: &[Row] = &[
         "Where the player's music is on this computer. Found by itself; type a path only if that is wrong."),
     row(Player, "Connection", "sd", "Music folder on its SD card", Text,
         "Where the SD card's music is on this computer. Found by itself.").only(|f| f.card_slot),
+    row(Player, "Connection", "same_volume", "Allow the library's own drive", Switch,
+        "Syncs even if the player's folder is on the drive your library is on. Off, such a sync is refused.")
+        .only(|f| !f.zune),
     row(Player, "Zune", "zune_check", "Test the connection", Run("test"),
         "Opens the Zune and signs in to it. Writes nothing.").only(|f| f.zune),
     row(Player, "Zune", "zune_keys", "Key file", Clearable,

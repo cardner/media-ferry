@@ -525,6 +525,10 @@ fn walk_fs(root: &str, dest: bool, keep: FileKeep) -> Vec<(String, u64, f64)> {
     }
     let mut stack = vec![root_path.to_path_buf()];
     while let Some(current) = stack.pop() {
+        // in the library, a folder a sync wrote is a copy of what is there
+        if !dest && current != root_path && crate::target::is_synced_copy(&current) {
+            continue;
+        }
         let Ok(read) = fs::read_dir(&current) else {
             continue;
         };
@@ -715,6 +719,8 @@ pub fn walk_source_dirs(
             subdirs: Vec<(PathBuf, String, String, f64)>,
             unreadable: Vec<String>,
             failed: bool,
+            /// Written by a sync: none of it is the library's.
+            copy: bool,
         }
         let batch = std::mem::take(&mut level);
         let visits: Vec<Visit> = pool.install(|| {
@@ -728,7 +734,15 @@ pub fn walk_source_dirs(
                     } else {
                         mtime
                     };
-                    let same = mtime > 0.0
+                    // a folder that did not change is not listed, so one named
+                    // as a sync names it is asked for a manifest
+                    let mut copy = !rel.is_empty()
+                        && path
+                            .file_name()
+                            .is_some_and(|n| n.eq_ignore_ascii_case("music"))
+                        && crate::target::is_synced_copy(&path);
+                    let same = !copy
+                        && mtime > 0.0
                         && prev_dirs
                             .get(&folded)
                             .is_some_and(|prev| (prev.mtime - mtime).abs() < 1e-6);
@@ -743,7 +757,11 @@ pub fn walk_source_dirs(
                         subdirs: Vec::new(),
                         unreadable: Vec::new(),
                         failed: false,
+                        copy,
                     };
+                    if copy {
+                        return visit;
+                    }
                     if same && trust_children {
                         // unchanged: the same files and subfolders as last time
                         for (child_fold, child_rel) in
@@ -763,6 +781,15 @@ pub fn walk_source_dirs(
                         visit.failed = true;
                         return visit;
                     };
+                    copy = !visit.rel.is_empty()
+                        && items
+                            .iter()
+                            .any(|i| i.file_name() == crate::manifest::MANIFEST_NAME);
+                    if copy {
+                        visit.copy = true;
+                        visit.same = false;
+                        return visit;
+                    }
                     for item in items {
                         let Ok(ft) = item.file_type() else {
                             continue;
@@ -826,7 +853,7 @@ pub fn walk_source_dirs(
             }
             // every folder is saved, so the list stays complete; one too new
             // to trust (or with no time) is saved with none and read again
-            let settled = v.mtime > 0.0 && started - v.mtime > DIR_SETTLE_SECS;
+            let settled = !v.copy && v.mtime > 0.0 && started - v.mtime > DIR_SETTLE_SECS;
             out.dirs
                 .push((v.folded, if settled { v.mtime } else { 0.0 }, v.rel));
             out.files.extend(v.files);

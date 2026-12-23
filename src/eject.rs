@@ -33,7 +33,12 @@ pub fn player_volumes(config: &AppConfig) -> Result<Vec<Volume>, String> {
     } else {
         String::new()
     };
-    pick_volumes(&config.internal_drive(), &sd, storage::isdir)
+    // the library's share or drive is not the player's to take away
+    let ours = |drive: String| match config.refusal_for(&drive) {
+        Some(_) => String::new(),
+        None => drive,
+    };
+    pick_volumes(&ours(config.internal_drive()), &ours(sd), storage::isdir)
 }
 
 /// Pure part of [`player_volumes`]: map the music folders to volume roots,
