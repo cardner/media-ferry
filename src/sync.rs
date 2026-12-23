@@ -5537,8 +5537,13 @@ mod tests {
         config.settings.active_profile_mut().selection.include =
             vec![crate::selection::Rule::Artist { artist: "A".into() }];
         let plan = planned(&config);
-        assert_eq!(plan.desired_files.len(), 1);
-        assert!(plan.desired_files.contains(&sep(&["A", "X", "1.flac"])));
+        // on Windows a walked path can mix the two separators
+        let desired: Vec<String> = plan
+            .desired_files
+            .iter()
+            .map(|d| d.replace('\\', "/"))
+            .collect();
+        assert_eq!(desired, ["A/X/1.flac"]);
     }
 
     #[test]
