@@ -1579,12 +1579,8 @@ fn whole_disk(bsd: &str) -> &str {
 /// BSD name (`disk5s1`) of the device mounted at `root`.
 #[cfg(target_os = "macos")]
 fn macos_bsd_name(root: &str) -> Option<String> {
-    let c = std::ffi::CString::new(root).ok()?;
-    let mut buf: libc::statfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statfs(c.as_ptr(), &mut buf) } != 0 {
-        return None;
-    }
-    let from = unsafe { std::ffi::CStr::from_ptr(buf.f_mntfromname.as_ptr()) };
+    let fs = storage::macos_statfs(root)?;
+    let from = unsafe { std::ffi::CStr::from_ptr(fs.f_mntfromname.as_ptr()) };
     let from = from.to_str().ok()?;
     from.strip_prefix("/dev/").map(str::to_string)
 }
