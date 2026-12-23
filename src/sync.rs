@@ -5538,7 +5538,7 @@ mod tests {
             vec![crate::selection::Rule::Artist { artist: "A".into() }];
         let plan = planned(&config);
         assert_eq!(plan.desired_files.len(), 1);
-        assert!(plan.desired_files.contains("A/X/1.flac"));
+        assert!(plan.desired_files.contains(&sep(&["A", "X", "1.flac"])));
     }
 
     #[test]
