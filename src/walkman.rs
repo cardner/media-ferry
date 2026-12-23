@@ -1,6 +1,7 @@
 //! Volume detection, live disk budgets, and persisted sync settings.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -755,11 +756,12 @@ pub fn get_volume_serial(path: &str) -> String {
     if serial != 0 {
         return format!("{serial:08x}");
     }
-    if let Some(serial) = macos_fat_boot_serial(&root) {
+    let disk = DiskInfo::of(&root);
+    if let Some(serial) = fat_boot_serial(&disk.node) {
         return serial;
     }
-    if let Some(uuid) = macos_volume_uuid(&root) {
-        return uuid;
+    if !disk.uuid.is_empty() {
+        return disk.uuid;
     }
     source_serial(path)
 }
@@ -818,32 +820,121 @@ fn is_removable_volume(root: &str) -> bool {
     }
 }
 
-fn macos_fat_boot_serial(root: &str) -> Option<String> {
-    #[cfg(target_os = "macos")]
-    {
-        let out = Command::new("diskutil")
-            .args(["info", root])
-            .output()
-            .ok()?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        let node = text.lines().find_map(|line| {
-            let rest = line.split("Device Node:").nth(1)?.trim();
-            rest.starts_with("/dev/").then(|| rest.to_string())
-        })?;
-        let raw = node.replacen("/dev/disk", "/dev/rdisk", 1);
-        let mut file = fs::File::open(&raw)
-            .or_else(|_| fs::File::open(&node))
-            .ok()?;
-        use std::io::Read;
-        let mut sector = [0u8; 512];
-        file.read_exact(&mut sector).ok()?;
-        boot_serial_from_sector(&sector).map(|serial| format!("{serial:08x}"))
+/// What `diskutil info` says of a volume. Empty for a share, for a folder that
+/// is no volume, and on Windows and Linux. Asking takes about 90 ms.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct DiskInfo {
+    /// `/dev/disk5s1`
+    node: String,
+    uuid: String,
+    /// Whether the medium comes out of its drive.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    removable: bool,
+}
+
+thread_local! {
+    /// What this thread asked since its `OneLook` began.
+    static ASKED: RefCell<Option<HashMap<String, DiskInfo>>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam: how often this thread wanted to know about a volume, each of
+    /// which can mean starting `diskutil`.
+    pub static DISK_QUESTIONS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// While it is kept, this thread asks about each volume only once. For one look
+/// at the volumes, no longer: another player can be plugged in under the same
+/// name, and would be taken for the first.
+pub struct OneLook {
+    /// Begun inside another look, which goes on after this one.
+    inner: bool,
+}
+
+impl OneLook {
+    pub fn start() -> Self {
+        let inner = ASKED.with_borrow(Option::is_some);
+        if !inner {
+            ASKED.set(Some(HashMap::new()));
+        }
+        Self { inner }
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = root;
-        None
+}
+
+impl Drop for OneLook {
+    fn drop(&mut self) {
+        if !self.inner {
+            ASKED.set(None);
+        }
     }
+}
+
+impl DiskInfo {
+    fn of(root: &str) -> Self {
+        #[cfg(test)]
+        DISK_QUESTIONS.set(DISK_QUESTIONS.get() + 1);
+        // a player that was unplugged, or a folder it does not have
+        let gone = || matches!(Path::new(root).try_exists(), Ok(false));
+        if !cfg!(target_os = "macos") || root.is_empty() || gone() {
+            return Self::default();
+        }
+        Self::once(root, || {
+            Command::new("diskutil")
+                .args(["info", root])
+                .output()
+                .map(|out| Self::parse(&String::from_utf8_lossy(&out.stdout)))
+                .unwrap_or_default()
+        })
+    }
+
+    fn once(root: &str, ask: impl FnOnce() -> Self) -> Self {
+        let known = ASKED.with_borrow(|asked| asked.as_ref()?.get(root).cloned());
+        known.unwrap_or_else(|| {
+            let info = ask();
+            ASKED.with_borrow_mut(|asked| {
+                // no answer may be a passing trouble: ask again
+                if let Some(asked) = asked.as_mut().filter(|_| info != Self::default()) {
+                    asked.insert(root.to_string(), info.clone());
+                }
+            });
+            info
+        })
+    }
+
+    fn parse(text: &str) -> Self {
+        let value = |name: &str| {
+            text.lines()
+                .find_map(|l| l.trim().strip_prefix(name))
+                .map_or("", str::trim)
+        };
+        let protocol = value("Protocol:");
+        let node = value("Device Node:");
+        Self {
+            node: match node.starts_with("/dev/") {
+                true => node.to_string(),
+                false => String::new(),
+            },
+            uuid: value("Volume UUID:").to_string(),
+            // a disk image says it is removable too
+            removable: protocol == "Secure Digital"
+                || (protocol != "Disk Image"
+                    && ["Removable", "Yes"].contains(&value("Removable Media:"))),
+        }
+    }
+}
+
+/// The serial in the boot sector of the FAT volume on `node`.
+fn fat_boot_serial(node: &str) -> Option<String> {
+    use std::io::Read;
+    if node.is_empty() {
+        return None;
+    }
+    let raw = node.replacen("/dev/disk", "/dev/rdisk", 1);
+    let mut file = fs::File::open(raw).or_else(|_| fs::File::open(node)).ok()?;
+    let mut sector = [0u8; 512];
+    file.read_exact(&mut sector).ok()?;
+    boot_serial_from_sector(&sector).map(|serial| format!("{serial:08x}"))
 }
 
 pub fn get_volume_label(drive_root: &str) -> String {
@@ -914,26 +1005,6 @@ fn volume_information(root: &str) -> (String, u32) {
         let _ = root;
         (String::new(), 0)
     }
-}
-
-fn macos_volume_uuid(root: &str) -> Option<String> {
-    if !cfg!(target_os = "macos") || root.is_empty() {
-        return None;
-    }
-    let out = Command::new("diskutil")
-        .args(["info", root])
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    for line in text.lines() {
-        if let Some(rest) = line.split("Volume UUID:").nth(1) {
-            let uuid = rest.trim();
-            if !uuid.is_empty() {
-                return Some(uuid.to_string());
-            }
-        }
-    }
-    None
 }
 
 pub fn drive_root_of(path: &str) -> String {
@@ -1418,7 +1489,7 @@ fn collect_macos() -> Vec<VolumeCandidate> {
             map.get(&bsd).or_else(|| map.get(whole_disk(&bsd))).cloned()
         });
         // asked only of a volume that is not a player by its files
-        let drive_type = if has_walkman_marker(&root) || macos_removable_media(&root) {
+        let drive_type = if has_walkman_marker(&root) || DiskInfo::of(&root).removable {
             DRIVE_REMOVABLE
         } else {
             DRIVE_FIXED
@@ -1433,28 +1504,6 @@ fn collect_macos() -> Vec<VolumeCandidate> {
         });
     }
     found
-}
-
-/// Whether the medium at `root` comes out of its drive.
-#[cfg(target_os = "macos")]
-fn macos_removable_media(root: &str) -> bool {
-    Command::new("diskutil")
-        .args(["info", root])
-        .output()
-        .is_ok_and(|out| removable_media(&String::from_utf8_lossy(&out.stdout)))
-}
-
-/// Read `diskutil info`. A disk image says it is removable too.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn removable_media(info: &str) -> bool {
-    let value = |name: &str| {
-        info.lines()
-            .find_map(|l| l.trim().strip_prefix(name))
-            .map_or("", str::trim)
-    };
-    let protocol = value("Protocol:");
-    protocol == "Secure Digital"
-        || (protocol != "Disk Image" && ["Removable", "Yes"].contains(&value("Removable Media:")))
 }
 
 /// What a Sony volume's `default-capability.xml` says about it.
@@ -2750,11 +2799,59 @@ mod kind_tests {
         let info = |protocol: &str, media: &str| {
             format!("   Volume Name:   X\n   Protocol:                  {protocol}\n   Removable Media:           {media}\n")
         };
-        assert!(removable_media(&info("Secure Digital", "Removable")));
-        assert!(removable_media(&info("USB", "Removable")));
-        assert!(!removable_media(&info("USB", "Fixed")));
-        assert!(!removable_media(&info("Disk Image", "Removable")));
-        assert!(!removable_media("Could not find disk: /Volumes/Music"));
+        let removable = |text: &str| DiskInfo::parse(text).removable;
+        assert!(removable(&info("Secure Digital", "Removable")));
+        assert!(removable(&info("USB", "Removable")));
+        assert!(!removable(&info("USB", "Fixed")));
+        assert!(!removable(&info("Disk Image", "Removable")));
+        assert_eq!(
+            DiskInfo::parse("Could not find disk: /Volumes/Music"),
+            DiskInfo::default()
+        );
+    }
+
+    #[test]
+    fn one_answer_names_the_disk_and_the_volume() {
+        let info = DiskInfo::parse(
+            "   Device Identifier:         disk5s1\n   \
+             Device Node:               /dev/disk5s1\n   \
+             Part of Whole:             disk5\n\n   \
+             Protocol:                  USB\n   \
+             Volume UUID:               5CBC4CDF-CFE6-4B1A-9F4A-232CEB0F9061\n   \
+             Disk / Partition UUID:     DA392026-752B-43A6-8450-0611E20CB882\n\n   \
+             Removable Media:           Removable\n",
+        );
+        assert_eq!(info.node, "/dev/disk5s1");
+        assert_eq!(info.uuid, "5CBC4CDF-CFE6-4B1A-9F4A-232CEB0F9061");
+        assert!(info.removable);
+    }
+
+    #[test]
+    fn a_volume_is_asked_about_once_in_a_look_and_anew_in_the_next() {
+        let asked = std::cell::Cell::new(0);
+        let ask = |root: &str| {
+            DiskInfo::once(root, || {
+                asked.set(asked.get() + 1);
+                DiskInfo {
+                    uuid: format!("{root} {}", asked.get()),
+                    ..DiskInfo::default()
+                }
+            })
+            .uuid
+        };
+        {
+            let _look = OneLook::start();
+            assert_eq!(ask("/Volumes/A"), "/Volumes/A 1");
+            assert_eq!(ask("/Volumes/B"), "/Volumes/B 2");
+            // a look inside this one does not end it
+            drop(OneLook::start());
+            assert_eq!(ask("/Volumes/A"), "/Volumes/A 1");
+        }
+        // another player may be there by now
+        assert_eq!(ask("/Volumes/A"), "/Volumes/A 3");
+        assert_eq!(ask("/Volumes/A"), "/Volumes/A 4");
+        let _look = OneLook::start();
+        assert_eq!(ask("/Volumes/A"), "/Volumes/A 5");
     }
 
     /// The tree `ioreg -l -r -c IOUSBHostDevice` gives for a Walkman in USB

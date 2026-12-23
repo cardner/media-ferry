@@ -189,6 +189,7 @@ impl AppConfig {
     /// Every player plugged in now. One marked volume (or none) is found the
     /// same way as before multi-device support; two or more are listed each.
     pub fn detect_devices(&self) -> Vec<DetectedDevice> {
+        let _look = walkman::OneLook::start();
         self.look_for_devices().0
     }
 
@@ -245,6 +246,7 @@ impl AppConfig {
             }
             return dropped;
         }
+        let _look = walkman::OneLook::start();
         let (detected, unsure) = self.look_for_devices();
         self.detected = detected;
         self.settings.notices.clear();
