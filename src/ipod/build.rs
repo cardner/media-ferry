@@ -734,6 +734,8 @@ impl Podcasts {
 
     /// Numbers the episodes of each show listed by show from 1, the newest:
     /// Composers, Artists and Albums list an album by disc and track number.
+    /// They also part an album by album artist, those without one last, and
+    /// iTunes writes one where this app has none: each show gets a single one.
     fn number_newest_first(&mut self) {
         let mut shows: HashMap<String, Vec<&mut Chunk>> = HashMap::new();
         for m in &mut self.mhits {
@@ -744,7 +746,17 @@ impl Podcasts {
         }
         for mut episodes in shows.into_values() {
             episodes.sort_by_key(|m| newest_first(m));
+            let mut credits: BTreeMap<String, usize> = BTreeMap::new();
+            for m in &episodes {
+                *credits.entry(text_of(m, ALBUM_ARTIST)).or_default() += 1;
+            }
+            credits.remove("");
+            let most = credits.into_iter().max_by_key(|(_, n)| *n);
+            let album_artist = most.map(|(name, _)| name).unwrap_or_default();
             for (nr, m) in (1..).zip(episodes) {
+                if text_of(m, ALBUM_ARTIST) != album_artist {
+                    set_text(m, ALBUM_ARTIST, &album_artist);
+                }
                 m.set_u32(0x2C, nr);
                 for total_or_disc in [0x30, 0x5C, 0x60] {
                     m.set_u32(total_or_disc, 0);
@@ -1544,6 +1556,12 @@ mod tests {
             let mut t = track(&format!("Music/{file}.mp3"), file, "Host", show);
             (t.podcast, t.track_nr, t.disc_nr) = (true, nr, disc);
             (t.released, t.year) = (released, year);
+            // iTunes credits its episodes, not always alike; this app doesn't
+            t.album_artist = match file {
+                "guess" | "unknown" | "theirs" => "Host".into(),
+                "old" => "Someone".into(),
+                _ => String::new(),
+            };
             podcasts.add(&t, &[0; 8]);
         }
         let mine = ["old", "new", "guess", "unknown", "b"].map(|f| format!("music/{f}.mp3"));
@@ -1556,10 +1574,14 @@ mod tests {
         podcasts.number_from(1000);
         let listed = podcasts.master_tracks();
         let named = |i: &u32| listed[*i as usize].title.as_str();
-        // the index behind Composers
-        let order = sort_order(0x12, &listed);
-        let order: Vec<&str> = order.iter().map(named).collect();
-        assert_eq!(order, ["new", "guess", "old", "unknown", "b"]);
+        // Composers, albums, and artists' albums
+        for sort_type in [0x12, 0x04, 0x05] {
+            let order = sort_order(sort_type, &listed);
+            let order: Vec<&str> = order.iter().map(named).collect();
+            assert_eq!(order, ["new", "guess", "old", "unknown", "b"]);
+        }
+        let credits: Vec<&str> = listed.iter().map(|t| t.album_artist.as_str()).collect();
+        assert_eq!(credits, ["Host", "Host", "Host", "Host", ""]);
         let numbers = |m: &Chunk| (text_of(m, TITLE), m.get_u32(0x2C), m.get_u32(0x5C));
         let all: Vec<_> = podcasts.mhits.iter().map(numbers).collect();
         assert!(all.contains(&("theirs".into(), 5, 1)), "{all:?}");
