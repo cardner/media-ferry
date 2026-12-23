@@ -327,7 +327,7 @@ Terminals that show pictures draw each player's own artwork: iTerm2 and WezTerm 
 <details>
 <summary>Files</summary>
 
-`sync.json`, `.env` and the dot folders are in this repo when you run a build from its `target` folder. Any other copy of the program uses `~/Library/Application Support/Media Ferry` on macOS, `%LOCALAPPDATA%\Media Ferry` on Windows and `~/.local/share/Media Ferry` on Linux. Set `SONY_SYNC_ROOT` to use another. The folder you start the app from, and those around the program, are never used, as these files choose servers and programs to run.
+`sync.json`, `.env` and the dot folders are in this repo when you run a build from its `target` folder. An installed copy uses `~/Library/Application Support/Media Ferry` on macOS, `%LOCALAPPDATA%\Media Ferry` on Windows and `~/.local/share/Media Ferry` on Linux. Set `SONY_SYNC_ROOT` to use another. The folder you start the app from, and those around the program, are never used, as these files choose servers and programs to run.
 
 | What | Where |
 |---|---|
@@ -387,9 +387,11 @@ cargo build --release
 target/release/media-ferry
 ```
 
-A build keeps its settings and catalog in this repo, apart from an installed copy's. To carry them over to an installed copy, copy `sync.json`, `likesync.json`, `.env`, `.sony-sync/` and `.likesync/`, whichever exist, to its [data folder](#files-and-environment-variables) while the app is closed.
+A build made on your computer is **Media Ferry Dev**: it has a blue icon, title and shortcuts of its own, so it sits beside the installed app and never replaces it. Only builds made in GitHub Actions, such as the published releases, are Media Ferry with the amber icon. The build decides by itself, from the `GITHUB_ACTIONS` variable that GitHub sets ([`src/channel.rs`](src/channel.rs)); to build the production app locally, run `GITHUB_ACTIONS=true cargo build --release`.
 
-`target/release/media-ferry --install-shortcut` points the Desktop, Start Menu and `~/Applications` icons at your build. On Windows they open in Windows Terminal when `wt.exe` is on PATH, otherwise in a plain console.
+A build keeps its settings and catalog in this repo, apart from an installed copy's; only the accounts are shared. To carry your settings over to an installed copy, copy `sync.json`, `likesync.json`, `.env`, `.sony-sync/` and `.likesync/`, whichever exist, to its [data folder](#files-and-environment-variables) while the app is closed.
+
+`target/release/media-ferry --install-shortcut` adds Media Ferry Dev icons for your build to the Desktop, and to the Start Menu or `~/Applications`. On Windows they open in Windows Terminal when `wt.exe` is on PATH, otherwise in a plain console.
 
 To release, set the version in `Cargo.toml` and push a matching tag (`v0.3.0`). [`release.yml`](.github/workflows/release.yml) builds both systems, tests the installers and leaves a draft release to publish by hand.
 

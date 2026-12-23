@@ -6,11 +6,9 @@ use std::process::Command;
 
 use anyhow::{bail, Context, Result};
 
+use crate::channel::{ICON_ICO, ICON_PNG, TITLE};
 use crate::paths;
-use crate::walkman::{APP_TITLE, OLD_APP_TITLE};
-
-pub const ICON_ICO: &[u8] = include_bytes!("../assets/media-ferry.ico");
-pub const ICON_PNG: &[u8] = include_bytes!("../assets/media-ferry.png");
+use crate::walkman::OLD_APP_TITLE;
 
 /// Default terminal window size (columns, rows) the app opens at.
 pub const WINDOW_SIZE: (u16, u16) = (140, 45);
@@ -72,7 +70,7 @@ pub fn ensure_icons_next_to_exe() -> Result<(PathBuf, PathBuf, bool)> {
 pub fn shortcut_spec(wt: Option<&Path>, exe: &Path, workdir: &Path) -> (String, String) {
     if let Some(wt) = wt {
         let args = format!(
-            "--size {} --title \"{APP_TITLE}\" --suppressApplicationTitle -d \"{}\" -- \"{}\"",
+            "--size {} --title \"{TITLE}\" --suppressApplicationTitle -d \"{}\" -- \"{}\"",
             wt_size_arg(),
             workdir.display(),
             exe.display()
@@ -89,7 +87,7 @@ pub fn window_command(wt: Option<&Path>, exe: &Path, workdir: &Path) -> Option<V
         "--size".into(),
         wt_size_arg(),
         "--title".into(),
-        APP_TITLE.into(),
+        TITLE.into(),
         "--suppressApplicationTitle".into(),
         "-d".into(),
         workdir.to_string_lossy().into_owned(),
@@ -133,7 +131,7 @@ pub fn shortcut_powershell(
             ps_quote(&workdir.to_string_lossy())
         ),
         "$s.WindowStyle = 1;".into(),
-        format!("$s.Description = {};", ps_quote(APP_TITLE)),
+        format!("$s.Description = {};", ps_quote(TITLE)),
     ];
     if let Some(icon) = icon {
         parts.push(format!(
@@ -192,7 +190,7 @@ pub fn write_macos_command(path: &Path, exe: &Path, workdir: &Path, png: &Path) 
 
 /// The script the Mac app opens, next to the program.
 fn command_beside(exe: &Path) -> PathBuf {
-    exe.with_file_name(format!("{APP_TITLE}.command"))
+    exe.with_file_name(format!("{TITLE}.command"))
 }
 
 /// What the Mac app does. It opens a script in Terminal as Finder would:
@@ -343,16 +341,16 @@ pub fn default_shortcut_paths() -> Result<Vec<PathBuf>> {
             })
             .context("start menu")?;
         Ok(vec![
-            desktop.join(format!("{APP_TITLE}.lnk")),
-            programs.join(format!("{APP_TITLE}.lnk")),
+            desktop.join(format!("{TITLE}.lnk")),
+            programs.join(format!("{TITLE}.lnk")),
         ])
     }
     #[cfg(not(windows))]
     {
         let home = dirs::home_dir().context("home")?;
         Ok(vec![
-            home.join("Desktop").join(format!("{APP_TITLE}.command")),
-            home.join("Applications").join(format!("{APP_TITLE}.app")),
+            home.join("Desktop").join(format!("{TITLE}.command")),
+            home.join("Applications").join(format!("{TITLE}.app")),
         ])
     }
 }
@@ -540,7 +538,7 @@ mod tests {
             for name in [
                 "media-ferry",
                 "media-ferry.png",
-                "Media Ferry.command",
+                &format!("{TITLE}.command"),
                 "COPYING",
                 "THIRD-PARTY-NOTICES.txt",
             ] {
@@ -604,8 +602,8 @@ mod tests {
         .unwrap();
         fs::write(desktop.join("Other.command"), "#!/bin/bash\n").unwrap();
         let paths = vec![
-            desktop.join(format!("{APP_TITLE}.command")),
-            apps.join(format!("{APP_TITLE}.app")),
+            desktop.join(format!("{TITLE}.command")),
+            apps.join(format!("{TITLE}.app")),
         ];
         assert_eq!(legacy_shortcut_paths(&paths).len(), 2);
         assert_eq!(remove_legacy_shortcuts(&paths).len(), 2);

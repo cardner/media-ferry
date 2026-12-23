@@ -5,6 +5,7 @@ pub mod art;
 pub mod audiomuse;
 pub mod badge;
 pub mod catalog;
+pub mod channel;
 pub mod copy;
 pub mod credentials;
 pub mod eject;
@@ -97,10 +98,11 @@ pub fn run(args: &[String]) -> i32 {
                     println!("{}", path.display());
                 }
                 if cfg!(windows) {
-                    println!("Pin Media Ferry from the Start Menu or the desktop.");
+                    println!("Pin {} from the Start Menu or the desktop.", channel::TITLE);
                 } else {
                     println!(
-                        "Double-click Media Ferry on the Desktop, or drag it from Applications to the Dock."
+                        "Double-click {} on the Desktop, or drag it from Applications to the Dock.",
+                        channel::TITLE
                     );
                 }
                 0
@@ -112,7 +114,8 @@ pub fn run(args: &[String]) -> i32 {
         }
     } else if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "Media Ferry\n\n  media-ferry                 open the dashboard\n  media-ferry --install-shortcut   Desktop + Start Menu / Applications\n  media-ferry --uninstall          remove the program and shortcuts, keep settings\n  media-ferry --version\n"
+            "{}\n\n  media-ferry                 open the dashboard\n  media-ferry --install-shortcut   Desktop + Start Menu / Applications\n  media-ferry --uninstall          remove the program and shortcuts, keep settings\n  media-ferry --version\n",
+            channel::TITLE
         );
         0
     } else {

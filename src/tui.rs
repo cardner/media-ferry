@@ -3229,6 +3229,7 @@ fn about_status(app: &App) -> settings::Status {
     settings::Status {
         amber: !news.is_empty(),
         text: match news.is_empty() {
+            true if crate::channel::DEV => format!("version {} (dev)", update::CURRENT),
             true => format!("version {}", update::CURRENT),
             false => news,
         },
@@ -3794,8 +3795,8 @@ fn draw_welcome(frame: &mut Frame, area: Rect, app: &App) {
 /// The app title, drawn on the left of the header row.
 fn header_title() -> Line<'static> {
     Line::from(Span::styled(
-        " MEDIA FERRY",
-        Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+        format!(" {}", crate::channel::TITLE.to_uppercase()),
+        Style::default().fg(theme::LOGO).add_modifier(Modifier::BOLD),
     ))
 }
 
@@ -3850,9 +3851,11 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
             height: 1,
         };
     }
-    frame.render_widget(Paragraph::new(header_title()), row);
+    let title = header_title();
+    let room = title.width() + status.width() + 2 <= row.width as usize;
+    frame.render_widget(Paragraph::new(title), row);
     // on a narrow screen the status gives way to the title
-    if status.width() as u16 + 14 <= row.width {
+    if room {
         frame.render_widget(Paragraph::new(status).alignment(Alignment::Right), row);
     }
 }

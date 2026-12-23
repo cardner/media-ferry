@@ -56,16 +56,17 @@ fn checkout_of(exe: &Path) -> Option<PathBuf> {
 fn user_data_dir() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(env::temp_dir)
-        .join(crate::walkman::APP_TITLE)
+        .join(crate::channel::TITLE)
 }
 
-/// Where the install script puts the program.
+/// Where the install script puts the program. A dev build has a folder of its
+/// own that nothing installs to, so it never updates or uninstalls production.
 pub fn program_dir() -> PathBuf {
     if cfg!(windows) {
         return dirs::data_local_dir()
             .unwrap_or_else(env::temp_dir)
             .join("Programs")
-            .join(crate::walkman::APP_TITLE);
+            .join(crate::channel::TITLE);
     }
     user_data_dir().join("app")
 }

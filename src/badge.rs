@@ -11,6 +11,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::widgets::Widget;
 
+use crate::channel::{LOGO, LOGO_SOFT};
 use crate::sprites::Rgb;
 
 /// Size in cells.
@@ -24,8 +25,6 @@ const SEP: Rgb = (91, 99, 109);
 const MUTED: Rgb = (154, 163, 173);
 const TEXT: Rgb = (215, 221, 228);
 const INK: Rgb = (13, 16, 20);
-const AMBER: Rgb = (255, 176, 32);
-const SOFT: Rgb = (255, 207, 115);
 
 /// The boat, bow to the right: `S` is the cabin's glass, `,` a porthole.
 const BOAT: [&str; H] = ["......X...", "...SSSS...", "XXXXX,XXXX", ".XXXXXXXX."];
@@ -61,8 +60,8 @@ pub fn frame(ms: u64) -> Frame {
     for (y, row) in BOAT.iter().enumerate() {
         for (x, c) in row.chars().enumerate() {
             let col = match c {
-                'X' => AMBER,
-                'S' => SOFT,
+                'X' => LOGO,
+                'S' => LOGO_SOFT,
                 ',' => INK,
                 _ => continue,
             };
