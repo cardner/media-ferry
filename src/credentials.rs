@@ -897,6 +897,7 @@ mod tests {
         (path, c)
     }
 
+    #[cfg(unix)]
     fn same_accounts(path: &Path, want: &Credentials) {
         let now = Credentials::load_from(path).unwrap();
         for (field, _, _) in FIELDS {

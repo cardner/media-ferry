@@ -412,10 +412,7 @@ mod tests {
     #[test]
     fn a_windows_drive_is_not_taken_for_a_share() {
         assert_eq!(plain(r"\\?\E:\MUSIC").as_deref(), Some(r"E:\MUSIC"));
-        assert_eq!(
-            plain(r"\\?\UNC\nas\Music").as_deref(),
-            Some(r"\\nas\Music")
-        );
+        assert_eq!(plain(r"\\?\UNC\nas\Music").as_deref(), Some(r"\\nas\Music"));
         assert_eq!(plain("/Volumes/WALKMAN"), None);
     }
 

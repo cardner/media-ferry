@@ -1086,7 +1086,7 @@ mod tests {
 /// builds artwork for a library folder in a scratch "iPod" (the folder is linked,
 /// not copied or written to) and saves the first Cover Flow thumbnails as PNGs
 /// in `MEDIA_FERRY_ART_OUT` (default: the system temp folder).
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod library_sample {
     use super::*;
 
@@ -1100,7 +1100,6 @@ mod library_sample {
         fs::create_dir_all(&out_dir).unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        #[cfg(unix)]
         std::os::unix::fs::symlink(&src, root.join("Music")).unwrap();
         let found = crate::ipod::scan(root, &["Music".to_string()]);
         let tracks: Vec<ArtTrack> = found

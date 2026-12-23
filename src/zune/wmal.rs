@@ -129,7 +129,11 @@ impl Lms {
             return;
         }
         for u in &mut self.updates {
-            *u = if speed == 16 { u.wrapping_mul(2) } else { *u / 2 };
+            *u = if speed == 16 {
+                u.wrapping_mul(2)
+            } else {
+                *u / 2
+            };
         }
         self.speed = speed;
     }
@@ -432,11 +436,7 @@ impl Channel {
         for &r in rest {
             let v = zigzag(r);
             let mean = (self.sum + (1 << MOVAVE)) >> (MOVAVE + 1);
-            let k = if mean <= 1 {
-                0
-            } else {
-                (mean - 1).ilog2() + 1
-            };
+            let k = if mean <= 1 { 0 } else { (mean - 1).ilog2() + 1 };
             let q = v >> k;
             if q < 32 {
                 // q ones and a zero

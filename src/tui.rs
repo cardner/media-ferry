@@ -2236,8 +2236,7 @@ impl App {
                     "Delete the old credentials file? This cannot be undone.",
                     ConfirmAction::DeleteOldCredentials,
                 );
-                self.confirm_note =
-                    "It holds accounts that differ from the ones saved now.".into();
+                self.confirm_note = "It holds accounts that differ from the ones saved now.".into();
             }
             "update_now" => self.updates.start(update::Source::of_this_app(), true),
             "update_check" => {
@@ -3214,14 +3213,11 @@ fn choice_name(config: &AppConfig, id: &str) -> String {
 
 /// A space limit in GB; 0 is none.
 fn limit(config: &AppConfig, id: &str) -> f64 {
-    config
-        .settings
-        .active_profile()
-        .map_or(0.0, |p| match id {
-            "internal_max" => p.internal_max_gb,
-            "sd_max" => p.sd_max_gb,
-            _ => p.podcasts.max_gb,
-        })
+    config.settings.active_profile().map_or(0.0, |p| match id {
+        "internal_max" => p.internal_max_gb,
+        "sd_max" => p.sd_max_gb,
+        _ => p.podcasts.max_gb,
+    })
 }
 
 /// Everything Settings shows now. The only place that reads disks for it.
@@ -3233,9 +3229,8 @@ fn loaded_settings(app: &App) -> settings::Loaded {
         zune: config.is_zune(),
         // one not plugged in since models were saved may be either
         zune_hd: config.is_zune()
-            && model.map_or(true, |m| {
-                m.is_empty()
-                    || sprites::picture(walkman::KIND_ZUNE, m) == sprites::PICTURE_ZUNE_HD
+            && model.is_none_or(|m| {
+                m.is_empty() || sprites::picture(walkman::KIND_ZUNE, m) == sprites::PICTURE_ZUNE_HD
             }),
         card_slot: config.settings.has_sd_slot(),
         early_ipod: config.is_ipod()
@@ -3421,7 +3416,7 @@ fn sync_step_on(config: &AppConfig, kind: &str) -> bool {
         "step_lb_plays" => config
             .settings
             .active_profile()
-            .map_or(true, |p| p.ipod_listenbrainz_plays),
+            .is_none_or(|p| p.ipod_listenbrainz_plays),
         _ => false,
     }
 }
@@ -3675,23 +3670,36 @@ fn settings_value(app: &App, kind: &str) -> String {
         },
         "zune_keys" => crate::zune::keys::status(&app.config.settings.zune_key_file),
         "ipod_by_show" => podcasts_by_show_value(&app.config),
-        "same_volume" => if app.config.guard().allow_same_volume { "on" } else { "off" }.into(),
+        "same_volume" => if app.config.guard().allow_same_volume {
+            "on"
+        } else {
+            "off"
+        }
+        .into(),
         "zune_ffmpeg" => {
             let line = crate::zune::convert::status(&app.config.settings.zune_ffmpeg);
             line.trim_start_matches("· ").into()
-        },
+        }
         "version" => version_value(app),
         "update_install" => app.updates.available().map_or(String::new(), |new| {
             format!("{} · {}", new.version, walkman::human_size(new.size))
         }),
         "update_restart" => app.updates.replaced.clone().unwrap_or_default(),
-        "update_notes" => app.updates.available().map_or(String::new(), |r| r.headline()),
+        "update_notes" => app
+            .updates
+            .available()
+            .map_or(String::new(), |r| r.headline()),
         "update_now" if app.updates.checking() => "checking…".into(),
         "update_now" => match app.updates.checked_at() {
             0 => "never".into(),
             at => format!("last {}", catalog::format_age(at as f64)),
         },
-        "update_check" => if app.config.settings.update_check { "on" } else { "off" }.into(),
+        "update_check" => if app.config.settings.update_check {
+            "on"
+        } else {
+            "off"
+        }
+        .into(),
         "data_folder" => crate::paths::data_root().display().to_string(),
         _ => String::new(),
     }
@@ -3845,7 +3853,9 @@ fn draw_welcome(frame: &mut Frame, area: Rect, app: &App) {
 fn header_title() -> Line<'static> {
     Line::from(Span::styled(
         format!(" {}", crate::channel::TITLE.to_uppercase()),
-        Style::default().fg(theme::LOGO).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(theme::LOGO)
+            .add_modifier(Modifier::BOLD),
     ))
 }
 
@@ -7398,7 +7408,10 @@ mod dest_bar_tests {
         app.page.go_to("lb_token");
         app.load_settings();
         let body = render(&app, 120, 60);
-        assert!(body.contains("▸ Token") && body.contains("ListenBrainz"), "{body}");
+        assert!(
+            body.contains("▸ Token") && body.contains("ListenBrainz"),
+            "{body}"
+        );
         for hidden in ["abcd", "am-s", "PIKE", "pise"] {
             assert!(!body.contains(hidden), "{body}");
         }
@@ -7445,7 +7458,10 @@ mod dest_bar_tests {
         app.open_settings();
         app.load_settings();
         let body = render(&app, 120, 60);
-        assert!(body.contains("Storage") && body.contains("iPod firmware"), "{body}");
+        assert!(
+            body.contains("Storage") && body.contains("iPod firmware"),
+            "{body}"
+        );
         assert!(!body.contains("SD card"), "{body}");
         assert!(!body.contains("/Volumes/OTHER"), "{body}");
     }
@@ -7963,7 +7979,10 @@ mod dest_bar_tests {
         for kind in ["cinder", "android-walkman", "stock", "ipod", "zune"] {
             let app = settings_app(kind);
             let loaded = super::loaded_settings(&app);
-            for row in crate::settings::ROWS.iter().filter(|r| r.applies(&loaded.facts)) {
+            for row in crate::settings::ROWS
+                .iter()
+                .filter(|r| r.applies(&loaded.facts))
+            {
                 let bare = ["index_library_full", "zune_check"].contains(&row.id);
                 assert_eq!(loaded.values[row.id].is_empty(), bare, "{kind} {}", row.id);
                 let list = crate::settings::choices(row.id);
@@ -7977,9 +7996,15 @@ mod dest_bar_tests {
         assert!(!super::accounts_status(&app).amber);
         app.token_refused = true;
         assert!(super::accounts_status(&app).amber);
-        assert_eq!(super::accounts_status(&settings_app("ipod")).text, "none set up");
+        assert_eq!(
+            super::accounts_status(&settings_app("ipod")).text,
+            "none set up"
+        );
         assert_eq!(super::grouped(4210), "4,210");
-        assert_eq!((super::grouped(999), super::grouped(1234567)), ("999".into(), "1,234,567".into()));
+        assert_eq!(
+            (super::grouped(999), super::grouped(1234567)),
+            ("999".into(), "1,234,567".into())
+        );
     }
 
     #[test]
@@ -8016,7 +8041,10 @@ mod dest_bar_tests {
         press(&mut app, KeyCode::Enter);
         assert!(app.confirm_action == ConfirmAction::InstallUpdate && !app.busy);
         let body = render(&app, 80, 24);
-        assert!(body.contains("6.1 MB") && body.contains("Your settings are kept."), "{body}");
+        assert!(
+            body.contains("6.1 MB") && body.contains("Your settings are kept."),
+            "{body}"
+        );
         press(&mut app, KeyCode::Char('n'));
         assert!(!app.busy && app.toast == "cancelled");
 
@@ -8024,7 +8052,10 @@ mod dest_bar_tests {
         app.begin(super::UPDATING);
         press(&mut app, KeyCode::Esc);
         assert!(!app.should_quit);
-        assert!(app.updates.cancel.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(app
+            .updates
+            .cancel
+            .load(std::sync::atomic::Ordering::Relaxed));
         app.busy = false;
         app.screen = Screen::Settings;
         app.finish_update("999.0.0".into(), Err("the download is damaged".into()));
@@ -8058,7 +8089,10 @@ mod dest_bar_tests {
             .insert("listenbrainz_token".into(), "op://Private/LB/token".into());
         assert_eq!(value(&app, "lb_token"), "from op://Private/LB/token");
         assert!(value(&app, "secret_store").contains("1Password"));
-        assert_eq!(super::saved_choice(&app.config, "secret_store"), "1password");
+        assert_eq!(
+            super::saved_choice(&app.config, "secret_store"),
+            "1password"
+        );
 
         let parse = |s: &str| super::parse_store(s);
         let none = String::new;

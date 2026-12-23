@@ -889,7 +889,10 @@ fn trusted_walk_lists_only_changed_folders() {
     assert_eq!(first.files.len(), 2);
     assert_eq!(first.dirs.len(), 5, "every folder is saved");
     assert!(
-        first.dirs.iter().any(|(_, _, rel)| rel == "Artist A/Album One"),
+        first
+            .dirs
+            .iter()
+            .any(|(_, _, rel)| rel == "Artist A/Album One"),
         "saved with the disk's spelling: {:?}",
         first.dirs
     );
@@ -985,7 +988,12 @@ fn everything(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut all: Vec<_> = walkdir::WalkDir::new(root)
         .into_iter()
         .flatten()
-        .map(|e| (e.path().to_path_buf(), fs::read(e.path()).unwrap_or_default()))
+        .map(|e| {
+            (
+                e.path().to_path_buf(),
+                fs::read(e.path()).unwrap_or_default(),
+            )
+        })
         .collect();
     all.sort();
     all
@@ -1005,7 +1013,11 @@ fn a_target_in_the_library_is_never_written_to() {
             fs::create_dir_all(copy.join("Old")).unwrap();
             fs::write(copy.join("Old/gone.flac"), minimal_flac([9; 16])).unwrap();
         }
-        for kind in [walkman::KIND_CINDER, walkman::KIND_STOCK, walkman::KIND_ANDROID] {
+        for kind in [
+            walkman::KIND_CINDER,
+            walkman::KIND_STOCK,
+            walkman::KIND_ANDROID,
+        ] {
             let profile = config.settings.active_profile_mut();
             profile.device_kind = kind.into();
             profile.internal_drive.clear();
@@ -1015,7 +1027,11 @@ fn a_target_in_the_library_is_never_written_to() {
 
             let mut report = scan(&config);
             assert!(report.plan.is_none());
-            assert!(report.blocked.contains("inside your music library"), "{}", report.blocked);
+            assert!(
+                report.blocked.contains("inside your music library"),
+                "{}",
+                report.blocked
+            );
             let done = sync::sync_library(&config, &report, false, &mut |_, _, _| {});
             assert_eq!(done.logs[1], "Nothing was changed.");
 
@@ -1028,7 +1044,8 @@ fn a_target_in_the_library_is_never_written_to() {
             let copied = sync::execute_copies(&config, &[job], &mut |_, _, _| {});
             assert_eq!((copied.copied, copied.failed), (0, 1));
             let mut plan = LibraryPlan::default();
-            plan.playlist.insert("Mix.m3u8".into(), vec!["A/x/1.flac".into()]);
+            plan.playlist
+                .insert("Mix.m3u8".into(), vec!["A/x/1.flac".into()]);
             plan.library_playlists_read = true;
             assert!(sync::write_playlist_files(&config, &plan)[0].contains("Will not write"));
             report.stale_files = vec!["Old/gone.flac".into()];
@@ -1036,7 +1053,10 @@ fn a_target_in_the_library_is_never_written_to() {
             sync::cleanup_stale(&config, &report, false, &mut |_, _, _| {});
             let done = sync::sync_library(&config, &report, false, &mut |_, _, _| {});
             assert!(done.logs[0].contains("Will not write"), "{:?}", done.logs);
-            assert!(everything(&src) == before, "{kind}: the library was changed");
+            assert!(
+                everything(&src) == before,
+                "{kind}: the library was changed"
+            );
         }
     }
 }
@@ -1056,7 +1076,11 @@ fn the_librarys_drive_is_synced_to_only_when_allowed() {
     let report = scan(&config);
     let preview = sync::sync_library(&config, &report, true, &mut |_, _, _| {});
     let line = format!("Writes to {}", music.display());
-    assert!(preview.logs.iter().any(|l| l.starts_with(&line)), "{:?}", preview.logs);
+    assert!(
+        preview.logs.iter().any(|l| l.starts_with(&line)),
+        "{:?}",
+        preview.logs
+    );
     sync::sync_library(&config, &report, false, &mut |_, _, _| {});
     assert_eq!(songs(&music), 3);
     assert!(!config.target_is_new());
@@ -1078,7 +1102,8 @@ fn a_synced_copy_in_the_library_is_left_out_of_it() {
     }
     let count = || {
         let cat = Catalog::open(None).unwrap();
-        cat.files_for(catalog::KIND_SOURCE, Some(&config.source_dir())).len()
+        cat.files_for(catalog::KIND_SOURCE, Some(&config.source_dir()))
+            .len()
     };
     scan(&config);
     assert_eq!(count(), 4, "a folder of that name can be the library's");

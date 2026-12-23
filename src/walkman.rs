@@ -807,7 +807,8 @@ fn is_removable_volume(root: &str) -> bool {
             .encode_wide()
             .chain(Some(0))
             .collect();
-        return unsafe { GetDriveTypeW(wide.as_ptr()) } == DRIVE_REMOVABLE;
+        let drive_type = unsafe { GetDriveTypeW(wide.as_ptr()) };
+        drive_type == DRIVE_REMOVABLE
     }
     #[cfg(not(windows))]
     {
@@ -1455,8 +1456,7 @@ fn removable_media(info: &str) -> bool {
     };
     let protocol = value("Protocol:");
     protocol == "Secure Digital"
-        || (protocol != "Disk Image"
-            && ["Removable", "Yes"].contains(&value("Removable Media:")))
+        || (protocol != "Disk Image" && ["Removable", "Yes"].contains(&value("Removable Media:")))
 }
 
 /// What a Sony volume's `default-capability.xml` says about it.
@@ -1706,9 +1706,7 @@ fn pick_walkman_roots(candidates: &[VolumeCandidate], settings: &SyncSettings) -
         &|c| usb.is_some() && c.physical.as_ref().map(|(d, _)| d) == usb,
         &|c| !cards.is_empty() && cards.contains(&serial(&c.root).as_str()),
         &is_card_volume,
-        &|c| {
-            c.drive_type == DRIVE_REMOVABLE && (!internal.is_empty() || has_music_folder(&c.root))
-        },
+        &|c| c.drive_type == DRIVE_REMOVABLE && (!internal.is_empty() || has_music_folder(&c.root)),
     ];
     for shows in evidence {
         let likely: Vec<&&VolumeCandidate> = others.iter().filter(|c| shows(c)).collect();
@@ -1826,9 +1824,8 @@ pub fn without_refused(
     mut volumes: Vec<VolumeCandidate>,
     guard: &crate::target::Guard,
 ) -> Vec<VolumeCandidate> {
-    volumes.retain(|v| {
-        is_walkman(v) || guard.refusal(&resolve_music_path(&v.root, false)).is_none()
-    });
+    volumes
+        .retain(|v| is_walkman(v) || guard.refusal(&resolve_music_path(&v.root, false)).is_none());
     volumes
 }
 
@@ -2543,10 +2540,7 @@ mod kind_tests {
             fs::create_dir_all(at("My Lib (1)/A")).unwrap();
             let dragged = at("My Lib (1)").replace(' ', "\\ ").replace('(', "\\(");
             let dragged = dragged.replace(')', "\\)");
-            assert_eq!(
-                check(&format!("{dragged} ")),
-                Ok((at("My Lib (1)"), true))
-            );
+            assert_eq!(check(&format!("{dragged} ")), Ok((at("My Lib (1)"), true)));
         }
         for bad in [
             at("none"),
@@ -2573,13 +2567,15 @@ mod kind_tests {
     fn sync_switches_survive_a_save_and_load() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sync.json");
-        let mut settings = SyncSettings::default();
-        settings.sync_steps = SyncSteps {
-            likes: false,
-            navidrome: false,
-            audiomuse: true,
-            artist_pictures: false,
-            podcast_feeds: true,
+        let settings = SyncSettings {
+            sync_steps: SyncSteps {
+                likes: false,
+                navidrome: false,
+                audiomuse: true,
+                artist_pictures: false,
+                podcast_feeds: true,
+            },
+            ..SyncSettings::default()
         };
         settings.save_to(&path).unwrap();
         assert_eq!(
@@ -2741,7 +2737,10 @@ mod kind_tests {
         // a label, though the reader says the medium is fixed
         let mut named = card.clone();
         (named.label, named.drive_type) = ("SD_CARD".into(), DRIVE_FIXED);
-        assert_eq!(sd(&[&cinder, &backup, &named, &stick], &none).sd, named.root);
+        assert_eq!(
+            sd(&[&cinder, &backup, &named, &stick], &none).sd,
+            named.root
+        );
         // the serial saved as this player's card, against a bigger stick
         fs::write(at("Untitled").join(".sony-sync-serial"), "882c5dc4").unwrap();
         let mut saved = SyncSettings::default();
@@ -3242,9 +3241,19 @@ mod eta_tests {
     #[test]
     fn a_full_player_has_room_for_nothing_not_everything() {
         let gb = 1024 * 1024 * 1024;
-        assert_eq!(crate::walkman::budget_from_free(10 * gb, 0), 10 * gb - crate::walkman::HEADROOM_BYTES);
-        assert_eq!(crate::walkman::budget_from_free(gb / 10, 0), 1, "0.1 GB free is under the headroom");
+        assert_eq!(
+            crate::walkman::budget_from_free(10 * gb, 0),
+            10 * gb - crate::walkman::HEADROOM_BYTES
+        );
+        assert_eq!(
+            crate::walkman::budget_from_free(gb / 10, 0),
+            1,
+            "0.1 GB free is under the headroom"
+        );
         assert_eq!(crate::walkman::budget_from_free(0, 0), 1);
-        assert_eq!(crate::walkman::budget_from_free(gb / 10, 2 * gb), 2 * gb + gb / 10 - crate::walkman::HEADROOM_BYTES);
+        assert_eq!(
+            crate::walkman::budget_from_free(gb / 10, 2 * gb),
+            2 * gb + gb / 10 - crate::walkman::HEADROOM_BYTES
+        );
     }
 }

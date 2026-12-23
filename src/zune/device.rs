@@ -812,7 +812,10 @@ mod tests {
         let zune = driver_problem(Some("WUDFRd")).unwrap().to_string();
         assert!(zune.contains("WUDFRd") && zune.contains("Zadig"), "{zune}");
         let none = driver_problem(None).unwrap().to_string();
-        assert!(none.contains("no driver") && none.contains("Zadig"), "{none}");
+        assert!(
+            none.contains("no driver") && none.contains("Zadig"),
+            "{none}"
+        );
         // a reset can't fix a driver
         assert!(!not_answering(&driver_problem(None).unwrap()));
     }
@@ -838,11 +841,19 @@ mod reset_tests {
     #[test]
     fn a_zune_that_stopped_answering_is_reset_and_others_are_not() {
         let p = |m: &str| ZuneError::Protocol(m.into());
-        assert!(not_answering(&p("GetDeviceInfo: io: unknown (error 0xe00002ed)")));
-        assert!(not_answering(&p("GetObjectPropList: io: timeout waiting for read")));
+        assert!(not_answering(&p(
+            "GetDeviceInfo: io: unknown (error 0xe00002ed)"
+        )));
+        assert!(not_answering(&p(
+            "GetObjectPropList: io: timeout waiting for read"
+        )));
         assert!(!not_answering(&p("SendObjectPropList: response 0x2002")));
         assert!(!not_answering(&ZuneError::NotPlugged));
-        assert!(!not_answering(&ZuneError::Open("could not open device for exclusive access".into())));
-        assert!(p("GetDeviceInfo: io: unknown (error 0xe00002ed)").to_string().contains("unplug it and plug it back in"));
+        assert!(!not_answering(&ZuneError::Open(
+            "could not open device for exclusive access".into()
+        )));
+        assert!(p("GetDeviceInfo: io: unknown (error 0xe00002ed)")
+            .to_string()
+            .contains("unplug it and plug it back in"));
     }
 }

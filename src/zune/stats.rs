@@ -253,16 +253,28 @@ mod tests {
     #[test]
     fn replayed_plays_are_queued_once_and_podcasts_left_out() {
         let tracks = crate::zune::library::classic_tracks();
-        assert!(new_plays(&tracks, None, 1_000_000).is_empty(), "the first read sends nothing");
+        assert!(
+            new_plays(&tracks, None, 1_000_000).is_empty(),
+            "the first read sends nothing"
+        );
         let plays = new_plays(&tracks, Some(&HashMap::new()), 1_000_000);
         let titles: Vec<&str> = plays.iter().map(|p| p.track.as_str()).collect();
         assert_eq!(titles, ["Títle 1 — ünïcode", "Title 20", "Title 22"]);
         let first = &plays[0];
-        assert_eq!((first.artist.as_str(), first.album.as_str()), ("Artist 5", "Album 4"));
-        assert_eq!((first.track_number.as_str(), first.duration_secs), ("9", 146));
+        assert_eq!(
+            (first.artist.as_str(), first.album.as_str()),
+            ("Artist 5", "Album 4")
+        );
+        assert_eq!(
+            (first.track_number.as_str(), first.duration_secs),
+            ("9", 146)
+        );
         assert_eq!(first.timestamp, 1_000_000 - 146);
         assert_eq!(plays[1].timestamp, first.timestamp - 191, "back to back");
         let counts: HashMap<u32, u32> = tracks.iter().map(|t| (t.handle, t.plays)).collect();
-        assert!(new_plays(&tracks, Some(&counts), 1_000_000).is_empty(), "nothing new");
+        assert!(
+            new_plays(&tracks, Some(&counts), 1_000_000).is_empty(),
+            "nothing new"
+        );
     }
 }

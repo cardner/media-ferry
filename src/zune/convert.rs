@@ -536,8 +536,23 @@ fn pcm_args(src: &Path, rate: u32, channels: u32) -> Vec<String> {
     }
     let src = src.to_string_lossy();
     [
-        "-nostdin", "-hide_banner", "-loglevel", "error", "-i", &src, "-map", "0:a:0", "-af",
-        &filter, "-ac", "2", "-c:a", "pcm_s16le", "-f", "s16le", "-",
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        &src,
+        "-map",
+        "0:a:0",
+        "-af",
+        &filter,
+        "-ac",
+        "2",
+        "-c:a",
+        "pcm_s16le",
+        "-f",
+        "s16le",
+        "-",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -851,8 +866,17 @@ mod tests {
             let src = path(name);
             let (tone, ch) = (format!("{noise}{rate}"), channels.to_string());
             run(&[
-                "-f", "lavfi", "-i", &tone, "-ac", &ch, "-sample_fmt",
-                if codec == "alac" { "s16p" } else { "s16" }, "-c:a", codec, &src,
+                "-f",
+                "lavfi",
+                "-i",
+                &tone,
+                "-ac",
+                &ch,
+                "-sample_fmt",
+                if codec == "alac" { "s16p" } else { "s16" },
+                "-c:a",
+                codec,
+                &src,
             ]);
             let out = converted(
                 &ff,
@@ -868,22 +892,51 @@ mod tests {
                 want = want.chunks(2).flat_map(|s| [s, s].concat()).collect();
             }
             let got = run(&["-i", &out.to_string_lossy(), "-f", "s16le", "-"]);
-            assert!(got == want, "{name}: {} and {} bytes", got.len(), want.len());
+            assert!(
+                got == want,
+                "{name}: {} and {} bytes",
+                got.len(),
+                want.len()
+            );
         }
         let hi = path("hi.wav");
         let tone = format!("{noise}96000");
-        run(&["-f", "lavfi", "-i", &tone, "-ac", "2", "-c:a", "pcm_s24le", &hi]);
+        run(&[
+            "-f",
+            "lavfi",
+            "-i",
+            &tone,
+            "-ac",
+            "2",
+            "-c:a",
+            "pcm_s24le",
+            &hi,
+        ]);
         let shape = Shape {
             rate: 96_000,
             channels: 2,
         };
-        let out = converted(&ff, tmp.path(), Path::new(&hi), "hi", shape, Preset::Lossless);
+        let out = converted(
+            &ff,
+            tmp.path(),
+            Path::new(&hi),
+            "hi",
+            shape,
+            Preset::Lossless,
+        );
         let got = run(&["-i", &out.unwrap().to_string_lossy(), "-f", "s16le", "-"]);
         assert_eq!(got.len(), 2 * 48_000 * 4, "2 s at 48 kHz");
 
         let bad = tmp.path().join("bad.flac");
         fs::write(&bad, b"not audio").unwrap();
-        let why = converted(&ff, tmp.path(), &bad, "bad", Shape::default(), Preset::Lossless);
+        let why = converted(
+            &ff,
+            tmp.path(),
+            &bad,
+            "bad",
+            Shape::default(),
+            Preset::Lossless,
+        );
         assert!(why.unwrap_err().starts_with("ffmpeg:"));
         let left = cache_path(tmp.path(), "bad", &bad, Preset::Lossless);
         assert!(!left.exists() && !left.with_extension("part").exists());

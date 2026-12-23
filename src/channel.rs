@@ -11,7 +11,11 @@ pub const DEV: bool = option_env!("GITHUB_ACTIONS").is_none();
 
 /// The name on the shortcuts, their windows and the data folder of this app.
 /// Accounts and downloaded tools are in `walkman::APP_TITLE`'s, for both.
-pub const TITLE: &str = if DEV { "Media Ferry Dev" } else { crate::walkman::APP_TITLE };
+pub const TITLE: &str = if DEV {
+    "Media Ferry Dev"
+} else {
+    crate::walkman::APP_TITLE
+};
 
 pub const ICON_ICO: &[u8] = if DEV {
     include_bytes!("../assets/media-ferry-dev.ico")
@@ -26,7 +30,11 @@ pub const ICON_PNG: &[u8] = if DEV {
 
 /// The logo's two colours, as in the icon.
 pub const LOGO: (u8, u8, u8) = if DEV { (56, 152, 255) } else { (255, 176, 32) };
-pub const LOGO_SOFT: (u8, u8, u8) = if DEV { (150, 205, 255) } else { (255, 207, 115) };
+pub const LOGO_SOFT: (u8, u8, u8) = if DEV {
+    (150, 205, 255)
+} else {
+    (255, 207, 115)
+};
 
 #[cfg(test)]
 mod tests {

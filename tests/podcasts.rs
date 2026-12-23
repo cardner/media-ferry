@@ -688,7 +688,11 @@ fn a_change_of_firmware_leaves_no_episodes_behind() {
 
     let music = p.ipod.join("iPod_Control/Music");
     fs::create_dir_all(&music).unwrap();
-    fs::write(p.ipod.join("iPod_Control/iTunes/iTunesDB"), empty_itunesdb()).unwrap();
+    fs::write(
+        p.ipod.join("iPod_Control/iTunes/iTunesDB"),
+        empty_itunesdb(),
+    )
+    .unwrap();
     let profile = p.config.settings.active_profile_mut();
     profile.ipod_firmware = "repriseos".into();
     profile.internal_drive = music.to_string_lossy().into_owned();

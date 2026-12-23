@@ -401,6 +401,8 @@ Then run `scripts/sign-release.sh v0.3.1` on your own computer, and publish the 
 
 ```
 cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
 ```
 
 No test needs hardware or calls a live server. Set `SONY_SYNC_CREDENTIALS` to a scratch path so your real credentials are never read. Scanning, file identity, player ids and test coverage are in [`docs/architecture.md`](docs/architecture.md).

@@ -136,11 +136,15 @@ pub fn enrich(path: &Path) -> Option<Enrichment> {
 
 /// Formats a Zune gets converted (unless an M4A turns out to be AAC), whose
 /// length a full index reads (`catalog::TAGS_VERSION` 3).
-pub const CONVERTED: &[&str] = &[".flac", ".m4a", ".alac", ".wav", ".aiff", ".aif", ".dsf", ".dff"];
+pub const CONVERTED: &[&str] = &[
+    ".flac", ".m4a", ".alac", ".wav", ".aiff", ".aif", ".dsf", ".dff",
+];
 
 /// Formats whose tags `with_tags` reads (FLAC and MP3 have readers of their
 /// own). Their rows are read again by a full index (`catalog::TAGS_VERSION`).
-pub const LOFTY_TAGGED: &[&str] = &[".m4a", ".alac", ".aac", ".wav", ".aiff", ".aif", ".dsf", ".dff"];
+pub const LOFTY_TAGGED: &[&str] = &[
+    ".m4a", ".alac", ".aac", ".wav", ".aiff", ".aif", ".dsf", ".dff",
+];
 
 /// `key` with the file's tags, read with lofty (as the iPod and Zune code
 /// reads them); none when it can't read them.
@@ -1073,7 +1077,12 @@ mod tests {
         let e = enrich(&path).unwrap();
         assert!(e.key.starts_with("wav-"), "{}", e.key);
         assert_eq!(
-            (e.tags.artist.as_str(), e.tags.title.as_str(), e.tags.album.as_str(), e.tags.track_no),
+            (
+                e.tags.artist.as_str(),
+                e.tags.title.as_str(),
+                e.tags.album.as_str(),
+                e.tags.track_no
+            ),
             ("Iggy and The Stooges", "Search and Destroy", "Raw Power", 1)
         );
     }
@@ -1087,9 +1096,30 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.m4a");
         let ok = std::process::Command::new(&ff.path)
-            .args(["-v", "error", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", "1"])
-            .args(["-c:a", "aac", "-metadata", "artist=Alkaline Trio", "-metadata", "title=Mr. Chainsaw"])
-            .args(["-metadata", "album=From Here to Infirmary", "-metadata", "track=2/12"])
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=44100:cl=stereo",
+                "-t",
+                "1",
+            ])
+            .args([
+                "-c:a",
+                "aac",
+                "-metadata",
+                "artist=Alkaline Trio",
+                "-metadata",
+                "title=Mr. Chainsaw",
+            ])
+            .args([
+                "-metadata",
+                "album=From Here to Infirmary",
+                "-metadata",
+                "track=2/12",
+            ])
             .arg(&path)
             .status()
             .unwrap()
@@ -1098,7 +1128,12 @@ mod tests {
         let e = enrich(&path).unwrap();
         assert!(!e.key.is_empty());
         assert_eq!(
-            (e.tags.artist.as_str(), e.tags.title.as_str(), e.tags.album.as_str(), e.tags.track_no),
+            (
+                e.tags.artist.as_str(),
+                e.tags.title.as_str(),
+                e.tags.album.as_str(),
+                e.tags.track_no
+            ),
             ("Alkaline Trio", "Mr. Chainsaw", "From Here to Infirmary", 2)
         );
     }

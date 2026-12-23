@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
-use serde_json::Value;
 
 use crate::keys;
 use crate::manifest;
@@ -1410,7 +1409,10 @@ impl Catalog {
         let (mut by_url, mut by_title) = (HashMap::new(), HashMap::new());
         for i in &free {
             let e = &known[*i];
-            by_url.entry(e.url.as_str()).or_insert_with(Vec::new).push(*i);
+            by_url
+                .entry(e.url.as_str())
+                .or_insert_with(Vec::new)
+                .push(*i);
             if e.published != 0 {
                 by_title
                     .entry((e.title.as_str(), e.published))
@@ -1443,10 +1445,9 @@ impl Catalog {
             )?;
             for (order, item) in items.iter().enumerate() {
                 let was = by_guid.get(item.guid.as_str()).copied().or_else(|| {
-                    only(by_url.get(item.url.as_str()), &free)
-                        .or_else(|| {
-                            only(by_title.get(&(item.title.as_str(), item.published)), &free)
-                        })
+                    only(by_url.get(item.url.as_str()), &free).or_else(|| {
+                        only(by_title.get(&(item.title.as_str(), item.published)), &free)
+                    })
                 });
                 if let Some(i) = was {
                     free.remove(&i);
@@ -1522,12 +1523,7 @@ impl Catalog {
     }
 
     /// Marked by hand. Either way it starts from the beginning next time.
-    pub fn mark_podcast_played(
-        &self,
-        show: &str,
-        id: &str,
-        played: bool,
-    ) -> rusqlite::Result<()> {
+    pub fn mark_podcast_played(&self, show: &str, id: &str, played: bool) -> rusqlite::Result<()> {
         self.db.execute(
             "UPDATE podcast_episodes SET played = ?, position_ms = 0 WHERE show = ? AND id = ?",
             params![played, show, id],
@@ -1618,7 +1614,14 @@ impl Catalog {
             tx.execute(
                 "INSERT OR REPLACE INTO podcast_on_player(serial, show, episode, object, plays, \
                  position_ms) VALUES (?, ?, ?, ?, ?, ?)",
-                params![serial, o.show, o.episode, o.object, o.plays, o.position_ms as i64],
+                params![
+                    serial,
+                    o.show,
+                    o.episode,
+                    o.object,
+                    o.plays,
+                    o.position_ms as i64
+                ],
             )?;
             let (plays, position) = before
                 .get(&(o.show.clone(), o.episode.clone()))
@@ -1653,11 +1656,7 @@ impl Catalog {
             return None;
         }
         self.db
-            .query_row(
-                LENGTH_MS_SQL,
-                params![content_key],
-                |r| r.get(0),
-            )
+            .query_row(LENGTH_MS_SQL, params![content_key], |r| r.get(0))
             .ok()
     }
 
@@ -1868,11 +1867,6 @@ pub fn format_age(scanned_at: f64) -> String {
     }
 }
 
-#[allow(dead_code)]
-fn import_json_keys(_path: &Path) -> HashMap<String, Value> {
-    HashMap::new()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1885,7 +1879,11 @@ mod tests {
         std::fs::create_dir_all(dir.join("lib")).unwrap();
         let mut cat = Catalog::open(Some(&dir.join("c.sqlite"))).unwrap();
         let before = library_generation();
-        cat.refresh_source(&dir.join("lib").to_string_lossy(), RefreshOpts::default(), None);
+        cat.refresh_source(
+            &dir.join("lib").to_string_lossy(),
+            RefreshOpts::default(),
+            None,
+        );
         assert!(library_generation() > before);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1900,9 +1898,7 @@ mod tests {
         // there made a 25k-track plan take minutes
         let plan: Vec<String> = cat
             .db
-            .prepare(
-                &format!("EXPLAIN QUERY PLAN {LENGTH_MS_SQL}"),
-            )
+            .prepare(&format!("EXPLAIN QUERY PLAN {LENGTH_MS_SQL}"))
             .unwrap()
             .query_map(params!["k"], |r| r.get::<_, String>(3))
             .unwrap()
@@ -1965,9 +1961,11 @@ mod tests {
             let cat = Catalog::open(Some(&path)).unwrap();
             let row: (String, String, String) = cat
                 .db
-                .query_row("SELECT rel, content_key, album_artist FROM files", [], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })
+                .query_row(
+                    "SELECT rel, content_key, album_artist FROM files",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
                 .unwrap();
             assert_eq!(row, ("Artist/01.flac".into(), "k".into(), String::new()));
         }
@@ -2024,13 +2022,23 @@ mod tests {
             podcast_item("new1", "u1", "One, fixed", 10),
         ];
         assert_eq!(cat.merge_podcast_episodes("s", &moved, 200).unwrap(), 1);
-        let ids: Vec<String> = cat.podcast_episodes("s").into_iter().map(|e| e.id).collect();
+        let ids: Vec<String> = cat
+            .podcast_episodes("s")
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
         assert_eq!(ids, ["new3", "2", "1", "0"]);
         let one = episode(&cat, "1");
         assert!(one.played && one.in_feed);
-        assert_eq!((one.guid.as_str(), one.title.as_str()), ("new1", "One, fixed"));
+        assert_eq!(
+            (one.guid.as_str(), one.title.as_str()),
+            ("new1", "One, fixed")
+        );
         let two = episode(&cat, "2");
-        assert_eq!((two.file.as_str(), two.url.as_str(), two.first_seen), ("a/2.mp3", "n2", 100));
+        assert_eq!(
+            (two.file.as_str(), two.url.as_str(), two.first_seen),
+            ("a/2.mp3", "n2", 100)
+        );
         assert!(!episode(&cat, "0").in_feed);
         // the same reading again changes nothing, and Zero can come back
         assert_eq!(cat.merge_podcast_episodes("s", &moved, 300).unwrap(), 0);
@@ -2059,7 +2067,10 @@ mod tests {
     fn a_player_reports_what_was_played_since_last_time() {
         let dir = tempfile::tempdir().unwrap();
         let mut cat = Catalog::open(Some(&dir.path().join("c.sqlite"))).unwrap();
-        let items = [podcast_item("a", "ua", "A", 1), podcast_item("b", "ub", "B", 2)];
+        let items = [
+            podcast_item("a", "ua", "A", 1),
+            podcast_item("b", "ub", "B", 2),
+        ];
         cat.merge_podcast_episodes("s", &items, 1).unwrap();
         let on = |id: &str, plays, position_ms| OnPlayer {
             show: "s".into(),
@@ -2077,7 +2088,8 @@ mod tests {
         assert_eq!(state(&cat, "a"), (false, 400_000));
         assert_eq!(state(&cat, "b"), (true, 0));
         // another player is behind: the furthest wins
-        cat.read_podcast_player("zune", &[on("a", 0, 100_000)]).unwrap();
+        cat.read_podcast_player("zune", &[on("a", 0, 100_000)])
+            .unwrap();
         assert_eq!(state(&cat, "a"), (false, 400_000));
         // marked unplayed: the same reading again does not undo that
         cat.mark_podcast_played("s", "b", false).unwrap();
@@ -2085,7 +2097,8 @@ mod tests {
             .unwrap();
         assert_eq!(state(&cat, "b"), (false, 0));
         // left in the credits
-        cat.read_podcast_player("ipod", &[on("a", 0, 960_000)]).unwrap();
+        cat.read_podcast_player("ipod", &[on("a", 0, 960_000)])
+            .unwrap();
         assert!(state(&cat, "a").0);
         assert_eq!(cat.podcast_on_player("ipod").len(), 1);
         assert_eq!(cat.podcast_on_player("zune").len(), 1);
@@ -2179,7 +2192,11 @@ mod tests {
         tag.set_album("Raw Power".into());
         tag.save_to_path(&wav, WriteOptions::default()).unwrap();
         let flac = lib.join("Stooges/Raw Power/02.flac");
-        std::fs::write(&flac, crate::keys::test_flac([4; 16], &["ARTIST=The Stooges", "TITLE=Gimme Danger"])).unwrap();
+        std::fs::write(
+            &flac,
+            crate::keys::test_flac([4; 16], &["ARTIST=The Stooges", "TITLE=Gimme Danger"]),
+        )
+        .unwrap();
         let db = tmp.path().join("cat.sqlite");
         let src = lib.to_string_lossy().into_owned();
         let mut cat = Catalog::open(Some(&db)).unwrap();
@@ -2198,15 +2215,29 @@ mod tests {
             r.sort_by(|a, b| a.rel.cmp(&b.rel));
             r
         };
-        cat.refresh_source(&src, RefreshOpts { fast: true, ..RefreshOpts::default() }, None);
+        cat.refresh_source(
+            &src,
+            RefreshOpts {
+                fast: true,
+                ..RefreshOpts::default()
+            },
+            None,
+        );
         assert_eq!(rows(&cat)[0].artist, "", "the everyday index leaves it");
         cat.refresh_source(&src, RefreshOpts::default(), None);
         let r = rows(&cat);
         assert_eq!(
-            (r[0].artist.as_str(), r[0].album.as_str(), r[0].title.as_str()),
+            (
+                r[0].artist.as_str(),
+                r[0].album.as_str(),
+                r[0].title.as_str()
+            ),
             ("Iggy and The Stooges", "Raw Power", "Search and Destroy")
         );
-        assert_eq!(r[1].artist, "The Stooges", "FLAC is read again for its length");
+        assert_eq!(
+            r[1].artist, "The Stooges",
+            "FLAC is read again for its length"
+        );
     }
 
     #[test]
@@ -2222,7 +2253,9 @@ mod tests {
         let src = tmp.path().join("lib").to_string_lossy().into_owned();
         let mut cat = Catalog::open(Some(&tmp.path().join("c.sqlite"))).unwrap();
         cat.refresh_source(&src, RefreshOpts::default(), None);
-        let key = cat.files_for(KIND_SOURCE, Some(&src))[0].content_key.clone();
+        let key = cat.files_for(KIND_SOURCE, Some(&src))[0]
+            .content_key
+            .clone();
         assert_eq!(cat.length_ms(&key), Some(180_000));
         // 180 s of 256k AAC: about 5.8 MB
         let est = crate::zune::convert::estimated_size(180_000);

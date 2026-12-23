@@ -493,7 +493,7 @@ impl Resolver {
             }
             let level = rule.level();
             for &i in &hits {
-                if inc[i].map_or(true, |(l, _)| level > l) {
+                if inc[i].is_none_or(|(l, _)| level > l) {
                     inc[i] = Some((level, ri));
                 }
             }
