@@ -47,8 +47,10 @@ use crate::walkman::{self, DetectedDevice};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod drives;
+mod tiles;
 
 use drives::{DriveView, Drives, Places};
+use tiles::Tiles;
 
 const AMBER: Color = Color::Rgb(255, 176, 32);
 // The palette every screen shares (`theme.rs`, from the design mockup).
@@ -136,6 +138,8 @@ struct App {
     copy_from: Option<String>,
     likes_idx: usize,
     devices_idx: usize,
+    /// How the Devices screen last stood its tiles, for its keys.
+    devices_grid: std::cell::Cell<tiles::Grid>,
     welcome_idx: usize,
     /// Where music usually is here, for the first-run screen to suggest.
     usual_folder: Option<String>,
@@ -419,6 +423,7 @@ impl App {
             copy_from: None,
             likes_idx: 0,
             devices_idx: 0,
+            devices_grid: Default::default(),
             welcome_idx: 0,
             usual_folder: None,
             progress: Arc::new(Mutex::new(Progress::default())),
@@ -2524,14 +2529,12 @@ impl App {
 
     fn handle_devices(&mut self, code: KeyCode) {
         let entries = device_entries(&self.config, self.drives.view());
-        let last = entries.len().saturating_sub(1);
+        let grid = self.devices_grid.get();
+        if let Some(idx) = grid.moved(self.devices_idx, entries.len(), code) {
+            self.devices_idx = idx;
+            return;
+        }
         match code {
-            KeyCode::Left | KeyCode::Up | KeyCode::Char('h') | KeyCode::Char('k') => {
-                self.devices_idx = self.devices_idx.saturating_sub(1);
-            }
-            KeyCode::Right | KeyCode::Down | KeyCode::Char('l') | KeyCode::Char('j') => {
-                self.devices_idx = (self.devices_idx + 1).min(last);
-            }
             KeyCode::Char('r') => self.scan_devices(),
             KeyCode::Char('c') => {
                 let Some(entry) = entries.get(self.devices_idx).cloned() else {
@@ -5585,13 +5588,6 @@ fn kind_accent(kind: &str) -> Color {
     }
 }
 
-/// Smallest card: borders, the sprite, and six rows of text under it.
-const CARD_W: u16 = sprites::MAX_WIDTH as u16 + 4;
-const CARD_H: u16 = 2 + (sprites::HEIGHT as u16 / 2) + 6;
-/// Tallest picture, in pixels (two per terminal row), when the terminal
-/// shows the PNGs; text sprites stop at the hand-drawn art's height.
-const SPRITE_MAX: usize = 64;
-
 thread_local! {
     /// The terminal's picture protocol, when `run` found one. Tests and
     /// other terminals draw text sprites.
@@ -5618,36 +5614,6 @@ fn image_id(kind: &str, connected: bool) -> u32 {
         _ => 1,
     };
     1 + model * 2 + u32::from(connected)
-}
-
-/// `(sprite pixel height, card width, card height)` for `n` players in
-/// `area`, or `None` when even the smallest cards don't fit.
-///
-/// With `pictures` (the terminal shows the PNGs), the biggest picture up to
-/// `SPRITE_MAX` that still shows as many players per page as the smallest
-/// cards would. Text sprites come in the two hand-drawn sizes: the large
-/// art when at least four players (or all of them) still fit on a page,
-/// else the small.
-fn card_layout(area: Rect, n: usize, pictures: bool) -> Option<(usize, u16, u16)> {
-    let size = |px: usize| (sprites::max_width(px) as u16 + 4, 2 + px as u16 / 2 + 6);
-    let page = |(w, h): (u16, u16)| (area.width / w) as usize * (area.height / h) as usize;
-    let base = (CARD_W, CARD_H);
-    debug_assert_eq!(base, size(sprites::HEIGHT));
-    if area.width < base.0 || area.height < base.1 {
-        return None;
-    }
-    let all = n.min(page(base)).max(1);
-    let sizes: Vec<usize> = if pictures {
-        (sprites::HEIGHT..=SPRITE_MAX).rev().step_by(2).collect()
-    } else {
-        vec![sprites::ART_HEIGHT, sprites::HEIGHT]
-    };
-    let want = if pictures { all } else { all.min(4) };
-    sizes
-        .into_iter()
-        .map(|px| (px, size(px)))
-        .find(|(px, s)| *px == sprites::HEIGHT || page(*s) >= want)
-        .map(|(px, (w, h))| (px, w, h))
 }
 
 struct SpriteView<'a> {
@@ -5809,16 +5775,35 @@ fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
         .borders(Borders::ALL);
     let inner = block.inner(chunks[1]);
     frame.render_widget(block, chunks[1]);
-    let hint = " ←→ move   ⏎ use this player   c copy its music here   r rescan   esc back";
-    let hint = if app.toast.is_empty() {
-        Line::from(hint)
-    } else {
-        Line::from(vec![
-            Span::raw(hint),
-            Span::styled(format!("   {}", app.toast), Style::default().fg(AMBER)),
-        ])
-    };
-    frame.render_widget(Paragraph::new(hint), chunks[2]);
+    // Pictures only when the Devices screen is on top: never under a dialog.
+    let pictures = IMAGE_PROTOCOL.get().is_some() && app.screen == Screen::Devices;
+    let tiles = Tiles::fit(inner, entries.len(), pictures);
+    // Too small for sprites: one line per player.
+    let grid = tiles.map_or(
+        tiles::Grid {
+            cols: 1,
+            rows: usize::from(inner.height),
+        },
+        |t| t.grid,
+    );
+    app.devices_grid.set(grid);
+    let pages = entries.len().div_ceil(grid.page());
+    let mut hint = vec![
+        Span::raw(if grid.rows > 1 {
+            " ←→↑↓ move"
+        } else {
+            " ←→ move"
+        }),
+        Span::raw(if pages > 1 { "   pgup/pgdn page" } else { "" }),
+        Span::raw("   ⏎ use this player   c copy its music here   r rescan   esc back"),
+    ];
+    if !app.toast.is_empty() {
+        hint.push(Span::styled(
+            format!("   {}", app.toast),
+            Style::default().fg(AMBER),
+        ));
+    }
+    frame.render_widget(Paragraph::new(Line::from(hint)), chunks[2]);
     if entries.is_empty() {
         frame.render_widget(
             Paragraph::new("No players found. Plug in a Walkman or iPod and press r."),
@@ -5827,13 +5812,28 @@ fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
         return;
     }
     let selected = app.devices_idx.min(entries.len() - 1);
-    // Pictures only when the Devices screen is on top: never under a dialog.
-    let pictures = IMAGE_PROTOCOL.get().is_some() && app.screen == Screen::Devices;
-    let Some((sprite_px, card_w, card_h)) = card_layout(inner, entries.len(), pictures) else {
-        // Too small for sprites: one line per player.
-        let lines: Vec<Line> = entries
+    let page = selected / grid.page();
+    let on_page = || {
+        entries
             .iter()
             .enumerate()
+            .skip(page * grid.page())
+            .take(grid.page())
+    };
+    if pages > 1 {
+        let margin = tiles.map_or(0, |t| t.margin);
+        tiles::draw_arrows(frame, chunks[1], margin, page, pages);
+        frame.render_widget(
+            Line::from(format!(" page {}/{pages} ", page + 1)).right_aligned(),
+            Rect {
+                y: chunks[1].bottom().saturating_sub(1),
+                height: 1,
+                ..inner
+            },
+        );
+    }
+    let Some(tiles) = tiles else {
+        let lines: Vec<Line> = on_page()
             .map(|(i, e)| {
                 let icon = if e.kind == walkman::KIND_IPOD {
                     "◉"
@@ -5869,25 +5869,8 @@ fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
         frame.render_widget(Paragraph::new(lines), inner);
         return;
     };
-    let cols = (inner.width / card_w).max(1) as usize;
-    let rows = (inner.height / card_h).max(1) as usize;
-    let page = cols * rows;
-    let start = (selected / page) * page;
-    for (slot, (i, entry)) in entries
-        .iter()
-        .enumerate()
-        .skip(start)
-        .take(page)
-        .enumerate()
-    {
-        let col = (slot % cols) as u16;
-        let row = (slot / cols) as u16;
-        let card = Rect {
-            x: inner.x + col * card_w,
-            y: inner.y + row * card_h,
-            width: card_w,
-            height: card_h,
-        };
+    for (slot, (i, entry)) in on_page().enumerate() {
+        let card = tiles.place(inner, slot);
         let border = if i == selected {
             Style::default().fg(AMBER)
         } else if entry.active {
@@ -5898,7 +5881,7 @@ fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
         let card_block = Block::default().borders(Borders::ALL).border_style(border);
         let body = card_block.inner(card);
         frame.render_widget(card_block, card);
-        let sprite_h = sprite_px as u16 / 2;
+        let sprite_h = tiles.sprite as u16 / 2;
         let connected = entry.device.is_some();
         let art = sprites::picture(&entry.kind, &entry.model);
         if pictures {
@@ -5919,7 +5902,7 @@ fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
                 SpriteView {
                     kind: art,
                     connected,
-                    height: sprite_px,
+                    height: tiles.sprite,
                 },
                 Rect {
                     height: sprite_h,
@@ -5928,26 +5911,13 @@ fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
             );
         }
         let text = Rect {
-            y: body.y + sprite_h + 1,
-            height: body.height.saturating_sub(sprite_h + 1),
+            y: body.bottom() - tiles::TEXT_H,
+            height: tiles::TEXT_H,
             ..body
         };
         frame.render_widget(
             Paragraph::new(device_card_lines(entry, text.width as usize)),
             text,
-        );
-    }
-    if entries.len() > page {
-        let note = format!(" {}/{} ", selected + 1, entries.len());
-        let x = chunks[1].x + chunks[1].width.saturating_sub(note.len() as u16 + 2);
-        frame.render_widget(
-            Paragraph::new(note),
-            Rect {
-                x,
-                y: chunks[1].y + chunks[1].height - 1,
-                width: 8,
-                height: 1,
-            },
         );
     }
 }
@@ -7814,6 +7784,60 @@ mod dest_bar_tests {
         assert!(small.contains("▮ WM1A"), "{small}");
     }
 
+    /// `devices_app` with this many players: three as there, the rest saved.
+    fn many_players(n: usize) -> super::App {
+        let mut app = devices_app();
+        let saved = app.config.settings.devices["cccc0003"].clone();
+        for i in 4..=n {
+            let mut profile = saved.clone();
+            profile.name = format!("Player {i:02}");
+            let key = format!("eeee{i:04}");
+            profile.internal_serial = key.clone();
+            app.config.settings.devices.insert(key, profile);
+        }
+        app
+    }
+
+    #[test]
+    fn more_than_four_players_wrap_and_more_than_eight_turn_a_page() {
+        let window = |app: &super::App| {
+            let (w, h) = crate::launch::WINDOW_SIZE;
+            render(app, w, h)
+        };
+        let rows_of_tiles = |body: &str| body.lines().filter(|l| l.contains("┌──")).count();
+        // the frame's own top border has a title, so only tiles count
+        let four = window(&many_players(4));
+        let eight = window(&many_players(8));
+        assert_eq!(rows_of_tiles(&eight), rows_of_tiles(&four) + 1, "{eight}");
+        for body in [&four, &eight] {
+            assert!(!body.contains('►') && !body.contains('◄'), "{body}");
+            assert!(!body.contains("page"), "{body}");
+        }
+        assert!(eight.contains("Player 08"), "{eight}");
+
+        let mut app = many_players(11);
+        let first = window(&app);
+        assert!(first.contains('►') && !first.contains('◄'), "{first}");
+        assert!(first.contains(" page 1/2 "), "{first}");
+        assert!(first.contains("pgup/pgdn page"), "{first}");
+        assert!(!first.contains("Player 11"), "{first}");
+        app.handle_devices(super::KeyCode::PageDown);
+        assert_eq!(app.devices_idx, 8);
+        let second = window(&app);
+        assert!(second.contains('◄') && !second.contains('►'), "{second}");
+        assert!(second.contains(" page 2/2 "), "{second}");
+        assert!(second.contains("Player 11"), "{second}");
+        // back by row, onto the page before
+        app.handle_devices(super::KeyCode::Up);
+        assert_eq!(app.devices_idx, 4);
+
+        // too small for tiles: the list turns its pages too
+        app.devices_idx = 10;
+        let list = render(&app, 90, 12);
+        assert!(list.contains("▸ ▮ Player 11"), "{list}");
+        assert!(list.contains('◄') && list.contains(" page 2/2 "), "{list}");
+    }
+
     /// The saved WM1A (third card) is drawn whole, in greys bright enough to
     /// stand out from a dark terminal: no near-black rims that hide its shape.
     #[test]
@@ -7831,9 +7855,10 @@ mod dest_bar_tests {
             width: 138,
             height: 41,
         };
-        let (px, card_w, _) = super::card_layout(inner, 3, false).unwrap();
+        let tiles = super::Tiles::fit(inner, 3, false).unwrap();
+        let px = tiles.sprite;
         assert_eq!(px, crate::sprites::ART_HEIGHT, "room for the large art");
-        let card_x = 1 + 2 * card_w;
+        let (card_w, card_x) = (tiles.width, tiles.place(inner, 2).x);
         let mut columns = std::collections::BTreeSet::new();
         for y in 0..buf.area.height {
             for x in card_x..card_x + card_w {
@@ -7924,46 +7949,6 @@ mod dest_bar_tests {
             super::device_entries(&app.config, app.drives.view())[0].kind,
             KIND_ANDROID
         );
-    }
-
-    #[test]
-    fn cards_grow_into_spare_room_without_hiding_players() {
-        use ratatui::layout::Rect;
-        let area = |w, h| Rect {
-            x: 0,
-            y: 0,
-            width: w,
-            height: h,
-        };
-        // Too small for any sprite.
-        assert_eq!(super::card_layout(area(20, 40), 3, true), None);
-        assert_eq!(super::card_layout(area(100, 20), 3, true), None);
-        // Just room for the smallest cards.
-        let (px, w, h) = super::card_layout(area(78, 24), 3, true).unwrap();
-        assert_eq!(
-            (px, w, h),
-            (crate::sprites::HEIGHT, super::CARD_W, super::CARD_H)
-        );
-        // A tall window: bigger sprites, still all five players on one page.
-        let tall = area(155, 31);
-        let (px, w, h) = super::card_layout(tall, 5, true).unwrap();
-        assert!(px > crate::sprites::HEIGHT);
-        assert!(h <= tall.height && (tall.width / w) >= 5, "{px} {w} {h}");
-        // One player alone gets the biggest sprite that fits.
-        let (px, _, h) = super::card_layout(area(155, 50), 1, true).unwrap();
-        assert_eq!(px, super::SPRITE_MAX);
-        assert!(h <= 50);
-        // Text sprites use the hand-drawn sizes only.
-        let (px, _, _) = super::card_layout(area(155, 50), 1, false).unwrap();
-        assert_eq!(px, crate::sprites::ART_HEIGHT);
-        // Six players in the app's 140×45 window: the large art, four to a
-        // page, rather than the small art five to a page.
-        let window = area(138, 41);
-        let (px, w, _) = super::card_layout(window, 6, false).unwrap();
-        assert_eq!((px, window.width / w), (crate::sprites::ART_HEIGHT, 4));
-        // Too short for the large art: the small, never anything in between.
-        let (px, _, _) = super::card_layout(area(138, 26), 6, false).unwrap();
-        assert_eq!(px, crate::sprites::HEIGHT);
     }
 
     #[test]

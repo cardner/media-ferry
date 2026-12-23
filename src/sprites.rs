@@ -3,8 +3,8 @@
 //! Each player has its original artwork in `assets/players/` (embedded in
 //! the binary). Terminals that can show pictures get that PNG itself
 //! (`png`, drawn by `termimg`). Everywhere else the card shows pixel art
-//! drawn by hand after the PNGs, at the two sizes cards use (`HEIGHT` and
-//! `ART_HEIGHT` pixels, that is half as many terminal rows): shrinking the
+//! drawn by hand after the PNGs, at the sizes cards use (`SIZES`, in pixels,
+//! that is half as many terminal rows): shrinking the
 //! big pictures that far turns the logos, jacks and buttons into mud. The
 //! art is drawn on whole cells, so no cell needs a half-block glyph.
 
@@ -18,12 +18,16 @@ pub const PICTURE_ZUNE_HD: &str = "zune-hd";
 
 pub type Rgb = (u8, u8, u8);
 
-/// Small hand-drawn art, in pixel rows (even: `HEIGHT / 2` terminal rows).
+/// Medium hand-drawn art, in pixel rows (even: `HEIGHT / 2` terminal rows).
 pub const HEIGHT: usize = 32;
 /// Widest sprite at `HEIGHT`; taller sprites widen in proportion.
 pub const MAX_WIDTH: usize = 22;
 /// Large hand-drawn art, in pixel rows.
 pub const ART_HEIGHT: usize = 40;
+/// The smallest hand-drawn art, for two rows of players in the app's window.
+pub const SMALL_HEIGHT: usize = 24;
+/// Every height the art is drawn at, the largest first.
+pub const SIZES: [usize; 3] = [ART_HEIGHT, HEIGHT, SMALL_HEIGHT];
 
 /// Widest sprite `height` pixels tall.
 pub fn max_width(height: usize) -> usize {
@@ -164,24 +168,23 @@ impl Sprite {
     }
 }
 
-/// The hand-drawn art for a player at `height` pixels (`HEIGHT` or
-/// `ART_HEIGHT`) and its palette.
+/// The hand-drawn art for a player: the largest that is at most `height` pixels
+/// tall (one of `SIZES`, else the smallest), and its palette.
 fn art(kind: &str, height: usize) -> (&'static [&'static str], &'static [(char, Rgb)]) {
-    let large = height >= ART_HEIGHT;
-    match kind {
-        KIND_IPOD if large => (&IPOD_40, IPOD_PALETTE),
-        KIND_IPOD => (&IPOD_32, IPOD_PALETTE),
-        KIND_STOCK if large => (&NW_WM1A_40, NW_WM1A_PALETTE),
-        KIND_STOCK => (&NW_WM1A_32, NW_WM1A_PALETTE),
-        KIND_ANDROID if large => (&NW_ZX500_40, NW_ZX500_PALETTE),
-        KIND_ANDROID => (&NW_ZX500_32, NW_ZX500_PALETTE),
-        KIND_ZUNE if large => (&ZUNE_40, ZUNE_PALETTE),
-        KIND_ZUNE => (&ZUNE_32, ZUNE_PALETTE),
-        PICTURE_ZUNE_HD if large => (&ZUNE_HD_40, ZUNE_HD_PALETTE),
-        PICTURE_ZUNE_HD => (&ZUNE_HD_32, ZUNE_HD_PALETTE),
-        _ if large => (&NW_A55_40, NW_A55_PALETTE),
-        _ => (&NW_A55_32, NW_A55_PALETTE),
-    }
+    let pick = |large, medium, small| match height {
+        ART_HEIGHT.. => large,
+        HEIGHT.. => medium,
+        _ => small,
+    };
+    let (large, medium, small, palette): (&[_], &[_], &[_], _) = match kind {
+        KIND_IPOD => (&IPOD_40, &IPOD_32, &IPOD_24, IPOD_PALETTE),
+        KIND_STOCK => (&NW_WM1A_40, &NW_WM1A_32, &NW_WM1A_24, NW_WM1A_PALETTE),
+        KIND_ANDROID => (&NW_ZX500_40, &NW_ZX500_32, &NW_ZX500_24, NW_ZX500_PALETTE),
+        KIND_ZUNE => (&ZUNE_40, &ZUNE_32, &ZUNE_24, ZUNE_PALETTE),
+        PICTURE_ZUNE_HD => (&ZUNE_HD_40, &ZUNE_HD_32, &ZUNE_HD_24, ZUNE_HD_PALETTE),
+        _ => (&NW_A55_40, &NW_A55_32, &NW_A55_24, NW_A55_PALETTE),
+    };
+    (pick(large, medium, small), palette)
 }
 
 fn artwork(kind: &str) -> &'static Artwork {
@@ -208,8 +211,8 @@ fn artwork(kind: &str) -> &'static Artwork {
 }
 
 /// Sprite for a device kind: iPod Classic, NW-WM1A (stock), NW-ZX500
-/// (Android), and NW-A55 (Cinder) for anything else. The large art when
-/// `height` has room for it (`ART_HEIGHT`), else the small (`HEIGHT`).
+/// (Android), and NW-A55 (Cinder) for anything else, in the largest art that
+/// `height` has room for.
 pub fn sprite_for(kind: &str, height: usize) -> Arc<Sprite> {
     let (rows, palette) = art(kind, height);
     type Cache = Mutex<HashMap<usize, Arc<Sprite>>>;
@@ -386,6 +389,20 @@ const IPOD_32: [&str; HEIGHT / 2] = [
     "ohBBBBBBBBBBBBBBBro",
     "brrrrrrrrrrrrrrrrrb",
 ];
+const IPOD_24: [&str; SMALL_HEIGHT / 2] = [
+    "bhhhhhhhhhhhhb",
+    "ohkkkkkkkkkkro",
+    "ohksssssssskro",
+    "ohksssssssskro",
+    "ohkSSSSSSSSkro",
+    "ohkkkkkkkkkkro",
+    "ohbbbbbbbbbbro",
+    "ohbbWWmmWWbbro",
+    "ohbWmWccWmWbro",
+    "ohbbWWmmWWbbro",
+    "ohBBBBBBBBBBro",
+    "brrrrrrrrrrrrb",
+];
 
 /// Zune 80 (second generation): `o` outline, `h`/`r` lit and shaded rims,
 /// `b` glossy black body, `k` bezel, `g` glass, `m`/`d` the picked and
@@ -445,6 +462,20 @@ const ZUNE_32: [&str; HEIGHT / 2] = [
     "ohnbbbbqqqqbbbbnro",
     ".rrrrrrrrrrrrrrrr.",
 ];
+const ZUNE_24: [&str; SMALL_HEIGHT / 2] = [
+    ".hhhhhhhhhhhh.",
+    "ohkkkkkkkkkkro",
+    "ohkgmmmmgggkro",
+    "ohkggggggggkro",
+    "ohkgdddggggkro",
+    "ohkggggggggkro",
+    "ohkgddddgggkro",
+    "ohkkkkkkkkkkro",
+    "ohbbbbbbbbbbro",
+    "ohbbbPPPPbbbro",
+    "ohnbbPppqbbnro",
+    ".rrrrrrrrrrrr.",
+];
 
 /// Zune HD: `o` outline, `h`/`r` lit and shaded rims, `t` metal band,
 /// `b` black glass front, `k` bezel, `g` screen, `m`/`d` the picked and
@@ -502,6 +533,20 @@ const ZUNE_HD_32: [&str; HEIGHT / 2] = [
     "ohtbbbbuuubbbbtro",
     ".rrrrrrrrrrrrrrr.",
 ];
+const ZUNE_HD_24: [&str; SMALL_HEIGHT / 2] = [
+    ".hhhhhhhhhhh.",
+    "ohtbbtttbbtro",
+    "ohtgmmmmggtro",
+    "ohtgggggggtro",
+    "ohtgdddgggtro",
+    "ohtgggggggtro",
+    "ohtgddddggtro",
+    "ohtgggggggtro",
+    "ohtgdddgggtro",
+    "ohtgggggggtro",
+    "ohtbbbubbbtro",
+    ".rrrrrrrrrrr.",
+];
 
 /// NW-A55: `o` outline, `R`/`D`/`L` rims, `B` slate body, `n` SONY,
 /// `g` glass, `s` screen, `w` orange Walkman mark, `k`/`K` side buttons.
@@ -557,6 +602,20 @@ const NW_A55_32: [&str; HEIGHT / 2] = [
     "oRggggggggwwwwgDo.",
     "oRBgggggggggggBDo.",
     "BLLLLLLLLLLLLLLLB.",
+];
+const NW_A55_24: [&str; SMALL_HEIGHT / 2] = [
+    "BRRRRRRRRRRRB.",
+    "oRBBnnnnnBBDok",
+    "oRgggggggggDo.",
+    "oRgsssssssgDok",
+    "oRgsssssssgDok",
+    "oRgsssssssgDo.",
+    "oRgsssssssgDok",
+    "oRgsssssssgDo.",
+    "oRgsssssssgDoK",
+    "oRgggggggggDo.",
+    "oRgggggwwwgDo.",
+    "BLLLLLLLLLLLB.",
 ];
 
 /// NW-WM1A: `O` outline, `E` body, `T` top face, `F` light frame line,
@@ -615,6 +674,20 @@ const NW_WM1A_32: [&str; HEIGHT / 2] = [
     "..OFFFFFFFFFFFFFFFFO..",
     "..OOOOOOOOOOOOOOOOOO..",
 ];
+const NW_WM1A_24: [&str; SMALL_HEIGHT / 2] = [
+    ".GHG.........GHG.",
+    "OTTTTTTTTTTTTTTTO",
+    "OEFggnnnnnngggFEO",
+    "OEFgsssssssssgFEO",
+    "OEFgsssssssssgFEO",
+    ".OFgsssssssssgFO.",
+    "kOFgsssssssssgFO.",
+    "kOFgsssssssssgFO.",
+    ".OFgsssssssssgFO.",
+    ".OFgggggggggggFO.",
+    ".OFggggggwwwwgFO.",
+    ".OOOOOOOOOOOOOOO.",
+];
 
 /// NW-ZX500: `O` outline, `E` body, `F` light frame line, `G` gold jacks,
 /// `g` glass, `n` SONY, `s` screen, `l` grey Walkman mark, `k` side buttons.
@@ -668,6 +741,20 @@ const NW_ZX500_32: [&str; HEIGHT / 2] = [
     "OFggggggggggFO.",
     "OFFFFFFFFFFFFO.",
     "EOOOOOOOOOOOOE.",
+];
+const NW_ZX500_24: [&str; SMALL_HEIGHT / 2] = [
+    ".GG....GG...",
+    "EFFFFFFFFFE.",
+    "OFgnnnnggFOk",
+    "OFgsssssgFOk",
+    "OFgsssssgFOk",
+    "OFgsssssgFO.",
+    "OFgsssssgFOk",
+    "OFgsssssgFOk",
+    "OFgsssssgFO.",
+    "OFggglgllFO.",
+    "OFFFFFFFFFO.",
+    "EOOOOOOOOOE.",
 ];
 
 /// Which picture a player gets, named by the kind whose art it is: the
@@ -731,9 +818,9 @@ mod tests {
     }
 
     #[test]
-    fn hand_drawn_art_comes_in_two_sizes() {
+    fn hand_drawn_art_comes_in_every_size() {
         for kind in KINDS {
-            for height in [HEIGHT, ART_HEIGHT] {
+            for height in SIZES {
                 let (rows, palette) = art(kind, height);
                 assert_eq!(rows.len() * 2, height, "{kind}");
                 let w = rows[0].chars().count();
@@ -755,14 +842,15 @@ mod tests {
                     "{kind}: hole"
                 );
             }
-            // In-between heights get the small art; taller ones the large.
+            // In-between heights get the next smaller art; taller ones the large.
+            assert_eq!(sprite_for(kind, 30).height(), SMALL_HEIGHT);
             assert_eq!(sprite_for(kind, 38).height(), HEIGHT);
             assert_eq!(sprite_for(kind, 64).height(), ART_HEIGHT);
             let (cw, cells) = cells(kind, true, ART_HEIGHT);
             assert_eq!(cells.len(), cw * ART_HEIGHT / 2);
         }
         // The WM1A's shoulders make it the widest, the ZX500 the narrowest.
-        for height in [HEIGHT, ART_HEIGHT] {
+        for height in SIZES {
             let widths: Vec<usize> = KINDS
                 .iter()
                 .map(|k| sprite_for(k, height).width())
@@ -782,9 +870,9 @@ mod tests {
     }
 
     #[test]
-    fn zune_art_comes_in_two_sizes_and_two_models() {
+    fn zune_art_comes_in_every_size_and_two_models() {
         for kind in [KIND_ZUNE, PICTURE_ZUNE_HD] {
-            for height in [HEIGHT, ART_HEIGHT] {
+            for height in SIZES {
                 let (rows, palette) = art(kind, height);
                 assert_eq!(rows.len() * 2, height, "{kind}");
                 let w = rows[0].chars().count();
@@ -813,7 +901,7 @@ mod tests {
         // The pictures are the Zunes' own shapes: the Zune 80 is the wider.
         assert!((aspect(KIND_ZUNE) - 62.0 / 108.0).abs() < 0.01);
         assert!((aspect(PICTURE_ZUNE_HD) - 53.0 / 102.0).abs() < 0.01);
-        for height in [HEIGHT, ART_HEIGHT] {
+        for height in SIZES {
             assert!(
                 sprite_for(KIND_ZUNE, height).width() > sprite_for(PICTURE_ZUNE_HD, height).width()
             );
@@ -851,7 +939,7 @@ mod tests {
     #[test]
     fn art_fills_whole_cells() {
         for kind in KINDS {
-            for height in [HEIGHT, ART_HEIGHT] {
+            for height in SIZES {
                 for connected in [true, false] {
                     for cell in cells(kind, connected, height).1 {
                         assert_eq!(cell.top, cell.bottom, "{kind} {height}");
@@ -871,7 +959,7 @@ mod tests {
                 .map(|(_, c)| *c)
                 .unwrap()
         };
-        for height in [HEIGHT, ART_HEIGHT] {
+        for height in SIZES {
             let has = |kind: &str, ch: char| art(kind, height).0.iter().any(|r| r.contains(ch));
             // iPod: light screen, black wheel with its labels.
             assert!(["s", "W", "m"]
@@ -941,7 +1029,7 @@ mod tests {
     #[test]
     fn players_show_on_a_dark_terminal() {
         for kind in KINDS {
-            for height in [HEIGHT, ART_HEIGHT] {
+            for height in SIZES {
                 for connected in [true, false] {
                     for cell in cells(kind, connected, height).1 {
                         for rgb in [cell.top, cell.bottom].into_iter().flatten() {
