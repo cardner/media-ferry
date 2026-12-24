@@ -7,8 +7,8 @@
 //! One test at a time: only one can hold the Zune. They read the device and run
 //! the MTPZ handshake with `~/.mtpz-data`; none writes to it.
 
+use media_ferry::player::PlayerKind;
 use media_ferry::sync::AppConfig;
-use media_ferry::walkman::KIND_ZUNE;
 use media_ferry::zune::device;
 
 #[test]
@@ -20,7 +20,7 @@ fn plugged_in_zunes_are_found_sized_and_unlocked() {
     let detected: Vec<_> = AppConfig::load_without_detect()
         .detect_devices()
         .into_iter()
-        .filter(|d| d.kind == KIND_ZUNE)
+        .filter(|d| d.kind == PlayerKind::Zune)
         .collect();
     assert_eq!(
         detected.len(),
@@ -130,7 +130,7 @@ fn zune_preview_plans_from_its_tracks() {
             name: "Zune".into(),
             internal_serial: key.clone(),
             internal_drive: zune.uri(),
-            device_kind: KIND_ZUNE.into(),
+            device_kind: PlayerKind::Zune,
             ..Default::default()
         },
     );
@@ -445,7 +445,7 @@ fn zune_sync_dry_run() {
                 name: "Zune".into(),
                 internal_serial: key.clone(),
                 internal_drive: zune.uri(),
-                device_kind: KIND_ZUNE.into(),
+                device_kind: PlayerKind::Zune,
                 ..Default::default()
             },
         );
@@ -979,7 +979,7 @@ fn print_folders_by_type() {
                 name: "Zune".into(),
                 internal_serial: key.clone(),
                 internal_drive: zune.uri(),
-                device_kind: KIND_ZUNE.into(),
+                device_kind: PlayerKind::Zune,
                 ..Default::default()
             },
         );

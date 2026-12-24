@@ -11,6 +11,7 @@ use super::preview::{shrink_note, PreviewRow};
 use super::task::{ProgressUnit, TaskKind};
 use crate::credentials::Credentials;
 use crate::likes::{self, SinkPlan, SourceView, TrackMeta};
+use crate::player::PlayerKind;
 use crate::selection::{Mode, Rule, Selection};
 use crate::sync::{
     AlbumChange, Changes, DeviceScan, FileEntry, LibraryPlan, NewFile, PlanDiff, RemovedFile,
@@ -18,7 +19,7 @@ use crate::sync::{
 use crate::ui::snapshot::{check, LARGE, SMALL};
 use crate::util::clock;
 use crate::walkman::DetectedDevice;
-use crate::walkman::{DeviceProfile, SyncSettings, KIND_CINDER, KIND_IPOD, KIND_STOCK};
+use crate::walkman::{DeviceProfile, SyncSettings};
 
 const INTERNAL: &str = "/Volumes/WALKMAN/MUSIC";
 const CARD: &str = "/Volumes/CARD/MUSIC";
@@ -46,15 +47,15 @@ fn app() -> App {
         ..SyncSettings::default()
     };
     for (name, kind, model) in [
-        ("Night Walkman", KIND_CINDER, "NW-ZX300"),
-        ("Desk WM1A", KIND_STOCK, "NW-WM1A"),
-        ("Old iPod", KIND_IPOD, ""),
+        ("Night Walkman", PlayerKind::Cinder, "NW-ZX300"),
+        ("Desk WM1A", PlayerKind::Stock, "NW-WM1A"),
+        ("Old iPod", PlayerKind::Ipod, ""),
     ] {
         let devices = &mut app.config.settings.devices;
         let serial = format!("demo000{}", devices.len() + 1);
         let profile = DeviceProfile {
             name: name.into(),
-            device_kind: kind.into(),
+            device_kind: kind,
             model: model.into(),
             internal_serial: serial.clone(),
             ..DeviceProfile::default()
@@ -254,7 +255,7 @@ fn screens_look_dashboard_first_time() {
     let _clock = clock::stop();
     let mut app = app();
     app.config.settings = SyncSettings::default();
-    app.config.set_device_kind(KIND_IPOD);
+    app.config.set_device_kind(PlayerKind::Ipod);
     app.drives.pretend(&app.config, false, &[]);
     small("dashboard-new", &app);
     app.usual_folder = Some("/Users/demo/Music".into());
@@ -359,18 +360,18 @@ fn screens_look_devices() {
         DetectedDevice {
             internal: INTERNAL.into(),
             sd: CARD.into(),
-            kind: KIND_CINDER.into(),
+            kind: PlayerKind::Cinder,
             label: "WALKMAN".into(),
             internal_serial: "demo0001".into(),
             total: 64 * GB,
             free: 14 * GB,
             model: "NW-ZX300".into(),
-            evident_kind: KIND_CINDER.into(),
+            evident_kind: Some(PlayerKind::Cinder),
             ..DetectedDevice::default()
         },
         DetectedDevice {
             internal: "/Volumes/IPOD/Music".into(),
-            kind: KIND_IPOD.into(),
+            kind: PlayerKind::Ipod,
             label: "A PLAYER WITH A VERY LONG NAME".into(),
             internal_serial: "demo0009".into(),
             total: 160 * GB,

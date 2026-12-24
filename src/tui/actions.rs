@@ -97,7 +97,7 @@ impl App {
     pub(super) fn do_audiomuse(&mut self) {
         self.config.import_device_credentials();
         if audiomuse::android_blocks_audiomuse(&self.config) {
-            self.toast = format!("AudioMuse skipped ({})", self.config.settings.device_kind());
+            self.toast = format!("AudioMuse skipped ({})", self.config.kind());
             return;
         }
         if !audiomuse::configured(&self.config) {

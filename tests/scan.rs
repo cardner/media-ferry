@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use media_ferry::catalog::{self, Catalog, RefreshOpts};
 use media_ferry::keys;
 use media_ferry::launch;
+use media_ferry::player::PlayerKind;
 use media_ferry::storage;
 use media_ferry::sync::{self, AppConfig, CopyJob, CopyOp, DeviceScan, FileEntry, LibraryPlan};
 use media_ferry::walkman::{self, SyncSettings};
@@ -201,7 +202,7 @@ fn flat_sync_json_migrates_into_nested_devices() {
     assert_eq!(settings.active_device, "aaa11111");
     let profile = settings.active_profile().unwrap();
     assert_eq!(profile.dest, "internal");
-    assert_eq!(profile.device_kind, "cinder");
+    assert_eq!(profile.device_kind, media_ferry::player::PlayerKind::Cinder);
 }
 
 #[test]
@@ -1013,13 +1014,9 @@ fn a_target_in_the_library_is_never_written_to() {
             fs::create_dir_all(copy.join("Old")).unwrap();
             fs::write(copy.join("Old/gone.flac"), minimal_flac([9; 16])).unwrap();
         }
-        for kind in [
-            walkman::KIND_CINDER,
-            walkman::KIND_STOCK,
-            walkman::KIND_ANDROID,
-        ] {
+        for kind in [PlayerKind::Cinder, PlayerKind::Stock, PlayerKind::Android] {
             let profile = config.settings.active_profile_mut();
-            profile.device_kind = kind.into();
+            profile.device_kind = kind;
             profile.internal_drive.clear();
             profile.sd_drive = copy.to_string_lossy().into_owned();
             profile.dest = "sd".into();

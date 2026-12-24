@@ -142,6 +142,7 @@ fn not_as_shown(extra: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::player::PlayerKind;
     use crate::storage;
     use crate::sync::tests::test_config;
     use std::fs;
@@ -159,7 +160,7 @@ mod tests {
         write(&player.join("Old/Album/1.flac"));
         // a serial of its own: the tests share a catalog
         fs::write(player.join(".sony-sync-serial"), serial).unwrap();
-        let mut config = test_config(&player.to_string_lossy(), crate::walkman::KIND_CINDER);
+        let mut config = test_config(&player.to_string_lossy(), PlayerKind::Cinder);
         config.settings.source_dir = root.join("library").to_string_lossy().into_owned();
         config.settings.playlist_dir = root.join("none").to_string_lossy().into_owned();
         config

@@ -22,6 +22,7 @@ pub mod navidrome;
 pub mod night;
 pub mod paths;
 pub mod picker;
+pub mod player;
 pub mod playlists;
 pub mod podcast;
 mod private_file;

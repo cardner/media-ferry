@@ -13,6 +13,7 @@ use lofty::tag::{Accessor, ItemKey};
 use media_ferry::catalog::Catalog;
 use media_ferry::ipod::chunk::{Chunk, ITunesDb};
 use media_ferry::ipod::{build, hash58};
+use media_ferry::player::PlayerKind;
 use media_ferry::podcast::rules::{Rule, ShowRule};
 use media_ferry::podcast::store::Store;
 use media_ferry::podcast::sync as podcasts;
@@ -207,7 +208,7 @@ impl Pretend {
             internal_drive: ipod.join(music).to_string_lossy().into_owned(),
             internal_serial: "PRETEND".into(),
             dest: "internal".into(),
-            device_kind: media_ferry::walkman::KIND_IPOD.into(),
+            device_kind: PlayerKind::Ipod,
             ipod_firmware: firmware.into(),
             ipod_guid: GUID.into(),
             ..Default::default()

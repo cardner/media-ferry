@@ -1,6 +1,7 @@
 //! The players: those plugged in and those saved, one tile each.
 
 use super::scanned::{PlayerNotes, Scanned};
+use crate::player::PlayerKind;
 use crossterm::event::KeyCode;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -249,7 +250,7 @@ impl App {
 pub(super) struct DeviceEntry {
     pub(super) key: Option<String>,
     pub(super) name: String,
-    pub(super) kind: String,
+    pub(super) kind: PlayerKind,
     /// Model the player reports, else the one its profile last saw.
     pub(super) model: String,
     pub(super) device: Option<DetectedDevice>,
@@ -300,8 +301,8 @@ pub(super) fn device_entries(config: &AppConfig, drives: &DriveView) -> Vec<Devi
         // What the plugged-in volumes prove (Cinder or iPod files, Sony's
         // stock ones) beats a stale saved kind; with no proof, as over adb,
         // the profile's kind stands.
-        let kind = device.shown_kind(profile.map(|p| p.device_kind.as_str()));
-        let firmware = if kind == walkman::KIND_IPOD {
+        let kind = device.shown_kind(profile.map(|p| p.device_kind));
+        let firmware = if kind == PlayerKind::Ipod {
             let setting = profile.map_or("", |p| p.ipod_firmware.as_str());
             drives.firmware(&device.internal, setting).to_string()
         } else {
@@ -337,13 +338,13 @@ pub(super) fn device_entries(config: &AppConfig, drives: &DriveView) -> Vec<Devi
             } else {
                 profile.name.clone()
             },
-            kind: profile.device_kind.clone(),
+            kind: profile.device_kind,
             model: profile.model.clone(),
             device: None,
             active: *key == settings.active_device,
             music: music_badge(Some(profile)),
             firmware: crate::ipod::Firmware::parse_setting(&profile.ipod_firmware)
-                .filter(|_| profile.device_kind == walkman::KIND_IPOD)
+                .filter(|_| profile.device_kind == PlayerKind::Ipod)
                 .map(|f| f.short_label().to_string())
                 .unwrap_or_default(),
         });
@@ -351,12 +352,12 @@ pub(super) fn device_entries(config: &AppConfig, drives: &DriveView) -> Vec<Devi
     entries
 }
 
-fn kind_accent(kind: &str) -> Color {
+fn kind_accent(kind: PlayerKind) -> Color {
     match kind {
-        walkman::KIND_IPOD => theme::SILVER,
-        walkman::KIND_STOCK => theme::BLUE,
-        walkman::KIND_ANDROID => theme::TEAL,
-        _ => AMBER,
+        PlayerKind::Ipod => theme::SILVER,
+        PlayerKind::Stock => theme::BLUE,
+        PlayerKind::Android => theme::TEAL,
+        PlayerKind::Cinder | PlayerKind::Zune => AMBER,
     }
 }
 
@@ -454,9 +455,9 @@ fn device_card_lines(entry: &DeviceEntry, width: usize) -> Vec<Line<'static>> {
     vec![
         Line::from(Span::styled(cut_start(&name, width), name_style)),
         Line::from(Span::styled(
-            sprites::device_label(&entry.kind, &entry.model, &entry.firmware),
+            sprites::device_label(entry.kind, &entry.model, &entry.firmware),
             fg(if entry.device.is_some() {
-                kind_accent(&entry.kind)
+                kind_accent(entry.kind)
             } else {
                 terminal::FAINT
             }),
@@ -567,7 +568,7 @@ fn draw_devices_keys(frame: &mut Frame, area: Rect, app: &App, rows: bool, pages
 
 /// A player on a screen too small for tiles.
 fn player_line(e: &DeviceEntry, here: bool) -> Line<'static> {
-    let icon = if e.kind == walkman::KIND_IPOD {
+    let icon = if e.kind == PlayerKind::Ipod {
         "◉"
     } else {
         "▮"
@@ -578,7 +579,7 @@ fn player_line(e: &DeviceEntry, here: bool) -> Line<'static> {
         Span::styled(
             format!("{icon} "),
             fg(if e.device.is_some() {
-                kind_accent(&e.kind)
+                kind_accent(e.kind)
             } else {
                 terminal::FAINT
             }),
@@ -592,7 +593,7 @@ fn player_line(e: &DeviceEntry, here: bool) -> Line<'static> {
             },
         ),
         Span::styled(
-            sprites::device_label(&e.kind, &e.model, &e.firmware),
+            sprites::device_label(e.kind, &e.model, &e.firmware),
             fg(terminal::FAINT),
         ),
     ])
@@ -620,7 +621,7 @@ fn draw_tile(
     frame.render_widget(card_block, card);
     let sprite_h = sprite as u16 / 2;
     let connected = entry.device.is_some();
-    let art = sprites::picture(&entry.kind, &entry.model);
+    let art = sprites::picture(entry.kind, &entry.model);
     if pictures {
         // The PNG itself, as wide as its shape needs at this height.
         let cols = (f64::from(sprite_h) * sprites::aspect(art) / CELL_ASPECT.get())
@@ -909,23 +910,23 @@ mod tests {
     /// left with another kind (and so does any kind its files prove).
     #[test]
     fn plugged_in_ipod_card_trusts_its_marker() {
-        use crate::walkman::{DetectedDevice, KIND_ANDROID, KIND_IPOD};
+        use crate::walkman::DetectedDevice;
         let mut app = devices_app();
         let profile = app.config.settings.devices.get_mut("aaaa0001").unwrap();
-        profile.device_kind = KIND_ANDROID.into();
-        app.config.detected[0].kind = KIND_IPOD.into();
-        app.config.detected[0].evident_kind = KIND_IPOD.into();
+        profile.device_kind = PlayerKind::Android;
+        app.config.detected[0].kind = PlayerKind::Ipod;
+        app.config.detected[0].evident_kind = Some(PlayerKind::Ipod);
         let entries = device_entries(&app.config, app.drives.view());
-        assert_eq!(entries[0].kind, KIND_IPOD);
+        assert_eq!(entries[0].kind, PlayerKind::Ipod);
         // With no marker to prove a kind, the profile's kind still wins.
         app.config.detected[0] = DetectedDevice {
-            kind: "cinder".into(),
-            evident_kind: String::new(),
+            kind: PlayerKind::Cinder,
+            evident_kind: None,
             ..app.config.detected[0].clone()
         };
         assert_eq!(
             device_entries(&app.config, app.drives.view())[0].kind,
-            KIND_ANDROID
+            PlayerKind::Android
         );
     }
 }

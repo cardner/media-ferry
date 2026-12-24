@@ -1,6 +1,7 @@
 //! The first screen: the player and its space, what a sync would change, and
 //! the menu.
 
+use crate::player::PlayerKind;
 use crate::settings::{Account, Job, PromptKind, SettingId};
 use crossterm::event::KeyCode;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
@@ -23,7 +24,6 @@ use crate::ui::theme::{
 use crate::ui::widgets::{self, keycap, share};
 use crate::util::clock;
 use crate::util::format::{self, plural};
-use crate::walkman;
 
 /// The dashboard menu, grouped by task: (key, label, action, group). Services
 /// (ListenBrainz, AudioMuse, Navidrome, MusicBee) are set up under Accounts and
@@ -764,9 +764,9 @@ pub(super) fn source_planned_bytes(plan: &sync::LibraryPlan) -> u64 {
 
 pub(super) fn player_kind_label(app: &App) -> String {
     let profile = app.config.settings.active_profile();
-    let kind = profile.map(|p| p.device_kind.as_str()).unwrap_or_default();
+    let kind = profile.map(|p| p.device_kind).unwrap_or_default();
     let firmware = profile
-        .filter(|p| p.device_kind == walkman::KIND_IPOD)
+        .filter(|p| p.device_kind == PlayerKind::Ipod)
         .map(|p| {
             let drives = app.drives.view();
             drives.firmware(&p.internal_drive, &p.ipod_firmware)
@@ -848,6 +848,7 @@ mod tests {
     use crate::tui::draw;
     use crate::tui::settings_screen::{sync_step_on, sync_step_value, toggle_sync_step};
     use crate::tui::testing::{render, settings_app};
+    use crate::walkman;
 
     #[test]
     fn ipod_db_action_only_for_ipods() {
@@ -857,11 +858,11 @@ mod tests {
             new_walkman: String::new(),
             detected: Vec::new(),
         };
-        config.settings.active_profile_mut().device_kind = walkman::KIND_IPOD.into();
+        config.settings.active_profile_mut().device_kind = PlayerKind::Ipod;
         assert!(action_enabled(&config, "ipod_db"));
         assert!(action_enabled(&config, "scrobbles"));
         assert!(action_enabled(&config, "audiomuse"));
-        config.settings.active_profile_mut().device_kind = walkman::KIND_CINDER.into();
+        config.settings.active_profile_mut().device_kind = PlayerKind::Cinder;
         assert!(!action_enabled(&config, "ipod_db"));
         assert!(ACTIONS
             .iter()
@@ -884,7 +885,7 @@ mod tests {
         assert!(!ACTIONS
             .iter()
             .any(|(_, _, a, _)| *a == "audiomuse" || *a == "navidrome"));
-        config.settings.active_profile_mut().device_kind = walkman::KIND_IPOD.into();
+        config.settings.active_profile_mut().device_kind = PlayerKind::Ipod;
         assert!(crate::playlists::pull_sources(&config).is_empty());
         config.credentials.audiomuse_url = "http://am".into();
         assert_eq!(crate::playlists::pull_sources(&config), vec!["AudioMuse"]);
@@ -894,7 +895,7 @@ mod tests {
             crate::playlists::pull_sources(&config),
             vec!["AudioMuse", "Navidrome"]
         );
-        config.settings.active_profile_mut().device_kind = walkman::KIND_CINDER.into();
+        config.settings.active_profile_mut().device_kind = PlayerKind::Cinder;
         assert_eq!(
             crate::playlists::pull_sources(&config),
             vec!["AudioMuse"],
@@ -954,7 +955,7 @@ mod tests {
 
     #[test]
     fn a_drive_with_a_limit_is_not_asked_for_its_free_space() {
-        let mut app = settings_app("cinder");
+        let mut app = settings_app(PlayerKind::Cinder);
         app.config.set_internal_max_gb(2.0);
         let asked = || panic!("asked");
         assert_eq!(app.config.budget_bytes(true, 0, asked), 2 << 30);
@@ -987,7 +988,7 @@ mod tests {
     fn ipod_shows_no_sd_card_and_rebuild_item() {
         let mut app = App::new();
         let profile = app.config.settings.active_profile_mut();
-        profile.device_kind = crate::walkman::KIND_IPOD.into();
+        profile.device_kind = PlayerKind::Ipod;
         profile.sd_drive = "/Volumes/OTHER/Music".into();
         let body = render(&app, 120, 40);
         assert!(body.contains("none — an iPod has no card slot"), "{body}");
@@ -1043,7 +1044,11 @@ mod tests {
             .iter()
             .any(|(k, _, a, g)| *k == "7" && *a == "podcasts" && *g == "Sync"));
         let mut config = App::new().config;
-        for (kind, on) in [("ipod", true), ("zune", true), ("cinder", false)] {
+        for (kind, on) in [
+            (PlayerKind::Ipod, true),
+            (PlayerKind::Zune, true),
+            (PlayerKind::Cinder, false),
+        ] {
             config.set_device_kind(kind);
             assert_eq!(action_enabled(&config, "podcasts"), on, "{kind}");
         }

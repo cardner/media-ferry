@@ -2,6 +2,7 @@
 
 use crate::credentials::Credentials;
 use crate::manifest::Manifest;
+use crate::player::PlayerKind;
 use crate::storage::{self, volume};
 use crate::target::Guard;
 use crate::walkman::{self, DetectedDevice, SyncSettings};
@@ -113,17 +114,20 @@ impl AppConfig {
             self.internal_drive()
         }
     }
+    pub fn kind(&self) -> PlayerKind {
+        self.settings.device_kind()
+    }
     pub fn is_android(&self) -> bool {
-        self.settings.device_kind() == walkman::KIND_ANDROID
+        self.kind() == PlayerKind::Android
     }
     pub fn is_cinder(&self) -> bool {
-        self.settings.device_kind() == walkman::KIND_CINDER
+        self.kind() == PlayerKind::Cinder
     }
     pub fn is_stock(&self) -> bool {
-        self.settings.device_kind() == walkman::KIND_STOCK
+        self.kind() == PlayerKind::Stock
     }
     pub fn is_ipod(&self) -> bool {
-        self.settings.device_kind() == walkman::KIND_IPOD
+        self.kind() == PlayerKind::Ipod
     }
     /// Zune: lossless music goes on as WMA Lossless (else AAC 256k).
     pub fn zune_lossless(&self) -> bool {
@@ -134,7 +138,7 @@ impl AppConfig {
                 .is_some_and(|p| p.zune_lossless)
     }
     pub fn is_zune(&self) -> bool {
-        self.settings.device_kind() == walkman::KIND_ZUNE
+        self.kind() == PlayerKind::Zune
     }
     /// The active iPod's firmware sub-type (None when it is not an iPod).
     pub fn ipod_firmware(&self) -> Option<crate::ipod::Firmware> {
@@ -164,8 +168,8 @@ impl AppConfig {
     pub fn set_dest(&mut self, dest: &str) {
         self.settings.active_profile_mut().dest = dest.to_string();
     }
-    pub fn set_device_kind(&mut self, kind: &str) {
-        self.settings.active_profile_mut().device_kind = kind.to_string();
+    pub fn set_device_kind(&mut self, kind: PlayerKind) {
+        self.settings.active_profile_mut().device_kind = kind;
     }
     pub fn set_device_name(&mut self, name: &str) {
         self.settings.active_profile_mut().name = name.to_string();
@@ -226,7 +230,7 @@ impl AppConfig {
             paths = storage::detect_android_mounts();
         }
         if android
-            && walkman::infer_device_kind(&paths.0, &paths.1) == walkman::KIND_CINDER
+            && walkman::infer_device_kind(&paths.0, &paths.1) == PlayerKind::Cinder
             && !storage::is_remote(&paths.0)
             && !storage::is_remote(&paths.1)
         {
@@ -239,7 +243,7 @@ impl AppConfig {
             return (Vec::new(), unsure);
         }
         let kind = walkman::infer_device_kind(&paths.0, &paths.1);
-        (vec![DetectedDevice::new(&paths.0, &paths.1, &kind)], unsure)
+        (vec![DetectedDevice::new(&paths.0, &paths.1, kind)], unsure)
     }
 
     /// Re-detect players and bind one: the active player if it is plugged in,
@@ -348,7 +352,7 @@ impl AppConfig {
             &mut self.settings,
             &device.internal,
             &device.sd,
-            &device.kind,
+            device.kind,
         );
         if created {
             self.new_walkman = self.device_name();
@@ -445,7 +449,7 @@ impl AppConfig {
 fn detect_zunes() -> Vec<DetectedDevice> {
     crate::zune::device::list()
         .iter()
-        .map(|z| DetectedDevice::new(&z.uri(), "", walkman::KIND_ZUNE))
+        .map(|z| DetectedDevice::new(&z.uri(), "", PlayerKind::Zune))
         .collect()
 }
 
@@ -476,7 +480,7 @@ mod tests {
         let share = tmp.path().join("Music").to_string_lossy().into_owned();
         fs::create_dir_all(&share).unwrap();
         let away = "/Volumes/no such player/MUSIC";
-        let mut config = test_config(away, walkman::KIND_CINDER);
+        let mut config = test_config(away, PlayerKind::Cinder);
         config.settings.source_dir = share.clone();
         let profile = config.settings.active_profile_mut();
         profile.sd_drive = storage::join(&share, &["MUSIC"]);

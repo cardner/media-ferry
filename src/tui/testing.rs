@@ -1,6 +1,7 @@
 //! What the tests of several screens share.
 
 use super::{draw, App, Screen};
+use crate::player::PlayerKind;
 
 /// What a task hands over for `report`, with these settings.
 pub(super) fn found(
@@ -27,7 +28,7 @@ pub(super) fn render(app: &App, w: u16, h: u16) -> String {
 }
 
 pub(super) fn devices_app() -> App {
-    use crate::walkman::{DetectedDevice, DeviceProfile, KIND_CINDER, KIND_IPOD, KIND_STOCK};
+    use crate::walkman::{DetectedDevice, DeviceProfile};
     let mut app = App::new();
     let settings = &mut app.config.settings;
     settings.devices.clear();
@@ -36,7 +37,7 @@ pub(super) fn devices_app() -> App {
         DeviceProfile {
             name: "Black Walkman".into(),
             internal_serial: "aaaa0001".into(),
-            device_kind: KIND_CINDER.into(),
+            device_kind: PlayerKind::Cinder,
             ..DeviceProfile::default()
         },
     );
@@ -45,7 +46,7 @@ pub(super) fn devices_app() -> App {
         DeviceProfile {
             name: "WM1A".into(),
             internal_serial: "cccc0003".into(),
-            device_kind: KIND_STOCK.into(),
+            device_kind: PlayerKind::Stock,
             model: "NW-WM1A".into(),
             ..DeviceProfile::default()
         },
@@ -55,18 +56,18 @@ pub(super) fn devices_app() -> App {
         DetectedDevice {
             internal: "/Volumes/WALKMAN/MUSIC".into(),
             sd: "/Volumes/SD/MUSIC".into(),
-            kind: KIND_CINDER.into(),
+            kind: PlayerKind::Cinder,
             label: "WALKMAN".into(),
             internal_serial: "aaaa0001".into(),
             sd_serial: "bbbb0002".into(),
             total: 64 << 30,
             free: 12 << 30,
             model: "NW-ZX300".into(),
-            evident_kind: KIND_CINDER.into(),
+            evident_kind: Some(PlayerKind::Cinder),
         },
         DetectedDevice {
             internal: "/Volumes/IPOD/Music".into(),
-            kind: KIND_IPOD.into(),
+            kind: PlayerKind::Ipod,
             label: "IPOD".into(),
             internal_serial: "dddd0004".into(),
             total: 160 << 30,
@@ -79,7 +80,7 @@ pub(super) fn devices_app() -> App {
 }
 
 /// Enough of an App for Settings, with nothing of this computer's in it.
-pub(super) fn settings_app(kind: &str) -> App {
+pub(super) fn settings_app(kind: PlayerKind) -> App {
     let mut app = App::new();
     app.config.settings = crate::walkman::SyncSettings::default();
     app.config.credentials = Default::default();

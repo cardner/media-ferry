@@ -19,6 +19,7 @@ use super::{draw_page_header, App, Screen};
 use crate::audiomuse;
 use crate::catalog;
 use crate::credentials::Credentials;
+use crate::player::PlayerKind;
 use crate::secrets::Store;
 use crate::settings::{self, Account, Choice, Info, Job, PromptKind, SettingId, Switch, SyncStep};
 use crate::sprites;
@@ -203,7 +204,11 @@ impl App {
                 );
             }
             Choice::SecretStore => return self.ask_to_move(value.into()),
-            Choice::DeviceKind => self.config.set_device_kind(value),
+            Choice::DeviceKind => {
+                if let Some(kind) = PlayerKind::from_name(value) {
+                    self.config.set_device_kind(kind);
+                }
+            }
             Choice::Destination => self.config.set_dest(value),
             Choice::IpodFirmware => {
                 let saved = crate::ipod::Firmware::parse_setting(value);
@@ -279,7 +284,7 @@ impl App {
 /// What is saved, as `Choice::list` has it.
 fn saved_choice(config: &AppConfig, choice: Choice) -> String {
     match choice {
-        Choice::DeviceKind => config.settings.device_kind(),
+        Choice::DeviceKind => config.kind().name().into(),
         Choice::Destination => config.dest_choice(),
         Choice::IpodFirmware => {
             let saved = config.settings.active_profile().map(|p| &p.ipod_firmware);
@@ -338,7 +343,7 @@ fn loaded_settings(app: &App) -> settings::Loaded {
         // one not plugged in since models were saved may be either
         zune_hd: config.is_zune()
             && model.is_none_or(|m| {
-                m.is_empty() || sprites::picture(walkman::KIND_ZUNE, m) == sprites::Picture::ZuneHd
+                m.is_empty() || sprites::picture(PlayerKind::Zune, m) == sprites::Picture::ZuneHd
             }),
         card_slot: config.settings.has_sd_slot(),
         early_ipod: config.is_ipod()
@@ -848,7 +853,7 @@ mod tests {
         let press = |app: &mut App, code| {
             app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
         };
-        let mut app = settings_app("cinder");
+        let mut app = settings_app(PlayerKind::Cinder);
         app.screen = Screen::Dashboard;
         // l goes to the ListenBrainz token, and asks for it without showing it
         press(&mut app, KeyCode::Char('l'));
@@ -885,7 +890,7 @@ mod tests {
 
     #[test]
     fn every_setting_has_a_value_and_a_list_has_what_is_saved() {
-        for kind in ["cinder", "android-walkman", "stock", "ipod", "zune"] {
+        for kind in PlayerKind::ALL {
             let app = settings_app(kind);
             let loaded = loaded_settings(&app);
             for row in crate::settings::ROWS
@@ -913,12 +918,15 @@ mod tests {
             let read = crate::ipod::Firmware::parse_setting(value);
             assert_eq!(read.map_or("auto", |firmware| firmware.name()), *value);
         }
-        let mut app = settings_app("cinder");
+        let mut app = settings_app(PlayerKind::Cinder);
         assert!(library_status(&app).amber, "no folder");
         assert!(!accounts_status(&app).amber);
         app.token_refused = true;
         assert!(accounts_status(&app).amber);
-        assert_eq!(accounts_status(&settings_app("ipod")).text, "none set up");
+        assert_eq!(
+            accounts_status(&settings_app(PlayerKind::Ipod)).text,
+            "none set up"
+        );
         assert_eq!(grouped(4210), "4,210");
         assert_eq!(
             (grouped(999), grouped(1234567)),

@@ -124,6 +124,7 @@ pub(super) fn update_line(app: &App) -> Option<(String, &'static str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::player::PlayerKind;
     use crate::tui::testing::{render, settings_app};
 
     #[test]
@@ -132,7 +133,7 @@ mod tests {
         let press = |app: &mut App, code| {
             app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
         };
-        let mut app = settings_app("cinder");
+        let mut app = settings_app(PlayerKind::Cinder);
         app.updates = crate::update::Updates::default();
         app.screen = Screen::Dashboard;
         press(&mut app, KeyCode::Char('u'));

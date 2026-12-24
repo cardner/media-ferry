@@ -78,6 +78,8 @@ The first index is slow if every MP3 is hashed end to end, and the dashboard is 
 
 `src/id3.rs` reads the frames of an MP3's tag for the content keys (`keys.rs`) and the cover art (`art.rs`).
 
+`src/player.rs` has the kinds of player (`PlayerKind`). `sync.json` holds them by name. A name this version does not know, as from a later one, makes that player unreadable: Sync stops and says so, and the file is never saved over. Where every kind needs an answer, `match` on it without `_`, so that a new kind does not compile until it has one.
+
 Several modules fold names before they compare them, each by its own rule (`target::caseless_path`, `storage::fold_rel`, `ipod::tag_key`, `zune::library::letters_and_digits`). They are not duplicates: the rule decides which files count as the same.
 
 ## What screens are made of

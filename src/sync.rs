@@ -3648,6 +3648,7 @@ mod tests {
     use super::*;
     use crate::credentials::Credentials;
     use crate::likes::{list_scrobble_files, missing_scrobble_message};
+    use crate::player::PlayerKind;
 
     fn sep(parts: &[&str]) -> String {
         parts.join(std::path::MAIN_SEPARATOR_STR)
@@ -3944,7 +3945,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dest = tmp.path().join("ipod");
         let dest_s = dest.to_string_lossy().into_owned();
-        let config = test_config(&dest_s, crate::walkman::KIND_IPOD);
+        let config = test_config(&dest_s, PlayerKind::Ipod);
         let entry = |rel: &str, size: u64| FileEntry {
             rel_path: rel.into(),
             size,
@@ -4063,7 +4064,7 @@ mod tests {
     #[test]
     fn ipod_moves_need_agreeing_content_keys() {
         use crate::ipod::short_path;
-        let config = test_config("/nowhere/ipod", crate::walkman::KIND_IPOD);
+        let config = test_config("/nowhere/ipod", PlayerKind::Ipod);
         let mut plan = LibraryPlan {
             short_names: true,
             ..LibraryPlan::default()
@@ -4385,7 +4386,7 @@ mod tests {
         );
     }
 
-    pub(super) fn test_config(dest: &str, kind: &str) -> AppConfig {
+    pub(super) fn test_config(dest: &str, kind: PlayerKind) -> AppConfig {
         let mut settings = crate::walkman::SyncSettings {
             auto_detect_drives: false,
             active_device: "wm".into(),
@@ -4398,7 +4399,7 @@ mod tests {
                 allow_same_volume: true,
                 internal_drive: dest.to_string(),
                 dest: "internal".into(),
-                device_kind: kind.to_string(),
+                device_kind: kind,
                 ..crate::walkman::DeviceProfile::default()
             },
         );
@@ -4470,7 +4471,7 @@ mod tests {
             fs::create_dir_all(player.join(rel).parent().unwrap()).unwrap();
             fs::write(player.join(rel), [0u8; 10]).unwrap();
         };
-        let mut config = test_config(&player.to_string_lossy(), crate::walkman::KIND_CINDER);
+        let mut config = test_config(&player.to_string_lossy(), PlayerKind::Cinder);
         config.settings.source_dir = share.root();
         config.settings.playlist_dir = share.path("none").to_string_lossy().into_owned();
         // a serial of its own: the tests share a catalog
@@ -4543,7 +4544,7 @@ mod tests {
         let twins = [storage::CaseTwins {
             names: vec!["CAKE".into(), "Cake".into()],
         }];
-        let config = test_config("/nowhere/ipod", crate::walkman::KIND_IPOD);
+        let config = test_config("/nowhere/ipod", PlayerKind::Ipod);
         let names: HashMap<String, String> = [
             ("f00/aaaaaa.flac", "Cake/Fashion Nugget/Frank Sinatra"),
             ("f00/bbbbbb.flac", "Cakewalk/Album/Song"),
@@ -4606,7 +4607,7 @@ mod tests {
         let dest = tmp.path().join("Music");
         fs::create_dir_all(&dest).unwrap();
         let dest_s = dest.to_string_lossy().into_owned();
-        let mut config = test_config(&dest_s, crate::walkman::KIND_IPOD);
+        let mut config = test_config(&dest_s, PlayerKind::Ipod);
         config.settings.active_profile_mut().keep_existing = true;
         assert!(config.keep_existing());
         let mut plan = LibraryPlan::default();
@@ -4644,7 +4645,7 @@ mod tests {
             fs::create_dir_all(lib.join(rel).parent().unwrap()).unwrap();
             fs::write(lib.join(rel), [0u8; 100]).unwrap();
         }
-        let mut config = test_config("zune://test-serial", crate::walkman::KIND_ZUNE);
+        let mut config = test_config("zune://test-serial", PlayerKind::Zune);
         config.settings.source_dir = lib.to_string_lossy().into_owned();
         config.settings.playlist_dir = tmp.path().join("none").to_string_lossy().into_owned();
         // A 100-byte FLAC is counted at 50 (converted to AAC); room for one.
@@ -4704,7 +4705,7 @@ mod tests {
         for rel in files {
             fs::write(lib.join(rel), vec![0u8; 100_000]).unwrap();
         }
-        let mut config = test_config("zune://test-serial", crate::walkman::KIND_ZUNE);
+        let mut config = test_config("zune://test-serial", PlayerKind::Zune);
         config.settings.source_dir = lib.to_string_lossy().into_owned();
         config.settings.playlist_dir = tmp.path().join("none").to_string_lossy().into_owned();
         // each FLAC is counted at 110,000 + 65,536 bytes as WMA Lossless
@@ -4804,7 +4805,7 @@ mod tests {
         let dest = tmp.path().join("MUSIC");
         fs::create_dir_all(&dest).unwrap();
         let dest_s = dest.to_string_lossy().into_owned();
-        let mut config = test_config(&dest_s, crate::walkman::KIND_CINDER);
+        let mut config = test_config(&dest_s, PlayerKind::Cinder);
         config.settings.source_dir = lib.to_string_lossy().into_owned();
         config.settings.playlist_dir = lists.to_string_lossy().into_owned();
         config.settings.active_profile_mut().selection = Selection {
@@ -4927,7 +4928,7 @@ mod tests {
 
         let dest = tmp.path().join("WALKMAN").join("MUSIC");
         fs::create_dir_all(&dest).unwrap();
-        let mut config = test_config(&dest.to_string_lossy(), crate::walkman::KIND_CINDER);
+        let mut config = test_config(&dest.to_string_lossy(), PlayerKind::Cinder);
         config.settings.source_dir = lib_s;
         config.settings.playlist_dir = lists.to_string_lossy().into_owned();
         let pl = |origin: &str, name: &str, id: &str| Rule::Playlist {
@@ -5007,7 +5008,7 @@ mod tests {
         let dest = tmp.path().join("WALKMAN").join("MUSIC");
         fs::create_dir_all(&dest).unwrap();
         let dest_s = dest.to_string_lossy().into_owned();
-        let mut config = test_config(&dest_s, crate::walkman::KIND_CINDER);
+        let mut config = test_config(&dest_s, PlayerKind::Cinder);
         config.settings.source_dir = lib_s;
         config.settings.playlist_dir = tmp.path().join("no-lists").to_string_lossy().into_owned();
         let choose = |config: &mut AppConfig, include: Vec<Rule>| {
@@ -5142,7 +5143,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let mut config = test_config(&music.to_string_lossy(), crate::walkman::KIND_IPOD);
+        let mut config = test_config(&music.to_string_lossy(), PlayerKind::Ipod);
         config.settings.source_dir = lib.to_string_lossy().into_owned();
         config.settings.playlist_dir = String::new();
         // only chosen music, and nothing chosen (just podcasts, say)
@@ -5210,7 +5211,7 @@ mod tests {
         .unwrap();
 
         let dest = music.to_string_lossy().into_owned();
-        let mut config = test_config(&dest, crate::walkman::KIND_IPOD);
+        let mut config = test_config(&dest, PlayerKind::Ipod);
         config.settings.source_dir = lib.to_string_lossy().into_owned();
         config.settings.playlist_dir = lists.to_string_lossy().into_owned();
         config.settings.excluded_albums = "Skip".into();
@@ -5317,7 +5318,7 @@ mod tests {
         let dest = root.join("MUSIC");
         fs::create_dir_all(&dest).unwrap();
         let dest_s = dest.to_string_lossy().into_owned();
-        let config = test_config(&dest_s, crate::walkman::KIND_CINDER);
+        let config = test_config(&dest_s, PlayerKind::Cinder);
         let plan_of = |names: &[&str], read: bool| {
             let mut plan = LibraryPlan {
                 library_playlists_read: read,
@@ -5365,7 +5366,7 @@ mod tests {
             .insert("Mix.m3u8".into(), vec!["Artist/Album/01.flac".into()]);
         plan.playlist_drive
             .insert("Mix.m3u8".into(), dest_s.clone());
-        let config = test_config(&dest_s, crate::walkman::KIND_STOCK);
+        let config = test_config(&dest_s, PlayerKind::Stock);
         write_playlist_files(&config, &plan);
         let body = fs::read_to_string(dest.join("Mix.m3u")).unwrap();
         assert!(body.contains("Artist/Album/01.flac"), "{body}");
@@ -5396,7 +5397,7 @@ mod tests {
         scan.files.insert(storage::fold_rel(rel), (10, 99_999.0));
         let mut scans = HashMap::new();
         scans.insert(dest_s.clone(), scan);
-        let jobs = build_copy_jobs(&test_config(&dest_s, "stock"), &plan, &scans);
+        let jobs = build_copy_jobs(&test_config(&dest_s, PlayerKind::Stock), &plan, &scans);
         assert!(jobs.is_empty(), "{jobs:?}");
     }
 
@@ -5424,7 +5425,7 @@ mod tests {
         scan.content_keys.insert(fold, "flac-old".into());
         let mut scans = HashMap::new();
         scans.insert(dest_s.clone(), scan);
-        let jobs = build_copy_jobs(&test_config(&dest_s, "stock"), &plan, &scans);
+        let jobs = build_copy_jobs(&test_config(&dest_s, PlayerKind::Stock), &plan, &scans);
         assert_eq!(jobs.len(), 1, "{jobs:?}");
         assert_eq!(jobs[0].op, CopyOp::Replace);
     }
@@ -5448,10 +5449,11 @@ mod tests {
             .to_string_lossy()
             .into_owned();
 
-        let walkman = rebuild_ipod_database(&test_config(&saved, "cinder"), &mut |_, _, _| {});
+        let walkman =
+            rebuild_ipod_database(&test_config(&saved, PlayerKind::Cinder), &mut |_, _, _| {});
         assert_eq!(walkman.failed, 1, "only for an iPod: {:?}", walkman.logs);
 
-        let mut config = test_config(&saved, walkman::KIND_IPOD);
+        let mut config = test_config(&saved, PlayerKind::Ipod);
         config.settings.active_profile_mut().sd_drive = "/nonexistent/sd".into();
         config.settings.active_profile_mut().dest = "sd".into();
         // as paths: Windows takes either separator
@@ -5478,7 +5480,7 @@ mod tests {
             .join("iPod_Control/Music/Artist/Album/01 One.wav")
             .exists());
 
-        let unplugged = test_config(&root.join("gone").to_string_lossy(), walkman::KIND_IPOD);
+        let unplugged = test_config(&root.join("gone").to_string_lossy(), PlayerKind::Ipod);
         assert_eq!(
             rebuild_ipod_database(&unplugged, &mut |_, _, _| {}).failed,
             1
@@ -5490,7 +5492,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         std::fs::create_dir_all(root.join("iPod_Control/Music")).unwrap();
-        let config = test_config(&root.join("Music").to_string_lossy(), walkman::KIND_IPOD);
+        let config = test_config(&root.join("Music").to_string_lossy(), PlayerKind::Ipod);
         assert!(list_scrobble_files(&config).is_empty());
         assert!(missing_scrobble_message(&config).contains("Playback Log"));
 

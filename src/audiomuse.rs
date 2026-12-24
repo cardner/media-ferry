@@ -686,6 +686,7 @@ mod tests {
     use std::thread;
 
     use super::*;
+    use crate::player::PlayerKind;
     use crate::walkman;
 
     /// An AudioMuse on localhost that takes one request and answers it with
@@ -760,7 +761,7 @@ mod tests {
 
     /// A player of this kind in `dest`, and an AudioMuse with one mix and
     /// three pages of scores, of which the server fails to give `broken`.
-    fn player(kind: &str, dest: &std::path::Path, broken: &'static str) -> AppConfig {
+    fn player(kind: PlayerKind, dest: &std::path::Path, broken: &'static str) -> AppConfig {
         let (url, _) = crate::podcast::testserver::serve(move |path, _| {
             use crate::podcast::testserver::response;
             let page = path.split("page=").nth(1).and_then(|p| p.chars().next());
@@ -787,7 +788,7 @@ mod tests {
             allow_same_volume: true,
             internal_drive: dest.to_string_lossy().into_owned(),
             dest: "internal".into(),
-            device_kind: kind.into(),
+            device_kind: kind,
             ..Default::default()
         };
         config.settings.devices.insert("p".into(), profile);
@@ -799,12 +800,8 @@ mod tests {
     fn a_pull_reads_what_the_player_can_use() {
         let dir = tempfile::tempdir().unwrap();
         let music = dir.path().join("MUSIC");
-        let pull = |kind: &str, broken| prepare(&player(kind, &music, broken), &mut |_| {});
-        let kinds = [
-            walkman::KIND_CINDER,
-            walkman::KIND_STOCK,
-            walkman::KIND_IPOD,
-        ];
+        let pull = |kind: PlayerKind, broken| prepare(&player(kind, &music, broken), &mut |_| {});
+        let kinds = [PlayerKind::Cinder, PlayerKind::Stock, PlayerKind::Ipod];
         for kind in kinds {
             let got = pull(kind, "");
             assert!(got.error.ends_with("is not connected"), "{}", got.error);
@@ -812,26 +809,26 @@ mod tests {
         }
         std::fs::create_dir(&music).unwrap();
 
-        let got = pull(walkman::KIND_CINDER, "");
+        let got = pull(PlayerKind::Cinder, "");
         assert_eq!((got.error.as_str(), got.stock), ("", false));
         assert_eq!(got.logs, ["1 mix(es)", "3 score(s)"]);
         assert!(got.playlist_body.contains("Calm") && got.score_body.contains("Song 3"));
 
-        let got = pull(walkman::KIND_CINDER, "page=3");
+        let got = pull(PlayerKind::Cinder, "page=3");
         assert!(got.error.contains("500"), "{}", got.error);
         assert_eq!(got.logs, ["1 mix(es)", "2 score(s)"]);
 
-        let got = pull(walkman::KIND_STOCK, "page=");
+        let got = pull(PlayerKind::Stock, "page=");
         assert_eq!((got.error.as_str(), got.stock, got.ipod), ("", true, false));
         assert_eq!(got.logs, ["1 mix(es)", "Channels scores were not written"]);
 
-        let got = pull(walkman::KIND_IPOD, "");
+        let got = pull(PlayerKind::Ipod, "");
         assert!(
             got.error.contains("no iPod_Control folder"),
             "{}",
             got.error
         );
-        for kind in &kinds[..2] {
+        for &kind in &kinds[..2] {
             let got = pull(kind, "playlists");
             assert!(got.error.contains("500") && got.logs.is_empty());
 

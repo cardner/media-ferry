@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::walkman::{KIND_ANDROID, KIND_IPOD, KIND_STOCK, KIND_ZUNE};
+use crate::player::PlayerKind;
 
 /// The player drawn. Not the same as its kind: a Cinder NW-ZX300 looks like
 /// the ZX500 (see `picture`).
@@ -767,46 +767,46 @@ const NW_ZX500_24: [&str; SMALL_HEIGHT / 2] = [
 /// Which picture a player gets: the
 /// family its reported model belongs to (any NW-ZX looks like the ZX500,
 /// any NW-WM1 like the WM1A, any NW-A like the A55), else its kind's own.
-pub fn picture(kind: &str, model: &str) -> Picture {
+pub fn picture(kind: PlayerKind, model: &str) -> Picture {
     let family = model.trim().to_ascii_uppercase();
     let family = family.strip_prefix("NW-").unwrap_or(&family);
     match kind {
-        KIND_IPOD => Picture::Ipod,
-        KIND_ZUNE if family.contains("HD") => Picture::ZuneHd,
-        KIND_ZUNE => Picture::Zune,
+        PlayerKind::Ipod => Picture::Ipod,
+        PlayerKind::Zune if family.contains("HD") => Picture::ZuneHd,
+        PlayerKind::Zune => Picture::Zune,
         _ if family.starts_with("ZX") => Picture::Zx500,
         _ if family.starts_with("WM1") => Picture::Wm1a,
         _ if family.starts_with('A') => Picture::A55,
-        KIND_STOCK => Picture::Wm1a,
-        KIND_ANDROID => Picture::Zx500,
-        _ => Picture::A55,
+        PlayerKind::Stock => Picture::Wm1a,
+        PlayerKind::Android => Picture::Zx500,
+        PlayerKind::Cinder => Picture::A55,
     }
 }
 
 /// Model and firmware shown under the sprite: the model the player reported
 /// (`NW-ZX300 · Cinder`), or just "Walkman" / "iPod" when it reported none.
-pub fn kind_label(kind: &str, model: &str) -> String {
+pub fn kind_label(kind: PlayerKind, model: &str) -> String {
     device_label(kind, model, "")
 }
 
 /// `kind_label` with an iPod's firmware sub-type (`RockWheel`, `RepriseOS`,
 /// `stock`, …) in place of the generic "Rockbox"; empty when unknown.
-pub fn device_label(kind: &str, model: &str, ipod_firmware: &str) -> String {
-    if kind == KIND_ZUNE {
-        return match model.trim() {
-            "" | "Zune" => "Zune · classic".into(),
-            model => model.to_string(),
-        };
-    }
+pub fn device_label(kind: PlayerKind, model: &str, ipod_firmware: &str) -> String {
     let firmware = match kind {
-        KIND_IPOD if !ipod_firmware.is_empty() => ipod_firmware,
-        KIND_IPOD => "Rockbox",
-        KIND_STOCK => "stock",
-        KIND_ANDROID => "Android",
-        _ => "Cinder",
+        PlayerKind::Zune => {
+            return match model.trim() {
+                "" | "Zune" => "Zune · classic".into(),
+                model => model.to_string(),
+            }
+        }
+        PlayerKind::Ipod if !ipod_firmware.is_empty() => ipod_firmware,
+        PlayerKind::Ipod => "Rockbox",
+        PlayerKind::Stock => "stock",
+        PlayerKind::Android => "Android",
+        PlayerKind::Cinder => "Cinder",
     };
     let model = match model.trim() {
-        "" if kind == KIND_IPOD => "iPod",
+        "" if kind == PlayerKind::Ipod => "iPod",
         "" => "Walkman",
         model => model,
     };
@@ -816,7 +816,6 @@ pub fn device_label(kind: &str, model: &str, ipod_firmware: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::walkman::KIND_CINDER;
 
     /// The iPod and the Walkmans.
     const PLAYERS: [Picture; 4] = [Picture::Ipod, Picture::A55, Picture::Wm1a, Picture::Zx500];
@@ -873,13 +872,22 @@ mod tests {
             assert_eq!(widths.iter().max(), Some(&widths[2]));
             assert_eq!(widths.iter().min(), Some(&widths[3]));
         }
-        assert_eq!(kind_label(KIND_STOCK, ""), "Walkman · stock");
-        assert_eq!(kind_label(KIND_CINDER, "NW-ZX300"), "NW-ZX300 · Cinder");
-        assert_eq!(kind_label(KIND_ANDROID, "NW-ZX507"), "NW-ZX507 · Android");
-        assert_eq!(kind_label(KIND_IPOD, ""), "iPod · Rockbox");
-        assert_eq!(device_label(KIND_IPOD, "", "RockWheel"), "iPod · RockWheel");
+        assert_eq!(kind_label(PlayerKind::Stock, ""), "Walkman · stock");
         assert_eq!(
-            device_label(KIND_CINDER, "", "RockWheel"),
+            kind_label(PlayerKind::Cinder, "NW-ZX300"),
+            "NW-ZX300 · Cinder"
+        );
+        assert_eq!(
+            kind_label(PlayerKind::Android, "NW-ZX507"),
+            "NW-ZX507 · Android"
+        );
+        assert_eq!(kind_label(PlayerKind::Ipod, ""), "iPod · Rockbox");
+        assert_eq!(
+            device_label(PlayerKind::Ipod, "", "RockWheel"),
+            "iPod · RockWheel"
+        );
+        assert_eq!(
+            device_label(PlayerKind::Cinder, "", "RockWheel"),
             "Walkman · Cinder"
         );
     }
@@ -907,11 +915,11 @@ mod tests {
                 aspect(picture)
             );
         }
-        assert_eq!(picture(KIND_ZUNE, "Zune HD"), Picture::ZuneHd);
-        assert_eq!(picture(KIND_ZUNE, "Zune"), Picture::Zune);
-        assert_eq!(picture(KIND_ZUNE, ""), Picture::Zune);
-        assert_eq!(device_label(KIND_ZUNE, "Zune HD", ""), "Zune HD");
-        assert_eq!(device_label(KIND_ZUNE, "Zune", ""), "Zune · classic");
+        assert_eq!(picture(PlayerKind::Zune, "Zune HD"), Picture::ZuneHd);
+        assert_eq!(picture(PlayerKind::Zune, "Zune"), Picture::Zune);
+        assert_eq!(picture(PlayerKind::Zune, ""), Picture::Zune);
+        assert_eq!(device_label(PlayerKind::Zune, "Zune HD", ""), "Zune HD");
+        assert_eq!(device_label(PlayerKind::Zune, "Zune", ""), "Zune · classic");
         assert!(!png(Picture::Zune, true).is_empty());
         // The pictures are the Zunes' own shapes: the Zune 80 is the wider.
         assert!((aspect(Picture::Zune) - 62.0 / 108.0).abs() < 0.01);
@@ -935,19 +943,19 @@ mod tests {
     #[test]
     fn picture_follows_the_model_family() {
         assert_eq!(
-            picture(KIND_CINDER, "NW-ZX300"),
+            picture(PlayerKind::Cinder, "NW-ZX300"),
             Picture::Zx500,
             "ZX300 looks like the ZX500"
         );
-        assert_eq!(picture(KIND_STOCK, "NW-ZX300"), Picture::Zx500);
-        assert_eq!(picture(KIND_CINDER, "NW-WM1Z"), Picture::Wm1a);
-        assert_eq!(picture(KIND_ANDROID, "NW-A105"), Picture::A55);
-        assert_eq!(picture(KIND_CINDER, "NW-A55"), Picture::A55);
+        assert_eq!(picture(PlayerKind::Stock, "NW-ZX300"), Picture::Zx500);
+        assert_eq!(picture(PlayerKind::Cinder, "NW-WM1Z"), Picture::Wm1a);
+        assert_eq!(picture(PlayerKind::Android, "NW-A105"), Picture::A55);
+        assert_eq!(picture(PlayerKind::Cinder, "NW-A55"), Picture::A55);
         // No model: the kind's own picture.
-        assert_eq!(picture(KIND_CINDER, ""), Picture::A55);
-        assert_eq!(picture(KIND_STOCK, ""), Picture::Wm1a);
-        assert_eq!(picture(KIND_ANDROID, ""), Picture::Zx500);
-        assert_eq!(picture(KIND_IPOD, "NW-ZX300"), Picture::Ipod);
+        assert_eq!(picture(PlayerKind::Cinder, ""), Picture::A55);
+        assert_eq!(picture(PlayerKind::Stock, ""), Picture::Wm1a);
+        assert_eq!(picture(PlayerKind::Android, ""), Picture::Zx500);
+        assert_eq!(picture(PlayerKind::Ipod, "NW-ZX300"), Picture::Ipod);
     }
 
     /// Every cell is one colour, top and bottom, so the screen never needs a

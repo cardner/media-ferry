@@ -14,11 +14,12 @@ use crate::credentials::{self, Credentials};
 use crate::keys as audio_keys;
 use crate::listenbrainz::{self, LbError, Listen, ListenBrainz};
 use crate::paths;
+use crate::player::PlayerKind;
 use crate::storage::{self, volume};
 use crate::sync::config::AppConfig;
 use crate::sync::result::SyncResult;
 use crate::util::clock;
-use crate::walkman::{self, KIND_ANDROID, KIND_IPOD, KIND_STOCK, KIND_ZUNE};
+use crate::walkman;
 
 pub const STATE_VERSION: u32 = 2;
 pub const DEVICE_LOVED_TSV: &str = "cinder_loved.tsv";
@@ -413,8 +414,9 @@ pub struct LikesConfig {
     pub device_playlist: bool,
     #[serde(default = "default_true")]
     pub device_import: bool,
-    #[serde(default)]
-    pub device_kind: String,
+    /// The active player's, copied in at load; `None` before that.
+    #[serde(skip)]
+    pub device_kind: Option<PlayerKind>,
     /// iPod: tracks on On-The-Go count as liked (the device setting
     /// `ipod_on_the_go_likes`, copied in at load).
     #[serde(skip)]
@@ -460,7 +462,7 @@ impl Default for LikesConfig {
             device_id: String::new(),
             device_playlist: true,
             device_import: true,
-            device_kind: String::new(),
+            device_kind: None,
             ipod_otg_likes: false,
             always_liked: false,
             zune_root: String::new(),
@@ -487,19 +489,20 @@ impl LikesConfig {
         }
         config.source_dir = walkman::resolve_library_path(&config.source_dir);
         config.playlist_dir = walkman::resolve_library_path(&config.playlist_dir);
-        config.device_kind = settings.device_kind();
-        if config.device_kind == KIND_ANDROID
-            || config.device_kind == KIND_STOCK
-            || config.device_kind == KIND_IPOD
-        {
-            config.device_import = false;
-        }
-        if config.device_kind == KIND_ZUNE {
-            // no files on a Zune: its hearts are read and written over MTP
-            config.device_import = false;
-            config.device_playlist = false;
-            config.zune_root = settings.internal_drive();
-            config.zune_key_file = settings.zune_key_file.clone();
+        let kind = settings.device_kind();
+        config.device_kind = Some(kind);
+        match kind {
+            PlayerKind::Cinder => {}
+            PlayerKind::Android | PlayerKind::Stock | PlayerKind::Ipod => {
+                config.device_import = false;
+            }
+            PlayerKind::Zune => {
+                // no files on a Zune: its hearts are read and written over MTP
+                config.device_import = false;
+                config.device_playlist = false;
+                config.zune_root = settings.internal_drive();
+                config.zune_key_file = settings.zune_key_file.clone();
+            }
         }
         if config.dest.is_empty() || config.dest == "auto" {
             config.dest = settings.dest();
@@ -537,8 +540,18 @@ impl LikesConfig {
         }
     }
 
+    fn kind(&self) -> PlayerKind {
+        self.device_kind
+            .unwrap_or_else(|| walkman::SyncSettings::load().device_kind())
+    }
+    fn is_zune(&self) -> bool {
+        self.device_kind == Some(PlayerKind::Zune)
+    }
+    fn is_ipod(&self) -> bool {
+        self.device_kind == Some(PlayerKind::Ipod)
+    }
     pub fn is_stock(&self) -> bool {
-        self.device_kind == KIND_STOCK
+        self.device_kind == Some(PlayerKind::Stock)
     }
 }
 
@@ -877,14 +890,14 @@ impl DeviceVolume {
 
 pub fn volumes(internal_root: &str, sd_root: &str) -> Vec<DeviceVolume> {
     let kind = walkman::SyncSettings::load().device_kind();
-    volumes_of(internal_root, sd_root, &kind)
+    volumes_of(internal_root, sd_root, kind)
 }
 
-fn volumes_of(internal_root: &str, sd_root: &str, kind: &str) -> Vec<DeviceVolume> {
+fn volumes_of(internal_root: &str, sd_root: &str, kind: PlayerKind) -> Vec<DeviceVolume> {
     // An iPod keeps `Music/Liked Songs.m3u8` like an Android Walkman; the
     // iTunesDB sync then lists it as a playlist.
-    let android = kind == KIND_ANDROID || kind == KIND_IPOD;
-    let stock = kind == KIND_STOCK;
+    let android = kind == PlayerKind::Android || kind == PlayerKind::Ipod;
+    let stock = kind == PlayerKind::Stock;
     let mut found = Vec::new();
     for (root, label) in [(internal_root, "internal"), (sd_root, "sd")] {
         if !root.is_empty() {
@@ -893,7 +906,7 @@ fn volumes_of(internal_root: &str, sd_root: &str, kind: &str) -> Vec<DeviceVolum
                 label: label.to_string(),
                 android,
                 stock,
-                ipod: kind == KIND_IPOD,
+                ipod: kind == PlayerKind::Ipod,
             });
         }
     }
@@ -901,15 +914,11 @@ fn volumes_of(internal_root: &str, sd_root: &str, kind: &str) -> Vec<DeviceVolum
 }
 
 fn config_volumes(config: &LikesConfig) -> Vec<DeviceVolume> {
-    let kind = if config.device_kind.is_empty() {
-        walkman::SyncSettings::load().device_kind()
-    } else {
-        config.device_kind.clone()
-    };
-    if kind == KIND_ZUNE {
+    let kind = config.kind();
+    if kind == PlayerKind::Zune {
         return Vec::new();
     }
-    volumes_of(&config.internal_root, &config.sd_root, &kind)
+    volumes_of(&config.internal_root, &config.sd_root, kind)
         .into_iter()
         .filter(|v| v.present() && refusal(config, v).is_none())
         .collect()
@@ -1597,7 +1606,7 @@ pub fn gather(
         .collect();
 
     let vols = config_volumes(config);
-    if config.device_kind == KIND_ZUNE {
+    if config.is_zune() {
         let view = views.get_mut("device").unwrap();
         match crate::zune::stats::read_tracks(&config.zune_root) {
             Ok(tracks) => {
@@ -1640,7 +1649,7 @@ pub fn gather(
                 };
             }
         }
-    } else if !vols.is_empty() && config.device_kind == KIND_IPOD {
+    } else if !vols.is_empty() && config.is_ipod() {
         let view = views.get_mut("device").unwrap();
         match crate::ipod::ratings::read(Path::new(&vols[0].root), config.ipod_otg_likes) {
             Ok(tracks) => {
@@ -1868,7 +1877,7 @@ pub fn build_plan(
                 if !vols.is_empty() && !placed {
                     plan.off_device.push(key.clone());
                     // liked songs always on: the sync that follows copies it
-                    if config.device_kind == KIND_IPOD && config.always_liked {
+                    if config.is_ipod() && config.always_liked {
                         plan.playlist
                             .entry(vols[0].root.clone())
                             .or_default()
@@ -2010,8 +2019,8 @@ pub fn apply_plan(
         }
     }
     let vols = config_volumes(config);
-    if config.device_kind != KIND_ZUNE {
-        let saved = volumes_of(&config.internal_root, &config.sd_root, &config.device_kind);
+    if !config.is_zune() {
+        let saved = volumes_of(&config.internal_root, &config.sd_root, config.kind());
         for why in saved.iter().filter_map(|v| refusal(config, v)) {
             result.log(format!("Device: {why}"));
         }
@@ -2069,9 +2078,9 @@ pub fn apply_plan(
         .get("device")
         .map(|v| v.available)
         .unwrap_or(false);
-    let ipod_five_star = if config.device_kind == KIND_ZUNE && device_available {
+    let ipod_five_star = if config.is_zune() && device_available {
         write_zune_hearts(config, plan, dry_run, &mut result)
-    } else if config.device_kind == KIND_IPOD && device_available && !vols.is_empty() {
+    } else if config.is_ipod() && device_available && !vols.is_empty() {
         write_ipod_ratings(
             &vols[0].root,
             config.ipod_otg_likes,
@@ -2569,7 +2578,7 @@ mod stock_tests {
     fn stock_config(root: &str) -> LikesConfig {
         LikesConfig {
             internal_root: root.to_string(),
-            device_kind: KIND_STOCK.into(),
+            device_kind: Some(PlayerKind::Stock),
             device_import: false,
             device_id: "wm1a".into(),
             device_playlist: true,
@@ -2726,7 +2735,7 @@ mod stock_tests {
         rated_ipod(root, [100, 40, 0]);
         let root_s = root.to_string_lossy().into_owned();
         let config = LikesConfig {
-            device_kind: KIND_IPOD.into(),
+            device_kind: Some(PlayerKind::Ipod),
             ..stock_config(&root_s)
         };
         let index = LibraryIndex::default();
@@ -2839,7 +2848,7 @@ mod stock_tests {
         // Song 0 is still liked, Song 1 had its stars lowered
         rated_ipod(root, [100, 40, 0]);
         let config = LikesConfig {
-            device_kind: KIND_IPOD.into(),
+            device_kind: Some(PlayerKind::Ipod),
             ..stock_config(&root.to_string_lossy())
         };
         let index = LibraryIndex::default();
@@ -2885,7 +2894,7 @@ mod stock_tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let config = LikesConfig {
-            device_kind: KIND_IPOD.into(),
+            device_kind: Some(PlayerKind::Ipod),
             ..stock_config(&root.to_string_lossy())
         };
         let index = LibraryIndex::default();
@@ -2952,7 +2961,7 @@ mod stock_tests {
         let root = tmp.path();
         rockwheel_ipod(root, &[("Music/Q/New copy.m4a", "Night", 0)]);
         let config = LikesConfig {
-            device_kind: KIND_IPOD.into(),
+            device_kind: Some(PlayerKind::Ipod),
             ..stock_config(&root.to_string_lossy())
         };
         let index = LibraryIndex::default();
@@ -3011,7 +3020,7 @@ mod stock_tests {
         fs::write(music.join(&on_ipod), b"x").unwrap();
         let root_s = root.to_string_lossy().into_owned();
         let mut config = LikesConfig {
-            device_kind: KIND_IPOD.into(),
+            device_kind: Some(PlayerKind::Ipod),
             ..stock_config(&root_s)
         };
         let vols = config_volumes(&config);
@@ -3659,7 +3668,7 @@ mod zune_hearts_follow_objects {
     #[test]
     fn only_a_heart_taken_off_the_same_track_object_is_an_unlike() {
         let config = LikesConfig {
-            device_kind: KIND_ZUNE.into(),
+            device_kind: Some(PlayerKind::Zune),
             device_id: "zune-hd".into(),
             listenbrainz_enabled: false,
             musicbee_export_playlist: false,

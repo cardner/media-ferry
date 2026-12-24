@@ -976,7 +976,7 @@ fn a_target_in_the_library_stops_every_kind_of_sync() {
         profile.internal_drive = inside.to_string_lossy().into_owned();
         profile.ipod_firmware = firmware.to_string();
         // plugged in there, or its folder would only be forgotten
-        let found = DetectedDevice::new(&profile.internal_drive, "", kind);
+        let found = DetectedDevice::new(&profile.internal_drive, "", profile.device_kind);
         t.config.detected = vec![found];
         let before = files(t.tmp.path());
         let plan = t.preview();
