@@ -13,6 +13,7 @@ use crate::selection::{Mode, Rule, Selection};
 use crate::sync::{AlbumChange, Changes, DeviceScan, FileEntry, LibraryPlan, PlanDiff};
 use crate::ui::snapshot::{check, LARGE, SMALL};
 use crate::util::clock;
+use crate::walkman::DetectedDevice;
 use crate::walkman::{DeviceProfile, SyncSettings, KIND_CINDER, KIND_IPOD, KIND_STOCK};
 
 const INTERNAL: &str = "/Volumes/WALKMAN/MUSIC";

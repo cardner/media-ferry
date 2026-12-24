@@ -1,6 +1,6 @@
 //! What the tests of several screens share.
 
-use super::{draw, App};
+use super::{draw, App, Screen};
 
 /// What a task hands over for `report`, with these settings.
 pub(super) fn found(
@@ -24,6 +24,58 @@ pub(super) fn render(app: &App, w: u16, h: u16) -> String {
         body.push('\n');
     }
     body
+}
+
+pub(super) fn devices_app() -> App {
+    use crate::walkman::{DetectedDevice, DeviceProfile, KIND_CINDER, KIND_IPOD, KIND_STOCK};
+    let mut app = App::new();
+    let settings = &mut app.config.settings;
+    settings.devices.clear();
+    settings.devices.insert(
+        "aaaa0001".into(),
+        DeviceProfile {
+            name: "Black Walkman".into(),
+            internal_serial: "aaaa0001".into(),
+            device_kind: KIND_CINDER.into(),
+            ..DeviceProfile::default()
+        },
+    );
+    settings.devices.insert(
+        "cccc0003".into(),
+        DeviceProfile {
+            name: "WM1A".into(),
+            internal_serial: "cccc0003".into(),
+            device_kind: KIND_STOCK.into(),
+            model: "NW-WM1A".into(),
+            ..DeviceProfile::default()
+        },
+    );
+    settings.active_device = "aaaa0001".into();
+    app.config.detected = vec![
+        DetectedDevice {
+            internal: "/Volumes/WALKMAN/MUSIC".into(),
+            sd: "/Volumes/SD/MUSIC".into(),
+            kind: KIND_CINDER.into(),
+            label: "WALKMAN".into(),
+            internal_serial: "aaaa0001".into(),
+            sd_serial: "bbbb0002".into(),
+            total: 64 << 30,
+            free: 12 << 30,
+            model: "NW-ZX300".into(),
+            evident_kind: KIND_CINDER.into(),
+        },
+        DetectedDevice {
+            internal: "/Volumes/IPOD/Music".into(),
+            kind: KIND_IPOD.into(),
+            label: "IPOD".into(),
+            internal_serial: "dddd0004".into(),
+            total: 160 << 30,
+            free: 90 << 30,
+            ..DetectedDevice::default()
+        },
+    ];
+    app.screen = Screen::Devices;
+    app
 }
 
 /// Enough of an App for Settings, with nothing of this computer's in it.

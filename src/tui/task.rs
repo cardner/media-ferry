@@ -10,10 +10,11 @@ use ratatui::style::Color;
 
 use super::confirm::{large_removal, shown_removals, ConfirmAction};
 use super::dashboard::volume_used;
+use super::devices::device_entries;
 use super::drives::DriveView;
 use super::preview::shrink_note;
 use super::scanned::{PlayerNotes, Scanned, Target};
-use super::{device_entries, drives, space, App, Screen};
+use super::{drives, space, App, Screen};
 use crate::audiomuse;
 use crate::credentials::{Credentials, Moved};
 use crate::ferry;
