@@ -3934,41 +3934,15 @@ pub fn sync_library_with(
     result
 }
 
-/// Zune: the copy plan carried out over MTP (`zune::upload`). A library file
-/// renamed since it went on the Zune is a move, which changes only the catalog.
+/// Zune: the copy plan carried out over MTP (`zune::upload`).
 fn sync_zune(
     config: &AppConfig,
     report: &ScanReport,
     jobs: &[CopyJob],
     progress: ProgressFn,
 ) -> SyncResult {
-    use crate::zune::upload::{Upload, Work};
     let dest = config.dest_drive();
-    let upload = |j: &CopyJob| Upload {
-        src: j.src.clone(),
-        rel: j.library_rel().to_string(),
-        content_key: j.content_key.clone(),
-        size: j.transfer_bytes,
-        label: j.progress_label(),
-    };
-    let mut work = Work::default();
-    let mut held = HashSet::new();
-    for j in jobs {
-        if j.op == CopyOp::Adopt {
-            if let Some(old) = dest_relative(&j.adopt_from, &dest) {
-                held.insert(storage::fold_rel(&old));
-                work.moves.push((old, upload(j)));
-                continue;
-            }
-        }
-        work.uploads.push(upload(j));
-    }
-    work.removals = report
-        .stale_files
-        .iter()
-        .filter(|r| !held.contains(&storage::fold_rel(r)))
-        .cloned()
-        .collect();
+    let work = zune_work(&dest, report, jobs);
     let mut cat = match Catalog::open(None) {
         Ok(c) => c,
         Err(e) => {
@@ -3990,6 +3964,39 @@ fn sync_zune(
     );
     refresh_dest_usage(config);
     result
+}
+
+/// The copy plan as what to send, move and remove on the Zune at `dest`. A
+/// library file renamed since it went on the Zune is a move, which changes
+/// only the catalog.
+fn zune_work(dest: &str, report: &ScanReport, jobs: &[CopyJob]) -> crate::zune::upload::Work {
+    use crate::zune::upload::{Upload, Work};
+    let upload = |j: &CopyJob| Upload {
+        src: j.src.clone(),
+        rel: j.library_rel().to_string(),
+        content_key: j.content_key.clone(),
+        size: j.transfer_bytes,
+        label: j.progress_label(),
+    };
+    let mut work = Work::default();
+    let mut held = HashSet::new();
+    for j in jobs {
+        if j.op == CopyOp::Adopt {
+            if let Some(old) = dest_relative(&j.adopt_from, dest) {
+                held.insert(storage::fold_rel(&old));
+                work.moves.push((old, upload(j)));
+                continue;
+            }
+        }
+        work.uploads.push(upload(j));
+    }
+    work.removals = report
+        .stale_files
+        .iter()
+        .filter(|r| !held.contains(&storage::fold_rel(r)))
+        .cloned()
+        .collect();
+    work
 }
 
 /// RockWheel: prepare the covers of the songs just copied, so the iPod's
