@@ -308,7 +308,7 @@ Press `6` to upload plays from the player's `.scrobbler.log` to ListenBrainz, in
 
 ### AudioMuse mixes
 
-**Playlists** (`3`) pulls them when AudioMuse is set up. On a Cinder Walkman it writes `cinder_playlist_import.tsv` (mixes) and `cinder_audiomuse_import.tsv` (Channels scores) at the volume root; unplug and let Cinder boot to apply them. If AudioMuse is down, the previous files stay. On Walkmans, Navidrome playlists come from listen_pull; on an iPod, Media Ferry pulls them.
+**Playlists** (`3`) pulls them when AudioMuse is set up. On a Cinder Walkman it writes `cinder_playlist_import.tsv` (mixes) and `cinder_audiomuse_import.tsv` (Channels scores) at the volume root; unplug and let Cinder boot to apply them. If AudioMuse is down, or takes longer than a minute over an answer, the previous files stay. On Walkmans, Navidrome playlists come from listen_pull; on an iPod, Media Ferry pulls them.
 
 ## Several players
 
