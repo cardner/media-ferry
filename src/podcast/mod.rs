@@ -186,10 +186,6 @@ pub(crate) fn decode_entities(text: &str) -> String {
     out
 }
 
-pub(crate) fn now() -> i64 {
-    (crate::util::clock::ms() / 1000) as i64
-}
-
 #[cfg(test)]
 pub(crate) mod testserver {
     //! A tiny HTTP server on this computer, so no test needs the network.

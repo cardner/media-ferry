@@ -25,15 +25,15 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use super::draw::{civil, hours};
+use super::draw::hours;
 use super::rules::{self, Action, Plan, PodcastSelection};
 use super::store::{Podcast, Store};
-use super::{art, download, now, refresh, short_hash, Episode, OnPlayer};
+use super::{art, download, refresh, short_hash, Episode, OnPlayer};
 use crate::catalog::Catalog;
 use crate::ipod::{build, tagcache, Firmware};
 use crate::sync::AppConfig;
-use crate::util::atomic;
-use crate::util::format::human_size;
+use crate::util::format::{civil, human_size};
+use crate::util::{atomic, clock};
 
 mod zune;
 
@@ -422,7 +422,7 @@ impl Job {
 
     /// Checks the feeds of the podcasts on this player.
     fn check(&mut self, logs: &mut Vec<String>, progress: Progress) {
-        let old = now() - FRESH_S;
+        let old = clock::secs() - FRESH_S;
         let ids: Vec<String> = self
             .store
             .podcasts

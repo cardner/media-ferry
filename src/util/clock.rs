@@ -1,17 +1,35 @@
-//! The time, for what the screens show. A test can stop it, so that what it
-//! draws is the same at any moment.
+//! The time. A test can stop it, so that what it draws or saves is the same at
+//! any moment.
 
+use std::fs::Metadata;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// The time since 1970.
+pub fn now() -> Duration {
+    #[cfg(test)]
+    if let Some((ms, _)) = STOPPED.get() {
+        return Duration::from_millis(ms);
+    }
+    since_1970(SystemTime::now())
+}
+
+/// Seconds since 1970.
+pub fn secs() -> i64 {
+    now().as_secs() as i64
+}
 
 /// Milliseconds since 1970.
 pub fn ms() -> u64 {
-    #[cfg(test)]
-    if let Some((ms, _)) = STOPPED.get() {
-        return ms;
-    }
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+    now().as_millis() as u64
+}
+
+/// When a file last changed, since 1970; 0 when its drive does not say.
+pub fn modified(file: &Metadata) -> Duration {
+    file.modified().map_or(Duration::ZERO, since_1970)
+}
+
+fn since_1970(at: SystemTime) -> Duration {
+    at.duration_since(UNIX_EPOCH).unwrap_or_default()
 }
 
 /// How long ago `at` was.
@@ -58,7 +76,7 @@ mod tests {
         {
             let clock = stop();
             std::thread::sleep(Duration::from_millis(5));
-            assert_eq!(ms(), 1_797_595_200_000);
+            assert_eq!((ms(), secs()), (1_797_595_200_000, 1_797_595_200));
             assert_eq!(since(clock.now), Duration::ZERO);
             assert_eq!(
                 since(clock.now - Duration::from_secs(2)),

@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 
 use super::artwork::{embedded_image, folder_image, ARTWORK_DIR};
+use crate::util::clock;
 
 /// format id -> (width, height, row pixels). What iTunes writes for music on a
 /// Classic: 1061 (lists; 55×55 in 56-pixel rows), 1055 (Now Playing) and 1060
@@ -529,14 +530,6 @@ fn dir_of(p: &str) -> &str {
     p.rsplit_once('/').map(|(d, _)| d).unwrap_or("")
 }
 
-fn mtime_secs(md: &fs::Metadata) -> i64 {
-    md.modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
 fn source_bytes(root: &Path, src: &str) -> Option<Vec<u8>> {
     let (kind, rel) = src.split_once(':')?;
     let full = root.join(rel);
@@ -657,7 +650,7 @@ pub fn build(
             res.without_art.push(dir.to_string());
             continue;
         };
-        let (size, mtime) = (md.len(), mtime_secs(&md));
+        let (size, mtime) = (md.len(), clock::modified(&md).as_secs() as i64);
         let cached = cache
             .source(dir)
             .filter(|c| c.source == src && super::unchanged_stat(c.size, c.mtime, size, mtime));

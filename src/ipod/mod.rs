@@ -35,9 +35,9 @@ use std::path::{Path, PathBuf};
 
 use unicode_normalization::UnicodeNormalization;
 
-use crate::util::atomic;
+use crate::util::{atomic, clock};
 use build::{apply_tracks, track_from_tags, Rng, Track};
-use cache::{now, Cache, ContentKey, Row};
+use cache::{Cache, ContentKey, Row};
 use chunk::ITunesDb;
 pub use tags::Firmware;
 
@@ -136,14 +136,6 @@ impl Outcome {
         self.ok = false;
         self
     }
-}
-
-fn mtime_secs(md: &fs::Metadata) -> i64 {
-    md.modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
 }
 
 const SHORT_NAME_CHARS: &[u8; 36] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
@@ -332,7 +324,7 @@ pub fn scan(root: &Path, folders: &[String]) -> BTreeMap<String, (u64, i64)> {
             };
             let rel = rel.to_string_lossy().replace('\\', "/");
             if let Ok(md) = entry.metadata() {
-                found.insert(rel, (md.len(), mtime_secs(&md)));
+                found.insert(rel, (md.len(), clock::modified(&md).as_secs() as i64));
             }
         }
     }
@@ -1135,7 +1127,7 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
                         let row = Row {
                             id: next_id,
                             dbid: rng.id63(),
-                            added: now(),
+                            added: clock::secs(),
                             ..Default::default()
                         };
                         next_id += 1;
@@ -1271,9 +1263,9 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
                 ));
             }
             Ok((t, md)) => {
-                let mut track = e.track(&t, md.len(), mtime_secs(&md));
+                let mut track = e.track(&t, md.len(), clock::modified(&md).as_secs() as i64);
                 track.dbid = rng.id63();
-                track.added = now();
+                track.added = clock::secs();
                 podcasts.add(&track, id_0x24);
                 episodes_added += 1;
             }
@@ -1505,7 +1497,7 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
         }
     }
     // the next Play Counts only holds plays after this write
-    let _ = cache.set_meta(LAST_WRITE_META, serde_json::json!(now()));
+    let _ = cache.set_meta(LAST_WRITE_META, serde_json::json!(clock::secs()));
     let _ = fs::remove_file(root.join(scrobble::SENT_LOG));
     let _ = cache.close();
     out.log(format!(
@@ -2129,7 +2121,7 @@ pub(crate) mod tests {
             .unwrap();
         }
         assert!(sync_db(root, &Options::default(), &mut |_, _, _| {}).ok);
-        let t = now() - 1_000;
+        let t = clock::secs() - 1_000;
         let mut titles: HashMap<u32, String> = HashMap::new();
         {
             let cache = Cache::open(&root.join(CACHE_PATH)).unwrap();

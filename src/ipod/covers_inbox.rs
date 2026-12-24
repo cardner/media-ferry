@@ -661,10 +661,7 @@ pub fn write_for_songs(
     if entries.is_empty() {
         return Ok(None);
     }
-    let made = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as u32)
-        .unwrap_or(0);
+    let made = crate::util::clock::secs() as u32;
     let bytes = encode(&entries, side, made);
     // written whole under another name first: the firmware drops a .tmp
     let tmp = dir.join(INBOX_TMP);

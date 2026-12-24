@@ -3223,7 +3223,7 @@ fn version_value(app: &App) -> String {
         _ if updates.checking() => "checking…".into(),
         _ if updates.checked_at() == 0 => "not checked yet".into(),
         _ => {
-            let when = catalog::format_age(updates.checked_at() as f64);
+            let when = format::ago_short(updates.checked_at() as f64);
             format!("up to date · checked {when}")
         }
     };
@@ -3312,7 +3312,7 @@ fn indexed(app: &App, kind: &str) -> Option<(u64, f64)> {
 
 fn index_value(app: &App, kind: &str) -> String {
     match indexed(app, kind) {
-        Some((songs, at)) => format!("{} tracks, {}", grouped(songs), catalog::format_age(at)),
+        Some((songs, at)) => format!("{} tracks, {}", grouped(songs), format::ago_short(at)),
         None => "never".into(),
     }
 }
@@ -3627,7 +3627,7 @@ fn settings_value(app: &App, kind: &str) -> String {
         "update_now" if app.updates.checking() => "checking…".into(),
         "update_now" => match app.updates.checked_at() {
             0 => "never".into(),
-            at => format!("last {}", catalog::format_age(at as f64)),
+            at => format!("last {}", format::ago_short(at as f64)),
         },
         "update_check" => if app.config.settings.update_check {
             "on"

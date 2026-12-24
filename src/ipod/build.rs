@@ -1040,10 +1040,7 @@ impl Rng {
         Self(seed)
     }
     pub fn from_entropy() -> Self {
-        let t = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0);
+        let t = crate::util::clock::now().as_nanos() as u64;
         let local = 0u8;
         Self(t ^ (std::process::id() as u64).rotate_left(32) ^ (&local as *const u8 as u64))
     }

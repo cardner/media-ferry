@@ -1254,13 +1254,6 @@ pub struct CachedPlaylist {
     pub missing: Vec<String>,
 }
 
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
 impl RemoteCache {
     pub fn path() -> PathBuf {
         #[cfg(test)]
@@ -1349,7 +1342,7 @@ impl RemoteCache {
         self.sources.retain(|s| s.origin != origin);
         self.sources.push(CachedSource {
             origin,
-            fetched_at: now_secs(),
+            fetched_at: crate::util::clock::now().as_secs(),
             playlists: source
                 .playlists
                 .iter()
@@ -1407,18 +1400,6 @@ impl RemoteCache {
 thread_local! {
     /// This test thread's cache file ([`RemoteCache::path`]).
     pub static TEST_CACHE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
-}
-
-/// "just now", "5 min ago", "3 h ago", "2 days ago".
-pub fn age(fetched_at: u64) -> String {
-    let secs = now_secs().saturating_sub(fetched_at);
-    match secs {
-        0..=59 => "just now".into(),
-        60..=3599 => format!("{} min ago", secs / 60),
-        3600..=86_399 => format!("{} h ago", secs / 3600),
-        86_400..=172_799 => "1 day ago".into(),
-        _ => format!("{} days ago", secs / 86_400),
-    }
 }
 
 /// Keep what was read from AudioMuse and Navidrome (before the selection
@@ -2069,7 +2050,6 @@ mod tests {
         );
         assert_eq!(back.resolver_lists().len(), 2);
         assert!(RemoteCache::load_from(&path, "/other").sources.is_empty());
-        assert_eq!(age(now_secs() - 3 * 86_400), "3 days ago");
     }
 
     #[test]

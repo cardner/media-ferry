@@ -65,10 +65,7 @@ fn encode(value: &str) -> String {
 }
 
 fn new_salt() -> String {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let nanos = crate::util::clock::now().as_nanos();
     let digest = md5::compute(format!("{nanos}:{}", std::process::id()));
     format!("{digest:x}")[..12].to_string()
 }

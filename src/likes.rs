@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -16,6 +15,7 @@ use crate::keys as audio_keys;
 use crate::listenbrainz::{self, LbError, Listen, ListenBrainz};
 use crate::paths;
 use crate::storage;
+use crate::util::clock;
 use crate::walkman::{self, KIND_ANDROID, KIND_IPOD, KIND_STOCK, KIND_ZUNE};
 
 pub const STATE_VERSION: u32 = 2;
@@ -350,10 +350,7 @@ impl State {
     }
 
     pub fn set_snapshot(&mut self, name: &str, keys: BTreeMap<String, TrackMeta>) {
-        let taken = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs_f64())
-            .unwrap_or(0.0);
+        let taken = clock::now().as_secs_f64();
         self.snapshots
             .insert(name.to_string(), Snapshot { keys, taken });
     }
@@ -1870,10 +1867,7 @@ pub fn apply_plan(
     // What ListenBrainz holds after this run. Saved as its snapshot so a track it
     // could not match is retried next time instead of read as an un-love.
     let mut lb_now = lb_view.tracks.clone();
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let now = clock::secs();
     // a like that is no longer wanted needs no retry
     state.unmatched.retain(|k, _| plan.desired.contains_key(k));
     let mut no_match_now: Vec<String> = Vec::new();
@@ -2048,10 +2042,7 @@ pub fn apply_plan(
     }
     if !dry_run {
         state.liked = plan.desired.clone();
-        state.last_sync = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs_f64())
-            .unwrap_or(0.0);
+        state.last_sync = clock::now().as_secs_f64();
         if lb_view.available {
             state.set_snapshot("listenbrainz", lb_now);
         }

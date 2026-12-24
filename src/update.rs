@@ -14,12 +14,13 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::util::clock;
 use crate::{paths, signature};
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
@@ -272,12 +273,6 @@ fn saved_path() -> PathBuf {
     paths::data_root().join(".sony-sync").join("update.json")
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
 fn is_installed() -> bool {
     let real = |p: &Path| fs::canonicalize(p).ok();
     let exe = std::env::current_exe().ok();
@@ -301,7 +296,7 @@ impl Updates {
     #[cfg(test)]
     pub fn knowing(version: &str, size: u64) -> Updates {
         let mut updates = Updates::default();
-        updates.saved.checked_at = now();
+        updates.saved.checked_at = clock::now().as_secs();
         updates.saved.release = Some(Release {
             version: version.into(),
             size,
@@ -330,7 +325,7 @@ impl Updates {
     pub fn is_due(&self) -> bool {
         let off =
             std::env::var("MEDIA_FERRY_NO_UPDATE_CHECK").is_ok_and(|v| !v.is_empty() && v != "0");
-        self.installed && !off && self.is_old(now())
+        self.installed && !off && self.is_old(clock::now().as_secs())
     }
 
     fn is_old(&self, now: u64) -> bool {
@@ -364,7 +359,7 @@ impl Updates {
         let said = match answer {
             Ok(release) => {
                 self.saved = Saved {
-                    checked_at: now(),
+                    checked_at: clock::now().as_secs(),
                     release,
                 };
                 if let Ok(bytes) = serde_json::to_vec(&self.saved) {
@@ -420,7 +415,11 @@ pub fn install(
     let file = archive().ok_or("there are no releases for this system")?;
     numbers(&release.version).ok_or("that is not a version")?;
     // beside the program, so that moving the new one into place is one step
-    let work = Work(program.join(format!("{WORK}{}-{}", std::process::id(), now())));
+    let work = Work(program.join(format!(
+        "{WORK}{}-{}",
+        std::process::id(),
+        clock::now().as_secs()
+    )));
     fs::create_dir(&work.0)
         .map_err(|e| format!("could not write to {}: {e}", program.display()))?;
 

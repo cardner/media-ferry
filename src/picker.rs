@@ -30,7 +30,7 @@ use crate::sync::{self, AppConfig, FileEntry, ScanReport};
 use crate::ui::text::{pad, pad_left};
 use crate::ui::theme::{self, bold, fg, AMBER, FAINT, GREEN, GROUP, MUTED, RED, TEXT};
 use crate::ui::widgets::{self, hints, keycap, share, Check};
-use crate::util::format::{human_size, noun, plural};
+use crate::util::format::{self, human_size, noun, plural};
 
 // ---------------------------------------------------------------- library tree
 
@@ -1610,7 +1610,7 @@ impl Picker {
                         .tree
                         .remote_ages
                         .iter()
-                        .map(|(o, t)| format!("{} {}", source_label(*o), crate::playlists::age(*t)))
+                        .map(|(o, t)| format!("{} {}", source_label(*o), format::ago(*t as i64)))
                         .collect();
                     let (shown, dupes, thin, dimmed) = self.playlist_counts();
                     let mut hidden = Vec::new();

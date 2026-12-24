@@ -9,7 +9,7 @@ use crate::credentials::Credentials;
 use crate::manifest::Manifest;
 use crate::storage;
 use crate::target::{self, Guard};
-use crate::util::{atomic, format};
+use crate::util::{atomic, clock, format};
 use crate::walkman::{self, DetectedDevice, SyncSettings};
 
 const MANAGED_PLAYLISTS: &[&str] = &["liked songs.m3u8", "liked songs.m3u"];
@@ -1424,8 +1424,8 @@ pub fn catalog_index_line(
         .catalog_coverage
         .get(dest_kind)
         .and_then(|v| v.as_ref());
-    let lib_age = catalog::format_age(src.map(|s| s.scanned_at).unwrap_or(0.0));
-    let wm_age = catalog::format_age(dest.map(|s| s.scanned_at).unwrap_or(0.0));
+    let lib_age = format::ago_short(src.map(|s| s.scanned_at).unwrap_or(0.0));
+    let wm_age = format::ago_short(dest.map(|s| s.scanned_at).unwrap_or(0.0));
     let lib_cov = src
         .map(|s| format!("{}/{}", s.key_count, s.file_count))
         .unwrap_or_else(|| "0/0".into());
@@ -1439,10 +1439,7 @@ pub fn catalog_index_line(
     };
     let mut hints = Vec::new();
     // Say so once the library index is a day old: it is no longer walked on launch.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0);
+    let now = clock::now().as_secs_f64();
     let lib_old = src.is_none_or(|s| now - s.scanned_at > 24.0 * 3600.0);
     if !report.library_walked && lib_old {
         hints.push("i to re-index library");
@@ -2009,7 +2006,7 @@ fn add_remote_playlists(
         result.log(format!(
             "Navidrome: {} playlist(s) chosen for this player (as of {})",
             out.len(),
-            crate::playlists::age(cached.fetched_at)
+            format::ago(cached.fetched_at as i64)
         ));
     }
     plan.remote_playlists = Some(out);
@@ -2367,12 +2364,7 @@ fn source_entry(src: &str, rel: &str) -> Option<FileEntry> {
         return None;
     }
     let md = fs::metadata(&path).ok().filter(|m| m.is_file())?;
-    let mtime = md
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0);
+    let mtime = clock::modified(&md).as_secs_f64();
     Some(FileEntry {
         // as the catalog writes it
         rel_path: rel.replace('\\', "/"),

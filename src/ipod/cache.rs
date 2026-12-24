@@ -12,6 +12,7 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::tags::TagInfo;
+use crate::util::clock;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS tracks (
@@ -255,7 +256,7 @@ fn local_copy_path() -> PathBuf {
     std::env::temp_dir().join(format!(
         "media-ferry-ipod-{}-{}-{}.sqlite",
         std::process::id(),
-        now(),
+        clock::secs(),
         N.fetch_add(1, Ordering::Relaxed)
     ))
 }
@@ -263,13 +264,6 @@ fn local_copy_path() -> PathBuf {
 fn remove_local(local: &Path) {
     let _ = std::fs::remove_file(local);
     let _ = std::fs::remove_file(local.with_extension("sqlite-journal"));
-}
-
-pub fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]
