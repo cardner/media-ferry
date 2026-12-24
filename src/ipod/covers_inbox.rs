@@ -301,7 +301,7 @@ fn id3_span(f: &mut File) -> Option<(u64, u32)> {
     if flags & 0x80 != 0 {
         return None; // unsynchronised tag
     }
-    let syncsafe = |b: &[u8]| -> u64 { b.iter().fold(0u64, |v, &x| (v << 7) | (x & 0x7f) as u64) };
+    let syncsafe = |b: &[u8]| u64::from(crate::id3::syncsafe(b));
     let tag_end = 10 + syncsafe(&h[6..10]);
     let mut pos = 10u64;
     if flags & 0x40 != 0 {

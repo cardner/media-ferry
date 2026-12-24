@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use image::imageops::FilterType;
 use image::{DynamicImage, RgbaImage};
 
+use crate::id3::Frames;
 use crate::storage;
 
 const DECODE_MAX: u32 = 512;
@@ -280,53 +281,10 @@ fn read_be_u32(body: &[u8], offset: &mut usize) -> Option<u32> {
 }
 
 fn id3_picture(path: &Path) -> Option<Vec<u8>> {
-    let mut file = File::open(path).ok()?;
-    let mut head = [0u8; 10];
-    file.read_exact(&mut head).ok()?;
-    if &head[0..3] != b"ID3" {
-        return None;
-    }
-    let major = head[3];
-    let flags = head[5];
-    let size = syncsafe(&head[6..10]) as usize;
-    if size == 0 || size > EMBEDDED_ART_MAX {
-        return None;
-    }
-    let mut body = vec![0u8; size];
-    file.read_exact(&mut body).ok()?;
-    let mut offset = 0usize;
-    if flags & 0x40 != 0 && body.len() >= 4 {
-        offset = if major == 4 {
-            syncsafe(&body[0..4]) as usize
-        } else {
-            4 + u32::from_be_bytes(body[0..4].try_into().unwrap_or([0; 4])) as usize
-        };
-    }
-    let (id_len, size_len) = if major == 2 { (3, 3) } else { (4, 4) };
+    let mut frames = Frames::read(&mut File::open(path).ok()?, EMBEDDED_ART_MAX)?;
     let mut fallback: Option<Vec<u8>> = None;
-    while offset + id_len + size_len <= body.len() {
-        let frame_id = match std::str::from_utf8(&body[offset..offset + id_len]) {
-            Ok(s) => s.to_string(),
-            Err(_) => break,
-        };
-        if frame_id.as_bytes().iter().all(|&b| b == 0) {
-            break;
-        }
-        let raw = &body[offset + id_len..offset + id_len + size_len];
-        let frame_size = if major == 4 {
-            syncsafe(raw) as usize
-        } else if size_len == 3 {
-            ((raw[0] as usize) << 16) | ((raw[1] as usize) << 8) | raw[2] as usize
-        } else {
-            u32::from_be_bytes(raw.try_into().unwrap_or([0; 4])) as usize
-        };
-        offset += id_len + size_len + if major == 2 { 0 } else { 2 };
-        if offset + frame_size > body.len() || frame_size == 0 || frame_size > EMBEDDED_ART_MAX {
-            break;
-        }
-        let payload = &body[offset..offset + frame_size];
-        offset += frame_size;
-        let parsed = match frame_id.as_str() {
+    while let Some((name, payload)) = frames.next_frame() {
+        let parsed = match name {
             "APIC" => parse_apic(payload),
             "PIC" => parse_pic(payload),
             _ => continue,
@@ -401,16 +359,6 @@ fn skip_id3_description(payload: &[u8], mut i: usize, enc: u8) -> Option<usize> 
     } else {
         Some(i)
     }
-}
-
-fn syncsafe(bytes: &[u8]) -> u32 {
-    if bytes.len() < 4 {
-        return 0;
-    }
-    ((bytes[0] as u32 & 0x7f) << 21)
-        | ((bytes[1] as u32 & 0x7f) << 14)
-        | ((bytes[2] as u32 & 0x7f) << 7)
-        | (bytes[3] as u32 & 0x7f)
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@ pub mod copy;
 pub mod credentials;
 pub mod eject;
 pub mod ferry;
+mod id3;
 pub mod ipod;
 pub mod keepawake;
 pub mod keys;
