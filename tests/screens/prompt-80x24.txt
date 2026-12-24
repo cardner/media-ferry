@@ -27,7 +27,7 @@ styles, where not on ink
  0: 1 amber bold, 24 green, 26 green bold, 40 green, 53 muted, 66 yellow
  1: 0 line, 2 muted, 10 line, 40 amber, 42 muted, 52 amber
  2: 0 line, 2 text, 12 amber, 30 text, 39 line, 40 amber, 42 muted, 79 amber
- 3: 0 line, 2 text, 12 terminal-red, 30 text, 39 line, 40 amber, 42 text, 68 muted, 79 amber
+ 3: 0 line, 2 text, 12 over-limit, 30 text, 39 line, 40 amber, 42 text, 68 muted, 79 amber
  4: 0 line, 2 text, 12 text bold, 18 text, 39 line, 40 amber, 42 muted, 55 on cap, 56 amber bold on cap, 58 blank, 59 muted, 79 amber
  5: 0 line, 2 text, 12 muted, 39 line, 40 amber
  6: 0 line, 2 muted, 39 line, 40 amber
@@ -35,7 +35,7 @@ styles, where not on ink
  8: 0 line, 4 amber on cap, 6 amber bold on cap, 11 amber on cap, 76 amber
  9: 0 line, 2 muted, 4 amber on cap, 6 muted on cap, 75 amber on cap, 76 line
 10: 0 line, 3 group, 4 amber on cap, 6 line, 74 on cap, 75 amber on cap, 76 blank, 77 text, 79 line
-11: 0 line, 1 terminal-black bold on amber, 4 amber on cap, 6 line, 7 text, 22 terminal-black bold on amber, 24 text, 73 line, 74 on cap, 75 amber on cap, 76 blank, 79 line
+11: 0 line, 1 ink bold on amber, 4 amber on cap, 6 line, 7 text, 22 ink bold on amber, 24 text, 73 line, 74 on cap, 75 amber on cap, 76 blank, 79 line
 12: 0 line, 4 amber on cap, 6 line, 74 on cap, 75 amber on cap, 76 muted, 79 line
 13: 0 line, 4 amber on cap, 7 amber bold on cap, 10 muted on cap, 18 amber bold on cap, 23 muted on cap, 33 amber bold on cap, 37 muted on cap, 45 amber bold on cap, 49 muted on cap, 75 amber on cap, 76 line
 14: 0 line, 4 amber on cap, 76 line

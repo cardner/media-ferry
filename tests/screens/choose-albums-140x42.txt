@@ -48,9 +48,9 @@ styles, where not on ink
  4: 0 line, 2 amber bold, 4 text bold, 12 line, 13 on amber, 14 ink bold on amber, 23 line, 25 amber bold, 27 text bold, 34 line, 36 amber bold, 38 text bold, 48 line, 51 group, 58 muted, 139 line
  5: 0 line, 1 on cap, 2 amber bold on cap, 4 blank, 5 text, 6 amber, 10 group, 139 line
  6: 0 line, 7 group, 139 line
- 7: 0 line, 1 amber bold on cursor, 3 faint bold on cursor, 7 plain on cursor, 80 group on cursor, 120 text on cursor, 138 blank, 139 line
- 8: 0 line, 1 plain, 3 amber bold, 7 plain, 80 group, 120 text, 136 green, 138 blank, 139 line
- 9: 0 line, 1 plain, 3 faint bold, 7 plain, 80 group, 120 text, 134 red, 138 blank, 139 line
+ 7: 0 line, 1 amber bold on cursor, 3 faint bold on cursor, 7 text on cursor, 80 group on cursor, 120 text on cursor, 138 blank, 139 line
+ 8: 0 line, 3 amber bold, 7 text, 80 group, 120 text, 136 green, 139 line
+ 9: 0 line, 3 faint bold, 7 text, 80 group, 120 text, 134 red, 139 line
 10: 0 line
 11: 0 line
 12: 0 line
@@ -79,7 +79,7 @@ styles, where not on ink
 35: 0 line
 36: 0 line
 37: 1 text, 10 amber bold, 12 text, 21 text bold, 29 text, 102 green, 121 red
-38: 1 amber, 69 #30363d
+38: 1 amber, 69 track
 39: 1 group
 40: 0 rule
 41: 0 on cap, 1 amber bold on cap, 4 blank, 5 muted, 12 on cap, 13 amber bold on cap, 19 blank, 20 muted, 29 on cap, 30 amber bold on cap, 32 blank, 33 muted, 43 on cap, 44 amber bold on cap, 46 blank, 47 muted, 58 on cap, 59 amber bold on cap, 61 blank, 62 muted, 69 on cap, 70 amber bold on cap, 72 blank, 73 muted, 78 on cap, 79 amber bold on cap, 83 blank, 84 muted, 91 on cap, 92 amber bold on cap, 94 blank, 95 muted, 104 on cap, 105 amber bold on cap, 107 blank, 108 muted, 116 on cap, 117 amber bold on cap, 119 blank, 120 muted, 127 on cap, 128 amber bold on cap, 130 blank, 131 muted

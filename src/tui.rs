@@ -42,8 +42,10 @@ use crate::settings;
 use crate::sprites;
 use crate::storage;
 use crate::sync::{self, AppConfig, ScanReport};
-use crate::theme::{self, keycap};
 use crate::ui::text::{cut, cut_start, pad, pad_left, plural, wrap};
+use crate::ui::theme::{
+    self, bold, fg, keycap, terminal, AMBER, FAINT, GREEN, GROUP, LINE, MUTED, RED, TEXT, YELLOW,
+};
 use crate::update;
 use crate::walkman::{self, DetectedDevice};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -58,18 +60,6 @@ mod tiles;
 use drives::{DriveView, Drives, Places};
 use scanned::{music_held, podcast_note, podcast_player, PlayerNotes, Scanned, Target};
 use tiles::Tiles;
-
-const AMBER: Color = Color::Rgb(255, 176, 32);
-// The palette every screen shares (`theme.rs`, from the design mockup).
-const UI_TEXT: Color = theme::TEXT;
-const UI_MUTED: Color = theme::MUTED;
-const UI_GROUP: Color = theme::GROUP;
-const UI_LINE: Color = theme::LINE;
-const UI_GREEN: Color = theme::GREEN;
-const UI_RED: Color = theme::RED;
-const UI_YELLOW: Color = theme::YELLOW;
-const DEST_SOLID: Color = Color::Green;
-const DEST_GHOST: Color = Color::Rgb(48, 120, 64);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
@@ -2908,14 +2898,7 @@ fn prompt_line(buf: &str, cursor: usize, hidden: bool, caret_on: bool) -> Line<'
         spans.push(Span::raw(shown[..i].iter().collect::<String>()));
     }
     let caret_ch = shown.get(i).copied().unwrap_or(' ');
-    let caret_style = if caret_on {
-        Style::default()
-            .fg(Color::Black)
-            .bg(AMBER)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(AMBER)
-    };
+    let caret_style = if caret_on { theme::chosen() } else { fg(AMBER) };
     spans.push(Span::styled(caret_ch.to_string(), caret_style));
     if i + 1 < shown.len() {
         spans.push(Span::raw(shown[i + 1..].iter().collect::<String>()));
@@ -3086,14 +3069,14 @@ fn eta_label(p: &Progress) -> Option<(String, Color)> {
         return None;
     }
     if p.done >= p.total {
-        return Some(("finishing".into(), Color::DarkGray));
+        return Some(("finishing".into(), FAINT));
     }
     let elapsed = elapsed_secs(p);
     if p.ticks < 1 || elapsed < 0.4 {
-        return Some(("estimating…".into(), Color::DarkGray));
+        return Some(("estimating…".into(), FAINT));
     }
     let Some(secs) = displayed_eta_secs(p) else {
-        return Some(("estimating…".into(), Color::DarkGray));
+        return Some(("estimating…".into(), FAINT));
     };
     Some((walkman::human_eta_display(secs), AMBER))
 }
@@ -3130,19 +3113,16 @@ fn meter_label(p: &Progress) -> String {
 
 fn tagged_line(raw: &str) -> Line<'static> {
     let (mark, rest, color) = if let Some(rest) = raw.strip_prefix("+ ") {
-        ("+", rest, UI_GREEN)
+        ("+", rest, GREEN)
     } else if let Some(rest) = raw.strip_prefix("- ") {
-        ("-", rest, UI_RED)
+        ("-", rest, RED)
     } else if let Some(rest) = raw.strip_prefix("~ ") {
-        ("~", rest, UI_YELLOW)
+        ("~", rest, YELLOW)
     } else {
         return Line::from(raw.to_string());
     };
     Line::from(vec![
-        Span::styled(
-            format!("{mark} "),
-            Style::default().fg(color).add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(format!("{mark} "), bold(color)),
         Span::raw(rest.to_string()),
     ])
 }
@@ -3797,8 +3777,8 @@ fn welcome_rows(app: &App) -> Vec<(&'static str, String)> {
 
 fn draw_welcome(frame: &mut Frame, area: Rect, app: &App) {
     let width = area.width.saturating_sub(4).clamp(20, 84);
-    let block = theme::popup("Welcome to Media Ferry", theme::AMBER);
-    let muted = Style::default().fg(UI_MUTED);
+    let block = theme::popup("Welcome to Media Ferry", AMBER);
+    let muted = fg(MUTED);
     let mut lines = vec![
         Line::from("Where is your music?"),
         Line::from(Span::styled(
@@ -3810,7 +3790,7 @@ fn draw_welcome(frame: &mut Frame, area: Rect, app: &App) {
     for (i, (_, words)) in welcome_rows(app).into_iter().enumerate() {
         let on = i == app.welcome_idx;
         let style = match on {
-            true => Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+            true => bold(AMBER),
             false => Style::default(),
         };
         let mark = if on { "▸ " } else { "  " };
@@ -3819,7 +3799,7 @@ fn draw_welcome(frame: &mut Frame, area: Rect, app: &App) {
     lines.push(Line::default());
     lines.push(match app.toast.as_str() {
         "" => Line::from(Span::styled("↑↓ move   ⏎ choose   q quit", muted)),
-        toast => Line::from(Span::styled(toast.to_string(), Style::default().fg(AMBER))),
+        toast => Line::from(Span::styled(toast.to_string(), fg(AMBER))),
     });
     let text = Paragraph::new(lines).wrap(Wrap { trim: false });
     // room for the longer lines to wrap
@@ -3833,9 +3813,7 @@ fn draw_welcome(frame: &mut Frame, area: Rect, app: &App) {
 fn header_title() -> Line<'static> {
     Line::from(Span::styled(
         format!(" {}", crate::channel::TITLE.to_uppercase()),
-        Style::default()
-            .fg(theme::LOGO)
-            .add_modifier(Modifier::BOLD),
+        bold(theme::LOGO),
     ))
 }
 
@@ -3846,20 +3824,18 @@ fn header<'a>(app: &'a App) -> Line<'a> {
     let lb_ready = app.config.credentials.listenbrainz_ready();
     let lb_user = app.config.credentials.listenbrainz_user.as_str();
     let (lb_text, lb_style) = match (lb_ready, lb_user.is_empty()) {
-        (true, false) => (format!("{lb_user} ✓"), Style::default().fg(UI_MUTED)),
-        (true, true) => ("token set ✓".to_string(), Style::default().fg(UI_MUTED)),
-        (false, _) => ("not signed in".to_string(), Style::default().fg(UI_YELLOW)),
+        (true, false) => (format!("{lb_user} ✓"), fg(MUTED)),
+        (true, true) => ("token set ✓".to_string(), fg(MUTED)),
+        (false, _) => ("not signed in".to_string(), fg(YELLOW)),
     };
     Line::from(vec![
         Span::styled(
             if connected { "● " } else { "○ " },
-            Style::default().fg(if connected { UI_GREEN } else { UI_MUTED }),
+            fg(if connected { GREEN } else { MUTED }),
         ),
         Span::styled(
             app.config.device_name(),
-            Style::default()
-                .fg(if connected { UI_GREEN } else { UI_MUTED })
-                .add_modifier(Modifier::BOLD),
+            bold(if connected { GREEN } else { MUTED }),
         ),
         Span::styled(
             match link {
@@ -3867,9 +3843,9 @@ fn header<'a>(app: &'a App) -> Line<'a> {
                 Some(false) => " not connected",
                 None => " checking…",
             },
-            Style::default().fg(if connected { UI_GREEN } else { UI_MUTED }),
+            fg(if connected { GREEN } else { MUTED }),
         ),
-        Span::styled("    listenbrainz ", Style::default().fg(UI_MUTED)),
+        Span::styled("    listenbrainz ", fg(MUTED)),
         Span::styled(lb_text, lb_style),
         Span::raw(" "),
     ])
@@ -3931,22 +3907,16 @@ fn dest_capacity_line(current: u64, projected: u64, total: u64, width: usize) ->
     let (solid, ghost, empty) = dest_bar_segments(current, projected, total, width);
     let mut spans = Vec::new();
     if solid > 0 {
-        spans.push(Span::styled(
-            "█".repeat(solid),
-            Style::default().fg(DEST_SOLID).bg(DEST_SOLID),
-        ));
+        spans.push(Span::styled("█".repeat(solid), fg(GREEN).bg(GREEN)));
     }
     if ghost > 0 {
         spans.push(Span::styled(
             "█".repeat(ghost),
-            Style::default().fg(DEST_GHOST).bg(Color::Rgb(12, 36, 18)),
+            fg(theme::COMING).bg(theme::COMING_BG),
         ));
     }
     if empty > 0 {
-        spans.push(Span::styled(
-            "░".repeat(empty),
-            Style::default().fg(Color::DarkGray),
-        ));
+        spans.push(Span::styled("░".repeat(empty), fg(theme::TRACK_BG)));
     }
     Line::from(spans)
 }
@@ -3967,11 +3937,11 @@ fn live_dest_used(p: &Progress) -> u64 {
 
 fn bar_color(fraction: f64) -> Color {
     if fraction >= 0.9 {
-        Color::Red
+        theme::OVER_LIMIT
     } else if fraction >= 0.7 {
         AMBER
     } else {
-        Color::Green
+        GREEN
     }
 }
 
@@ -4000,14 +3970,9 @@ fn volume_cap(app: &App, path: &str, used: u64, max_gb: f64) -> u64 {
 
 fn dest_mark<'a>(is_dest: bool) -> Span<'a> {
     if is_dest {
-        Span::styled(
-            " dest",
-            Style::default()
-                .fg(Color::Green)
-                .add_modifier(Modifier::BOLD),
-        )
+        Span::styled(" dest", bold(GREEN))
     } else {
-        Span::styled(" unused", Style::default().fg(Color::DarkGray))
+        Span::styled(" unused", fg(FAINT))
     }
 }
 
@@ -4061,15 +4026,10 @@ fn storage_line<'a>(
     sizes.push(' ');
     Line::from(vec![
         Span::raw(format!("{label:<10}")),
-        Span::styled(bar(frac, 16), Style::default().fg(bar_color(frac))),
+        Span::styled(bar(frac, 16), fg(bar_color(frac))),
         Span::raw(sizes),
         dest_mark(is_dest),
     ])
-}
-
-/// A dashboard panel (see `theme::panel`).
-fn panel_block(title: &str, accent: Color) -> Block<'static> {
-    theme::panel(title, accent)
 }
 
 /// The dashboard footer: a rule, then the keys as keycaps with muted labels
@@ -4104,15 +4064,9 @@ fn player_lines(app: &App) -> Vec<Line<'static>> {
     let max = profile.map(|p| p.internal_max_gb).unwrap_or(0.0);
     let saved = app.config.settings.devices.len();
     let row = |label: &str, value: Span<'static>, hint: &str| {
-        let mut spans = vec![
-            Span::styled(format!("{label:<10}"), Style::default().fg(UI_MUTED)),
-            value,
-        ];
+        let mut spans = vec![Span::styled(format!("{label:<10}"), fg(MUTED)), value];
         if !hint.is_empty() {
-            spans.push(Span::styled(
-                format!("   {hint}"),
-                Style::default().fg(UI_MUTED),
-            ));
+            spans.push(Span::styled(format!("   {hint}"), fg(MUTED)));
         }
         Line::from(spans)
     };
@@ -4201,18 +4155,12 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
         } else {
             Line::from(vec![
                 Span::raw(format!("{:<10}", "SD card")),
-                Span::styled(
-                    "none — an iPod has no card slot",
-                    Style::default().fg(Color::DarkGray),
-                ),
+                Span::styled("none — an iPod has no card slot", fg(FAINT)),
             ])
         },
         Line::from(vec![
             Span::raw("Source    "),
-            Span::styled(
-                walkman::human_size(source_bytes),
-                Style::default().fg(UI_TEXT).add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(walkman::human_size(source_bytes), bold(TEXT)),
             Span::raw(format!("   {}", plural(albums, "album"))),
         ]),
         Line::from(vec![
@@ -4223,21 +4171,21 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
                 } else {
                     plural(excluded.len(), "album")
                 },
-                Style::default().fg(UI_MUTED),
+                fg(MUTED),
             ),
         ]),
-        Line::from(Span::styled(index_line, Style::default().fg(UI_MUTED))),
+        Line::from(Span::styled(index_line, fg(MUTED))),
     ];
     if dest_internal && sd_used > 0 {
         storage_lines.push(Line::from(Span::styled(
             "SD leftover will be cleared",
-            Style::default().fg(UI_YELLOW),
+            fg(YELLOW),
         )));
     }
     if !dest_internal && internal_used > 0 {
         storage_lines.push(Line::from(Span::styled(
             "Internal leftover will be cleared",
-            Style::default().fg(UI_YELLOW),
+            fg(YELLOW),
         )));
     }
 
@@ -4247,14 +4195,14 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
         Line::from(Span::styled(
             app.scrobble_note.clone(),
             if app.scrobble_pending > 0 {
-                Style::default().fg(UI_GREEN)
+                fg(GREEN)
             } else {
-                Style::default().fg(UI_MUTED)
+                fg(MUTED)
             },
         )),
         Line::from(vec![
             keycap("6"),
-            Span::styled(" upload to ListenBrainz", Style::default().fg(UI_MUTED)),
+            Span::styled(" upload to ListenBrainz", fg(MUTED)),
         ]),
     ];
     let player = player_lines(app);
@@ -4265,11 +4213,11 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     // both rows split at the same column, so the grid lines up.
     let top_h = storage_lines.len().max(change_lines.len()) as u16 + 2;
     let (player_h, likes_h) = (player.len() as u16 + 2, likes_lines.len() as u16 + 2);
-    let storage_p = Paragraph::new(storage_lines).block(panel_block("Storage", UI_LINE));
-    let change_p = Paragraph::new(change_lines).block(panel_block("This sync", AMBER));
-    let player_p = Paragraph::new(player).block(panel_block("This player", UI_LINE));
-    let likes_p = Paragraph::new(likes_lines).block(panel_block("Likes", UI_LINE));
-    let scrobble_p = Paragraph::new(scrobble_lines).block(panel_block("Scrobbles", UI_LINE));
+    let storage_p = Paragraph::new(storage_lines).block(theme::panel("Storage", LINE));
+    let change_p = Paragraph::new(change_lines).block(theme::panel("This sync", AMBER));
+    let player_p = Paragraph::new(player).block(theme::panel("This player", LINE));
+    let likes_p = Paragraph::new(likes_lines).block(theme::panel("Likes", LINE));
+    let scrobble_p = Paragraph::new(scrobble_lines).block(theme::panel("Scrobbles", LINE));
 
     let rows = Layout::default()
         .direction(Direction::Vertical)
@@ -4290,9 +4238,9 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     );
     if let Some((news, act)) = news {
         let line = Line::from(vec![
-            Span::styled(format!(" ● {news}   "), Style::default().fg(AMBER)),
+            Span::styled(format!(" ● {news}   "), fg(AMBER)),
             keycap("u"),
-            Span::styled(format!(" {act}"), Style::default().fg(UI_MUTED)),
+            Span::styled(format!(" {act}"), fg(MUTED)),
         ]);
         let row = Rect {
             y: rows[0].y + header_h,
@@ -4345,7 +4293,7 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
             group = g;
             items.push(ListItem::new(Line::from(Span::styled(
                 format!(" {g}"),
-                Style::default().fg(UI_GROUP),
+                fg(GROUP),
             ))));
         }
         let enabled = action_enabled(&app.config, action);
@@ -4363,7 +4311,7 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     state.select(Some(selected_row));
     frame.render_stateful_widget(
         List::new(items)
-            .block(panel_block("Menu", UI_LINE).padding(Padding::ZERO))
+            .block(theme::panel("Menu", LINE).padding(Padding::ZERO))
             // the whole row lights up, as in the design
             .highlight_style(menu_item_style(true, selected_enabled))
             .highlight_symbol("▸"),
@@ -4433,29 +4381,17 @@ impl PodcastNote {
         let mut spans = vec![Span::raw("Podcasts  ")];
         if self.synced {
             spans.extend([
-                Span::styled(
-                    format!("+{}", self.add.len()),
-                    Style::default().fg(UI_GREEN),
-                ),
+                Span::styled(format!("+{}", self.add.len()), fg(GREEN)),
                 Span::raw(" add   "),
-                Span::styled(
-                    format!("−{}", self.remove.len()),
-                    Style::default().fg(UI_RED),
-                ),
+                Span::styled(format!("−{}", self.remove.len()), fg(RED)),
                 Span::raw(" remove"),
             ]);
         } else {
             spans.push(Span::raw(plural(self.chosen, "episode") + " chosen"));
-            spans.push(Span::styled(
-                " · not synced yet",
-                Style::default().fg(UI_YELLOW),
-            ));
+            spans.push(Span::styled(" · not synced yet", fg(YELLOW)));
         }
         if self.fresh > 0 {
-            spans.push(Span::styled(
-                format!(" · {} new", self.fresh),
-                Style::default().fg(UI_GREEN),
-            ));
+            spans.push(Span::styled(format!(" · {} new", self.fresh), fg(GREEN)));
         }
         Line::from(spans)
     }
@@ -4492,7 +4428,7 @@ impl PodcastNote {
                 self.remove.len(),
                 walkman::human_size(self.add_bytes)
             ),
-            color: theme::AMBER,
+            color: AMBER,
             rows,
         })
     }
@@ -4511,25 +4447,19 @@ fn sync_change_lines(app: &App) -> Vec<Line<'static>> {
 fn music_change_lines(app: &App) -> Vec<Line<'static>> {
     if !app.plan_shown {
         return vec![
-            Line::from(Span::styled(
-                "No changes yet",
-                Style::default().fg(UI_MUTED),
-            )),
+            Line::from(Span::styled("No changes yet", fg(MUTED))),
             music_line(app),
             Line::from(vec![
-                Span::styled("Preview with ", Style::default().fg(UI_MUTED)),
+                Span::styled("Preview with ", fg(MUTED)),
                 keycap("2"),
-                Span::styled(" or choose music with ", Style::default().fg(UI_MUTED)),
+                Span::styled(" or choose music with ", fg(MUTED)),
                 keycap("4"),
             ]),
         ];
     }
     let Some(report) = &app.report else {
         return vec![
-            Line::from(Span::styled(
-                "no scan yet — press r",
-                Style::default().fg(UI_MUTED),
-            )),
+            Line::from(Span::styled("no scan yet — press r", fg(MUTED))),
             music_line(app),
         ];
     };
@@ -4541,7 +4471,7 @@ fn music_change_lines(app: &App) -> Vec<Line<'static>> {
                 } else {
                     report.blocked.clone()
                 },
-                Style::default().fg(UI_MUTED),
+                fg(MUTED),
             )),
             music_line(app),
         ];
@@ -4562,25 +4492,19 @@ fn music_change_lines(app: &App) -> Vec<Line<'static>> {
     let mut lines = vec![
         Line::from(vec![
             label("Albums"),
-            Span::styled(format!("+{additions}"), Style::default().fg(UI_GREEN)),
+            Span::styled(format!("+{additions}"), fg(GREEN)),
             Span::raw(" add   "),
-            Span::styled(format!("~{modified}"), Style::default().fg(UI_YELLOW)),
+            Span::styled(format!("~{modified}"), fg(YELLOW)),
             Span::raw(" modify   "),
-            Span::styled(format!("−{deletions}"), Style::default().fg(UI_RED)),
+            Span::styled(format!("−{deletions}"), fg(RED)),
             Span::raw(" remove"),
         ]),
         music_line(app),
         Line::from(vec![
             label("Files"),
-            Span::styled(
-                jobs.to_string(),
-                Style::default().fg(UI_GREEN).add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(jobs.to_string(), bold(GREEN)),
             Span::raw(" to copy · "),
-            Span::styled(
-                remove_files.to_string(),
-                Style::default().fg(UI_RED).add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(remove_files.to_string(), bold(RED)),
             Span::raw(" to remove"),
         ]),
     ];
@@ -4614,15 +4538,12 @@ fn music_change_lines(app: &App) -> Vec<Line<'static>> {
             } else {
                 format!("{} · {net}", walkman::human_size(planned))
             },
-            Style::default().fg(UI_MUTED),
+            fg(MUTED),
         ),
     ]));
     lines.push(Line::from(vec![
         label("Playlists"),
-        Span::styled(
-            format!("{} placed", plan.playlist.len()),
-            Style::default().fg(UI_MUTED),
-        ),
+        Span::styled(format!("{} placed", plan.playlist.len()), fg(MUTED)),
     ]));
     if budget > 0 && planned > budget {
         lines.push(Line::from(Span::styled(
@@ -4630,7 +4551,7 @@ fn music_change_lines(app: &App) -> Vec<Line<'static>> {
                 "OVERFLOW short {}",
                 walkman::human_size(planned.saturating_sub(budget))
             ),
-            Style::default().fg(UI_RED).add_modifier(Modifier::BOLD),
+            bold(RED),
         )));
     }
     lines
@@ -4653,10 +4574,10 @@ fn music_line(app: &App) -> Line<'static> {
             if sel.is_default() {
                 Style::default()
             } else {
-                Style::default().fg(AMBER)
+                fg(AMBER)
             },
         ),
-        Span::styled("   4 choose", Style::default().fg(UI_MUTED)),
+        Span::styled("   4 choose", fg(MUTED)),
     ])
 }
 
@@ -4677,15 +4598,9 @@ fn source_planned_bytes(plan: &sync::LibraryPlan) -> u64 {
 fn likes_summary_lines(app: &App) -> Vec<Line<'static>> {
     let Some(plan) = &app.likes_plan else {
         return vec![
-            Line::from(Span::styled(
-                "not loaded — open Likes (5)",
-                Style::default().fg(UI_MUTED),
-            )),
+            Line::from(Span::styled("not loaded — open Likes (5)", fg(MUTED))),
             Line::from(""),
-            Line::from(Span::styled(
-                "device ⇄ ListenBrainz ⇄ MusicBee",
-                Style::default().fg(UI_MUTED),
-            )),
+            Line::from(Span::styled("device ⇄ ListenBrainz ⇄ MusicBee", fg(MUTED))),
         ];
     };
     let mut lines = vec![Line::from(format!(
@@ -4700,24 +4615,14 @@ fn likes_summary_lines(app: &App) -> Vec<Line<'static>> {
         let mut spans = vec![
             Span::styled(
                 if available { "ok " } else { "-- " },
-                if available {
-                    Style::default().fg(UI_GREEN)
-                } else {
-                    Style::default().fg(UI_MUTED)
-                },
+                if available { fg(GREEN) } else { fg(MUTED) },
             ),
             Span::raw(format!("{name:<9} {count:>4}")),
         ];
         if let Some(sink) = sink {
             if available && sink.enabled && (!sink.add.is_empty() || !sink.remove.is_empty()) {
-                spans.push(Span::styled(
-                    format!("  +{}", sink.add.len()),
-                    Style::default().fg(UI_GREEN),
-                ));
-                spans.push(Span::styled(
-                    format!(" -{}", sink.remove.len()),
-                    Style::default().fg(UI_RED),
-                ));
+                spans.push(Span::styled(format!("  +{}", sink.add.len()), fg(GREEN)));
+                spans.push(Span::styled(format!(" -{}", sink.remove.len()), fg(RED)));
             }
         }
         lines.push(Line::from(spans));
@@ -4760,10 +4665,7 @@ fn draw_settings(frame: &mut Frame, area: Rect, app: &App) {
     let fits = Line::raw(app.toast.as_str()).width() + used < area.width as usize;
     if !fits {
         frame.render_widget(
-            Paragraph::new(Span::styled(
-                format!("  {}", app.toast),
-                Style::default().fg(theme::AMBER),
-            )),
+            Paragraph::new(Span::styled(format!("  {}", app.toast), fg(AMBER))),
             chunks[1],
         );
     }
@@ -4914,7 +4816,7 @@ fn preview_from(
                 plural(new_n, "track"),
                 walkman::human_size(new_b)
             ),
-            color: theme::AMBER,
+            color: AMBER,
             rows: new_rows,
         });
     }
@@ -4939,7 +4841,7 @@ fn preview_from(
                 plural(n, "track"),
                 walkman::human_size(b)
             ),
-            color: theme::AMBER,
+            color: AMBER,
             rows,
         });
     }
@@ -4959,7 +4861,7 @@ fn preview_from(
         more(&mut rows, total, "album");
         page.groups.push(PreviewGroup {
             title: format!("Changed  ~{}", plural(page.modify, "track")),
-            color: theme::YELLOW,
+            color: YELLOW,
             rows,
         });
     }
@@ -4990,7 +4892,7 @@ fn preview_from(
                 plural(n, "track"),
                 walkman::human_size(b)
             ),
-            color: theme::RED,
+            color: RED,
             rows,
         });
     }
@@ -5032,7 +4934,7 @@ fn preview_from(
     }
     page.groups.push(PreviewGroup {
         title: "Kept / not copied".into(),
-        color: UI_MUTED,
+        color: MUTED,
         rows: kept,
     });
     page
@@ -5128,17 +5030,11 @@ fn draw_preview(frame: &mut Frame, area: Rect, app: &App) {
         rows[0],
     );
     let counts = Line::from(vec![
-        Span::styled(format!("+{} add", page.add), Style::default().fg(UI_GREEN)),
+        Span::styled(format!("+{} add", page.add), fg(GREEN)),
         Span::raw("   "),
-        Span::styled(
-            format!("~{} modify", page.modify),
-            Style::default().fg(UI_YELLOW),
-        ),
+        Span::styled(format!("~{} modify", page.modify), fg(YELLOW)),
         Span::raw("   "),
-        Span::styled(
-            format!("−{} remove ", page.remove),
-            Style::default().fg(UI_RED),
-        ),
+        Span::styled(format!("−{} remove ", page.remove), fg(RED)),
     ]);
     frame.render_widget(Paragraph::new(counts).alignment(Alignment::Right), rows[0]);
 
@@ -5160,44 +5056,35 @@ fn draw_preview(frame: &mut Frame, area: Rect, app: &App) {
             .iter()
             .map(|r| {
                 let sign_color = match r.sign {
-                    "+" => UI_GREEN,
-                    "−" => UI_RED,
-                    "~" => UI_YELLOW,
-                    _ => UI_MUTED,
+                    "+" => GREEN,
+                    "−" => RED,
+                    "~" => YELLOW,
+                    _ => MUTED,
                 };
                 let muted = matches!(r.sign, "·" | "…");
-                let name_style = if muted {
-                    Style::default().fg(UI_MUTED)
-                } else {
-                    Style::default()
-                };
+                let name_style = if muted { fg(MUTED) } else { Style::default() };
                 let name = if r.why.is_empty() && r.count.is_empty() {
                     r.name.clone()
                 } else {
                     pad(&r.name, w_name)
                 };
                 Line::from(vec![
-                    Span::styled(
-                        format!("{} ", r.sign),
-                        Style::default().fg(sign_color).add_modifier(Modifier::BOLD),
-                    ),
+                    Span::styled(format!("{} ", r.sign), bold(sign_color)),
                     Span::styled(name, name_style),
                     Span::styled(
                         match r.count.as_str() {
                             "" => "  ".into(),
                             count => pad_left(count, w_count) + "   ",
                         },
-                        Style::default().fg(UI_MUTED),
+                        fg(MUTED),
                     ),
-                    Span::styled(r.why.clone(), Style::default().fg(UI_MUTED)),
+                    Span::styled(r.why.clone(), fg(MUTED)),
                 ])
             })
             .collect();
-        let block = theme::panel("", UI_LINE).title(Span::styled(
+        let block = theme::panel("", LINE).title(Span::styled(
             format!(" {} ", group.title),
-            Style::default()
-                .fg(group.color)
-                .add_modifier(Modifier::BOLD),
+            bold(group.color),
         ));
         frame.render_widget(
             Paragraph::new(lines).block(block),
@@ -5244,7 +5131,7 @@ fn draw_text(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(
         Paragraph::new(body)
             .wrap(Wrap { trim: false })
-            .block(theme::panel("", UI_LINE)),
+            .block(theme::panel("", LINE)),
         chunks[2],
     );
     theme::footer(
@@ -5311,7 +5198,7 @@ fn draw_likes(frame: &mut Frame, area: Rect, app: &App) {
     let start = app.likes_idx.min(rows.len().saturating_sub(1));
     let lines: Vec<Line> = rows[start..].iter().map(|s| tagged_line(s)).collect();
     frame.render_widget(
-        Paragraph::new(lines).block(theme::panel("", UI_LINE)),
+        Paragraph::new(lines).block(theme::panel("", LINE)),
         chunks[2],
     );
     theme::footer(
@@ -5437,9 +5324,9 @@ fn device_entries(config: &AppConfig, drives: &DriveView) -> Vec<DeviceEntry> {
 
 fn kind_accent(kind: &str) -> Color {
     match kind {
-        walkman::KIND_IPOD => Color::Rgb(168, 200, 230),
-        walkman::KIND_STOCK => Color::Rgb(120, 180, 255),
-        walkman::KIND_ANDROID => Color::Rgb(60, 220, 190),
+        walkman::KIND_IPOD => theme::SILVER,
+        walkman::KIND_STOCK => theme::BLUE,
+        walkman::KIND_ANDROID => theme::TEAL,
         _ => AMBER,
     }
 }
@@ -5491,16 +5378,15 @@ impl Widget for SpriteView<'_> {
         for y in 0..h {
             for x in 0..w {
                 let cell = cells[(y * w + x) as usize];
-                let rgb = |c: sprites::Rgb| Color::Rgb(c.0, c.1, c.2);
                 let (ch, style) = match (cell.top, cell.bottom) {
                     (None, None) => continue,
-                    (Some(t), None) => ('▀', Style::default().fg(rgb(t))),
-                    (None, Some(b)) => ('▄', Style::default().fg(rgb(b))),
+                    (Some(t), None) => ('▀', fg(theme::rgb(t))),
+                    (None, Some(b)) => ('▄', fg(theme::rgb(b))),
                     // Same colour top and bottom: a space on that background
                     // fills the whole cell, where `▀` leaves a stripe in
                     // terminals with extra line spacing.
-                    (Some(t), Some(b)) if t == b => (' ', Style::default().bg(rgb(t))),
-                    (Some(t), Some(b)) => ('▀', Style::default().fg(rgb(t)).bg(rgb(b))),
+                    (Some(t), Some(b)) if t == b => (' ', Style::default().bg(theme::rgb(t))),
+                    (Some(t), Some(b)) => ('▀', fg(theme::rgb(t)).bg(theme::rgb(b))),
                 };
                 let dest = &mut buf[(ox + x, area.y + y)];
                 dest.set_char(ch);
@@ -5533,9 +5419,7 @@ fn device_card_lines(entry: &DeviceEntry, width: usize) -> Vec<Line<'static>> {
         name.push_str(" ●");
     }
     let name_style = if entry.active {
-        Style::default()
-            .fg(Color::Green)
-            .add_modifier(Modifier::BOLD)
+        bold(terminal::OK)
     } else {
         Style::default().add_modifier(Modifier::BOLD)
     };
@@ -5561,37 +5445,28 @@ fn device_card_lines(entry: &DeviceEntry, width: usize) -> Vec<Line<'static>> {
         None => ("not connected".to_string(), String::new()),
     };
     let dim = if entry.device.is_some() {
-        Color::Gray
+        terminal::MUTED
     } else {
-        Color::DarkGray
+        terminal::FAINT
     };
     vec![
         Line::from(Span::styled(cut_start(&name, width), name_style)),
         Line::from(Span::styled(
             sprites::device_label(&entry.kind, &entry.model, &entry.firmware),
-            Style::default().fg(if entry.device.is_some() {
+            fg(if entry.device.is_some() {
                 kind_accent(&entry.kind)
             } else {
-                Color::DarkGray
+                terminal::FAINT
             }),
         )),
-        Line::from(Span::styled(
-            cut_start(&mount, width),
-            Style::default().fg(dim),
-        )),
-        Line::from(Span::styled(
-            cut_start(&space, width),
-            Style::default().fg(dim),
-        )),
+        Line::from(Span::styled(cut_start(&mount, width), fg(dim))),
+        Line::from(Span::styled(cut_start(&space, width), fg(dim))),
         if entry.music.is_empty() {
-            Line::from(Span::styled(
-                "♪ whole library",
-                Style::default().fg(Color::DarkGray),
-            ))
+            Line::from(Span::styled("♪ whole library", fg(terminal::FAINT)))
         } else {
             Line::from(Span::styled(
                 cut(&format!("♪ {}", entry.music), width),
-                Style::default().fg(AMBER),
+                fg(AMBER),
             ))
         },
     ]
@@ -5640,10 +5515,7 @@ fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
         Span::raw("   ⏎ use this player   c copy its music here   r rescan   esc back"),
     ];
     if !app.toast.is_empty() {
-        hint.push(Span::styled(
-            format!("   {}", app.toast),
-            Style::default().fg(AMBER),
-        ));
+        hint.push(Span::styled(format!("   {}", app.toast), fg(AMBER)));
     }
     frame.render_widget(Paragraph::new(Line::from(hint)), chunks[2]);
     if entries.is_empty() {
@@ -5687,23 +5559,23 @@ fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
                     Span::raw(marker),
                     Span::styled(
                         format!("{icon} "),
-                        Style::default().fg(if e.device.is_some() {
+                        fg(if e.device.is_some() {
                             kind_accent(&e.kind)
                         } else {
-                            Color::DarkGray
+                            terminal::FAINT
                         }),
                     ),
                     Span::styled(
                         format!("{}{}  ", e.name, if e.active { " ●" } else { "" }),
                         if i == selected {
-                            Style::default().fg(Color::Cyan)
+                            fg(terminal::HERE)
                         } else {
                             Style::default()
                         },
                     ),
                     Span::styled(
                         sprites::device_label(&e.kind, &e.model, &e.firmware),
-                        Style::default().fg(Color::DarkGray),
+                        fg(terminal::FAINT),
                     ),
                 ])
             })
@@ -5714,13 +5586,13 @@ fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
     for (slot, (i, entry)) in on_page().enumerate() {
         let card = tiles.place(inner, slot);
         let border = if i == selected {
-            Style::default().fg(AMBER)
+            AMBER
         } else if entry.active {
-            Style::default().fg(Color::Green)
+            terminal::OK
         } else {
-            Style::default().fg(Color::DarkGray)
+            terminal::FAINT
         };
-        let card_block = Block::default().borders(Borders::ALL).border_style(border);
+        let card_block = theme::border(border);
         let body = card_block.inner(card);
         frame.render_widget(card_block, card);
         let sprite_h = tiles.sprite as u16 / 2;
@@ -5956,7 +5828,7 @@ impl Widget for ArtView<'_> {
             if area.width >= msg.len() as u16 && area.height > 0 {
                 let x = area.x + (area.width.saturating_sub(msg.len() as u16)) / 2;
                 let y = area.y + area.height / 2;
-                buf.set_string(x, y, msg, Style::default().fg(Color::DarkGray));
+                buf.set_string(x, y, msg, fg(FAINT));
             }
             return;
         };
@@ -5971,11 +5843,7 @@ impl Widget for ArtView<'_> {
                 };
                 let dest = &mut buf[(ox + x, oy + y)];
                 dest.set_char(cell.ch);
-                dest.set_style(
-                    Style::default()
-                        .fg(Color::Rgb(cell.fg.0, cell.fg.1, cell.fg.2))
-                        .bg(Color::Rgb(cell.bg.0, cell.bg.1, cell.bg.2)),
-                );
+                dest.set_style(fg(theme::rgb(cell.fg)).bg(theme::rgb(cell.bg)));
             }
         }
     }
@@ -6022,10 +5890,7 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
     let eta = eta_label(&p);
     let spin = spinner_frame(elapsed_ms(&p));
     let mut title_spans = vec![
-        Span::styled(
-            format!(" {spin} "),
-            Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(format!(" {spin} "), bold(AMBER)),
         Span::raw(match is_updating(&p) {
             true => format!("{}  ", p.title),
             false => format!("{}  →  {}  ", p.title, app.config.device_name()),
@@ -6033,21 +5898,14 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
     ];
     title_spans.push(Span::styled(
         format!("{} elapsed", walkman::human_elapsed(elapsed_secs(&p))),
-        Style::default().fg(Color::Gray),
+        fg(MUTED),
     ));
     if let Some((text, color)) = &eta {
         title_spans.push(Span::raw("  "));
-        title_spans.push(Span::styled(
-            text.clone(),
-            Style::default().fg(*color).add_modifier(Modifier::BOLD),
-        ));
+        title_spans.push(Span::styled(text.clone(), bold(*color)));
     }
     frame.render_widget(
-        Paragraph::new(Line::from(title_spans)).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(AMBER)),
-        ),
+        Paragraph::new(Line::from(title_spans)).block(theme::border(AMBER)),
         meter_chunks[0],
     );
     let mut gauge_idx = 1;
@@ -6058,29 +5916,20 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         let overflow = p.dest_projected > p.dest_total;
         let mut title = vec![
             Span::raw(" dest  "),
-            Span::styled(
-                walkman::human_size(current),
-                Style::default().fg(DEST_SOLID).add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(walkman::human_size(current), bold(GREEN)),
         ];
         if p.dest_projected != current {
             title.push(Span::raw("  →  "));
             title.push(Span::styled(
                 walkman::human_size(p.dest_projected.min(p.dest_total)),
-                Style::default().fg(if overflow { Color::Red } else { DEST_GHOST }),
+                fg(if overflow { RED } else { theme::COMING }),
             ));
             title.push(Span::raw(" after"));
         }
         title.push(Span::raw("  /  "));
-        title.push(Span::styled(
-            walkman::human_size(p.dest_total),
-            Style::default().fg(Color::DarkGray),
-        ));
+        title.push(Span::styled(walkman::human_size(p.dest_total), fg(FAINT)));
         if overflow {
-            title.push(Span::styled(
-                "  OVERFLOW",
-                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
-            ));
+            title.push(Span::styled("  OVERFLOW", bold(RED)));
         }
         frame.render_widget(
             Paragraph::new(dest_capacity_line(
@@ -6089,11 +5938,7 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
                 p.dest_total,
                 inner_width,
             ))
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title(Line::from(title)),
-            ),
+            .block(theme::border(LINE).title(Line::from(title))),
             meter_chunks[1],
         );
         gauge_idx = 2;
@@ -6104,22 +5949,14 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
             message => message,
         };
         let loader = Line::from(vec![
-            Span::styled(
-                format!(" {spin}  {msg}  "),
-                Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(format!(" {spin}  {msg}  "), bold(AMBER)),
             Span::styled(
                 format!("{} elapsed", walkman::human_elapsed(elapsed_secs(&p))),
-                Style::default().fg(Color::DarkGray),
+                fg(FAINT),
             ),
         ]);
         frame.render_widget(
-            Paragraph::new(loader).block(
-                Block::default()
-                    .title(" Loading ")
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(AMBER)),
-            ),
+            Paragraph::new(loader).block(theme::border(AMBER).title(" Loading ")),
             meter_chunks[gauge_idx],
         );
     } else {
@@ -6132,8 +5969,8 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         };
         frame.render_widget(
             Gauge::default()
-                .block(Block::default().borders(Borders::ALL).title(gauge_title))
-                .gauge_style(Style::default().fg(AMBER).bg(Color::DarkGray))
+                .block(theme::border(LINE).title(gauge_title))
+                .gauge_style(fg(AMBER).bg(theme::TRACK_BG))
                 .ratio(ratio)
                 .label(label),
             meter_chunks[gauge_idx],
@@ -6148,20 +5985,17 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         .map(|s| tagged_line(s))
         .collect();
     frame.render_widget(
-        Paragraph::new(recent).block(
-            Block::default()
-                .title(match is_updating(&p) {
-                    true => " recent — esc cancel ",
-                    false => " recent — q quit ",
-                })
-                .borders(Borders::ALL),
-        ),
+        Paragraph::new(recent).block(theme::panel(
+            match is_updating(&p) {
+                true => "recent — esc cancel",
+                false => "recent — q quit",
+            },
+            LINE,
+        )),
         logs_area,
     );
     if let (Some(art_area), true) = (art_area, indexing) {
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::DarkGray));
+        let block = theme::border(LINE);
         let inner = block.inner(art_area);
         frame.render_widget(block, art_area);
         frame.render_widget(
@@ -6177,12 +6011,10 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         );
     } else if let Some(art_area) = art_area {
         let path = current_audio_path(app.drives.view(), &p.message);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::DarkGray));
+        let block = theme::border(LINE);
         // Album art while files go by; night music for anything else.
         let block = if path.is_some() {
-            block.title(" art ")
+            block.title(Span::styled(" art ", fg(MUTED)))
         } else {
             block
         };
@@ -6252,7 +6084,7 @@ fn draw_prompt(frame: &mut Frame, area: Rect, app: &App) {
     let pop = popup_area(area, width, 8);
     frame.render_widget(Clear, pop);
     let hidden = is_secret_prompt(&app.prompt_kind);
-    let block = theme::popup("Type", theme::AMBER);
+    let block = theme::popup("Type", AMBER);
     let inner = block.inner(pop);
     frame.render_widget(block, pop);
     let chunks = Layout::default()
@@ -6264,10 +6096,7 @@ fn draw_prompt(frame: &mut Frame, area: Rect, app: &App) {
         ])
         .split(inner);
     frame.render_widget(
-        Paragraph::new(Span::styled(
-            app.prompt_label.clone(),
-            Style::default().fg(UI_MUTED),
-        )),
+        Paragraph::new(Span::styled(app.prompt_label.clone(), fg(MUTED))),
         chunks[0],
     );
     let input = prompt_line(&app.prompt_buf, app.prompt_cursor, hidden, caret_on());
@@ -6275,7 +6104,7 @@ fn draw_prompt(frame: &mut Frame, area: Rect, app: &App) {
         Paragraph::new(input).block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(UI_LINE))
+                .border_style(fg(LINE))
                 .style(Style::default().bg(theme::INK)),
         ),
         chunks[1],
@@ -6306,7 +6135,7 @@ fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
     let note_h = note.len() as u16;
     let pop = popup_area(area, width, 8 + note_h);
     frame.render_widget(Clear, pop);
-    let block = theme::popup("Confirm", theme::AMBER);
+    let block = theme::popup("Confirm", AMBER);
     let inner = block.inner(pop);
     frame.render_widget(block, pop);
     let chunks = Layout::default()
@@ -6322,7 +6151,7 @@ fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
         Paragraph::new(app.confirm_q.clone()).wrap(Wrap { trim: false }),
         chunks[0],
     );
-    let note = Paragraph::new(note.join("\n")).style(Style::default().fg(UI_MUTED));
+    let note = Paragraph::new(note.join("\n")).style(fg(MUTED));
     frame.render_widget(note, chunks[1]);
     let input = prompt_line(
         &app.confirm_buf,
@@ -6334,7 +6163,7 @@ fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
         Paragraph::new(input).block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(UI_LINE))
+                .border_style(fg(LINE))
                 .style(Style::default().bg(theme::INK)),
         ),
         chunks[2],
@@ -6342,10 +6171,7 @@ fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
     let mut keys = Vec::new();
     keys.extend(theme::hint("y", "confirm"));
     keys.extend(theme::hint("n", "cancel"));
-    keys.push(Span::styled(
-        "or type yes / no and ⏎",
-        Style::default().fg(UI_MUTED),
-    ));
+    keys.push(Span::styled("or type yes / no and ⏎", fg(MUTED)));
     frame.render_widget(Paragraph::new(Line::from(keys)), chunks[3]);
 }
 
@@ -6358,7 +6184,7 @@ fn draw_shrink_confirm(frame: &mut Frame, area: Rect, app: &App) {
     let note_h = note.len() as u16 + 1;
     let pop = popup_area(area, width, note_h + 6);
     frame.render_widget(Clear, pop);
-    let block = theme::popup(&app.confirm_q, UI_RED);
+    let block = theme::popup(&app.confirm_q, RED);
     let inner = block.inner(pop);
     frame.render_widget(block, pop);
     let chunks = Layout::default()
@@ -6379,10 +6205,7 @@ fn draw_shrink_confirm(frame: &mut Frame, area: Rect, app: &App) {
         ])
         .split(chunks[2]);
     frame.render_widget(
-        Paragraph::new(Span::styled(
-            "Type yes to sync:",
-            Style::default().fg(UI_MUTED),
-        )),
+        Paragraph::new(Span::styled("Type yes to sync:", fg(MUTED))),
         Rect {
             y: row[0].y + 1,
             height: 1,
@@ -6399,7 +6222,7 @@ fn draw_shrink_confirm(frame: &mut Frame, area: Rect, app: &App) {
         Paragraph::new(input).block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(UI_LINE))
+                .border_style(fg(LINE))
                 .style(Style::default().bg(theme::INK)),
         ),
         row[1],
@@ -6495,19 +6318,14 @@ fn zune_action(action: &str) -> bool {
 
 fn menu_item_style(selected: bool, enabled: bool) -> Style {
     if !enabled {
-        let mut style = Style::default()
-            .fg(Color::Rgb(88, 88, 88))
-            .add_modifier(Modifier::DIM);
+        let mut style = fg(theme::DISABLED).add_modifier(Modifier::DIM);
         if selected {
-            style = style.bg(Color::Rgb(36, 36, 36));
+            style = style.bg(theme::DISABLED_BG);
         }
         return style;
     }
     if selected {
-        Style::default()
-            .fg(Color::Black)
-            .bg(AMBER)
-            .add_modifier(Modifier::BOLD)
+        theme::chosen()
     } else {
         Style::default()
     }

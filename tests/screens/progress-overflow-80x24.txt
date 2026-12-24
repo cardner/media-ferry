@@ -8,10 +8,10 @@
 │██████████████████████61%  92.0 MB / 150.0 MB  4.9 MB/s                       │
 └──────────────────────────────────────────────────────────────────────────────┘
 ┌ recent — q quit ─────────────────────────────────┐┌──────────────────────────┐
-│Plan: 13 to copy, 41 to remove                    ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
-│- Neon Orchard/Fruit Machine/03 Cherry.flac       ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
-│+ Aurora Vale/Night Ferry/01 Slipway.flac         ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
-│~ 夜の港/波止場にて/01 霧笛.flac                  ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│ Plan: 13 to copy, 41 to remove                   ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│ - Neon Orchard/Fruit Machine/03 Cherry.flac      ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│ + Aurora Vale/Night Ferry/01 Slipway.flac        ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│ ~ 夜の港/波止場にて/01 霧笛.flac                 ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
 │                                                  ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
 │                                                  ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
 │                                                  ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
@@ -25,26 +25,26 @@
 
 styles, where not on ink
  0: 0 amber
- 1: 0 amber, 2 amber bold, 4 text, 31 terminal-gray, 44 amber bold, 79 amber
+ 1: 0 amber, 2 amber bold, 4 text, 31 muted, 44 amber bold, 79 amber
  2: 0 amber
- 3: 0 text, 8 terminal-green bold, 18 text, 21 terminal-red, 30 text, 40 terminal-darkgray, 50 terminal-red bold, 58 text
- 4: 0 text, 1 terminal-green on terminal-green, 62 #307840 on #0c2412, 79 text
- 5: 0 text
- 6: 0 text
- 7: 0 text, 1 amber on terminal-darkgray, 23 terminal-darkgray on amber, 49 amber on terminal-darkgray, 79 text
- 8: 0 text
- 9: 0 text, 52 terminal-darkgray
-10: 0 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
-11: 0 text, 1 red bold, 3 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
-12: 0 text, 1 green bold, 3 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
-13: 0 text, 1 yellow bold, 3 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
-14: 0 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
-15: 0 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
-16: 0 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
-17: 0 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
-18: 0 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
-19: 0 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
-20: 0 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
-21: 0 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
-22: 0 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
-23: 0 text, 52 terminal-darkgray
+ 3: 0 line, 8 green bold, 18 line, 21 red, 30 line, 40 faint, 50 red bold, 58 line
+ 4: 0 line, 1 green on green, 62 coming on coming-back, 79 line
+ 5: 0 line
+ 6: 0 line
+ 7: 0 line, 1 amber on track, 23 track on amber, 49 amber on track, 79 line
+ 8: 0 line
+ 9: 0 line, 2 muted, 18 line
+10: 0 line, 2 text, 51 line, 53 art, 79 line
+11: 0 line, 2 red bold, 4 text, 51 line, 53 art, 79 line
+12: 0 line, 2 green bold, 4 text, 51 line, 53 art, 79 line
+13: 0 line, 2 yellow bold, 4 text, 51 line, 53 art, 79 line
+14: 0 line, 53 art, 79 line
+15: 0 line, 53 art, 79 line
+16: 0 line, 53 art, 79 line
+17: 0 line, 53 art, 79 line
+18: 0 line, 53 art, 79 line
+19: 0 line, 53 art, 79 line
+20: 0 line, 53 art, 79 line
+21: 0 line, 53 art, 79 line
+22: 0 line, 53 art, 79 line
+23: 0 line

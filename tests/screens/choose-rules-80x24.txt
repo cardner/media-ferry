@@ -34,11 +34,11 @@ styles, where not on cap
  7: 0 amber, 2 rule, 79 amber
  8: 0 amber, 2 amber bold, 79 amber
  9: 0 amber, 2 amber bold on cursor, 4 green bold on cursor, 10 text on cursor, 53 muted on cursor, 78 blank, 79 amber
-10: 0 amber, 2 plain, 4 green bold, 10 text, 53 muted, 78 blank, 79 amber
-11: 0 amber, 2 plain, 4 red bold, 10 text, 53 red, 78 blank, 79 amber
+10: 0 amber, 4 green bold, 10 text, 53 muted, 79 amber
+11: 0 amber, 4 red bold, 10 text, 53 red, 79 amber
 12: 0 amber
 13: 0 amber, 2 amber bold, 79 amber
-14: 0 amber, 2 plain, 4 red bold, 10 text, 53 muted, 78 blank, 79 amber
+14: 0 amber, 4 red bold, 10 text, 53 muted, 79 amber
 15: 0 amber
 16: 0 amber, 4 green, 10 text, 53 muted, 79 amber
 17: 0 amber

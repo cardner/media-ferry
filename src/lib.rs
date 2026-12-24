@@ -36,7 +36,6 @@ pub mod sync;
 pub mod target;
 pub mod tasklog;
 pub mod termimg;
-pub mod theme;
 pub mod trace;
 pub mod tui;
 mod ui;

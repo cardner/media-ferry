@@ -562,7 +562,7 @@ fn screens_look_podcasts() {
     let both = |name: &str, s: &PodcastScreen| {
         for size in [SMALL, LARGE] {
             check(name, size, |f| {
-                crate::theme::paint(f, f.area());
+                crate::ui::theme::paint(f, f.area());
                 crate::podcast::draw::draw(f, f.area(), s, &mut Default::default());
             });
         }

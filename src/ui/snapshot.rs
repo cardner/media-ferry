@@ -88,6 +88,8 @@ fn picture(buf: &Buffer) -> String {
             let short = |s: &str| match s.strip_suffix(&on_base) {
                 Some("") => "blank".to_string(),
                 Some(s) => s.trim_end().to_string(),
+                // straight on the terminal's own background
+                None if ground(s) == "plain" => format!("{s} on terminal"),
                 None => s.to_string(),
             };
             let runs: Vec<String> = runs
@@ -126,7 +128,7 @@ fn base_of(buf: &Buffer) -> String {
 
 fn style_of(cell: &Cell) -> String {
     let bg = name_of(cell.bg);
-    let own = bg.starts_with('#') && !GROUNDS.contains(&bg.as_str());
+    let own = bg.starts_with('#');
     if matches!(cell.symbol(), "▀" | "▄") || (cell.symbol() == " " && own) {
         return "art".into();
     }
@@ -156,10 +158,6 @@ fn ground(style: &str) -> &str {
     }
 }
 
-/// Backgrounds that are not artwork: a marked row in Choose music, a menu row
-/// that cannot be used now, and the part of a bar still to be filled.
-const GROUNDS: [&str; 3] = ["#1e283a", "#242424", "#0c2412"];
-
 /// The colours by the names they have on every screen, whatever the constant
 /// in the code is called.
 fn name_of(color: Color) -> String {
@@ -183,6 +181,13 @@ fn name_of(color: Color) -> String {
         (255, 207, 115) => "yellow",
         (74, 222, 128) => "green",
         (255, 138, 138) => "red",
+        (121, 192, 255) => "blue",
+        (30, 40, 58) => "mark",
+        (48, 54, 61) => "track",
+        (48, 120, 64) => "coming",
+        (12, 36, 18) => "coming-back",
+        (255, 159, 67) => "near-limit",
+        (255, 107, 107) => "over-limit",
         logo if logo == crate::channel::LOGO => "amber",
         logo if logo == crate::channel::LOGO_SOFT => "yellow",
         _ => return format!("#{r:02x}{g:02x}{b:02x}"),

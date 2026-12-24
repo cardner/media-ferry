@@ -48,9 +48,9 @@ styles, where not on ink
  4: 0 line, 1 on amber, 2 ink bold on amber, 12 line, 14 amber bold, 16 text bold, 23 line, 25 amber bold, 27 text bold, 34 line, 36 amber bold, 38 text bold, 48 line, 51 group, 58 muted, 139 line
  5: 0 line, 1 on cap, 2 amber bold on cap, 4 blank, 5 group, 139 line
  6: 0 line, 7 group, 139 line
- 7: 0 line, 1 on #1e283a, 2 #79c0ff bold on #1e283a, 3 amber bold on #1e283a, 7 plain on #1e283a, 80 group on #1e283a, 120 text on #1e283a, 136 green on #1e283a, 138 blank, 139 line
- 8: 0 line, 1 amber bold on cursor, 7 plain on cursor, 80 group on cursor, 120 text on cursor, 136 green on cursor, 138 blank, 139 line
- 9: 0 line, 1 on #1e283a, 2 #79c0ff bold on #1e283a, 3 amber bold on #1e283a, 7 plain on #1e283a, 80 group on #1e283a, 120 text on #1e283a, 136 green on #1e283a, 138 blank, 139 line
+ 7: 0 line, 1 on mark, 2 blue bold on mark, 3 amber bold on mark, 7 text on mark, 80 group on mark, 120 text on mark, 136 green on mark, 138 blank, 139 line
+ 8: 0 line, 1 amber bold on cursor, 7 text on cursor, 80 group on cursor, 120 text on cursor, 136 green on cursor, 138 blank, 139 line
+ 9: 0 line, 1 on mark, 2 blue bold on mark, 3 amber bold on mark, 7 text on mark, 80 group on mark, 120 text on mark, 136 green on mark, 138 blank, 139 line
 10: 0 line
 11: 0 line
 12: 0 line
@@ -79,7 +79,7 @@ styles, where not on ink
 35: 0 line
 36: 0 line
 37: 1 text, 10 amber bold, 12 text, 21 text bold, 30 text, 105 green, 125 red
-38: 1 #ff6b6b
+38: 1 over-limit
 39: 1 red
 40: 0 rule
-41: 1 #79c0ff bold, 12 on cap, 13 amber bold on cap, 19 blank, 20 muted, 35 on cap, 36 amber bold on cap, 38 blank, 39 muted, 55 on cap, 56 amber bold on cap, 60 blank, 61 muted, 70 on cap, 71 amber bold on cap, 73 blank, 74 muted, 92 on cap, 93 amber bold on cap, 97 blank, 98 muted
+41: 1 blue bold, 12 on cap, 13 amber bold on cap, 19 blank, 20 muted, 35 on cap, 36 amber bold on cap, 38 blank, 39 muted, 55 on cap, 56 amber bold on cap, 60 blank, 61 muted, 70 on cap, 71 amber bold on cap, 73 blank, 74 muted, 92 on cap, 93 amber bold on cap, 97 blank, 98 muted

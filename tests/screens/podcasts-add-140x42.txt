@@ -80,7 +80,7 @@ styles, where not on cap
 35: 0 line on ink, 22 amber, 25 amber bold, 28 muted, 35 amber bold, 38 muted, 59 amber bold, 64 muted, 80 amber bold, 85 muted, 117 amber, 118 on ink, 139 amber on ink
 36: 0 line on ink, 22 amber, 118 amber on ink
 37: 0 on ink, 1 text on ink, 8 amber bold on ink, 10 text on ink, 34 text bold on ink, 43 muted on ink, 107 green on ink, 125 red on ink
-38: 0 on ink, 1 #ff6b6b on ink, 8 amber on ink
+38: 0 on ink, 1 over-limit on ink, 8 amber on ink
 39: 0 on ink, 1 yellow on ink
 40: 0 rule on ink
 41: 0 on ink, 1 blank, 2 amber bold, 5 on ink, 6 muted on ink, 13 blank, 14 amber bold, 16 on ink, 17 muted on ink, 28 blank, 29 amber bold, 35 on ink, 36 muted on ink, 45 blank, 46 amber bold, 48 on ink, 49 muted on ink, 61 blank, 62 amber bold, 64 on ink, 65 muted on ink, 76 blank, 77 amber bold, 79 on ink, 80 muted on ink, 94 blank, 95 amber bold, 97 on ink, 98 muted on ink, 107 blank, 108 amber bold, 110 on ink, 111 muted on ink, 118 blank, 119 amber bold, 121 on ink, 122 muted on ink

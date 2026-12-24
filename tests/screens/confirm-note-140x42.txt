@@ -45,8 +45,8 @@ styles, where not on ink
  0: 1 art, 7 blank
  1: 0 art, 10 blank, 11 amber bold, 84 green, 86 green bold, 100 green, 113 muted, 126 yellow
  2: 0 line, 2 muted, 10 line, 70 amber, 72 muted, 82 amber
- 3: 0 line, 2 text, 12 amber, 30 text, 51 terminal-green bold, 69 line, 70 amber, 72 muted, 139 amber
- 4: 0 line, 2 text, 12 terminal-red, 30 text, 53 terminal-darkgray, 69 line, 70 amber, 72 text, 98 muted, 139 amber
+ 3: 0 line, 2 text, 12 amber, 30 text, 51 green bold, 69 line, 70 amber, 72 muted, 139 amber
+ 4: 0 line, 2 text, 12 over-limit, 30 text, 53 faint, 69 line, 70 amber, 72 text, 98 muted, 139 amber
  5: 0 line, 2 text, 12 text bold, 18 text, 69 line, 70 amber, 72 muted, 85 on cap, 86 amber bold on cap, 88 blank, 89 muted, 110 on cap, 111 amber bold on cap, 113 blank, 139 amber
  6: 0 line, 2 text, 12 muted, 69 line, 70 amber
  7: 0 line, 2 muted, 69 line, 70 amber
@@ -54,10 +54,10 @@ styles, where not on ink
  9: 0 line, 70 amber
 10: 0 line, 2 muted, 7 line, 72 muted, 84 line
 11: 0 line, 3 group, 69 line, 72 muted, 82 text, 139 line
-12: 0 line, 1 terminal-black bold on amber, 69 line, 72 muted, 82 text, 93 muted, 139 line
+12: 0 line, 1 ink bold on amber, 69 line, 72 muted, 82 text, 93 muted, 139 line
 13: 0 line, 5 text, 69 line, 72 muted, 82 text, 92 muted, 139 line
 14: 0 line, 5 text, 69 line
-15: 0 line, 5 #585858, 69 line, 72 muted, 78 line
+15: 0 line, 5 sep, 69 line, 72 muted, 78 line
 16: 0 line, 5 text, 20 amber on cap, 22 amber bold on cap, 30 amber on cap, 120 blank, 139 line
 17: 0 line, 3 group, 20 amber on cap, 22 text on cap, 119 amber on cap, 120 blank, 139 line
 18: 0 line, 5 text, 20 amber on cap, 120 blank, 139 line
@@ -69,7 +69,7 @@ styles, where not on ink
 24: 0 line, 5 text, 20 amber on cap, 23 amber bold on cap, 26 muted on cap, 37 amber bold on cap, 40 muted on cap, 119 amber on cap, 120 blank, 139 line
 25: 0 line, 5 text, 20 amber on cap, 120 blank, 139 line
 26: 0 line, 5 text, 69 line
-27: 0 line, 5 #585858, 69 line
+27: 0 line, 5 sep, 69 line
 28: 0 line, 3 group, 69 line
 29: 0 line, 5 text, 69 line
 30: 0 line, 5 text, 69 line

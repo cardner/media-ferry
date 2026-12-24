@@ -79,6 +79,6 @@ styles, where not on ink
 35: 0 amber, 52 line, 54 muted, 139 line
 36: 0 amber, 52 line
 37: 1 text, 8 amber bold, 10 text, 34 text bold, 43 muted, 107 green, 125 red
-38: 1 yellow, 5 amber, 60 #30363d
+38: 1 yellow, 5 amber, 60 track
 40: 0 rule
 41: 1 on cap, 2 amber bold on cap, 5 blank, 6 muted, 13 on cap, 14 amber bold on cap, 16 blank, 17 muted, 28 on cap, 29 amber bold on cap, 35 blank, 36 muted, 47 on cap, 48 amber bold on cap, 50 blank, 51 muted, 62 on cap, 63 amber bold on cap, 65 blank, 66 muted, 77 on cap, 78 amber bold on cap, 80 blank, 81 muted, 95 on cap, 96 amber bold on cap, 98 blank, 99 muted, 108 on cap, 109 amber bold on cap, 111 blank, 112 muted, 119 on cap, 120 amber bold on cap, 122 blank, 123 muted

@@ -10,7 +10,7 @@ use ratatui::widgets::{Block, Paragraph};
 use ratatui::Frame;
 
 use crate::sprites;
-use crate::theme;
+use crate::ui::theme;
 
 /// Most tiles side by side.
 const ACROSS: usize = 4;

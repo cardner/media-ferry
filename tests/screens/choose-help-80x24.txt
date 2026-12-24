@@ -32,8 +32,8 @@ styles, where not on cap
  5: 0 line on ink, 1 blank, 2 amber bold, 4 amber, 7 amber bold, 20 text, 75 amber, 76 on ink, 79 line on ink
  6: 0 line on ink, 4 amber, 7 amber bold, 11 text, 75 amber, 76 group on ink, 79 line on ink
  7: 0 line on ink, 1 amber bold on cursor, 3 yellow bold on cursor, 4 amber, 7 amber bold, 13 text, 75 amber, 76 green on cursor, 78 on ink, 79 line on ink
- 8: 0 line on ink, 1 plain, 3 faint bold, 4 amber, 7 amber bold, 15 text, 75 amber, 76 red, 78 on ink, 79 line on ink
- 9: 0 line on ink, 1 plain, 3 amber bold, 4 amber, 7 amber bold, 15 text, 75 amber, 76 green, 78 on ink, 79 line on ink
+ 8: 0 line on ink, 3 faint bold on ink, 4 amber, 7 amber bold, 15 text, 75 amber, 76 red on ink, 79 line on ink
+ 9: 0 line on ink, 3 amber bold on ink, 4 amber, 7 amber bold, 15 text, 75 amber, 76 green on ink, 79 line on ink
 10: 0 line on ink, 4 amber, 7 amber bold, 23 text, 75 amber, 76 on ink, 79 line on ink
 11: 0 line on ink, 4 amber, 7 amber bold, 11 text, 75 amber, 76 on ink, 79 line on ink
 12: 0 line on ink, 4 amber, 9 amber bold, 32 text, 75 amber, 76 on ink, 79 line on ink
@@ -44,7 +44,7 @@ styles, where not on cap
 17: 0 line on ink, 4 amber, 7 amber bold, 11 text, 75 amber, 76 on ink, 79 line on ink
 18: 0 line on ink, 4 amber, 7 amber bold, 11 text, 75 amber, 76 line on ink
 19: 0 on ink, 1 text on ink, 4 amber, 7 amber bold, 11 text, 75 amber, 76 red on ink
-20: 0 on ink, 1 amber on ink, 4 amber, 76 #30363d on ink
+20: 0 on ink, 1 amber on ink, 4 amber, 76 track on ink
 21: 0 on ink, 1 group on ink, 4 amber, 6 group, 75 amber, 76 on ink
 22: 0 rule on ink, 4 amber, 6 group, 75 amber, 76 rule on ink
 23: 1 amber bold, 4 amber, 76 on ink

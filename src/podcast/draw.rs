@@ -16,8 +16,10 @@ use super::screen::{AddBox, Overlay, Pane, PodcastScreen, Row, RuleBox, CHOICES}
 use super::store::Podcast;
 use super::{now, Episode};
 use crate::termimg::Placement;
-use crate::theme::{self, AMBER, AMBER_SOFT, FAINT, GREEN, GROUP, MUTED, RED, TEXT, YELLOW};
 use crate::ui::text::{cut, noun, pad, pad_left, plural, tail, wrap};
+use crate::ui::theme::{
+    self, bold, fg, AMBER, AMBER_SOFT, FAINT, GREEN, GROUP, MUTED, RED, TEXT, YELLOW,
+};
 use crate::walkman::human_size;
 
 /// Narrower than this, one pane at a time.
@@ -83,14 +85,6 @@ fn ago(at: i64, now: i64) -> String {
         s if s < 36 * 3600 => format!("{} h ago", (s + 1800) / 3600),
         s => format!("{} days ago", (s + 43_200) / 86_400),
     }
-}
-
-fn fg(c: Color) -> Style {
-    Style::default().fg(c)
-}
-
-fn bold(c: Color) -> Style {
-    fg(c).add_modifier(Modifier::BOLD)
 }
 
 // ---------------------------------------------------------------- screen
@@ -175,8 +169,7 @@ impl CoverSpots {
         }
         let color = |x: u16, y: u16| {
             let across = u32::from(x) * drawn.blocks.width() / u32::from(cols);
-            let [r, g, b] = drawn.blocks.get_pixel(across, u32::from(y)).0;
-            Color::Rgb(r, g, b)
+            theme::rgb(drawn.blocks.get_pixel(across, u32::from(y)).0.into())
         };
         for y in 0..spot.height {
             for x in 0..cols {
@@ -365,7 +358,7 @@ fn draw_about(
     on.push(Span::styled(
         format!(" {} ", rule.map_or("no".into(), |r| r.describe())),
         match rule {
-            Some(_) => fg(theme::INK).bg(AMBER).add_modifier(Modifier::BOLD),
+            Some(_) => theme::chosen(),
             None => fg(TEXT).bg(theme::CAP),
         },
     ));
@@ -506,11 +499,7 @@ fn draw_podcasts(frame: &mut Frame, area: Rect, s: &PodcastScreen) {
     let off = scroll(s, Pane::Podcasts, cursor, shown);
     let mut lines = Vec::new();
     for (i, row) in rows.iter().enumerate().skip(off).take(shown) {
-        let base = if i == cursor {
-            Style::default().bg(theme::CURSOR)
-        } else {
-            Style::default()
-        };
+        let base = theme::row(i == cursor);
         let mark = Span::styled(
             if i == cursor { "▸ " } else { "  " },
             base.fg(if here { AMBER } else { FAINT })
@@ -685,11 +674,7 @@ fn draw_episodes(frame: &mut Frame, area: Rect, s: &PodcastScreen, covers: &mut 
     for (n, &i) in listed.iter().enumerate().skip(off).take(height) {
         let e = &s.episodes[i];
         let d = s.decided[i].as_ref();
-        let base = if here && n == cursor {
-            Style::default().bg(theme::CURSOR)
-        } else {
-            Style::default()
-        };
+        let base = theme::row(here && n == cursor);
         let (box_, color) = box_of(d);
         let name = match podcast {
             Some(_) => e.title.clone(),
@@ -907,13 +892,15 @@ fn draw_totals(frame: &mut Frame, [totals, bar, note]: [Rect; 3], s: &PodcastScr
     // a little is still something
     let pod = part(bytes).max(usize::from(bytes > 0 && budget > 0 && w > 0));
     let mus = part(music).min(w - pod.min(w));
-    let red = Color::Rgb(255, 107, 107);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::raw(" "),
-            Span::styled("█".repeat(pod), fg(if over { red } else { YELLOW })),
+            Span::styled(
+                "█".repeat(pod),
+                fg(if over { theme::OVER_LIMIT } else { YELLOW }),
+            ),
             Span::styled("█".repeat(mus), fg(AMBER)),
-            Span::styled("░".repeat(w - pod - mus), fg(Color::Rgb(48, 54, 61))),
+            Span::styled("░".repeat(w - pod - mus), fg(theme::TRACK_BG)),
         ])),
         bar,
     );
@@ -1137,11 +1124,7 @@ fn draw_rule(frame: &mut Frame, area: Rect, s: &PodcastScreen, b: &RuleBox) {
         .enumerate()
         .map(|(i, (name, why, counted))| {
             let here = i == b.choice;
-            let base = if here {
-                Style::default().bg(theme::CURSOR)
-            } else {
-                Style::default()
-            };
+            let base = theme::row(here);
             let count = match (counted, here) {
                 (true, true) => format!("‹ {} ›", b.count),
                 (true, false) => format!("  {}", b.count),
@@ -1267,11 +1250,7 @@ fn draw_add(frame: &mut Frame, area: Rect, s: &PodcastScreen, b: &AddBox, covers
     let off = (b.cursor + 1).saturating_sub(rows);
     for (i, hit) in b.hits.iter().enumerate().skip(off).take(rows) {
         let here = i == b.cursor;
-        let base = if here && b.in_list {
-            Style::default().bg(theme::CURSOR)
-        } else {
-            Style::default()
-        };
+        let base = theme::row(here && b.in_list);
         let item = Rect {
             y: body.y + (i - off) as u16 * 4,
             height: 3,
