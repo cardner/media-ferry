@@ -65,3 +65,11 @@ tempfile = "3"
 [[bin]]
 name = "media-ferry"
 path = "src/main.rs"
+
+[profile.release]
+# Leaves the names of functions out of the program: the Mac download is about a
+# tenth smaller, and a crash still names its file and line. Tried and not kept,
+# as scans, plans and cover art took as long as before: `lto = "thin"` (a larger
+# program) and `codegen-units = 1` (some 3 % more off the download, for twice
+# the build time).
+strip = true
