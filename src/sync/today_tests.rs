@@ -311,9 +311,13 @@ fn plan_text(config: &AppConfig, report: &ScanReport) -> String {
             };
             lines.push(match op {
                 CopyOp::Adopt => {
-                    let from = dest_relative(&job.adopt_from, &dest)
-                        .unwrap_or_else(|| "the other drive".into());
-                    format!("move {} to {to}", slashes(&from))
+                    // `dest_relative` is in lower case on Windows: only its
+                    // length counts here
+                    let from = match dest_relative(&job.adopt_from, &dest) {
+                        Some(rel) => &job.adopt_from[job.adopt_from.len() - rel.len()..],
+                        None => "the other drive",
+                    };
+                    format!("move {} to {to}", slashes(from))
                 }
                 CopyOp::Replace => format!("replace {to}"),
                 CopyOp::Add => format!("add {to}"),
