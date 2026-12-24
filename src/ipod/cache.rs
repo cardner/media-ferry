@@ -12,6 +12,7 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::tags::TagInfo;
+use crate::storage::target::Target;
 use crate::util::clock;
 
 const SCHEMA: &str = "
@@ -109,19 +110,23 @@ impl Cache {
     }
 
     /// Commit, and save the cache to the iPod.
-    pub fn commit(&self) -> Result<()> {
+    pub fn commit(&self, on: &Target) -> Result<()> {
         self.db.execute_batch("COMMIT")?;
-        let saved = self.save();
+        let saved = self.save(on);
         self.db.execute_batch("BEGIN")?;
         saved
     }
 
-    pub fn close(self) -> Result<()> {
+    /// Commit, and save the cache to the iPod. One that was only read is
+    /// dropped instead.
+    pub fn close(self, on: &Target) -> Result<()> {
         self.db.execute_batch("COMMIT")?;
-        self.save()
+        self.save(on)
     }
 
-    fn save(&self) -> Result<()> {
+    fn save(&self, on: &Target) -> Result<()> {
+        let device = self.device.to_string_lossy();
+        anyhow::ensure!(on.holds(&device), "{device} is not on the iPod checked");
         let bytes = std::fs::read(&self.local)?;
         crate::util::atomic::write(&self.device, &bytes)
             .with_context(|| format!("saving the iPod cache to {}", self.device.display()))
@@ -294,7 +299,7 @@ mod tests {
         cache
             .set_meta("guid", serde_json::json!("000A27001234ABCD"))
             .unwrap();
-        cache.close().unwrap();
+        cache.close(&Target::ipod(dir.path())).unwrap();
         let cache = Cache::open(&path).unwrap();
         assert_eq!(cache.rows().unwrap()["Music/A/B/01.mp3"], row);
         assert_eq!(cache.get_meta("guid").unwrap(), "000A27001234ABCD");
@@ -317,14 +322,14 @@ mod tests {
         let cache = Cache::open(&path).unwrap();
         let local = cache.local.clone();
         cache.put(&row("Music/a.mp3", 1000)).unwrap();
-        cache.commit().unwrap();
+        cache.commit(&Target::ipod(dir)).unwrap();
         cache.put(&row("Music/b.mp3", 1001)).unwrap();
         drop(cache); // not committed: the iPod keeps the last commit
         assert!(!local.exists(), "local copy removed");
         let cache = Cache::open(&path).unwrap();
         assert_eq!(cache.rows().unwrap().len(), 1);
         cache.put(&row("Music/b.mp3", 1001)).unwrap();
-        cache.close().unwrap();
+        cache.close(&Target::ipod(dir)).unwrap();
         let cache = Cache::open(&path).unwrap();
         assert_eq!(cache.rows().unwrap().len(), 2);
         drop(cache);

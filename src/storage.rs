@@ -1142,7 +1142,8 @@ pub fn read_text(path: &str) -> io::Result<String> {
     }
 }
 
-pub fn write_text(path: &str, body: &str) -> io::Result<()> {
+/// Writing is asked of a [`target::Target`].
+fn write_text(path: &str, body: &str) -> io::Result<()> {
     match scheme(path) {
         Scheme::Fs => {
             if let Some(dir) = Path::new(path).parent() {
@@ -1156,7 +1157,7 @@ pub fn write_text(path: &str, body: &str) -> io::Result<()> {
     }
 }
 
-pub fn remove(path: &str) -> io::Result<()> {
+fn remove(path: &str) -> io::Result<()> {
     match scheme(path) {
         Scheme::Fs => fs::remove_file(path),
         Scheme::Adb => adb_remove(path),
@@ -1940,7 +1941,7 @@ fn mtp_walk_windows(root: &str, dest: bool, keep: FileKeep) -> Vec<(String, u64,
         .collect()
 }
 
-pub fn copy_file_progress(src: &str, dst: &str, progress: &mut dyn FnMut(u64)) -> io::Result<u64> {
+fn copy_file_progress(src: &str, dst: &str, progress: &mut dyn FnMut(u64)) -> io::Result<u64> {
     if is_remote(dst) || is_remote(src) {
         if scheme(dst) == Scheme::Adb {
             let (serial, path) = parse_adb(dst).ok_or_else(|| io::Error::other("bad adb"))?;

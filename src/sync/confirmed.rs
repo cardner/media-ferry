@@ -110,14 +110,10 @@ pub fn write_playlists(
     progress: ProgressFn,
 ) -> Result<Vec<String>, String> {
     let _ = config.refresh_drives();
-    let folder = plan.root.join(&plan.dir);
-    let refused = config
-        .target_refusal()
-        .or_else(|| config.refusal_for(&folder.to_string_lossy()));
-    if let Some(why) = refused {
-        return Err(why);
-    }
-    let (written, removed) = playlists::apply(plan)?;
+    // nowhere to copy the tracks to, then no playlists of them either
+    config.checked_target()?;
+    let on = config.checked(&plan.folder().to_string_lossy())?;
+    let (written, removed) = playlists::apply(&on, plan)?;
     let mut logs = vec![format!(
         "{} written, {} unchanged, {removed} removed",
         plural(written, "playlist file"),

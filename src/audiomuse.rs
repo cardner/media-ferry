@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::storage::{self, volume};
+use crate::storage::{self, target::Target, volume};
 use crate::sync::config::AppConfig;
 use crate::util::http;
 
@@ -591,26 +591,33 @@ pub fn commit(preview: &PullResult, dry_run: bool) -> PullResult {
     if !result.error.is_empty() || !result.skipped.is_empty() {
         return result;
     }
-    if let (Some(why), false) = (result.guard.refusal(&result.target), dry_run) {
-        result.error = why.to_string();
-        return result;
-    }
-    if result.stock {
-        return commit_stock(result, dry_run);
-    }
     if dry_run {
         result.log("dry run — nothing written");
+        if result.stock {
+            result.log("Channels scores were not written");
+        }
         return result;
     }
+    let on = match result.guard.check(&result.target) {
+        Ok(on) => on,
+        Err(why) => {
+            result.error = why;
+            return result;
+        }
+    };
+    if result.stock {
+        let index = crate::likes::LibraryIndex::from_catalog(&result.source_dir);
+        return commit_ipod(&on, result, &index);
+    }
     if !result.playlist_path.is_empty() {
-        if let Err(err) = storage::write_text(&result.playlist_path, &result.playlist_body) {
+        if let Err(err) = on.write_text(&result.playlist_path, &result.playlist_body) {
             result.error = err.to_string();
             return result;
         }
         result.log(format!("wrote {}", result.playlist_path));
     }
     if !result.score_path.is_empty() {
-        if let Err(err) = storage::write_text(&result.score_path, &result.score_body) {
+        if let Err(err) = on.write_text(&result.score_path, &result.score_body) {
             result.error = err.to_string();
             return result;
         }
@@ -620,19 +627,13 @@ pub fn commit(preview: &PullResult, dry_run: bool) -> PullResult {
     result
 }
 
-fn commit_stock(mut result: PullResult, dry_run: bool) -> PullResult {
-    if dry_run {
-        result.log("dry run — nothing written");
-        result.log("Channels scores were not written");
-        return result;
-    }
-    let index = crate::likes::LibraryIndex::from_catalog(&result.source_dir);
-    commit_ipod(result, &index)
-}
-
 /// The mixes join the player's other playlists in one plan, so a mix is never
 /// written next to a playlist of the same name.
-fn commit_ipod(mut result: PullResult, index: &crate::likes::LibraryIndex) -> PullResult {
+fn commit_ipod(
+    on: &Target,
+    mut result: PullResult,
+    index: &crate::likes::LibraryIndex,
+) -> PullResult {
     use crate::playlists;
     if index.entries.is_empty() {
         result.error =
@@ -642,7 +643,7 @@ fn commit_ipod(mut result: PullResult, index: &crate::likes::LibraryIndex) -> Pu
     }
     let (plan, notes) = ipod_plan(&result, index);
     result.logs.extend(notes);
-    match playlists::apply(&plan) {
+    match playlists::apply(on, &plan) {
         Ok((written, removed)) => result.log(format!(
             "{written} playlist file(s) written, {} unchanged, {removed} removed",
             plan.write.len() - written

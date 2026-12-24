@@ -18,7 +18,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::manifest::Manifest;
-use crate::storage;
+use crate::storage::{self, target::Target};
 
 /// Root-relative folder Finder (and older syncs of this app) use.
 pub const CONTROL_MUSIC: &str = "iPod_Control/Music";
@@ -30,11 +30,12 @@ pub const CONTROL_MUSIC: &str = "iPod_Control/Music";
 /// copied; a file whose new path is taken stays. Returns (old, new) paths, each
 /// relative to its music folder.
 pub fn migrate_out_of_control(
-    root: &Path,
+    on: &Target,
     to: &str,
     library: &[String],
     logs: &mut Vec<String>,
 ) -> Vec<(String, String)> {
+    let root = &on.root();
     let Some(control) = crate::storage::volume::child_named(root, "iPod_Control") else {
         return Vec::new();
     };
@@ -100,7 +101,7 @@ pub fn migrate_out_of_control(
         pairs.push((format!("{from}/{old_inner}"), format!("{to}/{new_inner}")));
         inner_moves.push((old_inner, new_inner));
     }
-    let moved = super::relocate(root, pairs);
+    let moved = super::relocate(on, pairs);
     let moved_set: std::collections::HashSet<&String> = moved.iter().map(|(o, _)| o).collect();
     let inner_moves: Vec<(String, String)> = inner_moves
         .into_iter()
@@ -122,14 +123,14 @@ pub fn migrate_out_of_control(
             old_manifest.forget(old_inner);
         }
         let _ = fs::create_dir_all(&new_music);
-        if let Err(e) = new_manifest.save(&new_music_s) {
+        if let Err(e) = new_manifest.save(on, &new_music_s) {
             logs.push(format!("iPod: manifest in /{to} not saved: {e}"));
         }
         if old_manifest.is_empty() {
             let _ = fs::remove_file(Manifest::path_for(&old_music_s));
             remove_sidecar(Path::new(&Manifest::path_for(&old_music_s)));
         } else {
-            let _ = old_manifest.save(&old_music_s);
+            let _ = old_manifest.save(on, &old_music_s);
         }
         logs.push(format!(
             "iPod (RockWheel): moved {} file(s) from /{from} to /{to}, where RockWheel reads their tags",
@@ -341,7 +342,7 @@ fn is_apple_double(path: &Path) -> bool {
 /// (and beside them). Only files that carry the AppleDouble header go; the
 /// firmware skips them, but they fill the disk and its file counts.
 /// Returns how many were removed.
-pub fn clean_apple_double(root: &Path, folders: &[&str]) -> usize {
+pub fn clean_apple_double(on: &Target, folders: &[&str]) -> usize {
     fn walk(dir: &Path, removed: &mut usize, depth: usize) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;
@@ -358,6 +359,7 @@ pub fn clean_apple_double(root: &Path, folders: &[&str]) -> usize {
             }
         }
     }
+    let root = on.root();
     let mut removed = 0;
     for folder in folders {
         let folder = folder.trim_matches('/');
@@ -411,7 +413,7 @@ mod tests {
         let mut m = Manifest::default();
         m.remember(&s1, 5, 1.0, 5, "");
         m.remember(&s2, 5, 1.0, 5, "k2");
-        m.save(&old.to_string_lossy()).unwrap();
+        m.save(&Target::ipod(root), &old.to_string_lossy()).unwrap();
         fs::create_dir_all(root.join("Playlists")).unwrap();
         fs::write(
             root.join("Playlists/Mix.m3u8"),
@@ -423,7 +425,7 @@ mod tests {
         fs::write(old.join("Liked Songs.m3u8"), format!("#EXTM3U\n{s2}\n")).unwrap();
 
         let mut logs = Vec::new();
-        let moved = migrate_out_of_control(root, "Music", &lib, &mut logs);
+        let moved = migrate_out_of_control(&Target::ipod(root), "Music", &lib, &mut logs);
         assert_eq!(moved.len(), 2, "{logs:?}");
         assert!(root.join("Music/Artist/Album/01 One.flac").is_file());
         assert!(root.join("Music/Artist/Album/02 Two.m4a").is_file());
@@ -447,14 +449,16 @@ mod tests {
             "old manifest removed once empty"
         );
         // a second run has nothing to do
-        assert!(migrate_out_of_control(root, "Music", &lib, &mut Vec::new()).is_empty());
+        assert!(
+            migrate_out_of_control(&Target::ipod(root), "Music", &lib, &mut Vec::new()).is_empty()
+        );
         // a stale copy left behind (the new folder already had its namesake)
         // goes once nothing in it is still in the old folder
         fs::write(old.join("Liked Songs.m3u8"), format!("#EXTM3U\n{s2}\n")).unwrap();
         fs::write(old.join("Keep.m3u8"), "#EXTM3U\nF00/FINDER.m4a\n").unwrap();
         fs::write(root.join("Music/Keep.m3u8"), "#EXTM3U\n").unwrap();
         let mut logs = Vec::new();
-        migrate_out_of_control(root, "Music", &lib, &mut logs);
+        migrate_out_of_control(&Target::ipod(root), "Music", &lib, &mut logs);
         assert!(!old.join("Liked Songs.m3u8").exists(), "{logs:?}");
         assert!(
             old.join("Keep.m3u8").exists(),
@@ -478,7 +482,7 @@ mod tests {
         apple_double(&root.join("._Music"));
         fs::write(root.join("Music/A/._not-apple"), b"hello").unwrap();
         fs::write(root.join("Music/A/1.flac"), b"x").unwrap();
-        assert_eq!(clean_apple_double(root, &["Music"]), 2);
+        assert_eq!(clean_apple_double(&Target::ipod(root), &["Music"]), 2);
         assert!(root.join("Music/A/._not-apple").exists());
         assert!(root.join("Music/A/1.flac").exists());
     }

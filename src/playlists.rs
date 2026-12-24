@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::likes::LibraryIndex;
-use crate::storage;
+use crate::storage::{self, target::Target};
 use crate::sync::config::AppConfig;
 use crate::sync::plan::LibraryPlan;
 
@@ -210,6 +210,13 @@ pub struct IpodPlan {
     /// The record after [`apply`]: file name -> source.
     pub owned: BTreeMap<String, Origin>,
     pub logs: Vec<String>,
+}
+
+impl IpodPlan {
+    /// The folder the files are written to.
+    pub fn folder(&self) -> PathBuf {
+        self.root.join(&self.dir)
+    }
 }
 
 // ── names and tracks ───────────────────────────────────────────
@@ -736,13 +743,16 @@ pub fn ipod_listing(config: &AppConfig) -> Option<Vec<String>> {
 
 /// Write the planned files (only those that changed), remove the others and
 /// save the record. Returns (written, removed).
-pub fn apply(plan: &IpodPlan) -> Result<(usize, usize), String> {
-    apply_changes(plan).map(|(written, removed)| (written.len(), removed))
+pub fn apply(on: &Target, plan: &IpodPlan) -> Result<(usize, usize), String> {
+    apply_changes(on, plan).map(|(written, removed)| (written.len(), removed))
 }
 
 /// [`apply`], returning the file names it wrote (those that changed).
-pub fn apply_changes(plan: &IpodPlan) -> Result<(Vec<String>, usize), String> {
-    let dir = plan.root.join(&plan.dir);
+pub fn apply_changes(on: &Target, plan: &IpodPlan) -> Result<(Vec<String>, usize), String> {
+    let dir = plan.folder();
+    if !on.holds(&dir.to_string_lossy()) {
+        return Err(format!("{} is not on the player", dir.display()));
+    }
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut written = Vec::new();
     for f in &plan.write {
@@ -750,7 +760,7 @@ pub fn apply_changes(plan: &IpodPlan) -> Result<(Vec<String>, usize), String> {
         if fs::read_to_string(&path).ok().as_deref() == Some(f.body.as_str()) {
             continue;
         }
-        storage::write_text(&path.to_string_lossy(), &f.body)
+        on.write_text(&path.to_string_lossy(), &f.body)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         written.push(f.file_name.clone());
     }
@@ -770,7 +780,8 @@ pub fn apply_changes(plan: &IpodPlan) -> Result<(Vec<String>, usize), String> {
 /// playlist names a song it cannot play. The next sync writes the full list
 /// again and trims it to what is there then. Other tools' playlists are left
 /// alone. Returns (files changed, lines dropped).
-pub fn trim_to_device(root: &Path) -> (usize, usize) {
+pub fn trim_to_device(on: &Target) -> (usize, usize) {
+    let root = &on.root();
     let dir = root.join(crate::ipod::PLAYLISTS);
     let (mut files, mut dropped) = (0usize, 0usize);
     for name in read_state(root).into_keys() {
@@ -799,7 +810,7 @@ pub fn trim_to_device(root: &Path) -> (usize, usize) {
         }
         let mut body = kept.join("\n");
         body.push('\n');
-        if storage::write_text(&path.to_string_lossy(), &body).is_ok() {
+        if on.write_text(&path.to_string_lossy(), &body).is_ok() {
             files += 1;
             dropped += gone;
         }
@@ -1182,10 +1193,9 @@ pub fn sync_step(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Vec<Stri
     remember(config, &sources, &mut notes);
     let plan = plan_chosen(config, &Device::ipod(&root, &folder), sources, &mut notes);
     // the services took a while to answer
-    let done = match config.refusal_for(&target) {
-        Some(why) => Err(why),
-        None => apply_changes(&plan),
-    };
+    let done = config
+        .checked(&target)
+        .and_then(|on| apply_changes(&on, &plan));
     match done {
         Ok((written, removed)) => {
             logs.push(format!(
@@ -1563,7 +1573,7 @@ pub fn synced_library_source(plan: &LibraryPlan) -> Source {
 
 /// Sync on a stock Walkman, after the copy: the library playlists by the
 /// shared plan. AudioMuse's mixes are kept as they are.
-pub fn stock_sync_step(dev: &Device, plan: &LibraryPlan) -> Vec<String> {
+pub fn stock_sync_step(on: &Target, dev: &Device, plan: &LibraryPlan) -> Vec<String> {
     let mut sources = vec![synced_library_source(plan)];
     // Navidrome playlists chosen for this Walkman (from the cache): a source
     // read every sync, so one no longer chosen is removed
@@ -1583,7 +1593,7 @@ pub fn stock_sync_step(dev: &Device, plan: &LibraryPlan) -> Vec<String> {
     }
     let plan = plan_device(dev, sources);
     let mut logs = vec!["Playlists:".to_string()];
-    match apply(&plan) {
+    match apply(on, &plan) {
         Ok((written, removed)) => logs.push(format!(
             "  {} playlist(s): {written} written, {} unchanged, {removed} removed",
             plan.owned.len(),
@@ -1691,6 +1701,11 @@ pub fn pull_ipod(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Pulled {
 
 #[cfg(test)]
 mod tests {
+    /// The player a plan was made for.
+    fn on(plan: &IpodPlan) -> Target {
+        Target::at(&plan.folder())
+    }
+
     fn sep(parts: &[&str]) -> String {
         parts.join(std::path::MAIN_SEPARATOR_STR)
     }
@@ -1977,12 +1992,12 @@ mod tests {
             }]
         };
         let plan = plan_ipod(root, FOLDER, sources());
-        let (written, _) = apply_changes(&plan).unwrap();
+        let (written, _) = apply_changes(&on(&plan), &plan).unwrap();
         assert_eq!(written.len(), 2);
         assert_eq!(changed_summary(&plan, &written).len(), 2);
         // nothing changed: nothing listed
         let plan = plan_ipod(root, FOLDER, sources());
-        let (written, _) = apply_changes(&plan).unwrap();
+        let (written, _) = apply_changes(&on(&plan), &plan).unwrap();
         assert!(written.is_empty());
         assert!(
             changed_summary(&plan, &written).is_empty(),
@@ -2009,7 +2024,7 @@ mod tests {
             &BTreeMap::from([("Mix.m3u8".to_string(), Origin::Library)]),
         )
         .unwrap();
-        assert_eq!(trim_to_device(root), (1, 1));
+        assert_eq!(trim_to_device(&Target::ipod(root)), (1, 1));
         assert_eq!(
             fs::read_to_string(lists.join("Mix.m3u8")).unwrap(),
             format!("#EXTM3U\n/{FOLDER}/A/B/1.flac\n")
@@ -2019,7 +2034,7 @@ mod tests {
             body,
             "another tool's playlist is left alone"
         );
-        assert_eq!(trim_to_device(root), (0, 0));
+        assert_eq!(trim_to_device(&Target::ipod(root)), (0, 0));
     }
 
     #[test]
@@ -2123,7 +2138,7 @@ mod tests {
                 vec![pl("Gym", &["A/1.flac"]), pl("Late", &["A/2.flac"])],
             )],
         );
-        apply(&plan).unwrap();
+        apply(&on(&plan), &plan).unwrap();
         // Navidrome unreachable this time, but the selection now leaves Gym out
         let left_out =
             |o: Origin, name: &str| o == Origin::Navidrome && name.eq_ignore_ascii_case("gym");
@@ -2157,6 +2172,30 @@ mod tests {
         );
         assert_eq!(back.resolver_lists().len(), 2);
         assert!(RemoteCache::load_from(&path, "/other").sources.is_empty());
+    }
+
+    /// Previewed for one iPod, then said yes to with another plugged in.
+    #[test]
+    fn a_plan_for_another_player_is_not_carried_out() {
+        let (_one, root) = ipod();
+        let (_two, other) = ipod();
+        file(&root, "Playlists", "Old.m3u8", &["A/1.flac"]);
+        let mut plan = plan_ipod(&root, FOLDER, vec![]);
+        plan.write.push(PlannedFile::default());
+        plan.remove.push("Old.m3u8".into());
+        let why = apply(&Target::ipod(&other), &plan).unwrap_err();
+        assert!(why.contains("not on the player"), "{why}");
+        assert!(root.join("Playlists/Old.m3u8").exists());
+        assert!(!root.join(STATE).exists());
+        apply(
+            &Target::ipod(&root),
+            &IpodPlan {
+                write: vec![],
+                ..plan
+            },
+        )
+        .unwrap();
+        assert!(!root.join("Playlists/Old.m3u8").exists());
     }
 
     #[test]
@@ -2200,7 +2239,7 @@ mod tests {
             "{:?}",
             plan.logs
         );
-        apply(&plan).unwrap();
+        apply(&on(&plan), &plan).unwrap();
         assert!(music.join("Mix.m3u").is_file() && !music.join("Mix.m3u8").exists());
         assert!(music.join("Other.m3u").is_file() && !music.join("Road.m3u").exists());
         // the record sits at the volume root, outside the music folder
@@ -2217,7 +2256,7 @@ mod tests {
         );
         assert_eq!(written(&plan), vec![("Late.m3u", Origin::AudioMuse)]);
         assert!(plan.remove.is_empty(), "{:?}", plan.remove);
-        apply(&plan).unwrap();
+        apply(&on(&plan), &plan).unwrap();
 
         // the next sync keeps the mix it did not read; a playlist gone from
         // the library goes from the Walkman
@@ -2383,7 +2422,7 @@ mod tests {
             plan.logs
         );
         assert_eq!(plan.remove, vec!["Mix.m3u".to_string()]);
-        let (w, r) = apply(&plan).unwrap();
+        let (w, r) = apply(&on(&plan), &plan).unwrap();
         assert_eq!((w, r), (1, 1)); // Late.m3u8 was already right
         assert!(root.join("Playlists/Foreign.m3u8").exists());
         assert_eq!(read_state(&root).len(), 2);
@@ -2521,7 +2560,7 @@ mod tests {
             plan.remove,
             vec!["Gym (Navidrome).m3u8".to_string(), "Gym.m3u".to_string()]
         );
-        apply(&plan).unwrap();
+        apply(&on(&plan), &plan).unwrap();
         assert!(!root.join(OLD_NAVIDROME_STATE).exists());
         assert_eq!(
             read_state(&root).into_iter().collect::<Vec<_>>(),

@@ -9,7 +9,7 @@ use crate::catalog::{self, Catalog, FileRow, RefreshOpts};
 use crate::ipod::device::ipod_layout;
 use crate::manifest::Manifest;
 use crate::playlists::{library_playlist_files, playlist_tracks, MANAGED_PLAYLISTS};
-use crate::storage::target;
+use crate::storage::target::{self, Target};
 use crate::storage::{self, volume};
 use crate::util::{atomic, clock, format, ProgressFn};
 use crate::walkman;
@@ -343,6 +343,7 @@ pub fn index_walkman(config: &AppConfig, progress: ProgressFn) -> SyncResult {
                 progress(&format!("{label}: {folder}"), i as u64, t as u64);
             }),
         );
+        mark_drive(config, &root);
         result.log(format!(
             "{label} index: +{} updated {} unchanged {} removed {} keyed {}",
             stats.added, stats.updated, stats.unchanged, stats.removed, stats.keyed
@@ -352,6 +353,14 @@ pub fn index_walkman(config: &AppConfig, progress: ProgressFn) -> SyncResult {
         result.log("Walkman not connected — plug it in and try again.");
     }
     result
+}
+
+/// Marks the drive of a player's folder that was just walked. That can take
+/// long, so where it is is asked again.
+fn mark_drive(config: &AppConfig, root: &str) {
+    if let Ok(on) = config.checked(root) {
+        on.mark_drive();
+    }
 }
 
 /// What [`build_scan_report`] walks before planning from the catalog.
@@ -499,6 +508,7 @@ pub fn build_scan_report(config: &AppConfig, opts: ScanOpts, progress: ProgressF
                 progress(&format!("{label}: {folder}"), i as u64, t as u64);
             }),
         );
+        mark_drive(config, &root);
         if storage::fold_path(&root) == storage::fold_path(&config.dest_drive()) {
             dest_walked = true;
             dest_refreshed = true;
@@ -1810,10 +1820,11 @@ fn source_entry(src: &str, rel: &str) -> Option<FileEntry> {
     })
 }
 
-/// [`ipod_layout`] of the active iPod, when it may be written to.
-fn writable_ipod(config: &AppConfig) -> Option<(PathBuf, String)> {
-    let layout = ipod_layout(&config.dest_drive())?;
-    config.target_refusal().is_none().then_some(layout)
+/// The active iPod and its music folder (see [`ipod_layout`]), when it may be
+/// written to.
+fn writable_ipod(config: &AppConfig) -> Option<(Target, String)> {
+    let (_, folder) = ipod_layout(&config.dest_drive())?;
+    Some((config.checked_target().ok()?, folder))
 }
 
 /// A playlist line on an iPod -> its path inside the music folder. `base` is
@@ -1865,7 +1876,8 @@ fn device_playlist_refs(root: &Path, folder: &str, skip: &dyn Fn(&Path) -> bool)
 /// Rockbox tools such as navibeat) and library paths moved to short `Fnn/`
 /// names. `/Playlists` lines stay absolute; playlists inside the music folder
 /// (Liked Songs) stay relative. Returns how many playlist files changed.
-pub fn fix_ipod_playlist_paths(root: &Path, folder: &str) -> usize {
+pub fn fix_ipod_playlist_paths(on: &Target, folder: &str) -> usize {
+    let root = on.root();
     let prefix = format!("/{folder}/");
     let music = root.join(folder);
     let mut changed = 0;
@@ -2002,18 +2014,21 @@ fn follow_moved_songs(
 /// Returns the songs that moved: a plan made before still has their old names
 /// ([`follow_moved_songs`]).
 fn migrate_ipod_layout(config: &AppConfig, dest: &str, result: &mut SyncResult) -> Vec<MovedSong> {
-    let Some((root, folder)) = ipod_layout(dest) else {
+    let Some((_, folder)) = ipod_layout(dest) else {
         return Vec::new();
     };
-    if let Some(why) = config.refusal_for(dest) {
-        result.log(why);
-        return Vec::new();
-    }
+    let on = match config.checked(dest) {
+        Ok(on) => on,
+        Err(why) => {
+            result.log(why);
+            return Vec::new();
+        }
+    };
     let mut logs = Vec::new();
     let moved: Vec<MovedSong> = if crate::ipod::uses_short_names(&folder) {
         let prefix = format!("{}/", folder.trim_matches('/'));
         let inner = |rel: &str| rel.strip_prefix(&prefix).map(str::to_string);
-        crate::ipod::migrate_to_short_paths(&root, &folder, &mut logs)
+        crate::ipod::migrate_to_short_paths(&on, &folder, &mut logs)
             .into_iter()
             .filter_map(|(old, new)| {
                 Some(MovedSong {
@@ -2031,7 +2046,7 @@ fn migrate_ipod_layout(config: &AppConfig, dest: &str, result: &mut SyncResult) 
                     .collect()
             })
             .unwrap_or_default();
-        crate::ipod::rockwheel::migrate_out_of_control(&root, &folder, &library, &mut logs)
+        crate::ipod::rockwheel::migrate_out_of_control(&on, &folder, &library, &mut logs)
             .into_iter()
             .map(|(_, new)| MovedSong { old: None, new })
             .collect()
@@ -2039,7 +2054,7 @@ fn migrate_ipod_layout(config: &AppConfig, dest: &str, result: &mut SyncResult) 
     for l in logs {
         result.log(l);
     }
-    let fixed = fix_ipod_playlist_paths(&root, &folder);
+    let fixed = fix_ipod_playlist_paths(&on, &folder);
     if fixed > 0 {
         result.log(format!(
             "Playlists: {fixed} file(s) now point at the moved music"
@@ -2050,11 +2065,11 @@ fn migrate_ipod_layout(config: &AppConfig, dest: &str, result: &mut SyncResult) 
 
 /// iPod: delete macOS's `._*` files from the folders a sync writes.
 fn clean_ipod_apple_double(config: &AppConfig, result: &mut SyncResult) {
-    let Some((root, folder)) = writable_ipod(config) else {
+    let Some((on, folder)) = writable_ipod(config) else {
         return;
     };
     let removed = crate::ipod::rockwheel::clean_apple_double(
-        &root,
+        &on,
         &[folder.as_str(), crate::ipod::PLAYLISTS, ".walkman-sync"],
     );
     if removed > 0 {
@@ -2591,12 +2606,17 @@ fn execute_copies_ordered(
     progress: ProgressFn,
 ) -> SyncResult {
     let mut result = SyncResult::default();
-    let dest = config.dest_drive();
-    if let Some(why) = config.target_refusal() {
-        result.failed = jobs.len() as u32;
-        result.log(why);
-        return result;
-    }
+    let on = match config.checked_target() {
+        Ok(on) => on,
+        Err(why) => {
+            result.failed = jobs.len() as u32;
+            result.log(why);
+            return result;
+        }
+    };
+    let dest = on.folder().to_string();
+    // a song may be moved over from the player's other drive
+    let other = config.checked(&config.other_drive()).ok();
     let mut manifest = Manifest::load(&dest);
     let cat = Catalog::open(None).ok();
     let dest_kind = if config.dest_is_internal() {
@@ -2616,10 +2636,9 @@ fn execute_copies_ordered(
             continue;
         }
         if !job.adopt_from.is_empty() && !storage::is_remote(&job.adopt_from) {
-            if let Some(parent) = Path::new(&job.dst).parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            if let Ok(()) = fs::rename(&job.adopt_from, &job.dst) {
+            let mut checked = [Some(&on), other.as_ref()].into_iter().flatten();
+            let holder = checked.find(|t| t.holds(&job.adopt_from));
+            if holder.is_some_and(|t| on.take(t, &job.adopt_from, &job.dst).is_ok()) {
                 result.copied += 1;
                 result.log(label.as_str());
                 let size = fs::metadata(&job.dst)
@@ -2650,7 +2669,7 @@ fn execute_copies_ordered(
                 continue;
             }
         }
-        match storage::copy_file_progress(&job.src, &job.dst, &mut |n| {
+        match on.copy(&job.src, &job.dst, &mut |n| {
             progress(&label, done.saturating_add(n), total);
         }) {
             Ok(copied) => {
@@ -2682,25 +2701,29 @@ fn execute_copies_ordered(
         done += job.transfer_bytes;
         progress(&label, done, total);
     }
-    let _ = manifest.save(&dest);
+    let _ = manifest.save(&on, &dest);
     result
 }
 
 pub fn write_playlist_files(config: &AppConfig, plan: &LibraryPlan) -> Vec<String> {
-    if let Some(why) = config.target_refusal() {
-        return vec![why];
-    }
+    let on = match config.checked_target() {
+        Ok(on) => on,
+        Err(why) => return vec![why],
+    };
     // a stock Walkman's playlists share one plan with AudioMuse's mixes
     if let Some(dev) = crate::playlists::stock_device(config) {
-        return crate::playlists::stock_sync_step(&dev, plan);
+        return crate::playlists::stock_sync_step(&on, &dev, plan);
     }
-    let dest = config.dest_drive();
     for (name, tracks) in &plan.playlist {
-        let drive = plan.playlist_drive.get(name).unwrap_or(&dest);
+        let planned = plan.playlist_drive.get(name).map(String::as_str);
+        let drive = planned.unwrap_or(on.folder());
         // planned for another drive than the one just checked
-        if drive != &dest && config.refusal_for(drive).is_some() {
-            continue;
-        }
+        let other = (drive != on.folder()).then(|| config.checked(drive));
+        let on = match &other {
+            None => &on,
+            Some(Ok(other)) => other,
+            Some(Err(_)) => continue,
+        };
         if config.is_ipod() {
             // `crate::playlists` writes the iPod's `/Playlists` (library,
             // AudioMuse and Navidrome together, before the copy); only an old
@@ -2708,7 +2731,7 @@ pub fn write_playlist_files(config: &AppConfig, plan: &LibraryPlan) -> Vec<Strin
             if ipod_layout(drive).is_some() {
                 let old = storage::join(drive, &[name]);
                 if storage::exists(&old) {
-                    let _ = storage::remove(&old);
+                    let _ = on.remove(&old);
                 }
                 continue;
             }
@@ -2724,11 +2747,11 @@ pub fn write_playlist_files(config: &AppConfig, plan: &LibraryPlan) -> Vec<Strin
             body.push_str(&t.replace('\\', "/"));
             body.push('\n');
         }
-        let _ = storage::write_text(&path, &body);
+        let _ = on.write_text(&path, &body);
         if config.is_stock() {
             let sibling = storage::join(drive, &[name]);
             if storage::fold_path(&sibling) != storage::fold_path(&path) {
-                let _ = storage::remove(&sibling);
+                let _ = on.remove(&sibling);
             }
         }
         if config.is_cinder() {
@@ -2745,25 +2768,25 @@ pub fn write_playlist_files(config: &AppConfig, plan: &LibraryPlan) -> Vec<Strin
                 cinder_body.push_str(&t.replace('\\', "/"));
                 cinder_body.push('\n');
             }
-            let _ = storage::write_text(&cinder, &cinder_body);
+            let _ = on.write_text(&cinder, &cinder_body);
         }
     }
     if config.is_ipod() {
         return trim_ipod_playlists(config);
     }
     // before the Navidrome files: one may now take a dropped library name
-    let mut logs = forget_library_playlists(config, plan);
-    logs.extend(write_remote_playlists(config, plan));
+    let mut logs = forget_library_playlists(&on, config, plan);
+    logs.extend(write_remote_playlists(&on, config, plan));
     logs
 }
 
 /// iPod, after the copy: the playlists this app wrote name only songs that
 /// made it onto the iPod.
 fn trim_ipod_playlists(config: &AppConfig) -> Vec<String> {
-    let Some((root, _)) = writable_ipod(config) else {
+    let Some((on, _)) = writable_ipod(config) else {
         return Vec::new();
     };
-    let (files, lines) = crate::playlists::trim_to_device(&root);
+    let (files, lines) = crate::playlists::trim_to_device(&on);
     if lines == 0 {
         return Vec::new();
     }
@@ -2775,12 +2798,12 @@ fn trim_ipod_playlists(config: &AppConfig) -> Vec<String> {
 /// their tracks on the player), then record the ones it does write. Files
 /// this app did not write are never touched; nothing is removed when the
 /// playlist folder could not be read.
-fn forget_library_playlists(config: &AppConfig, plan: &LibraryPlan) -> Vec<String> {
+fn forget_library_playlists(on: &Target, config: &AppConfig, plan: &LibraryPlan) -> Vec<String> {
     if !plan.library_playlists_read {
         return Vec::new();
     }
-    let dest = config.dest_drive();
-    let root = volume::volume_root(&dest);
+    let dest = on.folder();
+    let root = volume::volume_root(dest);
     let record = storage::join(&root, &[LIBRARY_PLAYLISTS]);
     let before: Vec<String> = storage::read_text(&record)
         .ok()
@@ -2792,11 +2815,11 @@ fn forget_library_playlists(config: &AppConfig, plan: &LibraryPlan) -> Vec<Strin
     let mut logs = Vec::new();
     let mut removed = 0usize;
     for old in before.iter().filter(|f| !keep.contains(&f.to_lowercase())) {
-        if storage::remove(&storage::join(&dest, &[old])).is_ok() {
+        if on.remove(&storage::join(dest, &[old])).is_ok() {
             removed += 1;
         }
         if config.is_cinder() {
-            let _ = storage::remove(&storage::join(&root, &["cinder_playlists", old]));
+            let _ = on.remove(&storage::join(&root, &["cinder_playlists", old]));
         }
     }
     if removed > 0 {
@@ -2806,7 +2829,7 @@ fn forget_library_playlists(config: &AppConfig, plan: &LibraryPlan) -> Vec<Strin
     }
     if written != before {
         let body = serde_json::to_string_pretty(&written).unwrap_or_default();
-        if let Err(e) = storage::write_text(&record, &body) {
+        if let Err(e) = on.write_text(&record, &body) {
             logs.push(format!("could not save {LIBRARY_PLAYLISTS}: {e}"));
         }
     }
@@ -2815,12 +2838,12 @@ fn forget_library_playlists(config: &AppConfig, plan: &LibraryPlan) -> Vec<Strin
 
 /// Cinder or Android: write the chosen Navidrome playlists beside the library
 /// playlists, and remove the ones this app wrote that are no longer chosen.
-fn write_remote_playlists(config: &AppConfig, plan: &LibraryPlan) -> Vec<String> {
+fn write_remote_playlists(on: &Target, config: &AppConfig, plan: &LibraryPlan) -> Vec<String> {
     let Some(remote) = &plan.remote_playlists else {
         return Vec::new();
     };
-    let dest = config.dest_drive();
-    let root = volume::volume_root(&dest);
+    let dest = on.folder();
+    let root = volume::volume_root(dest);
     let record = storage::join(&root, &[CHOSEN_PLAYLISTS]);
     let before: Vec<String> = storage::read_text(&record)
         .ok()
@@ -2844,15 +2867,15 @@ fn write_remote_playlists(config: &AppConfig, plan: &LibraryPlan) -> Vec<String>
             cinder.push_str(&t);
             cinder.push('\n');
         }
-        let path = storage::join(&dest, &[&r.file_name]);
+        let path = storage::join(dest, &[&r.file_name]);
         if storage::read_text(&path).ok().as_deref() != Some(body.as_str()) {
-            if let Err(e) = storage::write_text(&path, &body) {
+            if let Err(e) = on.write_text(&path, &body) {
                 logs.push(format!("Navidrome playlist {}: {e}", r.file_name));
                 continue;
             }
         }
         if config.is_cinder() {
-            let _ = storage::write_text(
+            let _ = on.write_text(
                 &storage::join(&root, &["cinder_playlists", &r.file_name]),
                 &cinder,
             );
@@ -2867,11 +2890,11 @@ fn write_remote_playlists(config: &AppConfig, plan: &LibraryPlan) -> Vec<String>
         .collect();
     let mut removed = 0usize;
     for old in before.iter().filter(|f| !keep.contains(&f.to_lowercase())) {
-        if storage::remove(&storage::join(&dest, &[old])).is_ok() {
+        if on.remove(&storage::join(dest, &[old])).is_ok() {
             removed += 1;
         }
         if config.is_cinder() {
-            let _ = storage::remove(&storage::join(&root, &["cinder_playlists", old]));
+            let _ = on.remove(&storage::join(&root, &["cinder_playlists", old]));
         }
     }
     if !written.is_empty() || removed > 0 {
@@ -2882,7 +2905,7 @@ fn write_remote_playlists(config: &AppConfig, plan: &LibraryPlan) -> Vec<String>
     }
     if written != before {
         let body = serde_json::to_string_pretty(&written).unwrap_or_default();
-        if let Err(e) = storage::write_text(&record, &body) {
+        if let Err(e) = on.write_text(&record, &body) {
             logs.push(format!("could not save {CHOSEN_PLAYLISTS}: {e}"));
         }
     }
@@ -2925,24 +2948,36 @@ fn cleanup_zune(
         removals: stale.to_vec(),
         ..Default::default()
     };
-    let result = match Catalog::open(None) {
-        Ok(mut cat) => crate::zune::upload::run(
-            &config.dest_drive(),
-            &config.settings.zune_key_file,
-            &config.settings.zune_ffmpeg,
-            config.zune_lossless(),
-            &mut cat,
-            &work,
-            progress,
-        ),
-        Err(e) => {
+    run_on_zune(config, &work, progress)
+}
+
+/// Carries out `work` on the active Zune.
+fn run_on_zune(
+    config: &AppConfig,
+    work: &crate::zune::upload::Work,
+    progress: ProgressFn,
+) -> SyncResult {
+    let ready = config.checked_target().and_then(|on| {
+        let cat = Catalog::open(None).map_err(|e| format!("the catalog would not open: {e}"))?;
+        Ok((on, cat))
+    });
+    let (on, mut cat) = match ready {
+        Ok(ready) => ready,
+        Err(why) => {
             let mut r = SyncResult::default();
-            r.log(format!(
-                "Zune: nothing changed — the catalog would not open: {e}"
-            ));
-            r
+            r.log(format!("Zune: nothing changed — {why}"));
+            return r;
         }
     };
+    let result = crate::zune::upload::run(
+        &on,
+        &config.settings.zune_key_file,
+        &config.settings.zune_ffmpeg,
+        config.zune_lossless(),
+        &mut cat,
+        work,
+        progress,
+    );
     refresh_dest_usage(config);
     result
 }
@@ -2955,11 +2990,15 @@ fn cleanup_stale_files(
     progress: ProgressFn,
 ) -> SyncResult {
     let mut result = SyncResult::default();
-    if let (Some(why), false) = (config.target_refusal(), dry_run) {
-        result.failed = 1;
-        result.log(why);
-        return result;
-    }
+    let on = match (dry_run, config.checked_target()) {
+        (true, _) => None,
+        (false, Ok(on)) => Some(on),
+        (false, Err(why)) => {
+            result.failed = 1;
+            result.log(why);
+            return result;
+        }
+    };
     let dest = config.dest_drive();
     let dest_kind = if config.dest_is_internal() {
         catalog::KIND_INTERNAL
@@ -2988,7 +3027,7 @@ fn cleanup_stale_files(
             continue;
         }
         result.log(line.clone());
-        if !dry_run && storage::remove(&path).is_ok() {
+        if on.as_ref().is_some_and(|on| on.remove(&path).is_ok()) {
             manifest.forget(rel);
             if let Some(cat) = &cat {
                 cat.forget_dest_file(dest_kind, &dest, rel);
@@ -2996,8 +3035,8 @@ fn cleanup_stale_files(
         }
         progress(&line, done + 1, total);
     }
-    if !dry_run {
-        let _ = manifest.save(&dest);
+    if let Some(on) = &on {
+        let _ = manifest.save(on, &dest);
     }
     result
 }
@@ -3154,10 +3193,10 @@ pub fn sync_library_with(
             result.log(line);
         }
         progress("Zune: writing playlists", 0, 0);
-        if let Ok(mut cat) = Catalog::open(None) {
+        if let (Ok(on), Ok(mut cat)) = (config.checked_target(), Catalog::open(None)) {
             let (playlists, all) = plan.zune_playlists();
             crate::zune::playlists::sync(
-                &config.dest_drive(),
+                &on,
                 &config.settings.zune_key_file,
                 &playlists,
                 all,
@@ -3176,14 +3215,16 @@ pub fn sync_library_with(
                 });
                 crate::zune::artist_find::Finder::new(&key)
             });
-            let sent = crate::zune::artists::sync(
-                &config.dest_drive(),
-                &config.settings.zune_key_file,
-                Path::new(&config.source_dir()),
-                finder.as_ref(),
-                &mut cat,
-                progress,
-            );
+            let sent = config.checked_target().and_then(|on| {
+                crate::zune::artists::sync(
+                    &on,
+                    &config.settings.zune_key_file,
+                    Path::new(&config.source_dir()),
+                    finder.as_ref(),
+                    &mut cat,
+                    progress,
+                )
+            });
             match sent {
                 Ok(report) => {
                     let lines = [report.download_summary(), report.summary()];
@@ -3269,29 +3310,8 @@ fn sync_zune(
     jobs: &[CopyJob],
     progress: ProgressFn,
 ) -> SyncResult {
-    let dest = config.dest_drive();
-    let work = zune_work(&dest, report, jobs);
-    let mut cat = match Catalog::open(None) {
-        Ok(c) => c,
-        Err(e) => {
-            let mut r = SyncResult::default();
-            r.log(format!(
-                "Zune: nothing changed — the catalog would not open: {e}"
-            ));
-            return r;
-        }
-    };
-    let result = crate::zune::upload::run(
-        &dest,
-        &config.settings.zune_key_file,
-        &config.settings.zune_ffmpeg,
-        config.zune_lossless(),
-        &mut cat,
-        &work,
-        progress,
-    );
-    refresh_dest_usage(config);
-    result
+    let work = zune_work(&config.dest_drive(), report, jobs);
+    run_on_zune(config, &work, progress)
 }
 
 /// The copy plan as what to send, move and remove on the Zune at `dest`. A
@@ -3337,10 +3357,10 @@ fn write_rockwheel_covers(
     result: &mut SyncResult,
     progress: ProgressFn,
 ) {
-    let Some((root, _)) = writable_ipod(config) else {
+    let Some((on, _)) = writable_ipod(config) else {
         return;
     };
-    if crate::ipod::covers_inbox::inbox_side(&root).is_none() {
+    if crate::ipod::covers_inbox::inbox_side(&on.root()).is_none() {
         return;
     }
     let songs: Vec<PathBuf> = jobs
@@ -3359,7 +3379,7 @@ fn write_rockwheel_covers(
     let total = songs.len();
     let started = std::time::Instant::now();
     // decoded in parallel: the step's bar shows only its start and end
-    match crate::ipod::covers_inbox::write_for_songs(&root, &songs, &|_, _| {}) {
+    match crate::ipod::covers_inbox::write_for_songs(&on, &songs, &|_, _| {}) {
         Ok(Some(w)) => result.log(format!(
             "iPod (RockWheel): covers of {} of {} song(s) prepared, {} picture(s) and {:.1} MB in .rockbox/{} in {:.1} s; the iPod takes them at Updating Library",
             w.songs,
@@ -3428,11 +3448,14 @@ pub fn write_ipod_database(
     if dest.is_empty() || storage::is_remote(&dest) {
         return;
     }
-    if let Some(why) = config.target_refusal() {
-        result.failed += 1;
-        result.log(why);
-        return;
-    }
+    let on = match config.checked_target() {
+        Ok(on) => on,
+        Err(why) => {
+            result.failed += 1;
+            result.log(why);
+            return;
+        }
+    };
     let root = volume::volume_root(&dest);
     let root_path = std::path::Path::new(&root);
     if !crate::ipod::device::is_ipod_root(root_path) {
@@ -3521,7 +3544,7 @@ pub fn write_ipod_database(
             .collect(),
         ..Default::default()
     };
-    let outcome = crate::ipod::sync_db(root_path, &opts, progress);
+    let outcome = crate::ipod::sync_db(&on, &opts, progress);
     if !outcome.ok {
         result.failed += 1;
     }
@@ -5254,7 +5277,7 @@ mod tests {
             crate::playlists::library_source(&config.playlist_dir(), &config.source_dir(), &index)
                 .unwrap();
         let lists_plan = crate::playlists::plan_ipod(&ipod, "iPod_Control/Music", vec![source]);
-        crate::playlists::apply(&lists_plan).unwrap();
+        crate::playlists::apply(&Target::ipod(&ipod), &lists_plan).unwrap();
         // tracks are stored under short Fnn/ names, and playlists name those
         let short2 = crate::ipod::short_path("Skip/B/2.flac");
         let short3 = crate::ipod::short_path("Skip/B/3.flac");
@@ -5276,12 +5299,18 @@ mod tests {
         // once the track is copied, the old /Music line is pointed at it
         fs::create_dir_all(music.join(&short3).parent().unwrap()).unwrap();
         fs::write(music.join(&short3), b"fLaC").unwrap();
-        assert_eq!(fix_ipod_playlist_paths(&ipod, "iPod_Control/Music"), 1);
+        assert_eq!(
+            fix_ipod_playlist_paths(&Target::ipod(&ipod), "iPod_Control/Music"),
+            1
+        );
         assert_eq!(
             fs::read_to_string(ipod.join("Playlists/Nav.m3u8")).unwrap(),
             format!("#EXTM3U\r\n/iPod_Control/Music/{short3}\r\n")
         );
-        assert_eq!(fix_ipod_playlist_paths(&ipod, "iPod_Control/Music"), 0);
+        assert_eq!(
+            fix_ipod_playlist_paths(&Target::ipod(&ipod), "iPod_Control/Music"),
+            0
+        );
         // a playlist naming a short path resolves back to the library file
         let mut result = SyncResult::default();
         let again = build_library_plan(&config, &mut result, &HashMap::new(), &cat, None).unwrap();

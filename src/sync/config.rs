@@ -3,7 +3,7 @@
 use crate::credentials::Credentials;
 use crate::manifest::Manifest;
 use crate::player::PlayerKind;
-use crate::storage::target::Guard;
+use crate::storage::target::{Guard, Target};
 use crate::storage::{self, volume};
 use crate::walkman::{self, DetectedDevice, SyncSettings};
 
@@ -66,15 +66,23 @@ impl AppConfig {
             allow_same_volume: profile.is_some_and(|p| p.allow_same_volume),
         }
     }
-    /// Why nothing may be written to the folder music goes to; `None` when it
-    /// may. Every step that changes the player asks again, just before.
-    pub fn target_refusal(&self) -> Option<String> {
+    /// The folder music goes to, or why nothing may be written there. Every
+    /// step that changes the player asks again, just before.
+    pub fn checked_target(&self) -> Result<Target, String> {
         let dest = self.dest_drive();
         if dest.is_empty() {
             // paths on it would be ones in the folder the app was started from
-            return Some(self.no_target().into());
+            return Err(self.no_target().into());
         }
-        self.refusal_for(&dest)
+        self.checked(&dest)
+    }
+    /// The same for another folder on the player.
+    pub fn checked(&self, folder: &str) -> Result<Target, String> {
+        self.guard().check(folder)
+    }
+    /// Why a sync would write nothing; `None` when it may.
+    pub fn target_refusal(&self) -> Option<String> {
+        self.checked_target().err()
     }
     /// What to do about a player without a folder to sync to.
     fn no_target(&self) -> &'static str {
@@ -84,6 +92,7 @@ impl AppConfig {
             "No player to sync to was found. Plug it in, or set Settings > Player > Music folder on it."
         }
     }
+    /// Why `path` is no folder of a player, for what only reads it.
     pub fn refusal_for(&self, path: &str) -> Option<String> {
         self.guard().refusal(path).map(|r| r.to_string())
     }

@@ -31,6 +31,7 @@ use super::store::{Podcast, Store};
 use super::{art, download, refresh, short_hash, Episode, OnPlayer};
 use crate::catalog::Catalog;
 use crate::ipod::{build, tagcache, Firmware};
+use crate::storage::target::Target;
 use crate::sync::config::AppConfig;
 use crate::util::format::{civil, human_size};
 use crate::util::{atomic, clock, ProgressFn};
@@ -73,6 +74,8 @@ pub fn unsupported(config: &AppConfig) -> &'static str {
 
 /// One player and everything known about its podcasts.
 struct Job {
+    /// Checked when the job was opened; each step opens its own.
+    on: Target,
     /// Empty for a Zune, which has no files to reach.
     root: PathBuf,
     zune: Option<zune::ZunePlayer>,
@@ -96,12 +99,9 @@ impl Job {
         if !unsupported(config).is_empty() || !config.dest_is_connected() {
             return Ok(None);
         }
-        // asked before each step, as each opens the player anew
-        if let Some(why) = config.target_refusal() {
-            return Err(why);
-        }
+        let on = config.checked_target()?;
         let zune = config.is_zune().then(|| zune::ZunePlayer {
-            uri: config.dest_drive(),
+            uri: on.folder().to_string(),
             key_file: config.settings.zune_key_file.clone(),
             ffmpeg: config.settings.zune_ffmpeg.clone(),
         });
@@ -125,6 +125,7 @@ impl Job {
         let firmware =
             crate::walkman::ipod_firmware_for(&profile.internal_drive, &profile.ipod_firmware);
         Ok(Some(Self {
+            on,
             root,
             apple: zune.is_none() && firmware == Firmware::Stock,
             fnn: (zune.is_none() && crate::ipod::uses_short_names(&music)).then_some(music),
@@ -579,7 +580,7 @@ impl Job {
             }
         }
         if copied > 0 {
-            crate::ipod::rockwheel::clean_apple_double(&self.root, &[FOLDER]);
+            crate::ipod::rockwheel::clean_apple_double(&self.on, &[FOLDER]);
         }
         (copied, failed)
     }

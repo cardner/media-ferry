@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use super::device::{self, Session};
 use super::objects::{Link, Writer};
 use crate::catalog::Catalog;
-use crate::storage;
+use crate::storage::{self, target::Target};
 use crate::sync::result::SyncResult;
 
 /// A library playlist's name on the Zune: its file name without the extension.
@@ -90,17 +90,17 @@ pub fn apply<L: Link>(
     now
 }
 
-/// The sync step: the plan's playlists onto the Zune behind `root`. Unless
+/// The sync step: the plan's playlists onto the Zune `on`. Unless
 /// `all` of the chosen ones are in `plan`, none is removed.
 pub fn sync(
-    root: &str,
+    on: &Target,
     key_setting: &str,
     plan: &HashMap<String, Vec<String>>,
     all: bool,
     cat: &mut Catalog,
     result: &mut SyncResult,
 ) {
-    let Some(serial) = device::serial_of(root).map(str::to_string) else {
+    let Some(serial) = device::serial_of(on.folder()).map(str::to_string) else {
         return;
     };
     let on_zune: HashMap<String, u32> = cat

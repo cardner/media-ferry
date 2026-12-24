@@ -8,8 +8,14 @@
 //! the MTPZ handshake with `~/.mtpz-data`; none writes to it.
 
 use media_ferry::player::PlayerKind;
+use media_ferry::storage::target::{Guard, Target};
 use media_ferry::sync::AppConfig;
 use media_ferry::zune::device;
+
+/// The Zune at `root`, for a test that writes to it.
+fn checked(root: &str) -> Target {
+    Guard::default().check(root).expect("a Zune's address")
+}
 
 #[test]
 #[ignore = "needs a Zune on USB"]
@@ -776,7 +782,7 @@ fn sync_one_folder() {
     };
     let started = std::time::Instant::now();
     let result = upload::run(
-        &root,
+        &checked(&root),
         &config.settings.zune_key_file,
         &config.settings.zune_ffmpeg,
         config.zune_lossless() || std::env::var_os("ZUNE_TEST_LOSSLESS").is_some(),
@@ -1237,8 +1243,12 @@ fn heart_one_track() {
         "{} — {} ({:#x}): rating {} → {rating}",
         t.artist, t.title, t.handle, t.rating
     );
-    let n = stats::set_ratings(&root, &config.settings.zune_key_file, &[(t.handle, rating)])
-        .expect("set the rating");
+    let n = stats::set_ratings(
+        &checked(&root),
+        &config.settings.zune_key_file,
+        &[(t.handle, rating)],
+    )
+    .expect("set the rating");
     assert_eq!(n, 1);
     let after = stats::read_tracks(&root).expect("read the Zune again");
     let now = after
@@ -1830,7 +1840,7 @@ fn send_artist_pictures() {
     let mut cat = media_ferry::catalog::Catalog::open((!app).then_some(own.as_path())).unwrap();
     let started = std::time::Instant::now();
     let report = media_ferry::zune::artists::sync(
-        &root,
+        &checked(&root),
         "",
         &library,
         finder.as_ref(),
@@ -1882,7 +1892,7 @@ fn planned_playlists() {
         let mut result = sync::SyncResult::default();
         let keys = config.settings.zune_key_file.clone();
         media_ferry::zune::playlists::sync(
-            &zune.uri(),
+            &checked(&zune.uri()),
             &keys,
             &playlists,
             all,

@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 
 use unicode_normalization::UnicodeNormalization;
 
+use crate::storage::target::Target;
 use crate::util::{atomic, clock, ProgressFn};
 use build::{apply_tracks, track_from_tags, Rng, Track};
 use cache::{Cache, ContentKey, Row};
@@ -145,10 +146,11 @@ impl Outcome {
 /// never copied or deleted; the iPod cache follows them so they keep their
 /// track ids and play counts. Returns (old, new) root-relative paths.
 pub fn migrate_to_short_paths(
-    root: &Path,
+    on: &Target,
     folder: &str,
     logs: &mut Vec<String>,
 ) -> Vec<(String, String)> {
+    let root = &on.root();
     let mut moved = Vec::new();
     let found = scan(root, &[folder.to_string()]);
     let prefix = format!("{}/", folder.trim_matches('/'));
@@ -167,7 +169,7 @@ pub fn migrate_to_short_paths(
         }
         moved.push((old.clone(), new));
     }
-    let moved = relocate(root, moved);
+    let moved = relocate(on, moved);
     if !moved.is_empty() {
         logs.push(format!(
             "iPod: moved {} file(s) to short Fnn/ paths",
@@ -185,7 +187,8 @@ pub fn migrate_to_short_paths(
 /// Rename root-relative files `(old, new)`, dropping macOS's `._` sidecar,
 /// and move their iPod cache rows along so they keep track ids and play
 /// counts. Returns the pairs that moved.
-pub fn relocate(root: &Path, pairs: Vec<(String, String)>) -> Vec<(String, String)> {
+pub fn relocate(on: &Target, pairs: Vec<(String, String)>) -> Vec<(String, String)> {
+    let root = &on.root();
     let mut moved = Vec::new();
     for (old, new) in pairs {
         let (from, to) = (root.join(&old), root.join(&new));
@@ -216,9 +219,9 @@ pub fn relocate(root: &Path, pairs: Vec<(String, String)>) -> Vec<(String, Strin
                         let _ = cache.put(&row);
                     }
                 }
-                let _ = cache.commit();
+                let _ = cache.commit(on);
             }
-            let _ = cache.close();
+            let _ = cache.close(on);
         }
     }
     moved
@@ -681,6 +684,7 @@ fn queue_device_scrobbles(
 /// Refresh the stored remote plays from `opts.plays_source` (not on a dry run)
 /// and return them by track id. A failed fetch keeps the stored figures.
 fn remote_plays(
+    on: &Target,
     cache: &Cache,
     rows: &BTreeMap<String, Row>,
     opts: &Options,
@@ -719,7 +723,7 @@ fn remote_plays(
         out.log("ListenBrainz play counts: could not save them in the iPod cache");
     }
     let _ = cache.set_meta(REMOTE_SEEN_META, serde_json::json!(newest));
-    let _ = cache.commit();
+    let _ = cache.commit(on);
     if fetched.counts.is_empty() {
         out.log(
             "ListenBrainz play counts: no stats yet (ListenBrainz computes them about once a day)",
@@ -803,7 +807,8 @@ pub fn refusal(root: &Path, guid: Option<String>) -> Option<String> {
 }
 
 /// Index the music on a mounted iPod and write its iTunesDB.
-pub fn sync_db(root: &Path, opts: &Options, progress: ProgressFn) -> Outcome {
+pub fn sync_db(on: &Target, opts: &Options, progress: ProgressFn) -> Outcome {
+    let root = &on.root();
     let mut out = Outcome::default();
     let t0 = std::time::Instant::now();
     let itunes = root.join(device::ITUNES_DIR);
@@ -1010,7 +1015,7 @@ pub fn sync_db(root: &Path, opts: &Options, progress: ProgressFn) -> Outcome {
         .count();
     if unexpected > 200usize.max(rows.len() / 10) && !opts.allow_mass_removal {
         out.mass_removal_blocked = true;
-        let _ = cache.close();
+        let _ = cache.close(on);
         return out.fail(format!(
             "{} of {} known iPod tracks are missing; refusing to remove them (was the iPod unplugged?).",
             unexpected,
@@ -1088,11 +1093,11 @@ pub fn sync_db(root: &Path, opts: &Options, progress: ProgressFn) -> Outcome {
         out.removed += 1;
     }
     let _ = cache.set_meta("next_id", serde_json::json!(next_id));
-    let _ = cache.commit();
+    let _ = cache.commit(on);
 
     // 3b. plays counted elsewhere (ListenBrainz), matched now that tags are current
     let remote = if opts.remote_plays {
-        remote_plays(&cache, &rows, opts, &mut out)
+        remote_plays(on, &cache, &rows, opts, &mut out)
     } else {
         HashMap::new()
     };
@@ -1299,7 +1304,7 @@ pub fn sync_db(root: &Path, opts: &Options, progress: ProgressFn) -> Outcome {
             }
             Err(e) => out.log(format!("  artwork skipped: {e}")),
         }
-        let _ = cache.commit();
+        let _ = cache.commit(on);
     }
 
     progress("iPod: building iTunesDB", 0, 0);
@@ -1385,7 +1390,7 @@ pub fn sync_db(root: &Path, opts: &Options, progress: ProgressFn) -> Outcome {
     }
 
     if opts.dry_run {
-        let _ = cache.close();
+        let _ = cache.close(on);
         out.log("Dry run: iTunesDB not written.");
         out.ok = true;
         return out;
@@ -1437,7 +1442,7 @@ pub fn sync_db(root: &Path, opts: &Options, progress: ProgressFn) -> Outcome {
     // the next Play Counts only holds plays after this write
     let _ = cache.set_meta(LAST_WRITE_META, serde_json::json!(clock::secs()));
     let _ = fs::remove_file(root.join(scrobble::SENT_LOG));
-    let _ = cache.close();
+    let _ = cache.close(on);
     out.log(format!(
         "Wrote {} ({:.1} MB, {:.0} s; previous copy: iTunesDB.prev). Eject the iPod before unplugging.",
         db_path.display(),
@@ -1587,7 +1592,11 @@ pub(crate) mod tests {
     #[test]
     fn sync_without_database_fails_cleanly() {
         let dir = tempfile::tempdir().unwrap();
-        let out = sync_db(dir.path(), &Options::default(), &mut |_, _, _| {});
+        let out = sync_db(
+            &Target::ipod(dir.path()),
+            &Options::default(),
+            &mut |_, _, _| {},
+        );
         assert!(!out.ok);
         assert!(out.logs[0].contains("not found"));
     }
@@ -1610,7 +1619,7 @@ pub(crate) mod tests {
         // Unreadable "audio" is reported, not fatal; nothing in the DB.
         fs::create_dir_all(root.join("Music/A/B")).unwrap();
         fs::write(root.join("Music/A/B/01.mp3"), b"not really an mp3").unwrap();
-        let out = sync_db(root, &Options::default(), &mut |_, _, _| {});
+        let out = sync_db(&Target::ipod(root), &Options::default(), &mut |_, _, _| {});
         assert!(out.ok, "{:?}", out.logs);
         assert_eq!(out.tracks, 0);
         assert!(out.logs.iter().any(|l| l.contains("unreadable")));
@@ -1625,7 +1634,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         fs::write(root.join("iPod_Control/iTunes/iTunesDB"), other).unwrap();
-        let out = sync_db(root, &Options::default(), &mut |_, _, _| {});
+        let out = sync_db(&Target::ipod(root), &Options::default(), &mut |_, _, _| {});
         assert!(!out.ok);
     }
 
@@ -1637,7 +1646,7 @@ pub(crate) mod tests {
         fs::create_dir_all(root.join("Music/A")).unwrap();
         fs::write(root.join("Music/A/01.wav"), wav(44_100, 16, 200)).unwrap();
         fs::write(root.join("Music/A/02.wav"), wav(44_100, 16, 300)).unwrap();
-        assert!(sync_db(root, &Options::default(), &mut |_, _, _| {}).ok);
+        assert!(sync_db(&Target::ipod(root), &Options::default(), &mut |_, _, _| {}).ok);
         // the WAVs carry no tags: give the cached rows some, and a device tally
         {
             let cache = Cache::open(&root.join(CACHE_PATH)).unwrap();
@@ -1649,7 +1658,7 @@ pub(crate) mod tests {
                 row.playcount = 9;
                 cache.put(&row).unwrap();
             }
-            cache.close().unwrap();
+            cache.close(&Target::ipod(root)).unwrap();
         }
         let calls = Arc::new(Mutex::new(Vec::new()));
         let seen = calls.clone();
@@ -1672,7 +1681,7 @@ pub(crate) mod tests {
             plays_source: Some(source.clone()),
             ..Default::default()
         };
-        let out = sync_db(root, &opts, &mut |_, _, _| {});
+        let out = sync_db(&Target::ipod(root), &opts, &mut |_, _, _| {});
         assert!(out.ok, "{:?}", out.logs);
         assert_eq!(out.remote_tracks, 2);
         assert!(
@@ -1695,9 +1704,9 @@ pub(crate) mod tests {
 
         // the next pull starts after the newest listen seen; switched off, the
         // device's own tally is shown again
-        assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
+        assert!(sync_db(&Target::ipod(root), &opts, &mut |_, _, _| {}).ok);
         assert_eq!(*calls.lock().unwrap(), vec![0, 1_700_000_000]);
-        assert!(sync_db(root, &Options::default(), &mut |_, _, _| {}).ok);
+        assert!(sync_db(&Target::ipod(root), &Options::default(), &mut |_, _, _| {}).ok);
         assert_eq!(counts(root), vec![9, 9]);
 
         // a failed fetch keeps the stored counts
@@ -1707,7 +1716,7 @@ pub(crate) mod tests {
             plays_source: Some(failing),
             ..Default::default()
         };
-        let out = sync_db(root, &opts, &mut |_, _, _| {});
+        let out = sync_db(&Target::ipod(root), &opts, &mut |_, _, _| {});
         assert!(
             out.logs.iter().any(|l| l.contains("not updated: offline")),
             "{:?}",
@@ -1785,7 +1794,7 @@ pub(crate) mod tests {
             folders: vec!["iPod_Control/Music".into()],
             ..Default::default()
         };
-        assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
+        assert!(sync_db(&Target::ipod(root), &opts, &mut |_, _, _| {}).ok);
         // its id is one of the songs' too
         add_finder_podcast(root, &fwid);
 
@@ -1813,7 +1822,7 @@ pub(crate) mod tests {
                 )
                 .unwrap();
             }
-            let out = sync_db(root, &opts, &mut |_, _, _| {});
+            let out = sync_db(&Target::ipod(root), &opts, &mut |_, _, _| {});
             assert!(out.ok, "{:?}", out.logs);
             assert_eq!(out.tracks, 2, "songs only");
             let bytes = fs::read(root.join("iPod_Control/iTunes/iTunesDB")).unwrap();
@@ -1915,7 +1924,7 @@ pub(crate) mod tests {
         let root = dir.path();
         let fwid = fixture_ipod(root, "000A27001234ABCD");
         let opts = two_songs(root);
-        assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
+        assert!(sync_db(&Target::ipod(root), &opts, &mut |_, _, _| {}).ok);
         add_finder_podcast(root, &fwid);
         apart_from_songs(root, &fwid);
         let path = root.join("iPod_Control/iTunes/iTunesDB");
@@ -1940,7 +1949,7 @@ pub(crate) mod tests {
             let otg_path = root.join("iPod_Control/iTunes/OTGPlaylistInfo");
             fs::write(&otg_path, otg::tests::otg_file(&otg)).unwrap();
             let old = location_at(root, 2);
-            let out = sync_db(root, &opts, &mut |_, _, _| {});
+            let out = sync_db(&Target::ipod(root), &opts, &mut |_, _, _| {});
             assert!(out.ok, "{:?}", out.logs);
             assert_eq!(location_at(root, 2), old);
             let order: Vec<u32> = db_track_ids(root).into_iter().map(|(id, _)| id).collect();
@@ -2000,13 +2009,13 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert!(refusal(root, None).unwrap().contains("not signed"));
-        assert!(!sync_db(root, &opts, &mut |_, _, _| {}).ok);
+        assert!(!sync_db(&Target::ipod(root), &opts, &mut |_, _, _| {}).ok);
         assert_eq!(fs::read(&path).unwrap(), unsigned);
 
         fs::write(&sysinfo, "ModelNumStr: M9460\nFirewireGuid: 0x0012ABCD\n").unwrap();
         assert_eq!(refusal(root, None), None);
         for _ in 0..2 {
-            let out = sync_db(root, &opts, &mut |_, _, _| {});
+            let out = sync_db(&Target::ipod(root), &opts, &mut |_, _, _| {});
             assert!(out.ok, "{:?}", out.logs);
             assert_eq!(out.tracks, 2);
             let written = fs::read(&path).unwrap();
@@ -2021,7 +2030,7 @@ pub(crate) mod tests {
         let root = dir.path();
         let fwid = fixture_ipod(root, "000A27001234ABCD");
         let mut opts = two_songs(root);
-        assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
+        assert!(sync_db(&Target::ipod(root), &opts, &mut |_, _, _| {}).ok);
         add_finder_podcast(root, &fwid);
         apart_from_songs(root, &fwid);
         as_itunes_12(root, None);
@@ -2043,12 +2052,12 @@ pub(crate) mod tests {
                 (mine.count(), composers, list.children.len())
             })
         };
-        assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
+        assert!(sync_db(&Target::ipod(root), &opts, &mut |_, _, _| {}).ok);
         let before = look();
         assert!(before.iter().all(|b| (b.0, b.1) == (0, 0)), "{before:?}");
         for _ in 0..2 {
             opts.all_podcasts_by_show = true;
-            assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
+            assert!(sync_db(&Target::ipod(root), &opts, &mut |_, _, _| {}).ok);
             let on = look();
             for (on, before) in on.iter().zip(&before) {
                 // "My shows" only repeats it
@@ -2056,7 +2065,7 @@ pub(crate) mod tests {
             }
         }
         opts.all_podcasts_by_show = false;
-        assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
+        assert!(sync_db(&Target::ipod(root), &opts, &mut |_, _, _| {}).ok);
         assert_eq!(look(), before.map(|b| (0, 0, b.2 - 1)));
     }
 
@@ -2073,7 +2082,7 @@ pub(crate) mod tests {
             )
             .unwrap();
         }
-        assert!(sync_db(root, &Options::default(), &mut |_, _, _| {}).ok);
+        assert!(sync_db(&Target::ipod(root), &Options::default(), &mut |_, _, _| {}).ok);
         let t = clock::secs() - 1_000;
         let mut titles: HashMap<u32, String> = HashMap::new();
         {
@@ -2098,7 +2107,7 @@ pub(crate) mod tests {
             cache
                 .set_meta(LAST_WRITE_META, serde_json::json!(t - 10_000))
                 .unwrap();
-            cache.close().unwrap();
+            cache.close(&Target::ipod(root)).unwrap();
         }
         // RepriseOS logged one Song 0 play; one Song 1 play was already uploaded
         fs::write(
@@ -2140,7 +2149,7 @@ pub(crate) mod tests {
             remote_plays: true,
             ..Default::default()
         };
-        let out = sync_db(root, &opts, &mut |_, _, _| {});
+        let out = sync_db(&Target::ipod(root), &opts, &mut |_, _, _| {});
         assert!(out.ok, "{:?}", out.logs);
         assert_eq!(out.queued_scrobbles, 2, "{:?}", out.logs);
         let (header, entries) = crate::likes::parse_scrobbler_log(
@@ -2177,7 +2186,7 @@ pub(crate) mod tests {
             )
             .unwrap();
         }
-        assert!(sync_db(root, &Options::default(), &mut |_, _, _| {}).ok);
+        assert!(sync_db(&Target::ipod(root), &Options::default(), &mut |_, _, _| {}).ok);
         let order: Vec<u32> = db_track_ids(root).into_iter().map(|(id, _)| id).collect();
         // On-The-Go holds the 2nd and 3rd tracks
         fs::write(
@@ -2210,7 +2219,7 @@ pub(crate) mod tests {
         // remove the first track: every later track moves up one place
         let first = path_of(order[0]).trim_start_matches(':').replace(':', "/");
         fs::remove_file(root.join(first)).unwrap();
-        assert!(sync_db(root, &Options::default(), &mut |_, _, _| {}).ok);
+        assert!(sync_db(&Target::ipod(root), &Options::default(), &mut |_, _, _| {}).ok);
         assert_eq!(db_track_ids(root).len(), 2);
         assert_eq!(otg_ids(root), vec![order[1], order[2]]);
         let cache = Cache::open(&root.join(CACHE_PATH)).unwrap();
@@ -2240,7 +2249,7 @@ pub(crate) mod tests {
             otg_likes: true,
             ..Default::default()
         };
-        let out = sync_db(root, &opts, &mut |_, _, _| {});
+        let out = sync_db(&Target::ipod(root), &opts, &mut |_, _, _| {});
         assert!(
             out.logs
                 .iter()
@@ -2276,7 +2285,7 @@ pub(crate) mod tests {
             firmware,
             ..Default::default()
         };
-        let out = sync_db(Path::new(&root), &opts, &mut |_, _, _| {});
+        let out = sync_db(&Target::ipod(Path::new(&root)), &opts, &mut |_, _, _| {});
         eprintln!("firmware: {}", firmware.name());
         for line in &out.logs {
             eprintln!("{line}");
@@ -2356,7 +2365,7 @@ pub(crate) mod tests {
         };
         fs::write(album.join("cover.png"), &cover).unwrap();
         let mut noop = |_: &str, _: u64, _: u64| {};
-        let out = sync_db(root, &Options::default(), &mut noop);
+        let out = sync_db(&Target::ipod(root), &Options::default(), &mut noop);
         assert!(out.ok, "{:?}", out.logs);
         let bytes = fs::read(root.join("iPod_Control/iTunes/iTunesDB")).unwrap();
         let db = ITunesDb::from_bytes(&bytes).unwrap();
@@ -2390,7 +2399,7 @@ pub(crate) mod tests {
             ..Default::default()
         };
         fs::remove_dir_all(root.join("iPod_Control/Artwork")).unwrap();
-        assert!(sync_db(root, &opts, &mut noop).ok);
+        assert!(sync_db(&Target::ipod(root), &opts, &mut noop).ok);
         assert!(!root.join("iPod_Control/Artwork").exists());
         let db =
             ITunesDb::from_bytes(&fs::read(root.join("iPod_Control/iTunes/iTunesDB")).unwrap())
@@ -2425,7 +2434,7 @@ pub(crate) mod tests {
         )
         .unwrap();
 
-        let out = sync_db(root, &Options::default(), &mut |_, _, _| {});
+        let out = sync_db(&Target::ipod(root), &Options::default(), &mut |_, _, _| {});
         assert!(out.ok, "{:?}", out.logs);
         assert_eq!((out.tracks, out.added), (2, 3), "{:?}", out.logs);
         assert!(
@@ -2448,7 +2457,7 @@ pub(crate) mod tests {
         assert_eq!(list.children.len(), 2, "master + Mix");
 
         // Second run: nothing changed, nothing re-read.
-        let out = sync_db(root, &Options::default(), &mut |_, _, _| {});
+        let out = sync_db(&Target::ipod(root), &Options::default(), &mut |_, _, _| {});
         assert!(out.ok);
         assert_eq!((out.added, out.updated, out.moved), (0, 0, 0));
 
@@ -2459,7 +2468,7 @@ pub(crate) mod tests {
             root.join("Music/Artist/Other/02 Two.wav"),
         )
         .unwrap();
-        let out = sync_db(root, &Options::default(), &mut |_, _, _| {});
+        let out = sync_db(&Target::ipod(root), &Options::default(), &mut |_, _, _| {});
         assert!(out.ok, "{:?}", out.logs);
         assert_eq!((out.moved, out.removed), (1, 0), "{:?}", out.logs);
         assert!(db_track_ids(root).contains(&(1001, ":Music:Artist:Other:02 Two.wav".to_string())));
@@ -2469,7 +2478,7 @@ pub(crate) mod tests {
             firmware: Firmware::RepriseOs,
             ..Default::default()
         };
-        let out = sync_db(root, &opts, &mut |_, _, _| {});
+        let out = sync_db(&Target::ipod(root), &opts, &mut |_, _, _| {});
         assert_eq!(out.tracks, 3, "{:?}", out.logs);
     }
 
@@ -2482,7 +2491,7 @@ pub(crate) mod tests {
         for n in ["1", "2"] {
             fs::write(root.join(format!("Music/A/{n}.wav")), wav(44_100, 16, 200)).unwrap();
         }
-        let out = sync_db(root, &Options::default(), &mut |_, _, _| {});
+        let out = sync_db(&Target::ipod(root), &Options::default(), &mut |_, _, _| {});
         assert!(out.ok, "{:?}", out.logs);
         let before: Vec<u32> = db_track_ids(root).into_iter().map(|(id, _)| id).collect();
 
@@ -2492,7 +2501,7 @@ pub(crate) mod tests {
             folders: vec!["iPod_Control/Music".into()],
             ..Default::default()
         };
-        let out = sync_db(root, &opts, &mut |_, _, _| {});
+        let out = sync_db(&Target::ipod(root), &opts, &mut |_, _, _| {});
         assert!(out.ok, "{:?}", out.logs);
         assert_eq!(
             (out.moved, out.added, out.removed),
@@ -2564,11 +2573,11 @@ pub(crate) mod tests {
             folders: vec!["iPod_Control/Music".into()],
             ..Default::default()
         };
-        assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
+        assert!(sync_db(&Target::ipod(root), &opts, &mut |_, _, _| {}).ok);
         let before = db_track_ids(root);
 
         let mut logs = Vec::new();
-        let moved = migrate_to_short_paths(root, "iPod_Control/Music", &mut logs);
+        let moved = migrate_to_short_paths(&Target::ipod(root), "iPod_Control/Music", &mut logs);
         let short = short_path("Artist/Album/01 One.wav");
         assert_eq!(
             moved,
@@ -2580,11 +2589,11 @@ pub(crate) mod tests {
         assert!(music.join(&short).is_file());
         assert!(!music.join("Artist/Album/._01 One.wav").exists());
         assert!(
-            migrate_to_short_paths(root, "iPod_Control/Music", &mut logs).is_empty(),
+            migrate_to_short_paths(&Target::ipod(root), "iPod_Control/Music", &mut logs).is_empty(),
             "already moved"
         );
 
-        let out = sync_db(root, &opts, &mut |_, _, _| {});
+        let out = sync_db(&Target::ipod(root), &opts, &mut |_, _, _| {});
         assert!(out.ok, "{:?}", out.logs);
         assert_eq!(
             out.updated + out.added,
@@ -2627,7 +2636,7 @@ pub(crate) mod tests {
             "A/1-08 Fall Victim.wav\nA/09 Prayer.wav\n",
         )
         .unwrap();
-        let out = sync_db(root, &Options::default(), &mut |_, _, _| {});
+        let out = sync_db(&Target::ipod(root), &Options::default(), &mut |_, _, _| {});
         assert!(out.ok, "{:?}", out.logs);
         assert_eq!(out.tracks, 2, "{:?}", out.logs);
         assert!(
@@ -2663,14 +2672,14 @@ pub(crate) mod tests {
                 })
                 .unwrap();
         }
-        cache.close().unwrap();
-        let out = sync_db(root, &Options::default(), &mut |_, _, _| {});
+        cache.close(&Target::ipod(root)).unwrap();
+        let out = sync_db(&Target::ipod(root), &Options::default(), &mut |_, _, _| {});
         assert!(!out.ok && out.mass_removal_blocked);
         let opts = Options {
             allow_mass_removal: true,
             ..Default::default()
         };
-        let out = sync_db(root, &opts, &mut |_, _, _| {});
+        let out = sync_db(&Target::ipod(root), &opts, &mut |_, _, _| {});
         assert!(out.ok, "{:?}", out.logs);
         assert_eq!(out.removed, 250);
     }
@@ -2691,14 +2700,14 @@ pub(crate) mod tests {
                 })
                 .unwrap();
         }
-        cache.close().unwrap();
+        cache.close(&Target::ipod(root)).unwrap();
         // the sync removed 240 of them on purpose; 10 vanished unexplained
         let expected = (0..240u32).map(|i| format!("music/f01/t{i}.wav")).collect();
         let opts = Options {
             expected_removed: expected,
             ..Default::default()
         };
-        let out = sync_db(root, &opts, &mut |_, _, _| {});
+        let out = sync_db(&Target::ipod(root), &opts, &mut |_, _, _| {});
         assert!(out.ok && !out.mass_removal_blocked, "{:?}", out.logs);
         assert_eq!(out.removed, 250);
     }

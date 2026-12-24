@@ -15,6 +15,7 @@ use crate::keys as audio_keys;
 use crate::listenbrainz::{self, LbError, Listen, ListenBrainz};
 use crate::paths;
 use crate::player::PlayerKind;
+use crate::storage::target::{Guard, Target};
 use crate::storage::{self, volume};
 use crate::sync::config::AppConfig;
 use crate::sync::result::SyncResult;
@@ -473,6 +474,14 @@ impl Default for LikesConfig {
 }
 
 impl LikesConfig {
+    /// What the player's folders are checked against before a write.
+    fn guard(&self) -> Guard {
+        Guard {
+            library: vec![self.source_dir.clone(), self.playlist_dir.clone()],
+            allow_same_volume: self.allow_same_volume,
+        }
+    }
+
     pub fn load() -> Self {
         let path = paths::data_root().join("likesync.json");
         let mut config = if let Ok(text) = fs::read_to_string(&path) {
@@ -914,24 +923,23 @@ fn volumes_of(internal_root: &str, sd_root: &str, kind: PlayerKind) -> Vec<Devic
 }
 
 fn config_volumes(config: &LikesConfig) -> Vec<DeviceVolume> {
+    let volumes = checked_volumes(config).into_iter();
+    volumes.map(|(volume, _)| volume).collect()
+}
+
+/// The volumes that may be written to. One that may not counts as unplugged:
+/// nothing is read from it either, so no like is lost.
+fn checked_volumes(config: &LikesConfig) -> Vec<(DeviceVolume, Target)> {
     let kind = config.kind();
     if kind == PlayerKind::Zune {
         return Vec::new();
     }
+    let guard = config.guard();
     volumes_of(&config.internal_root, &config.sd_root, kind)
         .into_iter()
-        .filter(|v| v.present() && refusal(config, v).is_none())
+        .filter(DeviceVolume::present)
+        .filter_map(|v| guard.check(&v.music_dir()).ok().map(|on| (v, on)))
         .collect()
-}
-
-/// Why this volume may not be written to. It counts as unplugged then:
-/// nothing is read from it either, so no like is lost.
-fn refusal(config: &LikesConfig, volume: &DeviceVolume) -> Option<String> {
-    let guard = crate::storage::target::Guard {
-        library: vec![config.source_dir.clone(), config.playlist_dir.clone()],
-        allow_same_volume: config.allow_same_volume,
-    };
-    guard.refusal(&volume.music_dir()).map(|r| r.to_string())
 }
 
 fn read_loved(volume: &DeviceVolume) -> BTreeMap<String, TrackMeta> {
@@ -981,7 +989,7 @@ fn read_all_loved(vols: &[DeviceVolume]) -> BTreeMap<String, TrackMeta> {
     merged
 }
 
-fn write_import(volume: &DeviceVolume, tracks: &[TrackMeta], dry_run: bool) -> usize {
+fn write_import(on: &Target, volume: &DeviceVolume, tracks: &[TrackMeta], dry_run: bool) -> usize {
     if dry_run {
         return tracks.len();
     }
@@ -992,11 +1000,16 @@ fn write_import(volume: &DeviceVolume, tracks: &[TrackMeta], dry_run: bool) -> u
         body.push_str(&track.title);
         body.push('\n');
     }
-    let _ = storage::write_text(&volume.import_path(), &body);
+    let _ = on.write_text(&volume.import_path(), &body);
     tracks.len()
 }
 
-fn write_device_playlist(volume: &DeviceVolume, rel_paths: &[String], dry_run: bool) -> usize {
+fn write_device_playlist(
+    on: &Target,
+    volume: &DeviceVolume,
+    rel_paths: &[String],
+    dry_run: bool,
+) -> usize {
     if dry_run {
         return rel_paths.len();
     }
@@ -1005,11 +1018,11 @@ fn write_device_playlist(volume: &DeviceVolume, rel_paths: &[String], dry_run: b
         body.push_str(&path.replace('\\', "/"));
         body.push('\n');
     }
-    let _ = storage::write_text(&volume.playlist_path(), &body);
+    let _ = on.write_text(&volume.playlist_path(), &body);
     if volume.stock {
         let sibling = storage::join(&volume.music_dir(), &[LIKED_PLAYLIST]);
         if storage::fold_path(&sibling) != storage::fold_path(&volume.playlist_path()) {
-            let _ = storage::remove(&sibling);
+            let _ = on.remove(&sibling);
         }
     }
     rel_paths.len()
@@ -1240,7 +1253,11 @@ fn write_zune_hearts(
         ));
         return None;
     }
-    let done = match stats::set_ratings(&config.zune_root, &config.zune_key_file, &changes) {
+    let set = config
+        .guard()
+        .check(&config.zune_root)
+        .and_then(|on| stats::set_ratings(&on, &config.zune_key_file, &changes));
+    let done = match set {
         Ok(n) => {
             result.log(format!("Zune: {add} heart(s) set, {clear} taken off"));
             n
@@ -1263,14 +1280,14 @@ fn write_zune_hearts(
 /// iPod: queue 5-star ratings for the liked tracks (applied by the next iTunesDB
 /// write). Returns the keys at 5 stars afterwards, for the device snapshot.
 fn write_ipod_ratings(
-    root: &str,
+    on: &Target,
     otg_likes: bool,
     plan: &Plan,
     dry_run: bool,
     result: &mut ApplyResult,
 ) -> Option<(BTreeMap<String, TrackMeta>, SongFiles)> {
     use crate::ipod::ratings;
-    let root = Path::new(root);
+    let root = &on.root();
     let tracks = match ratings::read(root, otg_likes) {
         Ok(t) => t,
         Err(e) => {
@@ -1292,7 +1309,7 @@ fn write_ipod_ratings(
         result.log(format!("iPod: {raise} track(s) would be set to 5 stars"));
         return None;
     }
-    match ratings::queue_likes(root, &liked, otg_likes) {
+    match ratings::queue_likes(on, &liked, otg_likes) {
         Ok(w) => {
             result.log(format!(
                 "iPod: {} track(s) set to 5 stars, {} put back to their earlier rating ({})",
@@ -1325,12 +1342,12 @@ fn write_ipod_ratings(
     }
 }
 
-fn remove_playlist(volume: &DeviceVolume, dry_run: bool) -> bool {
+fn remove_playlist(on: &Target, volume: &DeviceVolume, dry_run: bool) -> bool {
     if !storage::exists(&volume.playlist_path()) {
         return false;
     }
     if !dry_run {
-        return storage::remove(&volume.playlist_path()).is_ok();
+        return on.remove(&volume.playlist_path()).is_ok();
     }
     true
 }
@@ -2018,10 +2035,12 @@ pub fn apply_plan(
             }
         }
     }
-    let vols = config_volumes(config);
+    let (vols, targets): (Vec<DeviceVolume>, Vec<Target>) =
+        checked_volumes(config).into_iter().unzip();
     if !config.is_zune() {
+        let guard = config.guard();
         let saved = volumes_of(&config.internal_root, &config.sd_root, config.kind());
-        for why in saved.iter().filter_map(|v| refusal(config, v)) {
+        for why in saved.iter().filter_map(|v| guard.refusal(&v.music_dir())) {
             result.log(format!("Device: {why}"));
         }
     }
@@ -2029,19 +2048,19 @@ pub fn apply_plan(
     let device_sink = plan.sinks.get("device").cloned().unwrap_or_default();
     let device_needs = !device_sink.add.is_empty() || !device_sink.remove.is_empty();
     let dest_root = dest_volume_root(config, &vols, plan);
-    for (position, volume) in vols.iter().enumerate() {
+    for (position, (volume, on)) in vols.iter().zip(&targets).enumerate() {
         if config.device_import && position == 0 {
             if volume.import_is_foreign() {
                 result.log("Device: leaving foreign liked import in place");
             } else if device_needs {
-                write_import(volume, &tracks, dry_run);
+                write_import(on, volume, &tracks, dry_run);
                 result.log(format!(
                     "Device: wrote {} track(s) to {}",
                     tracks.len(),
                     DEVICE_IMPORT_TSV
                 ));
             } else if volume.import_pending() && !dry_run {
-                let _ = storage::remove(&volume.import_path());
+                let _ = on.remove(&volume.import_path());
                 result.log("Device: dropped a redundant import");
             }
         }
@@ -2052,7 +2071,7 @@ pub fn apply_plan(
                 .unwrap_or(false);
             let rel_paths = plan.playlist.get(&volume.root).cloned().unwrap_or_default();
             if is_dest && !rel_paths.is_empty() {
-                write_device_playlist(volume, &rel_paths, dry_run);
+                write_device_playlist(on, volume, &rel_paths, dry_run);
                 if volume.stock && !dry_run {
                     state.stock_playlist_paths.insert(
                         stock_playlist_key(&config.device_id, &volume.label),
@@ -2065,10 +2084,10 @@ pub fn apply_plan(
                     rel_paths.len()
                 ));
             } else if is_dest && rel_paths.is_empty() {
-                if remove_playlist(volume, dry_run) {
+                if remove_playlist(on, volume, dry_run) {
                     result.log("Device: removed empty Liked Songs playlist");
                 }
-            } else if !is_dest && remove_playlist(volume, dry_run) {
+            } else if !is_dest && remove_playlist(on, volume, dry_run) {
                 result.log("Device: removed Liked Songs from unused volume");
             }
         }
@@ -2080,18 +2099,16 @@ pub fn apply_plan(
         .unwrap_or(false);
     let ipod_five_star = if config.is_zune() && device_available {
         write_zune_hearts(config, plan, dry_run, &mut result)
-    } else if config.is_ipod() && device_available && !vols.is_empty() {
-        write_ipod_ratings(
-            &vols[0].root,
-            config.ipod_otg_likes,
-            plan,
-            dry_run,
-            &mut result,
+    } else if let Some(on) = targets
+        .first()
+        .filter(|_| config.is_ipod() && device_available)
+    {
+        write_ipod_ratings(on, config.ipod_otg_likes, plan, dry_run, &mut result).map(
+            |(songs, files)| {
+                state.ipod_files.insert(config.device_snapshot_key(), files);
+                songs
+            },
         )
-        .map(|(songs, files)| {
-            state.ipod_files.insert(config.device_snapshot_key(), files);
-            songs
-        })
     } else {
         None
     };
@@ -2487,6 +2504,11 @@ pub fn upload_scrobbles(config: &AppConfig, dry_run: bool) -> SyncResult {
         return result;
     }
     for file in files {
+        // a Zune's log waits on this computer
+        let check = || match config.is_zune() {
+            true => Ok(None),
+            false => config.checked(&file.path).map(Some),
+        };
         let Ok(text) = storage::read_text(&file.path) else {
             continue;
         };
@@ -2511,8 +2533,8 @@ pub fn upload_scrobbles(config: &AppConfig, dry_run: bool) -> SyncResult {
             continue;
         }
         // before the plays are sent: a log that cannot be cleared would send
-        // them again. A Zune's waits on this computer.
-        if let Some(why) = config.refusal_for(&file.path).filter(|_| !config.is_zune()) {
+        // them again
+        if let Err(why) = check() {
             result.log(format!("  not uploaded: {why}"));
             continue;
         }
@@ -2525,33 +2547,39 @@ pub fn upload_scrobbles(config: &AppConfig, dry_run: bool) -> SyncResult {
                 "  scrobble failed: {err} — the rest stay in the log"
             ));
         }
-        if !sent.is_empty() && config.is_ipod() {
+        if sent.is_empty() {
+            continue;
+        }
+        // again, as sending took a while
+        let on = match check() {
+            Ok(on) => on,
+            Err(why) => {
+                result.log(format!("  the plays sent are still in the log: {why}"));
+                continue;
+            }
+        };
+        if let Some(on) = on.as_ref().filter(|_| config.is_ipod()) {
             // the merge of the iPod's Play Counts checks these so a play is sent once
             let mut done: Vec<&ScrobbleEntry> = sent.iter().map(|&i| &entries[i]).collect();
             done.sort_by_key(|e| e.timestamp);
             let done: Vec<ScrobbleEntry> = done.into_iter().cloned().collect();
-            let root = std::path::Path::new(&file.path)
-                .parent()
-                .unwrap_or(std::path::Path::new("."));
-            if let Err(e) = crate::ipod::scrobble::append(
-                &root.join(crate::ipod::scrobble::SENT_LOG),
-                "#AUDIOSCROBBLER/1.1\n#TZ/UTC\n#CLIENT/media-ferry (sent)\n",
-                &done,
-            ) {
+            if let Err(e) = crate::ipod::scrobble::record_sent(on, &done) {
                 result.log(format!(
                     "  could not record the sent plays on the iPod: {e}"
                 ));
             }
         }
-        if !sent.is_empty() {
-            let remaining: Vec<_> = entries
-                .into_iter()
-                .enumerate()
-                .filter(|(i, _)| !sent.contains(i))
-                .map(|(_, e)| e)
-                .collect();
-            let _ = storage::write_text(&file.path, &scrobble_log_body(&header, &remaining));
-        }
+        let remaining: Vec<_> = entries
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| !sent.contains(i))
+            .map(|(_, e)| e)
+            .collect();
+        let left = scrobble_log_body(&header, &remaining);
+        let _ = match &on {
+            Some(on) => on.write_text(&file.path, &left),
+            None => fs::write(&file.path, left),
+        };
     }
     result
 }
@@ -2700,7 +2728,7 @@ mod stock_tests {
             folders: vec!["iPod_Control/Music".into()],
             ..Default::default()
         };
-        assert!(sync_db(root, &opts, &mut |_, _, _| {}).ok);
+        assert!(sync_db(&Target::ipod(root), &opts, &mut |_, _, _| {}).ok);
         let cache = Cache::open(&root.join(CACHE_PATH)).unwrap();
         for (i, mut row) in cache.rows().unwrap().into_values().enumerate() {
             let tg = row.tags.get_or_insert_with(Default::default);
@@ -2709,7 +2737,7 @@ mod stock_tests {
             row.rating = ratings[i];
             cache.put(&row).unwrap();
         }
-        cache.close().unwrap();
+        cache.close(&Target::ipod(root)).unwrap();
     }
 
     fn ipod_ratings(root: &Path) -> Vec<u32> {
@@ -2717,7 +2745,7 @@ mod stock_tests {
             folders: vec!["iPod_Control/Music".into()],
             ..Default::default()
         };
-        assert!(crate::ipod::sync_db(root, &opts, &mut |_, _, _| {}).ok);
+        assert!(crate::ipod::sync_db(&Target::ipod(root), &opts, &mut |_, _, _| {}).ok);
         let cache = crate::ipod::cache::Cache::open(&root.join(crate::ipod::CACHE_PATH)).unwrap();
         cache
             .rows()
@@ -2832,7 +2860,7 @@ mod stock_tests {
             .filter(|t| t.row.tags.as_ref().unwrap().title == "Song 1")
             .map(|t| t.row.id)
             .collect();
-        let w = ratings::queue_likes(root, &song1, false).unwrap();
+        let w = ratings::queue_likes(&Target::ipod(root), &song1, false).unwrap();
         assert_eq!(w.liked, 1);
         assert_eq!(
             ipod_ratings(root),

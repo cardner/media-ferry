@@ -16,6 +16,7 @@ use std::path::Path;
 use super::cache::Row;
 use crate::likes::{parse_scrobbler_log, scrobble_log_body, track_key, ScrobbleEntry};
 use crate::listenbrainz::MIN_LISTENED_AT;
+use crate::storage::target::Target;
 
 /// The scrobble log at the iPod root, written by RepriseOS and Rockbox.
 pub const LOG: &str = ".scrobbler.log";
@@ -138,6 +139,13 @@ pub fn append(path: &Path, header: &str, entries: &[ScrobbleEntry]) -> std::io::
     }
     f.write_all(scrobble_log_body(&[], entries).as_bytes())?;
     f.sync_all()
+}
+
+/// Records plays that were sent to ListenBrainz, so the merge of the iPod's
+/// Play Counts sends none of them again.
+pub fn record_sent(on: &Target, sent: &[ScrobbleEntry]) -> std::io::Result<()> {
+    let header = "#AUDIOSCROBBLER/1.1\n#TZ/UTC\n#CLIENT/media-ferry (sent)\n";
+    append(&on.root().join(SENT_LOG), header, sent)
 }
 
 /// The text of the iPod's scrobble log and of the sent-rows copy.

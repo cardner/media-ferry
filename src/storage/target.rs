@@ -1,11 +1,13 @@
-//! The one check of where a sync may write. Every step that changes a player
-//! asks [`Guard`] just before it does: detection can be wrong, a saved path
-//! can be old, and a drive can be swapped for another between the two.
+//! The one check of where a sync may write. Whatever changes a player takes a
+//! [`Target`], and only [`Guard::check`] makes one. Every step makes its own,
+//! just before it writes: detection can be wrong, a saved path can be old, and
+//! a drive can be swapped for another between two steps.
 //!
 //! A folder that is not there now is not judged by its drive, only by its
 //! path: a player that is unplugged keeps its saved folders.
 
 use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use unicode_normalization::UnicodeNormalization;
@@ -42,6 +44,102 @@ impl std::fmt::Display for Refusal {
     }
 }
 
+/// A folder on a player that was just found to be one that may be written to.
+/// It says nothing about later: it is not kept past the step it was made for,
+/// so it cannot be cloned.
+///
+/// Nothing else makes one, and nothing in `storage` writes without one:
+///
+/// ```compile_fail,E0451
+/// media_ferry::storage::target::Target { folder: "/Volumes/WALKMAN/MUSIC".into() };
+/// ```
+/// ```compile_fail,E0603
+/// media_ferry::storage::write_text("/Volumes/WALKMAN/MUSIC/a.m3u8", "");
+/// ```
+#[derive(Debug)]
+pub struct Target {
+    folder: String,
+}
+
+impl Target {
+    /// The folder music goes to, or the player's address.
+    pub fn folder(&self) -> &str {
+        &self.folder
+    }
+
+    /// The volume the folder is on: playlists and records go there too.
+    pub fn root(&self) -> PathBuf {
+        PathBuf::from(volume::volume_root(&self.folder))
+    }
+
+    /// Whether `path` is on the volume that was checked.
+    pub fn holds(&self, path: &str) -> bool {
+        let root = storage::fold_path(&self.root().to_string_lossy());
+        let path = storage::fold_path(path);
+        Path::new(&path).strip_prefix(root).is_ok_and(|rest| {
+            // a name read from a record on the player may lead out of it
+            !rest.components().any(|c| c == Component::ParentDir)
+        })
+    }
+
+    fn mine(&self, path: &str) -> io::Result<()> {
+        match self.holds(path) {
+            true => Ok(()),
+            false => Err(io::Error::other(format!(
+                "{path} is not on the player that was checked"
+            ))),
+        }
+    }
+
+    pub fn write_text(&self, path: &str, body: &str) -> io::Result<()> {
+        self.mine(path)?;
+        storage::write_text(path, body)
+    }
+
+    pub fn remove(&self, path: &str) -> io::Result<()> {
+        self.mine(path)?;
+        storage::remove(path)
+    }
+
+    /// Copies `src`, from anywhere, to `dst`.
+    pub fn copy(&self, src: &str, dst: &str, progress: &mut dyn FnMut(u64)) -> io::Result<u64> {
+        self.mine(dst)?;
+        storage::copy_file_progress(src, dst, progress)
+    }
+
+    /// Moves a file here from `other`, making the folder it goes to. `other`
+    /// may be this one, or the player's other drive.
+    pub fn take(&self, other: &Target, from: &str, to: &str) -> io::Result<()> {
+        other.mine(from)?;
+        self.mine(to)?;
+        if let Some(parent) = Path::new(to).parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::rename(from, to)
+    }
+
+    /// Marks the drive, so it is known again by its serial.
+    pub fn mark_drive(&self) {
+        if storage::isdir(&self.folder) {
+            volume::ensure_fat_serial_marker(&self.folder);
+        }
+    }
+
+    /// The iPod a test made at `root`.
+    #[cfg(test)]
+    pub(crate) fn ipod(root: &Path) -> Self {
+        Self::at(&root.join("iPod_Control/Music"))
+    }
+
+    /// A test's own music folder.
+    #[cfg(test)]
+    pub(crate) fn at(folder: &Path) -> Self {
+        Self {
+            folder: folder.to_string_lossy().into_owned(),
+        }
+    }
+}
+
 /// What a target is checked against.
 #[derive(Clone, Debug, Default)]
 pub struct Guard {
@@ -52,7 +150,21 @@ pub struct Guard {
 }
 
 impl Guard {
-    /// Why nothing may be written to `target`, or `None` when it may.
+    /// `folder` as a place to write to, or why it is none.
+    pub fn check(&self, folder: &str) -> Result<Target, String> {
+        if folder.trim().is_empty() {
+            return Err("There is no folder on a player to write to.".into());
+        }
+        match self.refusal(folder) {
+            Some(why) => Err(why.to_string()),
+            None => Ok(Target {
+                folder: folder.to_string(),
+            }),
+        }
+    }
+
+    /// Why nothing may be written to `target`, or `None` when it may. For what
+    /// only reads or shows it; what writes needs [`Self::check`].
     /// `adb://`, `mtp://` and `zune://` are players by their address.
     pub fn refusal(&self, target: &str) -> Option<Refusal> {
         let target = target.trim();
@@ -286,6 +398,81 @@ mod tests {
 
     fn reason(guard: &Guard, target: &Path) -> Option<Reason> {
         guard.refusal(&text(target)).map(|r| r.reason)
+    }
+
+    /// What is refused gives nothing to write with, and neither does no folder.
+    #[test]
+    fn only_a_folder_that_is_allowed_becomes_a_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let library = tmp.path().join("library");
+        fs::create_dir_all(library.join("MUSIC")).unwrap();
+        let g = guard(&library);
+        let why = g.check(&text(&library.join("MUSIC"))).unwrap_err();
+        assert!(why.contains("inside your music library"), "{why}");
+        for nowhere in ["", "  "] {
+            assert!(g.check(nowhere).unwrap_err().contains("no folder"));
+        }
+        let music = text(&tmp.path().join("player/MUSIC"));
+        assert_eq!(g.check(&music).unwrap().folder(), music);
+    }
+
+    /// A path made for another drive, or read from a record on the player,
+    /// is not written to because this player was checked.
+    #[test]
+    fn a_target_writes_only_on_its_own_player() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |rel: &str| text(&tmp.path().join(rel));
+        for dir in ["player/MUSIC", "player 2", "library"] {
+            fs::create_dir_all(tmp.path().join(dir)).unwrap();
+        }
+        let on = guard(Path::new(&at("library")))
+            .check(&at("player/MUSIC"))
+            .unwrap();
+        on.write_text(&at("player/MUSIC/a.m3u8"), "a").unwrap();
+        // records are kept beside the music folder
+        on.write_text(&at("player/.walkman-sync/r.json"), "r")
+            .unwrap();
+        on.take(
+            &on,
+            &at("player/MUSIC/a.m3u8"),
+            &at("player/MUSIC/B/b.m3u8"),
+        )
+        .unwrap();
+        on.copy(&at("player/MUSIC/B/b.m3u8"), &at("player/c"), &mut |_| {})
+            .unwrap();
+        on.remove(&at("player/c")).unwrap();
+        assert!(!tmp.path().join("player/c").exists());
+
+        fs::write(tmp.path().join("library/song"), "song").unwrap();
+        let song = at("library/song");
+        let mine = at("player/MUSIC/B/b.m3u8");
+        for away in [
+            song.clone(),
+            at("player 2/song"),
+            at("player/MUSIC/../../library/song"),
+        ] {
+            assert!(on.write_text(&away, "x").is_err(), "{away}");
+            assert!(on.remove(&away).is_err(), "{away}");
+            assert!(on.copy(&mine, &away, &mut |_| {}).is_err(), "{away}");
+            assert!(on.take(&on, &mine, &away).is_err(), "{away}");
+            assert!(on.take(&on, &away, &at("player/x")).is_err(), "{away}");
+        }
+        assert_eq!(fs::read_to_string(song).unwrap(), "song");
+        assert_eq!(fs::read_to_string(mine).unwrap(), "a");
+        assert_eq!(
+            fs::read_dir(tmp.path().join("player 2")).unwrap().count(),
+            0
+        );
+
+        let on = Guard::default().check("adb://1/storage/0/Music").unwrap();
+        assert!(on.holds("adb://1/storage/0/.scrobbler.log"));
+        assert!(!on.holds("adb://2/storage/0/Music/a.mp3"));
+        #[cfg(windows)]
+        {
+            let on = Guard::default().check(r"E:\MUSIC").unwrap();
+            assert!(on.holds(r"e:/music\a.mp3") && on.holds(r"E:\.scrobbler.log"));
+            assert!(!on.holds(r"D:\MUSIC\a.mp3"));
+        }
     }
 
     #[test]
