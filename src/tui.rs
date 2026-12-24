@@ -62,6 +62,7 @@ mod space;
 mod task;
 #[cfg(test)]
 mod testing;
+mod text;
 mod tiles;
 
 use confirm::{draw_confirm, ConfirmAction};
@@ -73,6 +74,7 @@ use progress::{draw_progress, is_updating, liked_covers, tagged_line, ArtCache, 
 use prompt::{credential_field, draw_prompt, CLEAR};
 use scanned::{music_held, podcast_note, podcast_player, PlayerNotes, Scanned};
 use task::{dest_scan_report, Progress, TaskResult};
+use text::draw_text;
 use tiles::Tiles;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -272,13 +274,6 @@ impl App {
             drives: Drives::default(),
             art: Mutex::new(ArtCache::default()),
         }
-    }
-
-    fn show_text(&mut self, title: &str, rows: Vec<String>) {
-        self.text_title = title.into();
-        self.text_rows = cap_text_rows(rows);
-        self.scroll = 0;
-        self.screen = Screen::Text;
     }
 
     fn remember_parent(&mut self) {
@@ -1336,21 +1331,6 @@ impl App {
             ConfirmAction::MoveSecrets,
         );
         self.confirm_note = "They are checked there before the old ones are removed.".into();
-    }
-
-    fn handle_text(&mut self, code: KeyCode) {
-        match code {
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.scroll = self.scroll.saturating_sub(1);
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.scroll = self.scroll.saturating_add(1);
-            }
-            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => {
-                self.screen = Screen::Dashboard;
-            }
-            _ => {}
-        }
     }
 
     fn handle_likes(&mut self, code: KeyCode) {
@@ -3574,32 +3554,6 @@ fn draw_preview(frame: &mut Frame, area: Rect, app: &App) {
     widgets::footer(frame, rows[3], &keys, &app.toast);
 }
 
-fn draw_text(frame: &mut Frame, area: Rect, app: &App) {
-    let chunks = widgets::page(area);
-    let (name, detail) = app
-        .text_title
-        .split_once(" — ")
-        .unwrap_or((app.text_title.as_str(), ""));
-    draw_page_header(frame, chunks[0], app, name, detail);
-    let start = app.scroll.min(app.text_rows.len().saturating_sub(1));
-    let body: Vec<Line> = app.text_rows[start..]
-        .iter()
-        .map(|s| tagged_line(s))
-        .collect();
-    frame.render_widget(
-        Paragraph::new(body)
-            .wrap(Wrap { trim: false })
-            .block(widgets::panel("", LINE)),
-        chunks[2],
-    );
-    widgets::footer(
-        frame,
-        chunks[3],
-        &[("↑↓", "scroll"), ("esc", "back to the menu")],
-        &app.toast,
-    );
-}
-
 fn draw_podcasts(frame: &mut Frame, area: Rect, app: &App) {
     if let Some(screen) = &app.podcasts {
         let mut covers =
@@ -4170,20 +4124,6 @@ fn menu_item_style(selected: bool, enabled: bool) -> Style {
     }
 }
 
-fn cap_text_rows(mut rows: Vec<String>) -> Vec<String> {
-    const CAP: usize = 500;
-    if rows.is_empty() {
-        return vec!["(empty)".into()];
-    }
-    if rows.len() > CAP {
-        let keep = CAP.saturating_sub(1);
-        let extra = rows.len() - keep;
-        rows.truncate(keep);
-        rows.push(format!("… and {extra} more"));
-    }
-    rows
-}
-
 struct RestoreTerminal {
     /// The window's size before we grew it, put back on exit.
     original_size: Option<(u16, u16)>,
@@ -4396,14 +4336,6 @@ mod tests {
         assert!(dim.add_modifier.contains(ratatui::style::Modifier::DIM));
         let live = menu_item_style(true, true);
         assert!(live.add_modifier.contains(ratatui::style::Modifier::BOLD));
-    }
-
-    #[test]
-    fn cap_text_rows_truncates_with_summary() {
-        let rows: Vec<String> = (0..600).map(|i| i.to_string()).collect();
-        let capped = cap_text_rows(rows);
-        assert_eq!(capped.len(), 500);
-        assert!(capped.last().unwrap().contains("more"));
     }
 
     #[test]
