@@ -2617,14 +2617,6 @@ mod kind_tests {
         bind_live_device(&mut settings, "", &music, KIND_ANDROID);
         assert_eq!(settings.device_kind(), KIND_STOCK);
     }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_volume_serial_stays_eight_hex_without_a_marker() {
-        let tmp = tempfile::tempdir().unwrap();
-        let serial = get_volume_serial(&tmp.path().to_string_lossy());
-        assert!(is_fat_serial(&serial), "{serial}");
-    }
 }
 
 #[cfg(test)]

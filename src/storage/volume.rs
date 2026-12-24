@@ -594,4 +594,12 @@ mod tests {
             "mtp-WALKMAN"
         );
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_volume_serial_stays_eight_hex_without_a_marker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let serial = get_volume_serial(&tmp.path().to_string_lossy());
+        assert!(is_fat_serial(&serial), "{serial}");
+    }
 }
