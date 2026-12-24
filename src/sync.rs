@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::path::Path;
 
 use crate::catalog::Catalog;
-use crate::storage::{self, target};
+use crate::storage;
 use crate::util::ProgressFn;
 
 pub(crate) mod config;
@@ -18,6 +18,7 @@ mod jobs;
 mod library_plan;
 pub(crate) mod plan;
 mod playlists;
+mod preview;
 pub(crate) mod result;
 mod scan;
 #[cfg(test)]
@@ -44,12 +45,10 @@ use jobs::{dest_adopt_held, partition_stale};
 pub use library_plan::build_library_plan;
 pub use plan::{CopyJob, CopyOp, DeviceScan, FileEntry, LibraryPlan, RemotePlaylist, ScanReport};
 pub use playlists::{write_playlist_files, CHOSEN_PLAYLISTS, LIBRARY_PLAYLISTS};
+use preview::preview_sync;
 pub use result::{is_file_line, SyncResult};
 pub use scan::{build_scan_report, unconfirmed_removals, ScanOpts};
 use zune::{cleanup_zune, sync_zune};
-
-/// Files that a sync preview lists of its removals, and of its copies.
-const PREVIEW_CAP: usize = 80;
 
 pub fn cleanup_stale(
     config: &AppConfig,
@@ -108,85 +107,8 @@ pub fn sync_library_with(
         return r;
     }
     let jobs = build_copy_jobs(config, plan, &report.device_scans);
-    let modify = jobs.iter().filter(|j| j.op != CopyOp::Add).count();
-    let add = jobs.len().saturating_sub(modify);
     if dry_run {
-        let mut r = SyncResult::default();
-        if let Some(why) = &refused {
-            r.log(format!("A sync would stop here: {why}"));
-        }
-        r.log(format!("Writes to {}", config.target_line()));
-        for line in target::synced_copy_warnings(&config.source_dir()) {
-            r.log(line);
-        }
-        for line in &report.twin_warnings {
-            r.log(line);
-        }
-        if !report.kept_twins.is_empty() {
-            r.log(format!(
-                "  {} file(s) on the player may be from them and are not indexed: left as they are",
-                report.kept_twins.len()
-            ));
-        }
-        r.log(format!(
-            "{} file(s) would remove, {} would modify, {} would add",
-            report.stale_files.len(),
-            modify,
-            add
-        ));
-        if config.is_zune() {
-            let cat = Catalog::open(None).ok();
-            let total = jobs.len() as u64;
-            let mut convert = 0;
-            for (i, j) in jobs.iter().enumerate() {
-                if i % 64 == 0 {
-                    progress("Zune: checking formats", i as u64, total);
-                }
-                let path = Path::new(&j.src);
-                let needs = match &cat {
-                    Some(cat) => crate::zune::upload::needs_converting(cat, path, &j.content_key),
-                    None => {
-                        crate::zune::upload::zune_format(&crate::ipod::tags::ext_of(&j.src), "aac")
-                            .is_none()
-                    }
-                };
-                convert += usize::from(needs);
-            }
-            if convert > 0 {
-                use crate::zune::convert;
-                let setting = &config.settings.zune_ffmpeg;
-                let lossless = config.zune_lossless();
-                let to = convert::Preset::for_ext("", lossless).label();
-                r.log(match convert::find(setting) {
-                    Ok(ff) => format!(
-                        "Zune: {convert} of these (FLAC, ALAC and the like) are converted to {to} first, with {}; converted files are kept for next time",
-                        convert::tool(&ff, lossless)
-                    ),
-                    Err(why) if setting.trim().is_empty() && convert::can_fetch() => format!(
-                        "Zune: {convert} of these (FLAC, ALAC and the like) are converted to {to} first; {why}, so the sync downloads one"
-                    ),
-                    Err(why) => format!(
-                        "Zune: {convert} of these (FLAC, ALAC and the like) need converting, and will be skipped: {why}"
-                    ),
-                });
-            }
-        }
-        // the last ones, as in the log of the sync itself
-        let more = report.stale_files.len().saturating_sub(PREVIEW_CAP);
-        if more > 0 {
-            r.log(format!("... {more} more removals"));
-        }
-        for rel in &report.stale_files[more..] {
-            r.log(format!("- {rel}"));
-        }
-        let more = jobs.len().saturating_sub(PREVIEW_CAP);
-        if more > 0 {
-            r.log(format!("... {more} more copies"));
-        }
-        for j in &jobs[more..] {
-            r.log(j.progress_label());
-        }
-        return r;
+        return preview_sync(config, report, &jobs, refused.as_deref(), progress);
     }
     if config.is_zune() {
         // worked out first, as the music was planned around it
@@ -374,98 +296,6 @@ mod tests {
             op,
             ..CopyJob::default()
         }
-    }
-
-    #[test]
-    fn sync_preview_lists_removals_before_copies() {
-        let dest = "MUSIC".to_string();
-        let mut plan = LibraryPlan::default();
-        plan.assignments.insert("Keep".into(), dest.clone());
-        plan.source_files.insert(
-            "Keep".into(),
-            vec![
-                FileEntry {
-                    rel_path: sep(&["Keep", "old.flac"]),
-                    size: 10,
-                    mtime: 9.0,
-                    content_key: String::new(),
-                },
-                FileEntry {
-                    rel_path: sep(&["Keep", "new.flac"]),
-                    size: 4,
-                    mtime: 9.0,
-                    content_key: String::new(),
-                },
-            ],
-        );
-        let mut scan = DeviceScan::default();
-        scan.files
-            .insert(storage::fold_rel(&sep(&["Keep", "old.flac"])), (3, 0.0));
-        scan.files
-            .insert(storage::fold_rel(&sep(&["Gone", "x.flac"])), (8, 0.0));
-        let mut report = ScanReport {
-            plan: Some(plan),
-            stale_files: vec![sep(&["Gone", "x.flac"])],
-            ..ScanReport::default()
-        };
-        report.device_scans.insert(dest.clone(), scan);
-
-        let mut settings = crate::walkman::SyncSettings {
-            auto_detect_drives: false,
-            active_device: "test".into(),
-            ..crate::walkman::SyncSettings::default()
-        };
-        settings.devices.insert(
-            "test".into(),
-            crate::walkman::DeviceProfile {
-                name: "test".into(),
-                allow_same_volume: true,
-                internal_drive: dest,
-                dest: "internal".into(),
-                ..crate::walkman::DeviceProfile::default()
-            },
-        );
-        let config = AppConfig {
-            settings,
-            credentials: Credentials::default(),
-            detected: Vec::new(),
-            new_walkman: String::new(),
-        };
-        let preview = sync_library(&config, &report, true, &mut |_, _, _| {});
-        let logs = preview.logs.join("\n");
-        let remove_at = logs.find("- ").expect(&logs);
-        let replace_at = logs.find("~ ").expect(&logs);
-        let add_at = logs.find("+ ").expect(&logs);
-        assert!(remove_at < replace_at && replace_at < add_at, "{logs}");
-        assert!(logs.contains("would remove"));
-        assert!(logs.contains("would modify"));
-        assert!(logs.contains("would add"));
-    }
-
-    #[test]
-    fn a_long_preview_lists_the_last_files() {
-        let config = AppConfig {
-            settings: crate::walkman::SyncSettings {
-                auto_detect_drives: false,
-                ..Default::default()
-            },
-            credentials: Credentials::default(),
-            detected: Vec::new(),
-            new_walkman: String::new(),
-        };
-        let report = ScanReport {
-            plan: Some(LibraryPlan::default()),
-            stale_files: (0..200).map(|i| format!("{i}.flac")).collect(),
-            ..ScanReport::default()
-        };
-        let logs = sync_library(&config, &report, true, &mut |_, _, _| {}).logs;
-        let at = logs
-            .iter()
-            .position(|l| l == "... 120 more removals")
-            .expect("the files left out");
-        assert_eq!(logs[at + 1], "- 120.flac");
-        assert_eq!(logs[at + PREVIEW_CAP], "- 199.flac");
-        assert_eq!(logs.len(), at + PREVIEW_CAP + 1);
     }
 
     #[test]

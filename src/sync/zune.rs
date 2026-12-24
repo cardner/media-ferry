@@ -201,6 +201,48 @@ pub(super) fn keep_zune_matched(
     }
 }
 
+/// How many of the copies are converted first and with what, for the Preview.
+pub(super) fn conversion_line(
+    config: &AppConfig,
+    jobs: &[CopyJob],
+    progress: ProgressFn,
+) -> Option<String> {
+    let cat = Catalog::open(None).ok();
+    let total = jobs.len() as u64;
+    let mut convert = 0;
+    for (i, j) in jobs.iter().enumerate() {
+        if i % 64 == 0 {
+            progress("Zune: checking formats", i as u64, total);
+        }
+        let path = Path::new(&j.src);
+        let needs = match &cat {
+            Some(cat) => crate::zune::upload::needs_converting(cat, path, &j.content_key),
+            None => crate::zune::upload::zune_format(&crate::ipod::tags::ext_of(&j.src), "aac")
+                .is_none(),
+        };
+        convert += usize::from(needs);
+    }
+    if convert == 0 {
+        return None;
+    }
+    use crate::zune::convert;
+    let setting = &config.settings.zune_ffmpeg;
+    let lossless = config.zune_lossless();
+    let to = convert::Preset::for_ext("", lossless).label();
+    Some(match convert::find(setting) {
+        Ok(ff) => format!(
+            "Zune: {convert} of these (FLAC, ALAC and the like) are converted to {to} first, with {}; converted files are kept for next time",
+            convert::tool(&ff, lossless)
+        ),
+        Err(why) if setting.trim().is_empty() && convert::can_fetch() => format!(
+            "Zune: {convert} of these (FLAC, ALAC and the like) are converted to {to} first; {why}, so the sync downloads one"
+        ),
+        Err(why) => format!(
+            "Zune: {convert} of these (FLAC, ALAC and the like) need converting, and will be skipped: {why}"
+        ),
+    })
+}
+
 /// Zune: the tracks no longer planned, removed over MTP (`zune::upload`).
 pub(super) fn cleanup_zune(
     config: &AppConfig,
