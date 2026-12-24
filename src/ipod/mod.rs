@@ -796,10 +796,8 @@ pub fn refusal(root: &Path, guid: Option<String>) -> Option<String> {
     let current = fs::read(root.join(device::ITUNES_DIR).join("iTunesDB")).ok()?;
     let cache = root.join(CACHE_PATH);
     let guid = guid.or_else(|| {
-        let cache = cache.is_file().then(|| Cache::open(&cache).ok())??;
-        let guid = saved_guid(&cache);
-        let _ = cache.close();
-        guid
+        // dropped, not closed: closing one saves it to the iPod
+        saved_guid(&cache.is_file().then(|| Cache::open(&cache).ok())??)
     });
     Seal::of(root, guid, &current).err()
 }
