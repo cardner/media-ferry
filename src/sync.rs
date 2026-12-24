@@ -1,4 +1,5 @@
-//! Library plan, copy jobs, skip-if-present, cleanup.
+//! A whole sync, from first to last, and the names the rest of the app uses. Each
+//! step is in a file of its own in `src/sync`.
 
 use std::borrow::Cow;
 use std::path::Path;
