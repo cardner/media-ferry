@@ -27,6 +27,15 @@ pub(super) struct LikesView {
 }
 
 impl LikesView {
+    /// What was just read, from its first row.
+    pub(super) fn of(session: likes::Session, plan: likes::Plan) -> Self {
+        Self {
+            session: Some(session),
+            plan: Some(plan),
+            row: 0,
+        }
+    }
+
     /// To be read again: another player, or likes that a sync has changed.
     pub(super) fn forget(&mut self) {
         self.session = None;

@@ -1,5 +1,8 @@
 //! What a sync would change, grouped by why.
 
+use super::confirm::{large_removal, shown_removals, ConfirmAction};
+use crate::rain;
+use crate::sync::confirmed::{self, NotAsShown, Outcome};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -13,11 +16,11 @@ use ratatui::Frame;
 use super::dashboard::player_kind_label;
 use super::drives::Places;
 use super::podcasts::PodcastNote;
-use super::scanned::music_held;
+use super::scanned::{music_held, Scanned, Target};
 use super::task::{TaskKind, TaskResult};
 use super::{App, Screen};
 use crate::storage;
-use crate::sync;
+use crate::sync::{self, CopyJob};
 use crate::ui::text::{pad, pad_left};
 use crate::ui::theme::{bold, fg, AMBER, GREEN, LINE, MUTED, RED, YELLOW};
 use crate::ui::widgets;
@@ -161,6 +164,108 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Asks for a yes to what a sync would do.
+    pub(super) fn finish_sync_preview(
+        &mut self,
+        logs: Vec<String>,
+        scanned: Scanned,
+        target: Target,
+    ) {
+        let held = target.files;
+        let removing = scanned.report.stale_files.len();
+        let planned = scanned.report.plan.is_some();
+        self.confirm.removals = shown_removals(&scanned.report);
+        self.apply_dest_report(scanned);
+        self.show_notices();
+        self.show_text("Sync preview — nothing written yet", logs);
+        if !planned {
+            return;
+        }
+        match large_removal(removing, held) {
+            Some(pct) => {
+                // the shrink confirm sits over the preview by reason
+                self.do_plan();
+                self.ask(
+                    &format!("Remove {removing} of {held} files ({pct}% of the player's music)?"),
+                    ConfirmAction::SyncLarge,
+                );
+                self.confirm.note = shrink_note(self.config.is_ipod());
+            }
+            None => self.ask("Run the real sync now?", ConfirmAction::Sync),
+        }
+        if target.is_new {
+            let first = format!("First sync to {}.", target.line);
+            self.confirm.note = format!("{first} {}", self.confirm.note);
+        }
+    }
+
+    /// The sync said yes to.
+    pub(super) fn start_sync(&mut self) {
+        let mut config = self.config.clone();
+        // an iPod's likes (5-star ratings) ride along in the same iTunesDB write
+        self.likes.forget();
+        let progress = Arc::clone(&self.progress);
+        let shown = Arc::clone(&self.confirm.removals);
+        let held = music_held(&self.config, self.report.as_ref());
+        self.spawn(TaskKind::Sync, move |p| {
+            let mut rain = |jobs: &[CopyJob]| {
+                progress.lock().unwrap().copy_plan = Arc::new(rain::CopyPlan::from_jobs(jobs));
+            };
+            match confirmed::sync(&mut config, &shown, held, &mut rain, p) {
+                Outcome::Done(logs) => TaskResult::Logs {
+                    title: "Sync complete".into(),
+                    logs,
+                    rescan: true,
+                },
+                Outcome::Stopped(why) => TaskResult::Logs {
+                    title: "Sync stopped".into(),
+                    logs: vec![why, "Nothing was changed.".into()],
+                    rescan: true,
+                },
+                Outcome::NotAsShown(NotAsShown(logs, report)) => {
+                    TaskResult::sync_preview(logs, config, *report)
+                }
+            }
+        });
+    }
+
+    pub(super) fn finish_cleanup_preview(
+        &mut self,
+        logs: Vec<String>,
+        scanned: Scanned,
+        target: Target,
+    ) {
+        let report = &scanned.report;
+        let blocked = report.plan.is_none().then(|| report.blocked.clone());
+        self.confirm.removals = shown_removals(report);
+        self.apply_dest_report(scanned);
+        if let Some(why) = blocked {
+            self.show_text("Cleanup preview", vec![why, "Nothing was changed.".into()]);
+            return;
+        }
+        self.show_text("Cleanup preview", logs);
+        self.ask(
+            "Delete the stale files listed above?",
+            ConfirmAction::Cleanup,
+        );
+        self.confirm.note = format!("They are in {}.", target.line);
+    }
+
+    pub(super) fn start_cleanup(&mut self) {
+        let mut config = self.config.clone();
+        let shown = Arc::clone(&self.confirm.removals);
+        self.spawn(TaskKind::Cleanup, move |p| {
+            match confirmed::cleanup(&mut config, &shown, p) {
+                Ok(logs) => TaskResult::Logs {
+                    title: "Cleanup complete".into(),
+                    logs,
+                    rescan: true,
+                },
+                Err(NotAsShown(logs, report)) => TaskResult::cleanup_preview(logs, config, *report),
+            }
+        });
     }
 }
 

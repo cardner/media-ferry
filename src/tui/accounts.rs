@@ -4,7 +4,7 @@
 use anyhow::Result;
 
 use super::confirm::ConfirmAction;
-use super::task::TaskResult;
+use super::task::{SettingResult, TaskResult};
 use super::App;
 use crate::credentials::{Credentials, Moved};
 use crate::listenbrainz::ListenBrainz;
@@ -45,7 +45,7 @@ impl App {
         if elsewhere {
             self.spawn("Saving the account", move |p| {
                 p(&format!("Saving to {name}..."), 0, 0);
-                TaskResult::AccountsSaved(save(), done)
+                TaskResult::Setting(SettingResult::AccountsSaved(save().map(Box::new), done))
             });
         } else {
             self.finish_accounts(save(), done);
@@ -85,7 +85,10 @@ impl App {
         }
         self.spawn("Moving secrets", move |p| {
             p(&format!("Moving secrets to {}...", to.name()), 0, 0);
-            TaskResult::SecretsMoved(to, Credentials::move_secrets(to, &vault, &account))
+            TaskResult::Setting(SettingResult::SecretsMoved(
+                to,
+                Credentials::move_secrets(to, &vault, &account),
+            ))
         });
     }
 
@@ -128,7 +131,7 @@ impl App {
                 Some(mut lb) => lb.validate_token().map_err(|e| e.to_string()),
                 None => Err("empty token".into()),
             };
-            TaskResult::TokenChecked { token, result }
+            TaskResult::Setting(SettingResult::TokenChecked { token, result })
         });
     }
 
@@ -141,7 +144,7 @@ impl App {
         self.spawn("Checking Navidrome API key", move |p| {
             p("Contacting Navidrome...", 0, 0);
             let result = navidrome::check_api_key(&url, &key);
-            TaskResult::NavidromeKeyChecked { key, result }
+            TaskResult::Setting(SettingResult::NavidromeKeyChecked { key, result })
         });
     }
 
@@ -205,6 +208,18 @@ impl App {
                 );
             }
         }
+    }
+
+    /// Archives the app's 1Password item, once its secrets are elsewhere.
+    pub(super) fn archive_old_copy(&mut self) {
+        let Some(old) = self.confirm.old_copy.take() else {
+            return;
+        };
+        self.spawn("Archiving the old copy", move |p| {
+            p("Asking 1Password...", 0, 0);
+            let done = secrets::discard(&old).map_err(|t| t.to_string());
+            TaskResult::Setting(SettingResult::OldCopyArchived(done))
+        });
     }
 }
 

@@ -13,7 +13,7 @@ use super::accounts::{accounts_status, secret_value, server_value, store_value};
 use super::confirm::ConfirmAction;
 use super::dashboard::player_kind_label;
 use super::prompt::CLEAR;
-use super::task::TaskResult;
+use super::task::{SettingResult, TaskResult};
 use super::updates::version_value;
 use super::{draw_page_header, App, Screen};
 use crate::audiomuse;
@@ -26,7 +26,7 @@ use crate::sync::{self, AppConfig};
 use crate::ui::theme::{fg, AMBER};
 use crate::ui::widgets;
 use crate::update;
-use crate::util::format;
+use crate::util::format::{self, plural};
 use crate::walkman::{self, DeviceProfile};
 
 impl App {
@@ -234,8 +234,45 @@ impl App {
             let result = crate::zune::device::check(&path, &key_setting)
                 .map(|r| r.summary())
                 .map_err(|e| e.to_string());
-            TaskResult::ZuneChecked(result)
+            TaskResult::Setting(SettingResult::ZuneChecked(result))
         });
+    }
+
+    pub(super) fn finish_setting(&mut self, result: SettingResult) {
+        match result {
+            SettingResult::TokenChecked { token, result } => self.finish_token_check(token, result),
+            SettingResult::NavidromeKeyChecked { key, result } => {
+                self.finish_navidrome_key(key, result);
+            }
+            SettingResult::AccountsSaved(result, done) => {
+                self.finish_accounts(result.map(|creds| *creds), done);
+            }
+            SettingResult::SecretsMoved(to, result) => self.finish_move(to, result),
+            SettingResult::Updated(version, result) => self.finish_update(version, result),
+            SettingResult::PodcastIndexChecked(result) => {
+                self.toast = match result {
+                    Ok((true, _)) => "Podcast Index: the key and secret work".into(),
+                    Ok((false, why)) => format!("saved, not verified: {why}"),
+                    Err(why) => why,
+                };
+            }
+            SettingResult::ZuneChecked(result) => {
+                self.toast = result.unwrap_or_else(|why| format!("Zune: {why}"));
+            }
+            SettingResult::OldCopyArchived(result) => {
+                self.toast = match result {
+                    Ok(()) => "the item is in 1Password's archive".into(),
+                    Err(why) => format!("the item is still in 1Password: {why}"),
+                };
+            }
+            SettingResult::LibraryCounted(songs, all) => {
+                self.toast = match (songs, all) {
+                    (0, true) => "saved, but there are no songs in that folder".into(),
+                    (n, true) => format!("saved: {} found", plural(n, "song")),
+                    (n, false) => format!("saved: more than {} found", plural(n, "song")),
+                };
+            }
+        }
     }
 }
 

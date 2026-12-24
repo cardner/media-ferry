@@ -7,7 +7,7 @@ use std::sync::Arc;
 use anyhow::Result;
 
 use super::confirm::ConfirmAction;
-use super::task::{TaskKind, TaskResult};
+use super::task::{SettingResult, TaskKind, TaskResult};
 use super::{App, Screen};
 use crate::secrets::Store;
 use crate::update;
@@ -72,7 +72,7 @@ impl App {
             let source = update::Source::of_this_app();
             let program = crate::paths::program_dir();
             let done = update::install(&source, &new, &program, &cancel, p);
-            TaskResult::Updated(new.version, done)
+            TaskResult::Setting(SettingResult::Updated(new.version, done))
         });
     }
 

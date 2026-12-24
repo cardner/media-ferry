@@ -19,7 +19,6 @@ use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use ratatui::{Frame, Terminal};
 
-use crate::audiomuse;
 use crate::settings;
 use crate::sync::{self, AppConfig, ScanReport};
 use crate::ui::{theme, widgets};
@@ -27,6 +26,7 @@ use crate::update;
 use crate::util::format::plural;
 
 mod accounts;
+mod actions;
 mod choose;
 mod confirm;
 mod dashboard;
@@ -54,7 +54,7 @@ mod updates;
 mod welcome;
 
 use choose::draw_picker;
-use confirm::{draw_confirm, ConfirmAction, ConfirmState};
+use confirm::{draw_confirm, ConfirmState};
 use dashboard::{draw_dashboard, header};
 use devices::draw_devices;
 use drives::Drives;
@@ -297,102 +297,6 @@ impl App {
         self.report = report;
     }
 
-    /// Playlists on the player. On an iPod: every source planned together,
-    /// then an offer to pull AudioMuse and Navidrome now. On a Walkman: the
-    /// library playlists, then an offer to pull AudioMuse mixes.
-    fn do_playlists(&mut self) {
-        let sources = crate::playlists::pull_sources(&self.config);
-        if self.config.is_ipod() && crate::playlists::ipod_target(&self.config).is_some() {
-            let config = self.config.clone();
-            self.spawn("Planning playlists", move |p| {
-                p("Reading playlists...", 0, 0);
-                TaskResult::Playlists {
-                    title: "Playlists — iPod (library, AudioMuse, Navidrome)".into(),
-                    rows: crate::playlists::ipod_listing(&config).unwrap_or_default(),
-                    sources,
-                }
-            });
-            return;
-        }
-        let Some(report) = &self.report else {
-            self.toast = "no scan data — press r".into();
-            return;
-        };
-        let mut rows = Vec::new();
-        if let Some(plan) = &report.plan {
-            for (name, tracks) in &plan.playlist {
-                rows.push(format!("{name}  {}", plural(tracks.len(), "track")));
-            }
-        }
-        if rows.is_empty() {
-            rows.push("no playlists found".into());
-        }
-        self.show_text("Playlists", rows);
-        if !sources.is_empty() {
-            self.ask(
-                &format!("Pull {} now?", sources.join(" and ")),
-                ConfirmAction::PullPlaylists,
-            );
-        }
-    }
-
-    fn do_scrobbles(&mut self) {
-        let files = sync::list_scrobble_files(&self.config);
-        if files.is_empty() {
-            self.show_text(
-                "Scrobbles",
-                vec![sync::missing_scrobble_message(&self.config).into()],
-            );
-            return;
-        }
-        let rows: Vec<String> = files
-            .iter()
-            .map(|f| format!("{}: {} pending", f.path, f.pending))
-            .collect();
-        self.show_text("Scrobbles", rows);
-        self.ask(
-            "Upload these plays to ListenBrainz and clear them?",
-            ConfirmAction::Scrobbles,
-        );
-    }
-
-    fn ask_ipod_db(&mut self) {
-        let music = self.config.internal_drive();
-        if music.is_empty() || !std::path::Path::new(&music).is_dir() {
-            self.toast = "iPod not connected — plug it in and try again".into();
-            return;
-        }
-        let rows = vec![
-            format!("Music folder: {music}"),
-            String::new(),
-            "Reads the tags of every song in this folder (and .m3u8 playlists in it and".into(),
-            "in /Playlists), then rewrites iPod_Control/iTunes/iTunesDB and signs it.".into(),
-            "Nothing is copied from the library. Plays, ratings and track ids are kept;".into(),
-            "the old database is kept as iTunesDB.prev.".into(),
-            "Album covers (cover.jpg etc., else embedded art) are written to".into(),
-            "iPod_Control/Artwork; only new or changed covers are rendered.".into(),
-        ];
-        self.show_text("Rebuild iTunesDB", rows);
-        self.ask("Rebuild the iPod's iTunesDB now?", ConfirmAction::IpodDb);
-    }
-
-    fn do_audiomuse(&mut self) {
-        self.config.import_device_credentials();
-        if audiomuse::android_blocks_audiomuse(&self.config) {
-            self.toast = format!("AudioMuse skipped ({})", self.config.settings.device_kind());
-            return;
-        }
-        if !audiomuse::configured(&self.config) {
-            self.toast = "AudioMuse not configured — set its URL in Settings".into();
-            return;
-        }
-        let config = self.config.clone();
-        self.spawn("Fetching AudioMuse", move |p| {
-            let mut status = |msg: &str| p(msg, 0, 0);
-            TaskResult::AudioMuse(audiomuse::prepare(&config, &mut status))
-        });
-    }
-
     fn handle_key(&mut self, key: KeyEvent) {
         if self.busy || self.screen == Screen::Loading {
             if matches!(key.code, KeyCode::Char('q') | KeyCode::Esc) {
@@ -614,6 +518,7 @@ pub fn run() -> Result<Next> {
 #[cfg(test)]
 mod tests {
     use crate::settings::{PromptKind, SettingId};
+    use crate::tui::confirm::ConfirmAction;
     use std::time::Instant;
 
     use super::*;

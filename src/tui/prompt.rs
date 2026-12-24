@@ -6,7 +6,7 @@ use ratatui::Frame;
 
 use super::accounts::is_reference;
 use super::settings_screen::limit;
-use super::task::TaskResult;
+use super::task::{SettingResult, TaskResult};
 use super::{App, Screen};
 use crate::credentials::Credentials;
 use crate::settings::{Account, PromptKind};
@@ -186,7 +186,9 @@ impl App {
         if let Some((key, secret)) = creds.podcastindex() {
             self.spawn("Checking Podcast Index", move |p| {
                 p("Contacting Podcast Index...", 0, 0);
-                TaskResult::PodcastIndexChecked(crate::podcast::search::check_index(key, secret))
+                TaskResult::Setting(SettingResult::PodcastIndexChecked(
+                    crate::podcast::search::check_index(key, secret),
+                ))
             });
             return;
         }
@@ -235,7 +237,7 @@ impl App {
                 p("Counting songs...", 0, 0);
                 let time = std::time::Duration::from_secs(5);
                 let (songs, all) = storage::count_audio(&folder, 10_000, time);
-                TaskResult::LibraryCounted(songs, all)
+                TaskResult::Setting(SettingResult::LibraryCounted(songs, all))
             });
         } else {
             self.toast = "saved".into();

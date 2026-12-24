@@ -1,6 +1,7 @@
 //! Background tasks: starting one, the progress it reports and the time it has
 //! left, and what each result does once it is in.
 
+use super::likes_screen::LikesView;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
@@ -8,11 +9,8 @@ use std::time::Instant;
 use anyhow::Result;
 use ratatui::style::Color;
 
-use super::confirm::{large_removal, shown_removals, ConfirmAction};
 use super::dashboard::volume_used;
-use super::devices::device_entries;
 use super::drives::DriveView;
-use super::preview::shrink_note;
 use super::scanned::{PlayerNotes, Scanned, Target};
 use super::{drives, space, App, Screen};
 use crate::audiomuse;
@@ -25,7 +23,7 @@ use crate::secrets::{self, Store};
 use crate::storage;
 use crate::sync::AppConfig;
 use crate::ui::theme::{AMBER, FAINT};
-use crate::util::format::{self, plural};
+use crate::util::format::{self};
 use crate::util::{clock, ProgressFn};
 use crate::walkman::DetectedDevice;
 
@@ -82,6 +80,19 @@ pub(super) enum TaskResult {
         notes: PlayerNotes,
         devices: Vec<DetectedDevice>,
     },
+    /// The store with the Podcast Index key was opened, or why not.
+    PodcastsReady(Option<String>),
+    /// The first-run screen's picker closed: the folder, or `None` if cancelled.
+    FolderPicked(Result<Option<String>, String>),
+    /// The folder chosen there, looked into: how many songs, and whether that
+    /// was all of them, or why it won't do.
+    FirstFolder(String, Result<(usize, bool), String>),
+    /// Settings opens again, with this.
+    Setting(SettingResult),
+}
+
+/// What a task that Settings started found or did.
+pub(super) enum SettingResult {
     /// A ListenBrainz token was checked against the server.
     TokenChecked {
         token: String,
@@ -96,10 +107,8 @@ pub(super) enum TaskResult {
     PodcastIndexChecked(Result<(bool, String), String>),
     /// A Zune was opened and its MTPZ handshake tried (Settings ▸ Player ▸ Test the connection).
     ZuneChecked(Result<String, String>),
-    /// The store with the Podcast Index key was opened, or why not.
-    PodcastsReady(Option<String>),
     /// Accounts saved in another store, and what to say then.
-    AccountsSaved(Result<Credentials, String>, String),
+    AccountsSaved(Result<Box<Credentials>, String>, String),
     /// The secrets were moved to this store.
     SecretsMoved(Store, Result<Moved, String>),
     /// This version was put in place of the running one, or why not.
@@ -108,11 +117,6 @@ pub(super) enum TaskResult {
     OldCopyArchived(Result<(), String>),
     /// Songs counted in a new library folder, and whether that was all of them.
     LibraryCounted(usize, bool),
-    /// The first-run screen's picker closed: the folder, or `None` if cancelled.
-    FolderPicked(Result<Option<String>, String>),
-    /// The folder chosen there, looked into: how many songs, and whether that
-    /// was all of them, or why it won't do.
-    FirstFolder(String, Result<(usize, bool), String>),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -313,240 +317,109 @@ impl App {
             self.screen = self.overlay_back();
         }
         match handle.join() {
-            Ok(TaskResult::Scan(scanned, notes)) => {
+            Ok(result) => self.finish_task(result),
+            Err(_) => self.toast = "background task failed".into(),
+        }
+    }
+
+    /// What a task that is done leads to. The longer ones are with their screens.
+    fn finish_task(&mut self, result: TaskResult) {
+        match result {
+            TaskResult::Scan(scanned, notes) => {
                 self.apply_scan(scanned, notes);
                 self.scanned = true;
             }
-            Ok(TaskResult::Ejected {
+            TaskResult::Ejected {
                 name,
                 scanned,
                 notes,
                 devices,
-            }) => {
+            } => {
                 self.apply_scan(scanned, notes);
-                self.config.detected = devices;
-                self.likes.forget();
-                self.devices_idx = 0;
-                self.screen = Screen::Devices;
-                self.toast = format!("{name} ejected — safe to unplug; choose a player");
+                self.finish_eject(&name, devices);
             }
-            Ok(TaskResult::Logs {
+            TaskResult::Logs {
                 title,
-                mut logs,
+                logs,
                 rescan,
-            }) => {
-                // kept on disk, so the log can be read after this screen closes
-                match crate::tasklog::save(&title, &logs) {
-                    Ok(path) => {
-                        logs.push(format!("Log saved: {}", crate::zune::keys::shown(&path)))
-                    }
-                    Err(e) => logs.push(format!("Log not saved: {e}")),
-                }
-                self.show_text(&title, logs);
-                if rescan {
-                    self.rescan();
-                }
+            } => self.finish_logs(&title, logs, rescan),
+            TaskResult::SyncPreview(logs, scanned, target) => {
+                self.finish_sync_preview(logs, scanned, target);
             }
-            Ok(TaskResult::SyncPreview(logs, scanned, target)) => {
-                let held = target.files;
-                let removing = scanned.report.stale_files.len();
-                let planned = scanned.report.plan.is_some();
-                self.confirm.removals = shown_removals(&scanned.report);
-                self.apply_dest_report(scanned);
-                self.show_notices();
-                self.show_text("Sync preview — nothing written yet", logs);
-                if !planned {
-                    return;
-                }
-                match large_removal(removing, held) {
-                    Some(pct) => {
-                        // the shrink confirm sits over the preview by reason
-                        self.do_plan();
-                        self.ask(
-                            &format!(
-                                "Remove {removing} of {held} files ({pct}% of the player's music)?"
-                            ),
-                            ConfirmAction::SyncLarge,
-                        );
-                        self.confirm.note = shrink_note(self.config.is_ipod());
-                    }
-                    None => self.ask("Run the real sync now?", ConfirmAction::Sync),
-                }
-                if target.is_new {
-                    let first = format!("First sync to {}.", target.line);
-                    self.confirm.note = format!("{first} {}", self.confirm.note);
-                }
+            TaskResult::CleanupPreview(logs, scanned, target) => {
+                self.finish_cleanup_preview(logs, scanned, target);
             }
-            Ok(TaskResult::CleanupPreview(logs, scanned, target)) => {
-                let report = &scanned.report;
-                let blocked = report.plan.is_none().then(|| report.blocked.clone());
-                self.confirm.removals = shown_removals(report);
-                self.apply_dest_report(scanned);
-                if let Some(why) = blocked {
-                    self.show_text("Cleanup preview", vec![why, "Nothing was changed.".into()]);
-                    return;
-                }
-                self.show_text("Cleanup preview", logs);
-                self.ask(
-                    "Delete the stale files listed above?",
-                    ConfirmAction::Cleanup,
-                );
-                self.confirm.note = format!("They are in {}.", target.line);
-            }
-            Ok(TaskResult::AudioMuse(preview)) => {
-                if !preview.skipped.is_empty() {
-                    self.toast = preview.skipped;
-                } else if !preview.error.is_empty() {
-                    self.show_text("AudioMuse failed", audiomuse::preview_rows(&preview));
-                } else {
-                    self.show_text(
-                        "AudioMuse preview — nothing written yet",
-                        audiomuse::preview_rows(&preview),
-                    );
-                    let question = if preview.ipod {
-                        "Write these playlists to the iPod and copy their missing tracks?"
-                    } else {
-                        "Write mixes and scores to the Walkman?"
-                    };
-                    self.ask(question, ConfirmAction::AudioMuse);
-                }
-            }
-            Ok(TaskResult::Playlists {
+            TaskResult::AudioMuse(preview) => self.finish_audiomuse(preview),
+            TaskResult::Playlists {
                 title,
                 rows,
                 sources,
-            }) => {
-                self.show_text(&title, rows);
-                if !sources.is_empty() {
-                    let question = if self.config.is_ipod() {
-                        format!(
-                            "Pull {} now and preview the iPod's playlists?",
-                            sources.join(" and ")
-                        )
-                    } else {
-                        format!("Pull {} now?", sources.join(" and "))
-                    };
-                    self.ask(&question, ConfirmAction::PullPlaylists);
-                }
-            }
-            Ok(TaskResult::PlaylistsPulled(pulled)) => {
-                if !pulled.error.is_empty() {
-                    self.show_text("Playlists", vec![pulled.error]);
-                } else {
-                    self.show_text("Playlists preview — nothing written yet", pulled.rows);
-                    self.confirm.playlists = Some(pulled.plan);
-                    self.ask(
-                        "Write these playlists to the iPod and copy their missing tracks?",
-                        ConfirmAction::ApplyPlaylists,
-                    );
-                }
-            }
-            Ok(TaskResult::Picker(picker)) => {
+            } => self.finish_playlists(&title, rows, &sources),
+            TaskResult::PlaylistsPulled(pulled) => self.finish_pull(pulled),
+            TaskResult::Picker(picker) => {
                 self.picker = Some(*picker);
                 self.screen = Screen::Picker;
             }
-            Ok(TaskResult::PickerPlaylists { notes, cache }) => {
+            TaskResult::PickerPlaylists { notes, cache } => {
                 if let Some(picker) = self.picker.as_mut() {
                     picker.set_remote(&cache);
                     self.screen = Screen::Picker;
                 }
                 self.toast = notes.join(" · ");
             }
-            Ok(TaskResult::LikesReady { session, plan }) => {
-                self.likes.session = Some(session);
-                self.likes.plan = Some(plan);
-                self.likes.row = 0;
+            TaskResult::LikesReady { session, plan } => {
+                self.likes = LikesView::of(session, plan);
                 self.screen = Screen::Likes;
             }
-            Ok(TaskResult::LikesLogs {
+            TaskResult::LikesLogs {
                 session,
                 plan,
                 title,
                 logs,
-            }) => {
+            } => {
                 self.likes.session = Some(session);
                 self.likes.plan = Some(plan);
                 self.show_text(&title, logs);
             }
-            Ok(TaskResult::Devices(found)) => {
-                self.config.detected = found;
-                let count = device_entries(&self.config, self.drives.view()).len();
-                self.devices_idx = self.devices_idx.min(count.saturating_sub(1));
-                self.screen = Screen::Devices;
-            }
-            Ok(TaskResult::Looked {
+            TaskResult::Devices(found) => self.finish_device_scan(found),
+            TaskResult::Looked {
                 config,
                 drives,
                 changed,
                 then,
-            }) => {
+            } => {
                 self.config = config;
                 self.drives.know(&self.config, drives);
                 then(self, changed);
             }
-            Ok(TaskResult::TokenChecked { token, result }) => {
-                self.screen = Screen::Settings;
-                self.finish_token_check(token, result);
-            }
-            Ok(TaskResult::NavidromeKeyChecked { key, result }) => {
-                self.screen = Screen::Settings;
-                self.finish_navidrome_key(key, result);
-            }
-            Ok(TaskResult::PodcastIndexChecked(result)) => {
-                self.toast = match result {
-                    Ok((true, _)) => "Podcast Index: the key and secret work".into(),
-                    Ok((false, why)) => format!("saved, not verified: {why}"),
-                    Err(why) => why,
-                };
-                self.screen = Screen::Settings;
-            }
-            Ok(TaskResult::ZuneChecked(result)) => {
-                self.toast = match result {
-                    Ok(summary) => summary,
-                    Err(why) => format!("Zune: {why}"),
-                };
-                self.screen = Screen::Settings;
-            }
-            Ok(TaskResult::PodcastsReady(trouble)) => {
+            TaskResult::PodcastsReady(trouble) => {
                 self.open_podcasts();
                 if let (Some(why), Some(screen)) = (trouble, self.podcasts.as_mut()) {
                     screen.note = Err(format!("searching Apple only: {why}"));
                 }
             }
-            Ok(TaskResult::AccountsSaved(result, done)) => {
-                self.screen = Screen::Settings;
-                self.finish_accounts(result, done);
-            }
-            Ok(TaskResult::SecretsMoved(to, result)) => {
-                self.screen = Screen::Settings;
-                self.finish_move(to, result);
-            }
-            Ok(TaskResult::Updated(version, result)) => {
-                self.screen = Screen::Settings;
-                self.finish_update(version, result);
-            }
-            Ok(TaskResult::OldCopyArchived(result)) => {
-                self.screen = Screen::Settings;
-                self.toast = match result {
-                    Ok(()) => "the item is in 1Password's archive".into(),
-                    Err(why) => format!("the item is still in 1Password: {why}"),
-                };
-            }
-            Ok(TaskResult::LibraryCounted(songs, all)) => {
-                self.toast = match (songs, all) {
-                    (0, true) => "saved, but there are no songs in that folder".into(),
-                    (n, true) => format!("saved: {} found", plural(n, "song")),
-                    (n, false) => format!("saved: more than {} found", plural(n, "song")),
-                };
-                self.screen = Screen::Settings;
-            }
-            Ok(TaskResult::FolderPicked(picked)) => match picked {
+            TaskResult::FolderPicked(picked) => match picked {
                 Ok(Some(folder)) => self.try_first_folder(&folder),
                 Ok(None) => {}
                 Err(why) => self.toast = why,
             },
-            Ok(TaskResult::FirstFolder(folder, found)) => self.finish_first_folder(folder, found),
-            Err(_) => self.toast = "background task failed".into(),
+            TaskResult::FirstFolder(folder, found) => self.finish_first_folder(folder, found),
+            TaskResult::Setting(result) => {
+                self.screen = Screen::Settings;
+                self.finish_setting(result);
+            }
+        }
+    }
+
+    fn finish_logs(&mut self, title: &str, mut logs: Vec<String>, rescan: bool) {
+        // kept on disk, so the log can be read after this screen closes
+        match crate::tasklog::save(title, &logs) {
+            Ok(path) => logs.push(format!("Log saved: {}", crate::zune::keys::shown(&path))),
+            Err(e) => logs.push(format!("Log not saved: {e}")),
+        }
+        self.show_text(title, logs);
+        if rescan {
+            self.rescan();
         }
     }
 }

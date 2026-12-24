@@ -1,5 +1,6 @@
 //! The players: those plugged in and those saved, one tile each.
 
+use super::scanned::{PlayerNotes, Scanned};
 use crossterm::event::KeyCode;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -190,6 +191,55 @@ impl App {
                 self.screen = Screen::Dashboard;
             }
         }
+    }
+
+    pub(super) fn start_eject(&mut self) {
+        let volumes = match eject::player_volumes(&self.config) {
+            Ok(volumes) => volumes,
+            Err(why) => {
+                self.toast = why;
+                return;
+            }
+        };
+        let mut config = self.config.clone();
+        let name = config.device_name();
+        self.spawn("Ejecting", move |p| {
+            let result = eject::eject_volumes(&volumes, p);
+            if !result.ok {
+                return TaskResult::Logs {
+                    title: "Eject failed".into(),
+                    logs: result.logs,
+                    rescan: false,
+                };
+            }
+            // rescan so the dashboard shows it disconnected, then list the
+            // players still plugged in to choose from
+            p("Looking for players...", 0, 0);
+            let _ = config.refresh_drives();
+            let devices = config.detect_devices();
+            let report = sync::build_scan_report(&config, sync::ScanOpts::CATALOG, p);
+            TaskResult::Ejected {
+                name,
+                notes: PlayerNotes::read(&config, &report),
+                scanned: Scanned::new(config, report),
+                devices,
+            }
+        });
+    }
+
+    pub(super) fn finish_eject(&mut self, name: &str, others: Vec<DetectedDevice>) {
+        self.config.detected = others;
+        self.likes.forget();
+        self.devices_idx = 0;
+        self.screen = Screen::Devices;
+        self.toast = format!("{name} ejected — safe to unplug; choose a player");
+    }
+
+    pub(super) fn finish_device_scan(&mut self, found: Vec<DetectedDevice>) {
+        self.config.detected = found;
+        let count = device_entries(&self.config, self.drives.view()).len();
+        self.devices_idx = self.devices_idx.min(count.saturating_sub(1));
+        self.screen = Screen::Devices;
     }
 }
 

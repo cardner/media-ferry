@@ -2,6 +2,7 @@
 //! (`crate::ui::snapshot`). Choose music and Podcasts have theirs beside
 //! their own code.
 
+use super::confirm::ConfirmAction;
 use super::*;
 use crate::settings::{Account, Choice, Info, PromptKind, SettingId};
 use std::collections::{BTreeMap, HashMap};

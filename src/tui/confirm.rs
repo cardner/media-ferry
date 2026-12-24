@@ -7,18 +7,11 @@ use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
 use ratatui::Frame;
 
-use super::scanned::{music_held, PlayerNotes, Scanned};
-use super::task::{TaskKind, TaskResult};
 use super::{App, Screen};
-use crate::audiomuse;
-use crate::eject;
-use crate::likes;
 use crate::playlists::IpodPlan;
-use crate::rain;
-use crate::secrets::{self, Place};
+use crate::secrets::Place;
 use crate::storage;
-use crate::sync::confirmed::{self, NotAsShown, Outcome};
-use crate::sync::{self, CopyJob, ScanReport};
+use crate::sync::ScanReport;
 use crate::ui::theme::{AMBER, MUTED, RED, TEXT};
 use crate::ui::widgets::Form;
 
@@ -81,209 +74,41 @@ impl App {
         self.screen = Screen::Confirm;
     }
 
+    /// Yes: goes back to where the question was asked, and does it.
     fn finish_confirm(&mut self) {
-        match self.confirm.action {
-            ConfirmAction::Sync | ConfirmAction::SyncLarge => {
-                let mut config = self.config.clone();
-                // an iPod's likes (5-star ratings) ride along in the same iTunesDB write
-                self.likes.forget();
-                let progress = Arc::clone(&self.progress);
-                let shown = Arc::clone(&self.confirm.removals);
-                let held = music_held(&self.config, self.report.as_ref());
-                self.spawn(TaskKind::Sync, move |p| {
-                    let mut rain = |jobs: &[CopyJob]| {
-                        progress.lock().unwrap().copy_plan =
-                            Arc::new(rain::CopyPlan::from_jobs(jobs));
-                    };
-                    match confirmed::sync(&mut config, &shown, held, &mut rain, p) {
-                        Outcome::Done(logs) => TaskResult::Logs {
-                            title: "Sync complete".into(),
-                            logs,
-                            rescan: true,
-                        },
-                        Outcome::Stopped(why) => TaskResult::Logs {
-                            title: "Sync stopped".into(),
-                            logs: vec![why, "Nothing was changed.".into()],
-                            rescan: true,
-                        },
-                        Outcome::NotAsShown(NotAsShown(logs, report)) => {
-                            TaskResult::sync_preview(logs, config, *report)
-                        }
-                    }
-                });
-            }
-            ConfirmAction::Cleanup => {
-                let mut config = self.config.clone();
-                let shown = Arc::clone(&self.confirm.removals);
-                self.spawn(TaskKind::Cleanup, move |p| {
-                    match confirmed::cleanup(&mut config, &shown, p) {
-                        Ok(logs) => TaskResult::Logs {
-                            title: "Cleanup complete".into(),
-                            logs,
-                            rescan: true,
-                        },
-                        Err(NotAsShown(logs, report)) => {
-                            TaskResult::cleanup_preview(logs, config, *report)
-                        }
-                    }
-                });
-            }
-            ConfirmAction::Scrobbles => {
-                let config = self.config.clone();
-                self.spawn("Uploading scrobbles", move |p| {
-                    p("Uploading to ListenBrainz...", 0, 0);
-                    let result = likes::upload_scrobbles(&config, false);
-                    TaskResult::Logs {
-                        title: "Scrobble upload complete".into(),
-                        logs: result.logs,
-                        rescan: false,
-                    }
-                });
-            }
-            ConfirmAction::AudioMuse => {
-                let config = self.config.clone();
-                self.spawn("Writing AudioMuse", move |p| {
-                    p("Writing mixes and scores...", 0, 0);
-                    let mut status = |msg: &str| p(msg, 0, 0);
-                    let preview = audiomuse::prepare(&config, &mut status);
-                    let result = audiomuse::commit(&preview, false);
-                    let mut logs = audiomuse::preview_rows(&result);
-                    // iPod: copy the mixes' missing tracks and list the mixes in the iTunesDB
-                    let ipod = result.ipod && result.written;
-                    if ipod {
-                        logs.extend(sync::sync_playlist_tracks(&config, p).logs);
-                    }
-                    TaskResult::Logs {
-                        title: "AudioMuse complete".into(),
-                        logs,
-                        rescan: ipod,
-                    }
-                });
-            }
-            ConfirmAction::PullPlaylists => {
-                if !self.config.is_ipod() {
-                    // a Walkman: AudioMuse's own preview and confirm
-                    self.do_audiomuse();
-                    return;
-                }
-                let mut config = self.config.clone();
-                self.spawn("Pulling playlists", move |p| {
-                    let _ = config.refresh_drives();
-                    let mut status = |msg: &str| p(msg, 0, 0);
-                    TaskResult::PlaylistsPulled(crate::playlists::pull_ipod(&config, &mut status))
-                });
-            }
-            ConfirmAction::ApplyPlaylists => {
-                let Some(plan) = self.confirm.playlists.take() else {
-                    self.screen = self.overlay_back();
-                    self.confirm.action = ConfirmAction::None;
-                    return;
-                };
-                let mut config = self.config.clone();
-                self.spawn("Writing playlists", move |p| {
-                    let done = confirmed::write_playlists(&mut config, &plan, p);
-                    TaskResult::Logs {
-                        title: "Playlists updated".into(),
-                        rescan: done.is_ok(),
-                        logs: done.unwrap_or_else(|why| vec![why]),
-                    }
-                });
-            }
+        let action = std::mem::take(&mut self.confirm.action);
+        self.screen = self.overlay_back();
+        match action {
+            ConfirmAction::None => {}
+            ConfirmAction::Sync | ConfirmAction::SyncLarge => self.start_sync(),
+            ConfirmAction::Cleanup => self.start_cleanup(),
+            ConfirmAction::Scrobbles => self.start_scrobbles(),
+            ConfirmAction::AudioMuse => self.start_audiomuse(),
+            ConfirmAction::PullPlaylists if self.config.is_ipod() => self.pull_playlists(),
+            // a Walkman: AudioMuse's own preview and confirm
+            ConfirmAction::PullPlaylists => self.do_audiomuse(),
+            ConfirmAction::ApplyPlaylists => self.write_playlists(),
             ConfirmAction::LikesApply => self.start_likes_apply(false),
-            ConfirmAction::IpodDb => {
-                let mut config = self.config.clone();
-                self.spawn("Rebuilding iTunesDB", move |p| {
-                    let _ = config.refresh_drives();
-                    let result = sync::rebuild_ipod_database(&config, p);
-                    TaskResult::Logs {
-                        title: if result.failed == 0 {
-                            "iTunesDB rebuilt".into()
-                        } else {
-                            "iTunesDB not rebuilt".into()
-                        },
-                        logs: result.logs,
-                        rescan: false,
-                    }
-                });
-            }
+            ConfirmAction::IpodDb => self.start_ipod_db(),
+            ConfirmAction::Eject => self.start_eject(),
             ConfirmAction::DeleteOldCredentials => {
                 self.toast = match crate::credentials::delete_old_file() {
                     Ok(()) => "old credentials file deleted".into(),
                     Err(e) => format!("could not delete it: {e}"),
                 };
-                self.screen = self.overlay_back();
             }
-            ConfirmAction::InstallUpdate => {
-                self.screen = self.overlay_back();
-                self.install_update();
-            }
+            ConfirmAction::InstallUpdate => self.install_update(),
             ConfirmAction::Restart => {
-                self.screen = self.overlay_back();
                 self.restart = true;
                 self.should_quit = true;
             }
             ConfirmAction::MoveSecrets => {
-                self.screen = self.overlay_back();
                 let answer = std::mem::take(&mut self.confirm.move_to);
                 self.move_secrets(&answer);
             }
-            ConfirmAction::ArchiveOldCopy => {
-                self.screen = self.overlay_back();
-                if let Some(old) = self.confirm.old_copy.take() {
-                    self.spawn("Archiving the old copy", move |p| {
-                        p("Asking 1Password...", 0, 0);
-                        let done = secrets::discard(&old).map_err(|t| t.to_string());
-                        TaskResult::OldCopyArchived(done)
-                    });
-                }
-            }
-            ConfirmAction::CopySelection => {
-                self.screen = self.overlay_back();
-                self.copy_selection();
-            }
-            ConfirmAction::Eject => {
-                if self.busy {
-                    self.toast = "wait for the current task to finish before ejecting".into();
-                    self.screen = self.overlay_back();
-                } else {
-                    match eject::player_volumes(&self.config) {
-                        Err(why) => {
-                            self.toast = why;
-                            self.screen = self.overlay_back();
-                        }
-                        Ok(volumes) => {
-                            let mut config = self.config.clone();
-                            let name = config.device_name();
-                            self.spawn("Ejecting", move |p| {
-                                let result = eject::eject_volumes(&volumes, p);
-                                if !result.ok {
-                                    return TaskResult::Logs {
-                                        title: "Eject failed".into(),
-                                        logs: result.logs,
-                                        rescan: false,
-                                    };
-                                }
-                                // rescan so the dashboard shows it disconnected, then
-                                // list the players still plugged in to choose from
-                                p("Looking for players...", 0, 0);
-                                let _ = config.refresh_drives();
-                                let devices = config.detect_devices();
-                                let report =
-                                    sync::build_scan_report(&config, sync::ScanOpts::CATALOG, p);
-                                TaskResult::Ejected {
-                                    name,
-                                    notes: PlayerNotes::read(&config, &report),
-                                    scanned: Scanned::new(config, report),
-                                    devices,
-                                }
-                            });
-                        }
-                    }
-                }
-            }
-            ConfirmAction::None => self.screen = self.overlay_back(),
+            ConfirmAction::ArchiveOldCopy => self.archive_old_copy(),
+            ConfirmAction::CopySelection => self.copy_selection(),
         }
-        self.confirm.action = ConfirmAction::None;
     }
 
     fn cancel_confirm(&mut self) {
