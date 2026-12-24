@@ -87,6 +87,14 @@ Every screen is drawn from the same pieces, in `src/ui`, which knows nothing abo
 - `theme.rs` names every colour. Only the artwork (`sprites`, `ferry`, `night`, `rain`, `badge`) mixes its own. The Devices screen keeps the terminal's own background and colours on purpose.
 - `widgets.rs` has the page layout, keycaps and key rows, panels, popups, the field to type in, bars and check boxes.
 
+`src/tui.rs` has `App`, the main loop and which screen gets the keys. What a screen shows, the keys it takes and what its tasks lead to are in its own file in `src/tui`:
+
+- `dashboard`, `preview`, `devices`, `likes_screen`, `settings_screen` (with `accounts` and `updates`), `welcome`, `progress` and `text`, a page of lines. `actions` has what the menu does without a screen of its own. Choose music and Podcasts draw themselves (`src/picker.rs`, `src/podcast`); `choose` and `podcasts` open them.
+- `task` starts a background task and takes in its result, `confirm` asks for a yes, and `prompt` asks for something typed.
+- A row of Settings, what a prompt asks for and a task are enums (`settings::SettingId`, `settings::PromptKind`, `TaskKind`), so a new one does not compile until it has its value and its action.
+
+What a yes to a sync, a cleanup or new playlists then does is in `src/sync/confirmed.rs`, without any screen. It scans again first, and removes nothing that the preview did not show.
+
 ## What the tests cover
 
 All without live hardware or live servers:
@@ -101,6 +109,7 @@ All without live hardware or live servers:
 - the secret stores (`src/secrets.rs`): moves between the file, a keychain kept in memory and a stand-in for 1Password's `op` (`tests/fake_op.py`, needs `python3`), with refusals, hangs and lost items. Tests never touch the real ones;
 - `.env` setting account variables only;
 - ListenBrainz listen payloads and feedback parsing, and scrobble batching that keeps unsent rows;
+- a confirmed sync or cleanup: it stops when it would remove a file the preview did not show, or when the library is gone;
 - how every screen looks, words and colours, at two window sizes (`src/ui/snapshot.rs`, saved in `tests/screens`). They are drawn with the clock stopped (`src/util/clock.rs`) and only on a Mac;
 - the Devices screen (plugged vs saved players, sprite and list layouts, rows and pages in `src/tui/tiles.rs`) and the sprites themselves.
 
