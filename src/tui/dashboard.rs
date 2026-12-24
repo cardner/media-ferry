@@ -9,7 +9,8 @@ use ratatui::widgets::{List, ListItem, ListState, Padding, Paragraph};
 use ratatui::Frame;
 
 use super::likes_screen::likes_summary_lines;
-use super::{update_line, App};
+use super::updates::update_line;
+use super::App;
 use crate::badge;
 use crate::catalog;
 use crate::sprites;
