@@ -13,6 +13,8 @@ use crate::util::{atomic, clock, format, ProgressFn};
 use crate::walkman::{self, DetectedDevice, SyncSettings};
 
 pub mod confirmed;
+#[cfg(test)]
+mod today_tests;
 
 const MANAGED_PLAYLISTS: &[&str] = &["liked songs.m3u8", "liked songs.m3u"];
 

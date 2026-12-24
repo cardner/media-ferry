@@ -110,6 +110,7 @@ All without live hardware or live servers:
 - `.env` setting account variables only;
 - ListenBrainz listen payloads and feedback parsing, and scrobble batching that keeps unsent rows;
 - a confirmed sync or cleanup: it stops when it would remove a file the preview did not show, or when the library is gone;
+- what a sync does today, written down whole, for a Cinder, stock and Android Walkman, an iPod with Apple's software and one with RockWheel, and a Zune in memory (`src/sync/today_tests.rs`): every removal, move and copy, and what is on the player afterwards. Moving sync code never changes these;
 - how every screen looks, words and colours, at two window sizes (`src/ui/snapshot.rs`, saved in `tests/screens`). They are drawn with the clock stopped (`src/util/clock.rs`) and only on a Mac;
 - the Devices screen (plugged vs saved players, sprite and list layouts, rows and pages in `src/tui/tiles.rs`) and the sprites themselves.
 
