@@ -58,11 +58,140 @@ pub enum Kind {
     /// Typed in a pop-up, where `-` clears it.
     Clearable,
     /// Flips at once.
-    Switch,
-    /// Picked from a list: `choices`.
-    Choice,
+    Flip,
+    /// Picked from a list: `Choice::list`.
+    Pick,
     /// Only shown.
-    Info,
+    Show,
+}
+
+/// Names a row, by what is behind it. `tui` has a value and an action for each,
+/// and does not compile without them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SettingId {
+    /// Typed in a pop-up.
+    Typed(PromptKind),
+    /// Picked from a list: `Choice::list`.
+    Choice(Choice),
+    /// Flips at once.
+    Switch(Switch),
+    /// Starts something or opens a screen.
+    Job(Job),
+    /// Only shown.
+    Info(Info),
+}
+
+/// What the pop-up asks for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PromptKind {
+    /// The first run's music folder, which is no row of Settings.
+    #[default]
+    FirstFolder,
+    /// The 1Password vault to move secrets to, no row either.
+    Vault,
+    MusicFolder,
+    PlaylistFolder,
+    Excluded,
+    Name,
+    InternalMax,
+    SdMax,
+    PodcastMax,
+    /// Where the player's music is, typed when it is not found.
+    Internal,
+    Sd,
+    ZuneKeys,
+    ZuneFfmpeg,
+    Workers,
+    Account(Account),
+}
+
+/// An address, name or secret of an account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Account {
+    ListenBrainzToken,
+    ListenBrainzUrl,
+    AudioMuseUrl,
+    AudioMuseToken,
+    NavidromeUrl,
+    NavidromeKey,
+    NavidromeUser,
+    NavidromePassword,
+    PodcastIndexKey,
+    PodcastIndexSecret,
+    FanartKey,
+}
+
+impl Account {
+    /// Its name in the credentials file (`credentials::Credentials`).
+    pub fn field(self) -> &'static str {
+        match self {
+            Account::ListenBrainzToken => "listenbrainz_token",
+            Account::ListenBrainzUrl => "listenbrainz_url",
+            Account::AudioMuseUrl => "audiomuse_url",
+            Account::AudioMuseToken => "audiomuse_token",
+            Account::NavidromeUrl => "navidrome_url",
+            Account::NavidromeKey => "navidrome_api_key",
+            Account::NavidromeUser => "navidrome_user",
+            Account::NavidromePassword => "navidrome_password",
+            Account::PodcastIndexKey => "podcastindex_key",
+            Account::PodcastIndexSecret => "podcastindex_secret",
+            Account::FanartKey => "fanart_key",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Choice {
+    DeviceKind,
+    IpodFirmware,
+    Destination,
+    ZuneLossless,
+    SecretStore,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Switch {
+    PodcastsByShow,
+    SameVolume,
+    UpdateCheck,
+    Sync(SyncStep),
+}
+
+/// What a sync also does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SyncStep {
+    Likes,
+    Navidrome,
+    AudioMuse,
+    /// On the player's profile, unlike the others.
+    ListenBrainzPlays,
+    PodcastFeeds,
+    ArtistPictures,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Job {
+    IndexLibrary,
+    IndexLibraryFull,
+    IndexPlayer,
+    OtherPlayers,
+    ChooseMusic,
+    Podcasts,
+    FindPlayer,
+    CheckZune,
+    CheckListenBrainz,
+    DeleteOldCredentials,
+    InstallUpdate,
+    Restart,
+    ReleaseNotes,
+    CheckForUpdate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Info {
+    CredentialsFile,
+    Version,
+    DataFolder,
 }
 
 /// What decides whether a row has a use now.
@@ -83,7 +212,7 @@ pub struct Facts {
 
 #[derive(Debug)]
 pub struct Row {
-    pub id: &'static str,
+    pub id: SettingId,
     pub section: Section,
     pub group: &'static str,
     pub label: &'static str,
@@ -95,7 +224,7 @@ pub struct Row {
 const fn row(
     section: Section,
     group: &'static str,
-    id: &'static str,
+    id: SettingId,
     label: &'static str,
     kind: Kind,
     help: &'static str,
@@ -138,175 +267,174 @@ impl Row {
     }
 }
 
-use Kind::{Choice as Pick, Clearable, Info, Open, Run, Switch, Text};
+use Kind::{Clearable, Flip, Open, Pick, Run, Show, Text};
 use Section::{About, Accounts, Library, Player, Sync};
 
-/// Every row, in the order shown. A new one goes here, and gets its value and
-/// action in `tui`.
+/// Every row, in the order shown.
 pub const ROWS: &[Row] = &[
-    row(Library, "Folders", "source_dir", "Music folder", Text,
+    row(Library, "Folders", SettingId::Typed(PromptKind::MusicFolder), "Music folder", Text,
         "Your music library: the folder with a folder for each artist. A sync copies from it and never changes the music in it."),
-    row(Library, "Folders", "playlist_dir", "Playlist folder", Text,
+    row(Library, "Folders", SettingId::Typed(PromptKind::PlaylistFolder), "Playlist folder", Text,
         "Where your .m3u and .m3u8 playlists are. It can be the same folder as your music."),
-    row(Library, "What is left out", "excluded", "Excluded albums", Text,
+    row(Library, "What is left out", SettingId::Typed(PromptKind::Excluded), "Excluded albums", Text,
         "Albums and artists that are never copied, separated by commas."),
-    row(Library, "Index", "index_library", "Update the index", Run("run"),
+    row(Library, "Index", SettingId::Job(Job::IndexLibrary), "Update the index", Run("run"),
         "Reads new and changed folders, so a sync knows about them. Do this after adding music."),
-    row(Library, "Index", "index_library_full", "Read everything again", Run("run"),
+    row(Library, "Index", SettingId::Job(Job::IndexLibraryFull), "Read everything again", Run("run"),
         "Goes through the whole library. Slower; use it when tags changed but the files kept their dates."),
 
-    row(Player, "This player", "name", "Name", Text, "What Media Ferry calls this player."),
-    row(Player, "This player", "known", "Other players", Open,
+    row(Player, "This player", SettingId::Typed(PromptKind::Name), "Name", Text, "What Media Ferry calls this player."),
+    row(Player, "This player", SettingId::Job(Job::OtherPlayers), "Other players", Open,
         "The players you have used here. Opens the list to choose another."),
-    row(Player, "This player", "kind", "Type", Pick,
+    row(Player, "This player", SettingId::Choice(Choice::DeviceKind), "Type", Pick,
         "Which kind of player this is. It decides how music, playlists and likes are written."),
-    row(Player, "This player", "ipod_firmware", "iPod firmware", Pick,
+    row(Player, "This player", SettingId::Choice(Choice::IpodFirmware), "iPod firmware", Pick,
         "The system the iPod runs. Automatic reads it from the iPod.").only(|f| f.ipod),
-    row(Player, "This player", "ipod_by_show", "List iTunes podcasts by show", Switch,
+    row(Player, "This player", SettingId::Switch(Switch::PodcastsByShow), "List iTunes podcasts by show", Flip,
         "For 1st to 3rd generation iPods, which have no Podcasts menu: a playlist per show, and shows under Composers.")
         .only(|f| f.early_ipod),
-    row(Player, "Music", "selection", "Music on this player", Open,
+    row(Player, "Music", SettingId::Job(Job::ChooseMusic), "Music on this player", Open,
         "Choose the artists, albums and playlists this player gets."),
-    row(Player, "Music", "podcasts", "Podcasts", Open,
+    row(Player, "Music", SettingId::Job(Job::Podcasts), "Podcasts", Open,
         "Choose the shows this player gets, and how many episodes.").only(|f| f.ipod || f.zune),
-    row(Player, "Music", "index_walkman", "Index the player", Run("run"),
+    row(Player, "Music", SettingId::Job(Job::IndexPlayer), "Index the player", Run("run"),
         "Reads what is on the player now."),
-    row(Player, "Storage", "dest", "Copy music to", Pick,
+    row(Player, "Storage", SettingId::Choice(Choice::Destination), "Copy music to", Pick,
         "The player's own memory or its SD card. Automatic uses the card when there is one.")
         .only(|f| f.card_slot),
-    row(Player, "Storage", "internal_max", "Limit, in GB", Text,
+    row(Player, "Storage", SettingId::Typed(PromptKind::InternalMax), "Limit, in GB", Text,
         "The most space to use in the player's own memory. 0 uses what is free."),
-    row(Player, "Storage", "sd_max", "SD card limit, in GB", Text,
+    row(Player, "Storage", SettingId::Typed(PromptKind::SdMax), "SD card limit, in GB", Text,
         "The most space to use on the SD card. 0 uses what is free.").only(|f| f.card_slot),
-    row(Player, "Storage", "podcast_max", "Podcast limit, in GB", Text,
+    row(Player, "Storage", SettingId::Typed(PromptKind::PodcastMax), "Podcast limit, in GB", Text,
         "The most space podcasts may use. 0 is no limit.").only(|f| f.ipod || f.zune),
-    row(Player, "Connection", "detect", "Find the player", Run("look"),
+    row(Player, "Connection", SettingId::Job(Job::FindPlayer), "Find the player", Run("look"),
         "Looks for the player again, and goes back to finding it by itself."),
-    row(Player, "Connection", "internal", "Music folder on it", Text,
+    row(Player, "Connection", SettingId::Typed(PromptKind::Internal), "Music folder on it", Text,
         "Where the player's music is on this computer. Found by itself; type a path only if that is wrong."),
-    row(Player, "Connection", "sd", "Music folder on its SD card", Text,
+    row(Player, "Connection", SettingId::Typed(PromptKind::Sd), "Music folder on its SD card", Text,
         "Where the SD card's music is on this computer. Found by itself.").only(|f| f.card_slot),
-    row(Player, "Connection", "same_volume", "Allow the library's own drive", Switch,
+    row(Player, "Connection", SettingId::Switch(Switch::SameVolume), "Allow the library's own drive", Flip,
         "Syncs even if the player's folder is on the drive your library is on. Off, such a sync is refused.")
         .only(|f| !f.zune),
-    row(Player, "Zune", "zune_check", "Test the connection", Run("test"),
+    row(Player, "Zune", SettingId::Job(Job::CheckZune), "Test the connection", Run("test"),
         "Opens the Zune and signs in to it. Writes nothing.").only(|f| f.zune),
-    row(Player, "Zune", "zune_keys", "Key file", Clearable,
+    row(Player, "Zune", SettingId::Typed(PromptKind::ZuneKeys), "Key file", Clearable,
         "The key file you supply, which a Zune needs. Cleared, it is ~/.mtpz-data.").only(|f| f.zune),
-    row(Player, "Zune", "zune_lossless", "Lossless music goes on as", Pick,
+    row(Player, "Zune", SettingId::Choice(Choice::ZuneLossless), "Lossless music goes on as", Pick,
         "AAC takes about a quarter of the space of WMA Lossless. Changing it sends those songs again.")
         .only(|f| f.zune),
-    row(Player, "Zune", "zune_ffmpeg", "ffmpeg", Clearable,
+    row(Player, "Zune", SettingId::Typed(PromptKind::ZuneFfmpeg), "ffmpeg", Clearable,
         "Converts music a Zune cannot play. Cleared, one is found for you.").only(|f| f.zune),
 
-    row(Accounts, "ListenBrainz", "lb_token", "Token", Clearable,
+    row(Accounts, "ListenBrainz", SettingId::Typed(PromptKind::Account(Account::ListenBrainzToken)), "Token", Clearable,
         "For likes and plays. Paste it from your ListenBrainz profile page. It is checked, then hidden."),
-    row(Accounts, "ListenBrainz", "lb_user", "User", Run("check"),
+    row(Accounts, "ListenBrainz", SettingId::Job(Job::CheckListenBrainz), "User", Run("check"),
         "Whose token it is. Checks the saved token with the server."),
-    row(Accounts, "ListenBrainz", "lb_url", "Server", Clearable,
+    row(Accounts, "ListenBrainz", SettingId::Typed(PromptKind::Account(Account::ListenBrainzUrl)), "Server", Clearable,
         "Only for a server of your own. Cleared, it is the public one."),
-    row(Accounts, "AudioMuse", "am_url", "Server", Clearable, "The address of your AudioMuse server, for its mixes."),
-    row(Accounts, "AudioMuse", "am_token", "Token", Clearable, "Only if your AudioMuse server asks for one."),
-    row(Accounts, "Navidrome", "nd_url", "Server", Clearable,
+    row(Accounts, "AudioMuse", SettingId::Typed(PromptKind::Account(Account::AudioMuseUrl)), "Server", Clearable, "The address of your AudioMuse server, for its mixes."),
+    row(Accounts, "AudioMuse", SettingId::Typed(PromptKind::Account(Account::AudioMuseToken)), "Token", Clearable, "Only if your AudioMuse server asks for one."),
+    row(Accounts, "Navidrome", SettingId::Typed(PromptKind::Account(Account::NavidromeUrl)), "Server", Clearable,
         "The address of your Navidrome, or another OpenSubsonic server, for its playlists."),
-    row(Accounts, "Navidrome", "nd_key", "API key", Clearable,
+    row(Accounts, "Navidrome", SettingId::Typed(PromptKind::Account(Account::NavidromeKey)), "API key", Clearable,
         "Made in Navidrome 0.65 or later. With one, no password is needed."),
-    row(Accounts, "Navidrome", "nd_user", "User", Clearable, "Only for a server without API keys."),
-    row(Accounts, "Navidrome", "nd_password", "Password", Clearable,
+    row(Accounts, "Navidrome", SettingId::Typed(PromptKind::Account(Account::NavidromeUser)), "User", Clearable, "Only for a server without API keys."),
+    row(Accounts, "Navidrome", SettingId::Typed(PromptKind::Account(Account::NavidromePassword)), "Password", Clearable,
         "Only for a server without API keys, such as Navidrome before 0.65."),
-    row(Accounts, "Podcast Index", "pi_key", "Key", Clearable,
+    row(Accounts, "Podcast Index", SettingId::Typed(PromptKind::Account(Account::PodcastIndexKey)), "Key", Clearable,
         "Optional and free, from api.podcastindex.org. Podcast searches then cover it as well as Apple's directory."),
-    row(Accounts, "Podcast Index", "pi_secret", "Secret", Clearable, "Comes with the Podcast Index key."),
-    row(Accounts, "fanart.tv", "fanart_key", "Key", Clearable,
+    row(Accounts, "Podcast Index", SettingId::Typed(PromptKind::Account(Account::PodcastIndexSecret)), "Secret", Clearable, "Comes with the Podcast Index key."),
+    row(Accounts, "fanart.tv", SettingId::Typed(PromptKind::Account(Account::FanartKey)), "Key", Clearable,
         "Optional and free, from fanart.tv. Finds more artist pictures for a Zune HD."),
-    row(Accounts, "Where secrets are kept", "secret_store", "Keep secrets in", Pick,
+    row(Accounts, "Where secrets are kept", SettingId::Choice(Choice::SecretStore), "Keep secrets in", Pick,
         "Where tokens, keys and passwords are saved. They are copied and checked before the old ones go."),
-    row(Accounts, "Where secrets are kept", "creds_file", "Credentials file", Info,
+    row(Accounts, "Where secrets are kept", SettingId::Info(Info::CredentialsFile), "Credentials file", Show,
         "Addresses and user names are always in this file. It is never on the player."),
-    row(Accounts, "Where secrets are kept", "old_creds", "Old credentials file", Run("delete"),
+    row(Accounts, "Where secrets are kept", SettingId::Job(Job::DeleteOldCredentials), "Old credentials file", Run("delete"),
         "From before the app was renamed. It holds accounts that differ from the ones saved now.")
         .only(|f| f.old_credentials),
 
-    row(Sync, "Each sync also does", "step_likes", "Likes", Switch,
+    row(Sync, "Each sync also does", SettingId::Switch(Switch::Sync(SyncStep::Likes)), "Likes", Flip,
         "Brings likes on the player and on ListenBrainz together."),
-    row(Sync, "Each sync also does", "step_navidrome", "Navidrome playlists", Switch,
+    row(Sync, "Each sync also does", SettingId::Switch(Switch::Sync(SyncStep::Navidrome)), "Navidrome playlists", Flip,
         "Puts your Navidrome playlists on the iPod.").only(|f| f.ipod),
-    row(Sync, "Each sync also does", "step_audiomuse", "AudioMuse mixes", Switch,
+    row(Sync, "Each sync also does", SettingId::Switch(Switch::Sync(SyncStep::AudioMuse)), "AudioMuse mixes", Flip,
         "Puts AudioMuse's mixes on the iPod.").only(|f| f.ipod),
-    row(Sync, "Each sync also does", "step_lb_plays", "ListenBrainz play counts", Switch,
+    row(Sync, "Each sync also does", SettingId::Switch(Switch::Sync(SyncStep::ListenBrainzPlays)), "ListenBrainz play counts", Flip,
         "Shows your ListenBrainz play counts on the iPod.").only(|f| f.ipod),
-    row(Sync, "Each sync also does", "step_podcast_feeds", "Check podcast feeds", Switch,
+    row(Sync, "Each sync also does", SettingId::Switch(Switch::Sync(SyncStep::PodcastFeeds)), "Check podcast feeds", Flip,
         "Looks for new episodes of the shows on this player.").only(|f| f.ipod || f.zune),
-    row(Sync, "Each sync also does", "step_artist_pictures", "Missing artist pictures", Switch,
+    row(Sync, "Each sync also does", SettingId::Switch(Switch::Sync(SyncStep::ArtistPictures)), "Missing artist pictures", Flip,
         "Downloads pictures for artists your library has none for.").only(|f| f.zune_hd),
-    row(Sync, "Speed", "workers", "Files copied at once", Text,
+    row(Sync, "Speed", SettingId::Typed(PromptKind::Workers), "Files copied at once", Text,
         "1 suits most players. Try 2 or more for a fast SD card."),
 
-    row(About, "Media Ferry", "version", "Version", Info, "The version you are running."),
-    row(About, "Updates", "update_install", "Install update", Run("install"),
+    row(About, "Media Ferry", SettingId::Info(Info::Version), "Version", Show, "The version you are running."),
+    row(About, "Updates", SettingId::Job(Job::InstallUpdate), "Install update", Run("install"),
         "Downloads and checks the new version, then puts it in place of this one. Your settings are kept.")
         .only(|f| f.update),
-    row(About, "Updates", "update_restart", "Restart Media Ferry", Run("restart"),
+    row(About, "Updates", SettingId::Job(Job::Restart), "Restart Media Ferry", Run("restart"),
         "The new version is in place, and starts when you open Media Ferry again.").only(|f| f.replaced),
-    row(About, "Updates", "update_notes", "What's new", Open, "The new version's release notes.")
+    row(About, "Updates", SettingId::Job(Job::ReleaseNotes), "What's new", Open, "The new version's release notes.")
         .only(|f| f.update),
-    row(About, "Updates", "update_now", "Check for updates", Run("check"),
+    row(About, "Updates", SettingId::Job(Job::CheckForUpdate), "Check for updates", Run("check"),
         "Asks GitHub for the latest version. Nothing about you, your music or your players is sent."),
-    row(About, "Updates", "update_check", "Check when it opens", Switch,
+    row(About, "Updates", SettingId::Switch(Switch::UpdateCheck), "Check when it opens", Flip,
         "Looks for a new version in the background, at most once a day. It is only installed when you say so."),
-    row(About, "Files", "data_folder", "Data folder", Info,
+    row(About, "Files", SettingId::Info(Info::DataFolder), "Data folder", Show,
         "Settings, the index of your music, logs and downloads."),
 ];
 
-/// The list behind a `Kind::Choice` row: what is saved, its name, and a word
-/// about it.
-pub fn choices(id: &str) -> &'static [(&'static str, &'static str, &'static str)] {
-    match id {
-        "kind" => &[
-            (
-                "cinder",
-                "Cinder Walkman",
-                "NW-A50 series and others with Cinder",
-            ),
-            (
-                "android-walkman",
-                "Android Walkman",
-                "ZX500, A100, A300, ZX700, WM1AM2",
-            ),
-            (
-                "stock",
-                "Stock Walkman",
-                "NW-WM1A and others with Sony's own system",
-            ),
-            ("ipod", "iPod", ""),
-            ("zune", "Zune", "Zune HD and the older Zunes"),
-        ],
-        "ipod_firmware" => &[
-            ("auto", "Automatic", "read it from the iPod"),
-            ("stock", "Apple's own", ""),
-            ("repriseos", "RepriseOS", ""),
-            ("rockbox", "Rockbox", ""),
-            ("rockwheel", "RockWheel", ""),
-        ],
-        "dest" => &[
-            ("auto", "Automatic", "the SD card when there is one"),
-            ("internal", "The player's memory", ""),
-            ("sd", "The SD card", ""),
-        ],
-        "zune_lossless" => &[
-            ("aac", "AAC 256k", "about a quarter of the space"),
-            ("wmal", "WMA Lossless", "nothing is lost"),
-        ],
-        "secret_store" => &[
-            ("file", "The credentials file", "only you can read it"),
-            (
-                "keychain",
-                "The system keychain",
-                "Keychain, or Credential Manager on Windows",
-            ),
-            ("1password", "1Password", "needs its command-line tool"),
-        ],
-        _ => &[],
+impl Choice {
+    /// What is saved, its name, and a word about it.
+    pub fn list(self) -> &'static [(&'static str, &'static str, &'static str)] {
+        match self {
+            Choice::DeviceKind => &[
+                (
+                    "cinder",
+                    "Cinder Walkman",
+                    "NW-A50 series and others with Cinder",
+                ),
+                (
+                    "android-walkman",
+                    "Android Walkman",
+                    "ZX500, A100, A300, ZX700, WM1AM2",
+                ),
+                (
+                    "stock",
+                    "Stock Walkman",
+                    "NW-WM1A and others with Sony's own system",
+                ),
+                ("ipod", "iPod", ""),
+                ("zune", "Zune", "Zune HD and the older Zunes"),
+            ],
+            Choice::IpodFirmware => &[
+                ("auto", "Automatic", "read it from the iPod"),
+                ("stock", "Apple's own", ""),
+                ("repriseos", "RepriseOS", ""),
+                ("rockbox", "Rockbox", ""),
+                ("rockwheel", "RockWheel", ""),
+            ],
+            Choice::Destination => &[
+                ("auto", "Automatic", "the SD card when there is one"),
+                ("internal", "The player's memory", ""),
+                ("sd", "The SD card", ""),
+            ],
+            Choice::ZuneLossless => &[
+                ("aac", "AAC 256k", "about a quarter of the space"),
+                ("wmal", "WMA Lossless", "nothing is lost"),
+            ],
+            Choice::SecretStore => &[
+                ("file", "The credentials file", "only you can read it"),
+                (
+                    "keychain",
+                    "The system keychain",
+                    "Keychain, or Credential Manager on Windows",
+                ),
+                ("1password", "1Password", "needs its command-line tool"),
+            ],
+        }
     }
 }
 
@@ -322,14 +450,15 @@ pub struct Status {
 #[derive(Clone, Debug, Default)]
 pub struct Loaded {
     pub facts: Facts,
-    pub values: HashMap<&'static str, String>,
+    pub values: HashMap<SettingId, String>,
     pub status: [Status; 5],
 }
 
-/// An open `Kind::Choice` list.
+/// An open `Kind::Pick` list.
 #[derive(Clone, Debug)]
 pub struct Choosing {
     pub row: &'static Row,
+    list: Choice,
     pub at: usize,
 }
 
@@ -339,12 +468,12 @@ pub struct Choosing {
 pub struct Page {
     section: Section,
     /// The highlighted row of each section, by id: rows come and go.
-    rows: [&'static str; 5],
+    rows: [Option<SettingId>; 5],
     query: String,
     /// Keys go to the search field.
     typing: bool,
     /// The highlighted search result.
-    found: &'static str,
+    found: Option<SettingId>,
     pub choosing: Option<Choosing>,
     pub loaded: Option<Loaded>,
 }
@@ -356,18 +485,18 @@ pub enum Act {
     Leave,
     /// ⏎ on this row.
     Change(&'static Row),
-    /// This was picked for the row.
-    Picked(&'static Row, &'static str),
+    /// This was picked from the list.
+    Picked(Choice, &'static str),
 }
 
 impl Page {
     /// Goes to a row, and its section.
-    pub fn go_to(&mut self, id: &str) {
+    pub fn go_to(&mut self, id: SettingId) {
         if let Some(row) = ROWS.iter().find(|r| r.id == id) {
             self.query.clear();
             self.typing = false;
             self.section = row.section;
-            self.rows[row.section as usize] = row.id;
+            self.rows[row.section as usize] = Some(row.id);
         }
     }
 
@@ -392,11 +521,11 @@ impl Page {
             true => self.rows[self.section as usize],
             false => self.found,
         };
-        shown.iter().position(|r| r.id == id).unwrap_or(0)
+        shown.iter().position(|r| Some(r.id) == id).unwrap_or(0)
     }
 
     fn highlight(&mut self, row: Option<&&'static Row>) {
-        let id = row.map_or("", |r| r.id);
+        let id = row.map(|r| r.id);
         if self.query.trim().is_empty() {
             self.rows[self.section as usize] = id;
         } else {
@@ -410,12 +539,15 @@ impl Page {
         self.section = section;
     }
 
+    /// Opens a row's list, at what is saved.
     pub fn choose(&mut self, row: &'static Row, current: &str) {
-        let at = choices(row.id)
-            .iter()
-            .position(|(value, ..)| *value == current);
+        let SettingId::Choice(list) = row.id else {
+            return;
+        };
+        let at = list.list().iter().position(|(value, ..)| *value == current);
         self.choosing = Some(Choosing {
             row,
+            list,
             at: at.unwrap_or(0),
         });
     }
@@ -433,11 +565,11 @@ impl Page {
                 KeyCode::Enter | KeyCode::Down => self.typing = false,
                 KeyCode::Backspace => {
                     self.query.pop();
-                    self.found = "";
+                    self.found = None;
                 }
                 KeyCode::Char(c) if !c.is_control() => {
                     self.query.push(c);
-                    self.found = "";
+                    self.found = None;
                 }
                 _ => {}
             }
@@ -475,13 +607,13 @@ impl Page {
         let Some(open) = self.choosing.as_mut() else {
             return Act::Nothing;
         };
-        let list = choices(open.row.id);
+        let list = open.list.list();
         match code {
             KeyCode::Up | KeyCode::Char('k') => open.at = open.at.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => open.at = (open.at + 1).min(list.len() - 1),
             KeyCode::Esc | KeyCode::Char('q') => self.choosing = None,
             KeyCode::Enter => {
-                let picked = Act::Picked(open.row, list[open.at].0);
+                let picked = Act::Picked(open.list, list[open.at].0);
                 self.choosing = None;
                 return picked;
             }
@@ -612,10 +744,10 @@ fn action(row: &Row, value: &str) -> &'static str {
         Kind::Run(word) => word,
         Kind::Open => "open",
         Kind::Text | Kind::Clearable => "change",
-        Kind::Switch if value.starts_with("on") => "turn off",
-        Kind::Switch => "turn on",
-        Kind::Choice => "pick",
-        Kind::Info => "",
+        Kind::Flip if value.starts_with("on") => "turn off",
+        Kind::Flip => "turn on",
+        Kind::Pick => "pick",
+        Kind::Show => "",
     }
 }
 
@@ -649,7 +781,7 @@ fn draw_rows(frame: &mut Frame, area: Rect, page: &Page, loaded: &Loaded) {
             lines.push(Line::from(Span::styled(head, bold(GROUP))));
             last = Some((row.section, row.group));
         }
-        let value = loaded.values.get(row.id).map_or("", String::as_str);
+        let value = loaded.values.get(&row.id).map_or("", String::as_str);
         let here = i == at && !page.typing;
         if i == at {
             from = lines.len();
@@ -683,8 +815,8 @@ fn row_lines(
     let base = theme::row(here);
     let value_w = width.saturating_sub(label_w + 3).max(4);
     let (shown, color) = match (row.kind, value) {
-        (Kind::Switch, v) if v.starts_with("on") => (format!("● {v}"), GREEN),
-        (Kind::Switch, v) => (format!("○ {v}"), MUTED),
+        (Kind::Flip, v) if v.starts_with("on") => (format!("● {v}"), GREEN),
+        (Kind::Flip, v) => (format!("○ {v}"), MUTED),
         (_, "(empty)") => ("not set".to_string(), FAINT),
         (_, v) if v.contains("not encrypted") => (v.to_string(), AMBER),
         (_, v) => (v.to_string(), TEXT),
@@ -732,7 +864,7 @@ fn row_lines(
 }
 
 fn draw_list(frame: &mut Frame, area: Rect, open: &Choosing) {
-    let list = choices(open.row.id);
+    let list = open.list.list();
     let name_w = list.iter().map(|c| c.1.width()).max().unwrap_or(0) + 3;
     let note_w = list.iter().map(|c| c.2.width()).max().unwrap_or(0);
     // the borders, a gap and the keys
@@ -783,7 +915,7 @@ mod tests {
         ..CARD
     };
 
-    fn ids(page: &Page, facts: &Facts) -> Vec<&'static str> {
+    fn ids(page: &Page, facts: &Facts) -> Vec<SettingId> {
         page.shown(facts).iter().map(|r| r.id).collect()
     }
 
@@ -798,9 +930,17 @@ mod tests {
     fn every_row_is_there_once_with_its_words() {
         let mut seen = std::collections::HashSet::new();
         for row in ROWS {
-            assert!(seen.insert(row.id), "{} twice", row.id);
+            assert!(seen.insert(row.id), "{:?} twice", row.id);
             assert!(!row.help.is_empty() && !row.label.is_empty());
-            assert_eq!(row.kind == Kind::Choice, !choices(row.id).is_empty());
+            // ⏎ does what the name says it does
+            let fits = match row.id {
+                SettingId::Typed(_) => matches!(row.kind, Kind::Text | Kind::Clearable),
+                SettingId::Choice(_) => row.kind == Kind::Pick,
+                SettingId::Switch(_) => row.kind == Kind::Flip,
+                SettingId::Job(_) => matches!(row.kind, Kind::Run(_) | Kind::Open),
+                SettingId::Info(_) => row.kind == Kind::Show,
+            };
+            assert!(fits, "{:?}", row.id);
             for hint in ["⏎", "(", "- clears"] {
                 assert!(!row.label.contains(hint), "{}", row.label);
             }
@@ -817,33 +957,56 @@ mod tests {
     #[test]
     fn rows_for_other_players_are_hidden() {
         let mut page = Page::default();
-        page.go_to("name");
+        page.go_to(SettingId::Typed(PromptKind::Name));
         let (walkman, ipod, hd) = (ids(&page, &CARD), ids(&page, &IPOD), ids(&page, &HD));
-        assert!(walkman.contains(&"sd") && !walkman.contains(&"zune_keys"));
-        assert!(!walkman.contains(&"podcasts") && !walkman.contains(&"ipod_firmware"));
-        assert!(ipod.contains(&"ipod_firmware") && !ipod.contains(&"dest"));
-        assert!(hd.contains(&"zune_keys") && hd.contains(&"podcasts") && !hd.contains(&"sd_max"));
-        page.go_to("step_likes");
-        assert!(ids(&page, &HD).contains(&"step_artist_pictures"));
+        assert!(
+            walkman.contains(&SettingId::Typed(PromptKind::Sd))
+                && !walkman.contains(&SettingId::Typed(PromptKind::ZuneKeys))
+        );
+        assert!(
+            !walkman.contains(&SettingId::Job(Job::Podcasts))
+                && !walkman.contains(&SettingId::Choice(Choice::IpodFirmware))
+        );
+        assert!(
+            ipod.contains(&SettingId::Choice(Choice::IpodFirmware))
+                && !ipod.contains(&SettingId::Choice(Choice::Destination))
+        );
+        assert!(
+            hd.contains(&SettingId::Typed(PromptKind::ZuneKeys))
+                && hd.contains(&SettingId::Job(Job::Podcasts))
+                && !hd.contains(&SettingId::Typed(PromptKind::SdMax))
+        );
+        page.go_to(SettingId::Switch(Switch::Sync(SyncStep::Likes)));
+        assert!(
+            ids(&page, &HD).contains(&SettingId::Switch(Switch::Sync(SyncStep::ArtistPictures)))
+        );
         let classic = Facts {
             zune_hd: false,
             ..HD
         };
-        assert!(!ids(&page, &classic).contains(&"step_artist_pictures"));
-        assert!(ids(&page, &classic).contains(&"step_podcast_feeds"));
+        assert!(!ids(&page, &classic)
+            .contains(&SettingId::Switch(Switch::Sync(SyncStep::ArtistPictures))));
+        assert!(
+            ids(&page, &classic).contains(&SettingId::Switch(Switch::Sync(SyncStep::PodcastFeeds)))
+        );
     }
 
     #[test]
     fn search_finds_rows_by_their_help_and_esc_clears_it_first() {
         let mut page = Page::default();
-        page.go_to("workers");
+        page.go_to(SettingId::Typed(PromptKind::Workers));
         // only the help says this
         typed(&mut page, "openSUBSONIC", &CARD);
-        assert_eq!(ids(&page, &CARD), ["nd_url"]);
+        assert_eq!(
+            ids(&page, &CARD),
+            [SettingId::Typed(PromptKind::Account(Account::NavidromeUrl))]
+        );
         // digits and letters are typed, not keys
         assert!(page.typing && page.section() == Section::Sync);
         page.key(KeyCode::Enter, &CARD);
-        assert!(matches!(page.key(KeyCode::Enter, &CARD), Act::Change(r) if r.id == "nd_url"));
+        assert!(
+            matches!(page.key(KeyCode::Enter, &CARD), Act::Change(r) if r.id == SettingId::Typed(PromptKind::Account(Account::NavidromeUrl)))
+        );
         assert!(matches!(page.key(KeyCode::Esc, &CARD), Act::Nothing));
         assert_eq!(page.section(), Section::Sync);
         assert!(matches!(page.key(KeyCode::Esc, &CARD), Act::Leave));
@@ -854,7 +1017,11 @@ mod tests {
         assert!(matches!(page.key(KeyCode::Enter, &CARD), Act::Nothing));
         page.key(KeyCode::Esc, &CARD);
         typed(&mut page, "accounts token", &CARD);
-        assert!(ids(&page, &CARD).starts_with(&["lb_token"]));
+        assert!(
+            ids(&page, &CARD).starts_with(&[SettingId::Typed(PromptKind::Account(
+                Account::ListenBrainzToken
+            ))])
+        );
     }
 
     #[test]
@@ -865,14 +1032,16 @@ mod tests {
             page.key(KeyCode::Down, &IPOD);
         }
         assert!(
-            matches!(page.key(KeyCode::Enter, &IPOD), Act::Change(r) if r.id == "ipod_firmware")
+            matches!(page.key(KeyCode::Enter, &IPOD), Act::Change(r) if r.id == SettingId::Choice(Choice::IpodFirmware))
         );
         page.key(KeyCode::Down, &IPOD);
         page.key(KeyCode::Right, &IPOD);
         assert_eq!(page.section(), Section::Accounts);
         page.key(KeyCode::Left, &IPOD);
         // the same row, though it is at another place for this player
-        assert!(matches!(page.key(KeyCode::Enter, &CARD), Act::Change(r) if r.id == "selection"));
+        assert!(
+            matches!(page.key(KeyCode::Enter, &CARD), Act::Change(r) if r.id == SettingId::Job(Job::ChooseMusic))
+        );
         page.key(KeyCode::Char('1'), &CARD);
         page.key(KeyCode::Left, &CARD);
         assert_eq!(page.section(), Section::About, "round the end");
@@ -881,10 +1050,16 @@ mod tests {
     #[test]
     fn a_list_starts_at_what_is_saved() {
         let mut page = Page::default();
-        let row = ROWS.iter().find(|r| r.id == "dest").unwrap();
+        let row = ROWS
+            .iter()
+            .find(|r| r.id == SettingId::Choice(Choice::Destination))
+            .unwrap();
         page.choose(row, "internal");
         page.key(KeyCode::Down, &CARD);
-        assert!(matches!(page.key(KeyCode::Enter, &CARD), Act::Picked(r, "sd") if r.id == "dest"));
+        assert!(matches!(
+            page.key(KeyCode::Enter, &CARD),
+            Act::Picked(Choice::Destination, "sd")
+        ));
         page.choose(row, "internal");
         assert!(matches!(page.key(KeyCode::Esc, &CARD), Act::Nothing));
         assert!(page.choosing.is_none());
@@ -912,7 +1087,9 @@ mod tests {
         loaded.facts.replaced = true;
         loaded.status[0].text = "4210 tracks".into();
         let long = "/Volumes/名前 with a long name/that goes on/and on/and on/to its very END";
-        loaded.values.insert("source_dir", long.into());
+        loaded
+            .values
+            .insert(SettingId::Typed(PromptKind::MusicFolder), long.into());
         for (w, h) in [(140, 40), (100, 16), (99, 24), (80, 20), (60, 10), (40, 12)] {
             for row in ROWS.iter().filter(|r| r.applies(&loaded.facts)) {
                 let mut page = Page::default();
@@ -921,13 +1098,13 @@ mod tests {
                 let start: String = row.label.chars().take(9).collect();
                 assert!(
                     body.contains(&format!("▸ {start}")),
-                    "{w}x{h} {}\n{body}",
+                    "{w}x{h} {:?}\n{body}",
                     row.id
                 );
                 let help = row.help.split(' ').next().unwrap();
-                assert!(body.contains(help), "{w}x{h} {}\n{body}", row.id);
+                assert!(body.contains(help), "{w}x{h} {:?}\n{body}", row.id);
                 page.choose(row, "");
-                if row.kind == Kind::Choice {
+                if row.kind == Kind::Pick {
                     text(&page, &loaded, w, h);
                 }
             }

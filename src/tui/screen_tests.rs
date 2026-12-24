@@ -3,10 +3,11 @@
 //! their own code.
 
 use super::*;
+use crate::settings::{Account, Choice, Info, PromptKind, SettingId};
 use std::collections::{BTreeMap, HashMap};
 
 use super::preview::{shrink_note, PreviewRow};
-use super::task::ProgressUnit;
+use super::task::{ProgressUnit, TaskKind};
 use crate::credentials::Credentials;
 use crate::likes::{self, SinkPlan, SourceView, TrackMeta};
 use crate::selection::{Mode, Rule, Selection};
@@ -272,11 +273,20 @@ fn screens_look_settings() {
     // what this computer says of itself
     let loaded = app.page.loaded.as_mut().unwrap();
     for (id, value) in [
-        ("version", "0.0.0 · installed"),
-        ("data_folder", "/Users/demo/Media Ferry"),
-        ("creds_file", "/Users/demo/Media Ferry/credentials.json"),
-        ("source_dir", "/Volumes/MEDIA/Music"),
-        ("playlist_dir", "/Volumes/MEDIA/Playlists"),
+        (SettingId::Info(Info::Version), "0.0.0 · installed"),
+        (SettingId::Info(Info::DataFolder), "/Users/demo/Media Ferry"),
+        (
+            SettingId::Info(Info::CredentialsFile),
+            "/Users/demo/Media Ferry/credentials.json",
+        ),
+        (
+            SettingId::Typed(PromptKind::MusicFolder),
+            "/Volumes/MEDIA/Music",
+        ),
+        (
+            SettingId::Typed(PromptKind::PlaylistFolder),
+            "/Volumes/MEDIA/Playlists",
+        ),
     ] {
         loaded.values.insert(id, value.into());
     }
@@ -295,7 +305,10 @@ fn screens_look_settings() {
         );
         both(name, &app);
     }
-    let row = settings::ROWS.iter().find(|r| r.id == "dest").unwrap();
+    let row = settings::ROWS
+        .iter()
+        .find(|r| r.id == SettingId::Choice(Choice::Destination))
+        .unwrap();
     app.page.choose(row, "sd");
     small("settings-list", &app);
 }
@@ -375,7 +388,7 @@ fn screens_look_questions() {
     let mut app = app();
     app.screen = Screen::Prompt;
     app.prompt.label = "Music library folder".into();
-    app.prompt.kind = "source_dir".into();
+    app.prompt.kind = PromptKind::MusicFolder;
     app.prompt.typed = "/Volumes/MEDIA/音楽/Library".into();
     app.prompt.cursor = 15;
     small("prompt", &app);
@@ -385,7 +398,7 @@ fn screens_look_questions() {
     app.prompt.cursor = app.prompt.typed.chars().count();
     small("prompt-long", &app);
     app.prompt.typed = "/Volumes/MEDIA/音楽/Library".into();
-    app.prompt.kind = "lb_token".into();
+    app.prompt.kind = PromptKind::Account(Account::ListenBrainzToken);
     app.prompt.cursor = app.prompt.typed.chars().count();
     small("prompt-secret", &app);
     app.screen = Screen::Dashboard;
@@ -403,7 +416,7 @@ fn screens_look_progress() {
     app.screen = Screen::Loading;
     let ago = |secs: u64| Some(clock.now - Duration::from_secs(secs));
     let started = Progress {
-        title: "Scanning".into(),
+        kind: TaskKind::Other("Scanning"),
         message: "Detecting Walkman...".into(),
         started: ago(3),
         ..Progress::default()
@@ -413,7 +426,7 @@ fn screens_look_progress() {
 
     // a copy with the space it takes on the player
     let copying = Progress {
-        title: "Syncing".into(),
+        kind: TaskKind::Sync,
         message: "Copying playlists".into(),
         lines: vec![
             "Plan: 13 to copy, 41 to remove".into(),
@@ -444,7 +457,7 @@ fn screens_look_progress() {
     small("progress-overflow", &app);
 
     *app.progress.lock().unwrap() = Progress {
-        title: "Indexing library".into(),
+        kind: TaskKind::IndexLibrary,
         message: "library: Aurora Vale/Night Ferry".into(),
         done: 12,
         total: 400,

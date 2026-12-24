@@ -62,11 +62,11 @@ use likes_screen::{draw_likes, LikesView};
 use pictures::{measure_cells, show_pictures, COVERS, IMAGE_PROTOCOL, PLACEMENTS};
 use podcasts::{draw_podcasts, PodcastNote};
 use preview::{draw_preview, ChangesKey, PreviewPage};
-use progress::{draw_progress, is_updating, ArtCache};
+use progress::{draw_progress, ArtCache};
 use prompt::{draw_prompt, PromptState};
 use scanned::{PlayerNotes, Scanned};
 use settings_screen::draw_settings;
-use task::{Progress, TaskResult};
+use task::{Progress, TaskKind, TaskResult};
 use text::{draw_text, TextView};
 use welcome::draw_welcome;
 
@@ -259,7 +259,7 @@ impl App {
 
     fn do_index_library(&mut self, full: bool) {
         let config = self.config.clone();
-        self.spawn("Indexing library", move |p| {
+        self.spawn(TaskKind::IndexLibrary, move |p| {
             let result = sync::index_library(&config, full, p);
             TaskResult::Logs {
                 title: "Library index".into(),
@@ -271,7 +271,7 @@ impl App {
 
     fn do_index_walkman(&mut self) {
         let config = self.config.clone();
-        self.spawn("Indexing Walkman", move |p| {
+        self.spawn(TaskKind::IndexPlayer, move |p| {
             let result = sync::index_walkman(&config, p);
             TaskResult::Logs {
                 title: "Walkman index".into(),
@@ -397,7 +397,7 @@ impl App {
         if self.busy || self.screen == Screen::Loading {
             if matches!(key.code, KeyCode::Char('q') | KeyCode::Esc) {
                 // its download can be stopped without leaving
-                if is_updating(&self.progress.lock().unwrap()) {
+                if self.progress.lock().unwrap().kind == TaskKind::Update {
                     self.updates.cancel.store(true, Ordering::Relaxed);
                     return;
                 }
@@ -613,6 +613,7 @@ pub fn run() -> Result<Next> {
 
 #[cfg(test)]
 mod tests {
+    use crate::settings::{PromptKind, SettingId};
     use std::time::Instant;
 
     use super::*;
@@ -676,7 +677,7 @@ mod tests {
                 "{kind}: {body}"
             );
             // the progress screen, with numbers that are due to be read again
-            app.begin("Syncing");
+            app.begin(TaskKind::Sync);
             {
                 let mut p = app.progress.lock().unwrap();
                 assert!(p.dest_total > 0, "{kind}");
@@ -767,7 +768,9 @@ mod tests {
         // Settings names the drive as the task found it
         app.open_settings();
         app.load_settings();
-        let named = app.page.loaded.as_ref().unwrap().values["internal"].clone();
+        let named = app.page.loaded.as_ref().unwrap().values
+            [&SettingId::Typed(PromptKind::Internal)]
+            .clone();
         assert!(named.ends_with(']'), "{named}");
         app.say_mounts(false);
         assert!(app.toast.starts_with(&named), "{}", app.toast);

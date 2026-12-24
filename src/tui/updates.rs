@@ -1,13 +1,13 @@
 //! Offering a new version, putting it in place and starting it.
 
+use crate::settings::{Job, SettingId};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use anyhow::Result;
 
 use super::confirm::ConfirmAction;
-use super::progress::UPDATING;
-use super::task::TaskResult;
+use super::task::{TaskKind, TaskResult};
 use super::{App, Screen};
 use crate::secrets::Store;
 use crate::update;
@@ -68,7 +68,7 @@ impl App {
         };
         let cancel = Arc::clone(&self.updates.cancel);
         cancel.store(false, Ordering::Relaxed);
-        self.spawn(UPDATING, move |p| {
+        self.spawn(TaskKind::Update, move |p| {
             let source = update::Source::of_this_app();
             let program = crate::paths::program_dir();
             let done = update::install(&source, &new, &program, &cancel, p);
@@ -80,7 +80,7 @@ impl App {
         match result {
             Ok(()) => {
                 self.updates.replaced = Some(version);
-                self.page.go_to("update_restart");
+                self.page.go_to(SettingId::Job(Job::Restart));
                 self.ask_to_restart();
             }
             Err(why) if why == update::CANCELLED => self.toast = "update cancelled".into(),
@@ -167,7 +167,7 @@ mod tests {
         assert!(!app.busy && app.toast == "cancelled");
 
         // esc stops the download, not the app
-        app.begin(UPDATING);
+        app.begin(TaskKind::Update);
         press(&mut app, KeyCode::Esc);
         assert!(!app.should_quit);
         assert!(app

@@ -1,6 +1,7 @@
 //! The first screen: the player and its space, what a sync would change, and
 //! the menu.
 
+use crate::settings::{Account, Job, PromptKind, SettingId};
 use crossterm::event::KeyCode;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -93,7 +94,9 @@ impl App {
             "settings" => self.open_settings(),
             "devices" => self.open_devices(),
             "accounts" => {
-                self.page.go_to("lb_token");
+                self.page.go_to(SettingId::Typed(PromptKind::Account(
+                    Account::ListenBrainzToken,
+                )));
                 self.open_settings();
             }
             _ => self.toast = format!("not implemented: {action}"),
@@ -115,8 +118,8 @@ impl App {
             KeyCode::Enter => self.dispatch(ACTIONS[self.menu].2),
             KeyCode::Char('u') if update_line(self).is_some() => {
                 self.page.go_to(match self.updates.replaced {
-                    Some(_) => "update_restart",
-                    None => "update_install",
+                    Some(_) => SettingId::Job(Job::Restart),
+                    None => SettingId::Job(Job::InstallUpdate),
                 });
                 self.open_settings();
             }
@@ -827,6 +830,7 @@ fn menu_item_style(selected: bool, enabled: bool) -> Style {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::SyncStep;
     use crate::tui::draw;
     use crate::tui::settings_screen::{sync_step_on, sync_step_value, toggle_sync_step};
     use crate::tui::testing::{render, settings_app};
@@ -883,22 +887,22 @@ mod tests {
             "Navidrome is iPod-only"
         );
         // Sync's switches: likes and Navidrome on, AudioMuse off; each flips
-        assert!(sync_step_on(&config, "step_likes"));
-        assert!(sync_step_on(&config, "step_navidrome"));
-        assert!(!sync_step_on(&config, "step_audiomuse"));
-        assert_eq!(sync_step_value(&config, "step_navidrome"), "on");
+        assert!(sync_step_on(&config, SyncStep::Likes));
+        assert!(sync_step_on(&config, SyncStep::Navidrome));
+        assert!(!sync_step_on(&config, SyncStep::AudioMuse));
+        assert_eq!(sync_step_value(&config, SyncStep::Navidrome), "on");
         config.credentials.navidrome_api_key.clear();
-        let idle = sync_step_value(&config, "step_navidrome");
+        let idle = sync_step_value(&config, SyncStep::Navidrome);
         assert_eq!(idle, "on, but Navidrome is not set up");
-        for kind in [
-            "step_likes",
-            "step_navidrome",
-            "step_audiomuse",
-            "step_lb_plays",
+        for step in [
+            SyncStep::Likes,
+            SyncStep::Navidrome,
+            SyncStep::AudioMuse,
+            SyncStep::ListenBrainzPlays,
         ] {
-            let was = sync_step_on(&config, kind);
-            assert_eq!(toggle_sync_step(&mut config, kind), !was, "{kind}");
-            assert_eq!(sync_step_on(&config, kind), !was, "{kind}");
+            let was = sync_step_on(&config, step);
+            assert_eq!(toggle_sync_step(&mut config, step), !was, "{step:?}");
+            assert_eq!(sync_step_on(&config, step), !was, "{step:?}");
         }
         assert!(
             !config
@@ -974,7 +978,7 @@ mod tests {
         let body = render(&app, 120, 40);
         assert!(body.contains("none — an iPod has no card slot"), "{body}");
         assert!(body.contains("Rebuild the iPod database"), "{body}");
-        app.page.go_to("internal_max");
+        app.page.go_to(SettingId::Typed(PromptKind::InternalMax));
         app.open_settings();
         app.load_settings();
         let body = render(&app, 120, 60);
@@ -1014,7 +1018,9 @@ mod tests {
         assert!(ACTIONS
             .iter()
             .any(|(k, _, a, g)| *k == "4" && *a == "choose" && *g == "Sync"));
-        assert!(crate::settings::ROWS.iter().any(|r| r.id == "selection"));
+        assert!(crate::settings::ROWS
+            .iter()
+            .any(|r| r.id == SettingId::Job(Job::ChooseMusic)));
     }
 
     #[test]

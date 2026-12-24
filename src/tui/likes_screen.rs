@@ -10,7 +10,7 @@ use ratatui::Frame;
 
 use super::confirm::ConfirmAction;
 use super::progress::{liked_covers, tagged_line};
-use super::task::TaskResult;
+use super::task::{TaskKind, TaskResult};
 use super::{draw_page_header, App, Screen};
 use crate::likes;
 use crate::sync;
@@ -64,12 +64,11 @@ impl App {
         let mut session = self.likes.session.take().unwrap_or_default();
         let config = self.config.clone();
         let progress = Arc::clone(&self.progress);
-        let title = if dry_run {
-            "Likes dry run"
-        } else {
-            "Applying likes"
+        let kind = match dry_run {
+            true => TaskKind::LikesDryRun,
+            false => TaskKind::LikesApply,
         };
-        self.spawn(title, move |p| {
+        self.spawn(kind, move |p| {
             let mut status = |msg: &str| p(msg, 0, 0);
             if session.plan.is_none() {
                 session.refresh(&mut status);

@@ -8,6 +8,8 @@ use super::accounts::is_reference;
 use super::settings_screen::limit;
 use super::task::TaskResult;
 use super::{App, Screen};
+use crate::credentials::Credentials;
+use crate::settings::{Account, PromptKind};
 use crate::storage;
 use crate::ui::theme::{AMBER, MUTED};
 use crate::ui::widgets::Form;
@@ -17,7 +19,7 @@ use crate::walkman;
 #[derive(Default)]
 pub(super) struct PromptState {
     pub(super) label: String,
-    pub(super) kind: String,
+    pub(super) kind: PromptKind,
     pub(super) typed: String,
     /// In characters, not bytes.
     pub(super) cursor: usize,
@@ -44,12 +46,12 @@ impl PromptState {
 }
 
 impl App {
-    pub(super) fn prompt(&mut self, label: &str, kind: &str) {
+    pub(super) fn prompt(&mut self, label: &str, kind: PromptKind) {
         self.remember_parent();
         let typed = prompt_seed(self, kind);
         self.prompt = PromptState {
             label: label.into(),
-            kind: kind.into(),
+            kind,
             cursor: typed.chars().count(),
             typed,
         };
@@ -57,77 +59,38 @@ impl App {
     }
 
     pub(super) fn apply_prompt(&mut self) {
-        let kind = self.prompt.kind.clone();
+        let kind = self.prompt.kind;
         let answer = self.prompt.typed.trim().to_string();
         let back = self.overlay_back();
-        if kind == "op_vault" {
-            self.screen = back;
-            self.ask_to_move(format!("1password {answer}"));
-            return;
-        }
-        // an empty list of albums is one to save
-        if answer.is_empty() && kind != "excluded" {
+        // an empty vault is the usual one, and an empty list of albums is one to save
+        let may_be_empty = matches!(kind, PromptKind::Vault | PromptKind::Excluded);
+        if answer.is_empty() && !may_be_empty {
             self.screen = back;
             return;
         }
-        match kind.as_str() {
-            "first_dir" => {
+        match kind {
+            PromptKind::Vault => {
                 self.screen = back;
-                self.try_first_folder(&answer);
-                return;
+                return self.ask_to_move(format!("1password {answer}"));
             }
-            "source_dir" | "playlist_dir" => {
+            PromptKind::FirstFolder => {
                 self.screen = back;
-                self.set_folder(&kind, &answer);
-                return;
+                return self.try_first_folder(&answer);
             }
-            "name" => self.config.set_device_name(&answer),
-            "dest" => {
-                let v = answer.to_ascii_lowercase();
-                if !matches!(v.as_str(), "internal" | "sd" | "auto") {
-                    self.toast = "use internal, sd, or auto".into();
-                    self.screen = Screen::Settings;
-                    return;
-                }
-                self.config.set_dest(&v);
+            PromptKind::MusicFolder | PromptKind::PlaylistFolder => {
+                self.screen = back;
+                return self.set_folder(kind == PromptKind::MusicFolder, &answer);
             }
-            "kind" => {
-                let Some(v) = walkman::canonical_device_kind(&answer) else {
-                    self.toast = "use cinder, android-walkman, stock, ipod, zune, or an iPod firmware (rockwheel, rockbox, repriseos, ipod-stock)".into();
-                    self.screen = Screen::Settings;
-                    return;
-                };
-                self.config.set_device_kind(v);
-                if let Some(fw) = walkman::canonical_ipod_firmware(&answer) {
-                    self.config.settings.active_profile_mut().ipod_firmware = fw.to_string();
-                }
-            }
-            "ipod_firmware" => {
-                if !self.config.is_ipod() {
-                    self.toast = "only an iPod has a firmware sub-type".into();
-                    self.screen = Screen::Settings;
-                    return;
-                }
-                let v = answer.trim().to_ascii_lowercase();
-                let saved = match crate::ipod::Firmware::parse_setting(&v) {
-                    Some(fw) => fw.name().to_string(),
-                    None if v == "auto" => String::new(),
-                    None => {
-                        self.toast = format!("use {}", crate::ipod::tags::FIRMWARE_CHOICES);
-                        self.screen = Screen::Settings;
-                        return;
-                    }
-                };
-                self.config.settings.active_profile_mut().ipod_firmware = saved;
-            }
-            "internal" | "sd" => {
+            PromptKind::Account(account) => return self.set_account(account, &answer, back),
+            PromptKind::Name => self.config.set_device_name(&answer),
+            PromptKind::Internal | PromptKind::Sd => {
                 let refusal = self.config.guard().refusal(&answer);
                 if let Some(why) = refusal.as_ref().filter(|r| r.is_final()) {
                     self.toast = format!("not saved: {why}");
                     self.screen = back;
                     return;
                 }
-                if kind == "sd" {
+                if kind == PromptKind::Sd {
                     self.config.set_sd_drive(&answer);
                 } else {
                     self.config.set_internal_drive(&answer);
@@ -136,40 +99,30 @@ impl App {
                     self.toast = format!("saved, but: {why}");
                 }
             }
-            "internal_max" => {
+            PromptKind::InternalMax => {
                 if let Ok(n) = answer.parse() {
                     self.config.set_internal_max_gb(n);
                 }
             }
-            "sd_max" => {
+            PromptKind::SdMax => {
                 if let Ok(n) = answer.parse() {
                     self.config.set_sd_max_gb(n);
                 }
             }
-            "zune_ffmpeg" => {
-                let v = if answer.trim() == "-" {
-                    String::new()
-                } else {
-                    answer.trim().to_string()
-                };
-                self.config.settings.zune_ffmpeg = v;
+            PromptKind::ZuneFfmpeg => {
+                self.config.settings.zune_ffmpeg = unless_cleared(&answer).into();
                 self.toast = crate::zune::convert::status(&self.config.settings.zune_ffmpeg);
             }
-            "zune_keys" => {
-                let v = if answer.trim() == "-" {
-                    String::new()
-                } else {
-                    answer.trim().to_string()
-                };
-                self.config.settings.zune_key_file = v;
+            PromptKind::ZuneKeys => {
+                self.config.settings.zune_key_file = unless_cleared(&answer).into();
                 self.toast = crate::zune::keys::status(&self.config.settings.zune_key_file);
             }
-            "workers" => {
+            PromptKind::Workers => {
                 if let Ok(n) = answer.parse::<u32>() {
                     self.config.settings.copy_workers = n.max(1);
                 }
             }
-            "podcast_max" => match answer.parse::<f64>() {
+            PromptKind::PodcastMax => match answer.parse::<f64>() {
                 Ok(n) if n.is_finite() && n >= 0.0 => {
                     self.config.settings.active_profile_mut().podcasts.max_gb = n;
                     self.refresh_podcast_note();
@@ -181,84 +134,7 @@ impl App {
                     return;
                 }
             },
-            "excluded" => self.config.settings.excluded_albums = answer,
-            "lb_token" => {
-                if self.busy {
-                    return;
-                }
-                if answer == CLEAR || is_reference(&answer) {
-                    self.screen = back;
-                    let (value, done) = if answer == CLEAR {
-                        ("", "ListenBrainz token cleared")
-                    } else {
-                        (answer.as_str(), "saved — ⏎ on ListenBrainz user checks it")
-                    };
-                    self.save_accounts(
-                        &[("listenbrainz_token", value), ("listenbrainz_user", "")],
-                        done.into(),
-                    );
-                    return;
-                }
-                self.check_token(answer);
-                return;
-            }
-            "nd_key" => {
-                if self.busy {
-                    return;
-                }
-                if answer == CLEAR || is_reference(&answer) {
-                    self.screen = back;
-                    let (value, done) = if answer == CLEAR {
-                        ("", "Navidrome API key cleared")
-                    } else {
-                        (answer.as_str(), "saved")
-                    };
-                    self.save_accounts(&[("navidrome_api_key", value)], done.into());
-                    return;
-                }
-                self.check_navidrome_key(answer);
-                return;
-            }
-            "pi_key" | "pi_secret" => {
-                if self.busy {
-                    return;
-                }
-                let value = if answer == CLEAR { "" } else { answer.as_str() };
-                self.screen = back;
-                let done = if value.is_empty() { "cleared" } else { "saved" };
-                self.save_accounts(&[(credential_field(&kind), value)], done.into());
-                // in another store it is still being saved
-                if self.busy || value.is_empty() || self.toast != done {
-                    return;
-                }
-                let creds = &self.config.credentials;
-                self.toast = match creds.podcastindex() {
-                    Some((key, secret)) => {
-                        self.spawn("Checking Podcast Index", move |p| {
-                            p("Contacting Podcast Index...", 0, 0);
-                            TaskResult::PodcastIndexChecked(crate::podcast::search::check_index(
-                                key, secret,
-                            ))
-                        });
-                        return;
-                    }
-                    None if !creds.has("podcastindex_key") => {
-                        "saved — it needs the Podcast Index key too".into()
-                    }
-                    None => "saved — it needs the Podcast Index secret too".into(),
-                };
-                return;
-            }
-            "lb_url" | "am_url" | "am_token" | "nd_url" | "nd_user" | "nd_password"
-            | "fanart_key" => {
-                let field = credential_field(&kind);
-                let value = if answer == CLEAR { "" } else { answer.as_str() };
-                let done = if value.is_empty() { "cleared" } else { "saved" };
-                self.screen = back;
-                self.save_accounts(&[(field, value)], done.into());
-                return;
-            }
-            _ => {}
+            PromptKind::Excluded => self.config.settings.excluded_albums = answer,
         }
         if self.save_settings() && self.toast.is_empty() {
             self.toast = "saved".into();
@@ -266,9 +142,63 @@ impl App {
         self.screen = back;
     }
 
+    /// Saves an account's address, name or secret, or clears it. What its server
+    /// can check is checked first.
+    fn set_account(&mut self, account: Account, answer: &str, back: Screen) {
+        use Account::{ListenBrainzToken, NavidromeKey, PodcastIndexKey, PodcastIndexSecret};
+        let checked = matches!(
+            account,
+            ListenBrainzToken | NavidromeKey | PodcastIndexKey | PodcastIndexSecret
+        );
+        if checked && self.busy {
+            return;
+        }
+        let value = unless_cleared(answer);
+        // where 1Password has a secret is saved as it is
+        let secret = !value.is_empty() && !is_reference(value);
+        match account {
+            ListenBrainzToken if secret => return self.check_token(value.into()),
+            NavidromeKey if secret => return self.check_navidrome_key(value.into()),
+            _ => self.screen = back,
+        }
+        let done = match (account, value.is_empty()) {
+            (ListenBrainzToken, true) => "ListenBrainz token cleared",
+            (ListenBrainzToken, false) => "saved — ⏎ on ListenBrainz user checks it",
+            (NavidromeKey, true) => "Navidrome API key cleared",
+            (_, true) => "cleared",
+            (_, false) => "saved",
+        };
+        let mut pairs = vec![(account.field(), value)];
+        if account == ListenBrainzToken {
+            pairs.push(("listenbrainz_user", ""));
+        }
+        self.save_accounts(&pairs, done.into());
+        // in another store it is still being saved
+        let saved = !self.busy && !value.is_empty() && self.toast == done;
+        if saved && matches!(account, PodcastIndexKey | PodcastIndexSecret) {
+            self.check_podcast_index();
+        }
+    }
+
+    /// Tries the Podcast Index key and secret just saved, once there are both.
+    fn check_podcast_index(&mut self) {
+        let creds = &self.config.credentials;
+        if let Some((key, secret)) = creds.podcastindex() {
+            self.spawn("Checking Podcast Index", move |p| {
+                p("Contacting Podcast Index...", 0, 0);
+                TaskResult::PodcastIndexChecked(crate::podcast::search::check_index(key, secret))
+            });
+            return;
+        }
+        self.toast = match creds.has("podcastindex_key") {
+            false => "saved — it needs the Podcast Index key too".into(),
+            true => "saved — it needs the Podcast Index secret too".into(),
+        };
+    }
+
     /// Saves the library or playlist folder once it is one that can be used,
     /// then counts the library's songs, so a wrong folder shows at once.
-    fn set_folder(&mut self, kind: &str, typed: &str) {
+    fn set_folder(&mut self, library: bool, typed: &str) {
         if self.busy {
             self.toast = "wait for the current task to finish".into();
             return;
@@ -282,7 +212,7 @@ impl App {
             }
         };
         let settings = &mut self.config.settings;
-        let field = if kind == "source_dir" {
+        let field = if library {
             &mut settings.source_dir
         } else {
             &mut settings.playlist_dir
@@ -290,7 +220,7 @@ impl App {
         let before = std::mem::replace(field, path);
         if !self.save_settings() {
             let settings = &mut self.config.settings;
-            if kind == "source_dir" {
+            if library {
                 settings.source_dir = before;
             } else {
                 settings.playlist_dir = before;
@@ -299,12 +229,12 @@ impl App {
         }
         if !there {
             self.toast = "saved, but not connected now".into();
-        } else if kind == "source_dir" {
-            let library = self.config.source_dir();
+        } else if library {
+            let folder = self.config.source_dir();
             self.spawn("Checking the library folder", move |p| {
                 p("Counting songs...", 0, 0);
                 let time = std::time::Duration::from_secs(5);
-                let (songs, all) = storage::count_audio(&library, 10_000, time);
+                let (songs, all) = storage::count_audio(&folder, 10_000, time);
                 TaskResult::LibraryCounted(songs, all)
             });
         } else {
@@ -358,54 +288,54 @@ fn delete_at(buf: &str, cursor: usize) -> (String, usize) {
     (chars.into_iter().collect(), cursor.min(len))
 }
 
-pub(super) fn prompt_seed(app: &App, kind: &str) -> String {
+/// What the box starts with: what is saved now.
+pub(super) fn prompt_seed(app: &App, kind: PromptKind) -> String {
+    let config = &app.config;
+    let limit = |of| limit(config, of).to_string();
     match kind {
-        // Secrets start empty: paste a new one, or type - to clear.
-        kind if is_secret_prompt(kind) => String::new(),
-        "first_dir" => String::new(),
-        "lb_url" => app.config.credentials.listenbrainz_url.clone(),
-        "nd_url" => app.config.credentials.navidrome_url.clone(),
-        "nd_user" => app.config.credentials.navidrome_user.clone(),
-        "am_url" => app.config.credentials.audiomuse_url.clone(),
-        "internal" => app.config.internal_drive(),
-        "sd" => app.config.sd_drive(),
-        "source_dir" => app.config.source_dir(),
-        "playlist_dir" => app.config.playlist_dir(),
-        "name" => app.config.device_name(),
-        "excluded" => app.config.settings.excluded_albums.clone(),
-        "workers" => app.config.settings.copy_workers.to_string(),
-        "internal_max" | "sd_max" | "podcast_max" => limit(&app.config, kind).to_string(),
-        "zune_keys" => app.config.settings.zune_key_file.clone(),
-        "zune_ffmpeg" => app.config.settings.zune_ffmpeg.clone(),
-        _ => String::new(),
+        PromptKind::FirstFolder | PromptKind::Vault => String::new(),
+        PromptKind::MusicFolder => config.source_dir(),
+        PromptKind::PlaylistFolder => config.playlist_dir(),
+        PromptKind::Excluded => config.settings.excluded_albums.clone(),
+        PromptKind::Name => config.device_name(),
+        PromptKind::InternalMax => limit(|p| p.internal_max_gb),
+        PromptKind::SdMax => limit(|p| p.sd_max_gb),
+        PromptKind::PodcastMax => limit(|p| p.podcasts.max_gb),
+        PromptKind::Internal => config.internal_drive(),
+        PromptKind::Sd => config.sd_drive(),
+        PromptKind::ZuneKeys => config.settings.zune_key_file.clone(),
+        PromptKind::ZuneFfmpeg => config.settings.zune_ffmpeg.clone(),
+        PromptKind::Workers => config.settings.copy_workers.to_string(),
+        PromptKind::Account(account) => match account {
+            Account::ListenBrainzUrl => config.credentials.listenbrainz_url.clone(),
+            Account::AudioMuseUrl => config.credentials.audiomuse_url.clone(),
+            Account::NavidromeUrl => config.credentials.navidrome_url.clone(),
+            Account::NavidromeUser => config.credentials.navidrome_user.clone(),
+            // secrets start empty: paste a new one, or type - to clear
+            Account::ListenBrainzToken
+            | Account::AudioMuseToken
+            | Account::NavidromeKey
+            | Account::NavidromePassword
+            | Account::PodcastIndexKey
+            | Account::PodcastIndexSecret
+            | Account::FanartKey => String::new(),
+        },
     }
 }
 
-/// Typed into a credential prompt to clear the saved value.
+/// Typed into a prompt to clear the saved value.
 pub(super) const CLEAR: &str = "-";
 
-pub(super) fn credential_field(kind: &str) -> &'static str {
-    match kind {
-        "lb_token" => "listenbrainz_token",
-        "lb_url" => "listenbrainz_url",
-        "am_url" => "audiomuse_url",
-        "am_token" => "audiomuse_token",
-        "nd_url" => "navidrome_url",
-        "nd_user" => "navidrome_user",
-        "nd_password" => "navidrome_password",
-        "nd_key" => "navidrome_api_key",
-        "pi_key" => "podcastindex_key",
-        "pi_secret" => "podcastindex_secret",
-        "fanart_key" => "fanart_key",
-        _ => "",
+fn unless_cleared(answer: &str) -> &str {
+    match answer {
+        CLEAR => "",
+        value => value,
     }
 }
 
-pub(super) fn is_secret_prompt(kind: &str) -> bool {
-    matches!(
-        kind,
-        "lb_token" | "am_token" | "nd_password" | "nd_key" | "pi_key" | "pi_secret" | "fanart_key"
-    )
+/// Whether what is typed is hidden.
+pub(super) fn is_secret_prompt(kind: PromptKind) -> bool {
+    matches!(kind, PromptKind::Account(account) if Credentials::is_secret(account.field()))
 }
 
 pub(super) fn draw_prompt(frame: &mut Frame, area: Rect, app: &App) {
@@ -415,7 +345,7 @@ pub(super) fn draw_prompt(frame: &mut Frame, area: Rect, app: &App) {
         words: &[(&app.prompt.label, MUTED)],
         typed: &app.prompt.typed,
         cursor: app.prompt.cursor,
-        hidden: is_secret_prompt(&app.prompt.kind),
+        hidden: is_secret_prompt(app.prompt.kind),
         keys: &[
             ("⏎", "save"),
             ("esc", "cancel"),
@@ -446,7 +376,7 @@ mod tests {
         app.screen = Screen::Prompt;
         app.overlay_parent = Screen::Settings;
         app.prompt.label = "Source library".into();
-        app.prompt.kind = "source_dir".into();
+        app.prompt.kind = PromptKind::MusicFolder;
         app.prompt.typed = "D:\\Music\\Library".into();
         app.prompt.cursor = app.prompt.typed.chars().count();
         let backend = ratatui::backend::TestBackend::new(80, 24);

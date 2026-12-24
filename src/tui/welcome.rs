@@ -1,5 +1,6 @@
 //! The first-run screen, which asks for the music folder (`crate::welcome`).
 
+use crate::settings::PromptKind;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -54,7 +55,7 @@ impl App {
                         p("Waiting for the folder window...", 0, 0);
                         TaskResult::FolderPicked(crate::welcome::pick_folder())
                     }),
-                    "type" => self.prompt(WELCOME_PROMPT, "first_dir"),
+                    "type" => self.prompt(WELCOME_PROMPT, PromptKind::FirstFolder),
                     _ => self.skip_welcome(),
                 }
             }
@@ -63,7 +64,7 @@ impl App {
             // a folder dragged into the window arrives as typed text
             KeyCode::Char(c @ ('/' | '\\' | '~' | '"' | '\'')) => {
                 self.toast.clear();
-                self.prompt(WELCOME_PROMPT, "first_dir");
+                self.prompt(WELCOME_PROMPT, PromptKind::FirstFolder);
                 self.prompt.insert(c);
             }
             _ => {}

@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::Frame;
 
 use super::scanned::{music_held, PlayerNotes, Scanned};
-use super::task::{dest_scan_report, TaskResult};
+use super::task::{dest_scan_report, TaskKind, TaskResult};
 use super::{App, Screen};
 use crate::audiomuse;
 use crate::eject;
@@ -90,7 +90,7 @@ impl App {
                 let progress = Arc::clone(&self.progress);
                 let confirmed = Arc::clone(&self.confirm.removals);
                 let held = music_held(&self.config, self.report.as_ref());
-                self.spawn("Syncing", move |p| {
+                self.spawn(TaskKind::Sync, move |p| {
                     // iPod playlists first (library, plus Navidrome / AudioMuse when
                     // switched on in Settings), so their tracks join the plan
                     let _ = config.refresh_drives();
@@ -152,7 +152,7 @@ impl App {
             ConfirmAction::Cleanup => {
                 let mut config = self.config.clone();
                 let confirmed = Arc::clone(&self.confirm.removals);
-                self.spawn("Cleanup", move |p| {
+                self.spawn(TaskKind::Cleanup, move |p| {
                     let report = dest_scan_report(&mut config, p);
                     let extra = sync::unconfirmed_removals(&report, &confirmed);
                     if !extra.is_empty() {

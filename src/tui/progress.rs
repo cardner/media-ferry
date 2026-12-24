@@ -13,6 +13,7 @@ use ratatui::Frame;
 use super::drives::DriveView;
 use super::task::{
     elapsed_ms, elapsed_secs, eta_label, meter_label, spinner_frame, Progress, ProgressUnit,
+    TaskKind,
 };
 use super::App;
 use crate::art::{self, ArtRaster};
@@ -104,23 +105,6 @@ fn art_panel_rect(body: Rect) -> Option<Rect> {
         width,
         height,
     })
-}
-
-/// The title of the task that installs an update.
-pub(super) const UPDATING: &str = "Updating Media Ferry";
-
-pub(super) fn is_updating(p: &Progress) -> bool {
-    p.title == UPDATING
-}
-
-/// Indexing tasks show the ferry instead of album art.
-fn is_indexing(p: &Progress) -> bool {
-    p.title.starts_with("Indexing")
-}
-
-/// Applying likes shows the ferry too, carrying album covers.
-fn is_likes(p: &Progress) -> bool {
-    matches!(p.title.as_str(), "Applying likes" | "Likes dry run")
 }
 
 /// Albums the likes ferry carries, at most.
@@ -241,7 +225,7 @@ pub(super) fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         .split(area);
     let meters = split[0];
     let body = split[1];
-    let indexing = is_indexing(&p) || is_likes(&p);
+    let indexing = p.kind.is_indexing() || p.kind.is_likes();
     let art_area = if indexing {
         ferry_panel_rect(body)
     } else {
@@ -273,9 +257,9 @@ pub(super) fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
     let spin = spinner_frame(elapsed_ms(&p));
     let mut title_spans = vec![
         Span::styled(format!(" {spin} "), bold(AMBER)),
-        Span::raw(match is_updating(&p) {
-            true => format!("{}  ", p.title),
-            false => format!("{}  →  {}  ", p.title, app.config.device_name()),
+        Span::raw(match p.kind == TaskKind::Update {
+            true => format!("{}  ", p.kind.title()),
+            false => format!("{}  →  {}  ", p.kind.title(), app.config.device_name()),
         }),
     ];
     title_spans.push(Span::styled(
@@ -373,7 +357,7 @@ pub(super) fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         .collect();
     frame.render_widget(
         Paragraph::new(recent).block(widgets::panel(
-            match is_updating(&p) {
+            match p.kind == TaskKind::Update {
                 true => "recent — esc cancel",
                 false => "recent — q quit",
             },
@@ -388,7 +372,7 @@ pub(super) fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         frame.render_widget(
             ferry::Ferry {
                 ms: elapsed_ms(&p) as u64,
-                cargo: if is_likes(&p) {
+                cargo: if p.kind.is_likes() {
                     ferry::Cargo::Covers(&p.covers)
                 } else {
                     ferry::Cargo::Crates
@@ -447,7 +431,7 @@ fn night_scene(p: &Progress) -> night::Scene {
             .step_at
             .map(|t| clock::since(t).as_millis() as u64)
             .unwrap_or(u64::MAX),
-        seed: rain::seed(&p.title) ^ p.run_seed,
+        seed: rain::seed(p.kind.title()) ^ p.run_seed,
     }
 }
 
@@ -533,7 +517,7 @@ mod tests {
         app.busy = true;
         {
             let mut p = app.progress.lock().unwrap();
-            p.title = "Scanning".into();
+            p.kind = TaskKind::Other("Scanning");
             p.message = "Detecting Walkman...".into();
             p.started = Some(Instant::now());
         }
@@ -558,7 +542,7 @@ mod tests {
         app.busy = true;
         {
             let mut p = app.progress.lock().unwrap();
-            p.title = "Indexing library".into();
+            p.kind = TaskKind::IndexLibrary;
             p.message = "library: Talk Talk/Spirit of Eden".into();
             p.done = 12;
             p.total = 400;
@@ -613,12 +597,12 @@ mod tests {
         let cover = [(250, 1, 2); crate::ferry::COVER * crate::ferry::COVER];
         {
             let mut p = app.progress.lock().unwrap();
-            p.title = "Applying likes".into();
+            p.kind = TaskKind::LikesApply;
             p.message = "Reading likes from device, ListenBrainz and MusicBee".into();
             p.started = Some(Instant::now());
             p.covers = std::sync::Arc::new(vec![cover]);
         }
-        assert!(is_likes(&app.progress.lock().unwrap()));
+        assert!(app.progress.lock().unwrap().kind.is_likes());
         let backend = ratatui::backend::TestBackend::new(120, 30);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal.draw(|f| draw(f, &app)).unwrap();
@@ -638,7 +622,7 @@ mod tests {
         app.screen = Screen::Loading;
         app.busy = true;
         note(&app.progress, "Removing stale files", 3, 10);
-        app.progress.lock().unwrap().title = "Cleanup".into();
+        app.progress.lock().unwrap().kind = TaskKind::Cleanup;
         let backend = ratatui::backend::TestBackend::new(120, 30);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal.draw(|f| draw(f, &app)).unwrap();

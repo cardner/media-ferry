@@ -14,7 +14,7 @@ use super::dashboard::player_kind_label;
 use super::drives::Places;
 use super::podcasts::PodcastNote;
 use super::scanned::music_held;
-use super::task::{dest_scan_report, TaskResult};
+use super::task::{dest_scan_report, TaskKind, TaskResult};
 use super::{App, Screen};
 use crate::storage;
 use crate::sync;
@@ -76,7 +76,7 @@ impl App {
         }
         let mut config = self.config.clone();
         let held = music_held(&self.config, self.report.as_ref());
-        self.spawn("Sync preview", move |p| {
+        self.spawn(TaskKind::SyncPreview, move |p| {
             let _ = config.refresh_drives();
             let podcasts = crate::podcast::sync::preview(&config, held, p);
             let report = dest_scan_report(&mut config, p);
@@ -98,7 +98,7 @@ impl App {
             return;
         }
         let mut config = self.config.clone();
-        self.spawn("Cleanup preview", move |p| {
+        self.spawn(TaskKind::CleanupPreview, move |p| {
             let report = dest_scan_report(&mut config, p);
             let preview = sync::cleanup_stale(&config, &report, true, p);
             TaskResult::cleanup_preview(preview.logs, config, report)

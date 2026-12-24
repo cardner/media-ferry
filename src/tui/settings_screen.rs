@@ -12,7 +12,7 @@ use ratatui::Frame;
 use super::accounts::{accounts_status, secret_value, server_value, store_value};
 use super::confirm::ConfirmAction;
 use super::dashboard::player_kind_label;
-use super::prompt::{credential_field, CLEAR};
+use super::prompt::CLEAR;
 use super::task::TaskResult;
 use super::updates::version_value;
 use super::{draw_page_header, App, Screen};
@@ -20,14 +20,14 @@ use crate::audiomuse;
 use crate::catalog;
 use crate::credentials::Credentials;
 use crate::secrets::Store;
-use crate::settings;
+use crate::settings::{self, Account, Choice, Info, Job, PromptKind, SettingId, Switch, SyncStep};
 use crate::sprites;
 use crate::sync::{self, AppConfig};
 use crate::ui::theme::{fg, AMBER};
 use crate::ui::widgets;
 use crate::update;
 use crate::util::format;
-use crate::walkman;
+use crate::walkman::{self, DeviceProfile};
 
 impl App {
     /// Writes `sync.json`. False (with a toast) when that fails.
@@ -73,9 +73,9 @@ impl App {
                 self.page.loaded = None;
                 self.change_setting(row);
             }
-            settings::Act::Picked(row, value) => {
+            settings::Act::Picked(choice, value) => {
                 self.page.loaded = None;
-                self.pick_setting(row, value);
+                self.pick_setting(choice, value);
             }
         }
     }
@@ -106,64 +106,76 @@ impl App {
 
     /// ⏎ on a row of Settings.
     fn change_setting(&mut self, row: &'static settings::Row) {
-        let kind = row.id;
-        match kind {
-            "index_library" => self.do_index_library(false),
-            "index_library_full" => self.do_index_library(true),
-            "index_walkman" => self.do_index_walkman(),
-            "detect" => {
+        match row.id {
+            SettingId::Typed(kind) if row.kind == settings::Kind::Clearable => {
+                let label = format!("{} › {}   ({CLEAR} clears it)", row.group, row.label);
+                self.prompt(&label, kind);
+            }
+            SettingId::Typed(kind) => self.prompt(row.label, kind),
+            SettingId::Choice(choice) => {
+                let saved = saved_choice(&self.config, choice);
+                self.page.choose(row, &saved);
+            }
+            SettingId::Switch(switch) => self.flip_setting(switch, row.label),
+            SettingId::Job(job) => self.run_setting(job),
+            SettingId::Info(_) => {}
+        }
+    }
+
+    fn flip_setting(&mut self, switch: Switch, label: &str) {
+        let on = match switch {
+            Switch::PodcastsByShow => {
+                self.toast = toggle_podcasts_by_show(&mut self.config);
+                return;
+            }
+            Switch::SameVolume => {
+                let profile = self.config.settings.active_profile_mut();
+                profile.allow_same_volume = !profile.allow_same_volume;
+                profile.allow_same_volume
+            }
+            Switch::UpdateCheck => {
+                let settings = &mut self.config.settings;
+                settings.update_check = !settings.update_check;
+                settings.update_check
+            }
+            Switch::Sync(step) => toggle_sync_step(&mut self.config, step),
+        };
+        if self.save_settings() {
+            self.toast = format!("{label}: {}", on_or_off(on));
+        }
+    }
+
+    fn run_setting(&mut self, job: Job) {
+        match job {
+            Job::IndexLibrary => self.do_index_library(false),
+            Job::IndexLibraryFull => self.do_index_library(true),
+            Job::IndexPlayer => self.do_index_walkman(),
+            Job::FindPlayer => {
                 self.config.settings.auto_detect_drives = true;
                 self.look_then(Self::say_what_was_found);
             }
-            "known" => self.open_devices(),
-            "selection" => self.open_picker(),
-            "podcasts" => self.dispatch("podcasts"),
-            "step_likes"
-            | "step_navidrome"
-            | "step_audiomuse"
-            | "step_lb_plays"
-            | "step_artist_pictures"
-            | "step_podcast_feeds" => {
-                let on = toggle_sync_step(&mut self.config, kind);
-                if self.save_settings() {
-                    self.toast = format!("{}: {}", row.label, if on { "on" } else { "off" });
-                }
-            }
-            "old_creds" => {
+            Job::OtherPlayers => self.open_devices(),
+            Job::ChooseMusic => self.open_picker(),
+            Job::Podcasts => self.dispatch("podcasts"),
+            Job::DeleteOldCredentials => {
                 self.ask(
                     "Delete the old credentials file? This cannot be undone.",
                     ConfirmAction::DeleteOldCredentials,
                 );
                 self.confirm.note = "It holds accounts that differ from the ones saved now.".into();
             }
-            "update_now" => self.updates.start(update::Source::of_this_app(), true),
-            "update_check" => {
-                let on = !self.config.settings.update_check;
-                self.config.settings.update_check = on;
-                if self.save_settings() {
-                    self.toast = format!("{}: {}", row.label, if on { "on" } else { "off" });
-                }
-            }
-            "update_notes" => {
+            Job::CheckForUpdate => self.updates.start(update::Source::of_this_app(), true),
+            Job::ReleaseNotes => {
                 if let Some(new) = self.updates.available() {
                     let title = format!("What's new — Media Ferry {}", new.version);
                     let rows = new.notes.lines().map(String::from).collect();
                     self.show_text(&title, rows);
                 }
             }
-            "update_install" => self.ask_to_update(),
-            "update_restart" => self.ask_to_restart(),
-            "zune_check" => self.check_zune(),
-            "ipod_by_show" => self.toast = toggle_podcasts_by_show(&mut self.config),
-            "same_volume" => {
-                let profile = self.config.settings.active_profile_mut();
-                profile.allow_same_volume = !profile.allow_same_volume;
-                let on = profile.allow_same_volume;
-                if self.save_settings() {
-                    self.toast = format!("{}: {}", row.label, if on { "on" } else { "off" });
-                }
-            }
-            "lb_user" => {
+            Job::InstallUpdate => self.ask_to_update(),
+            Job::Restart => self.ask_to_restart(),
+            Job::CheckZune => self.check_zune(),
+            Job::CheckListenBrainz => {
                 if self.config.credentials.listenbrainz_ready() {
                     // the saved one, wherever it is
                     self.check_token(String::new());
@@ -171,39 +183,36 @@ impl App {
                     self.toast = "set the ListenBrainz token first".into();
                 }
             }
-            _ => match row.kind {
-                settings::Kind::Choice => {
-                    let saved = saved_choice(&self.config, kind);
-                    self.page.choose(row, &saved);
-                }
-                settings::Kind::Text => self.prompt(row.label, kind),
-                settings::Kind::Clearable => {
-                    let label = format!("{} › {}   ({CLEAR} clears it)", row.group, row.label);
-                    self.prompt(&label, kind);
-                }
-                _ => {}
-            },
         }
     }
 
     /// `value` was picked from a row's list.
-    fn pick_setting(&mut self, row: &'static settings::Row, value: &str) {
-        if value == saved_choice(&self.config, row.id) {
+    fn pick_setting(&mut self, choice: Choice, value: &str) {
+        if value == saved_choice(&self.config, choice) {
             return;
         }
-        match row.id {
-            "zune_lossless" => self.toast = toggle_zune_lossless(&mut self.config),
-            "secret_store" if value == "1password" => self.prompt(
-                "1Password vault: a name, or Vault@account (empty: the usual one)",
-                "op_vault",
-            ),
-            "secret_store" => self.ask_to_move(value.into()),
-            _ => {
-                self.remember_parent();
-                self.prompt.kind = row.id.into();
-                self.prompt.typed = value.into();
-                self.apply_prompt();
+        match choice {
+            Choice::ZuneLossless => {
+                self.toast = toggle_zune_lossless(&mut self.config);
+                return;
             }
+            Choice::SecretStore if value == "1password" => {
+                return self.prompt(
+                    "1Password vault: a name, or Vault@account (empty: the usual one)",
+                    PromptKind::Vault,
+                );
+            }
+            Choice::SecretStore => return self.ask_to_move(value.into()),
+            Choice::DeviceKind => self.config.set_device_kind(value),
+            Choice::Destination => self.config.set_dest(value),
+            Choice::IpodFirmware => {
+                let saved = crate::ipod::Firmware::parse_setting(value);
+                self.config.settings.active_profile_mut().ipod_firmware =
+                    saved.map_or(String::new(), |firmware| firmware.name().into());
+            }
+        }
+        if self.save_settings() && self.toast.is_empty() {
+            self.toast = "saved".into();
         }
     }
 
@@ -230,45 +239,56 @@ impl App {
     }
 }
 
-/// What is saved for a row that is picked from a list (`settings::choices`).
-fn saved_choice(config: &AppConfig, id: &str) -> String {
-    match id {
-        "kind" => config.settings.device_kind(),
-        "dest" => config.dest_choice(),
-        "ipod_firmware" => {
+/// What is saved, as `Choice::list` has it.
+fn saved_choice(config: &AppConfig, choice: Choice) -> String {
+    match choice {
+        Choice::DeviceKind => config.settings.device_kind(),
+        Choice::Destination => config.dest_choice(),
+        Choice::IpodFirmware => {
             let saved = config.settings.active_profile().map(|p| &p.ipod_firmware);
             match saved.and_then(|f| crate::ipod::Firmware::parse_setting(f)) {
                 Some(firmware) => firmware.name().into(),
                 None => "auto".into(),
             }
         }
-        "zune_lossless" if config.zune_lossless() => "wmal".into(),
-        "zune_lossless" => "aac".into(),
-        "secret_store" => match config.credentials.place.store {
+        Choice::ZuneLossless if config.zune_lossless() => "wmal".into(),
+        Choice::ZuneLossless => "aac".into(),
+        Choice::SecretStore => match config.credentials.place.store {
             Store::File => "file".into(),
             Store::Keychain => "keychain".into(),
             Store::OnePassword => "1password".into(),
         },
-        _ => String::new(),
     }
 }
 
 /// The name of what is saved, as its list has it.
-fn choice_name(config: &AppConfig, id: &str) -> String {
-    let saved = saved_choice(config, id);
-    settings::choices(id)
+fn choice_name(config: &AppConfig, choice: Choice) -> String {
+    let saved = saved_choice(config, choice);
+    choice
+        .list()
         .iter()
         .find(|(value, ..)| *value == saved)
         .map_or(saved, |(_, name, _)| name.to_string())
 }
 
-/// A space limit in GB; 0 is none.
-pub(super) fn limit(config: &AppConfig, id: &str) -> f64 {
-    config.settings.active_profile().map_or(0.0, |p| match id {
-        "internal_max" => p.internal_max_gb,
-        "sd_max" => p.sd_max_gb,
-        _ => p.podcasts.max_gb,
-    })
+/// One of the active player's space limits in GB; 0 is none.
+pub(super) fn limit(config: &AppConfig, of: fn(&DeviceProfile) -> f64) -> f64 {
+    config.settings.active_profile().map_or(0.0, of)
+}
+
+/// A space limit as shown, and `none` for 0.
+fn limit_value(gb: f64, none: &str) -> String {
+    match gb > 0.0 {
+        true => format!("{gb} GB"),
+        false => none.into(),
+    }
+}
+
+fn on_or_off(on: bool) -> &'static str {
+    match on {
+        true => "on",
+        false => "off",
+    }
 }
 
 /// Everything Settings shows now. The only place that reads disks for it.
@@ -393,48 +413,48 @@ fn grouped(n: u64) -> String {
     out
 }
 
-/// Is a Sync switch on? (`step_lb_plays` lives on the player's profile.)
-pub(super) fn sync_step_on(config: &AppConfig, kind: &str) -> bool {
+/// Is a Sync switch on?
+pub(super) fn sync_step_on(config: &AppConfig, step: SyncStep) -> bool {
     let steps = &config.settings.sync_steps;
-    match kind {
-        "step_likes" => steps.likes,
-        "step_navidrome" => steps.navidrome,
-        "step_audiomuse" => steps.audiomuse,
-        "step_artist_pictures" => steps.artist_pictures,
-        "step_podcast_feeds" => steps.podcast_feeds,
-        "step_lb_plays" => config
+    match step {
+        SyncStep::Likes => steps.likes,
+        SyncStep::Navidrome => steps.navidrome,
+        SyncStep::AudioMuse => steps.audiomuse,
+        SyncStep::ArtistPictures => steps.artist_pictures,
+        SyncStep::PodcastFeeds => steps.podcast_feeds,
+        SyncStep::ListenBrainzPlays => config
             .settings
             .active_profile()
             .is_none_or(|p| p.ipod_listenbrainz_plays),
-        _ => false,
     }
 }
 
 /// Flip a Sync switch; returns its new state.
-pub(super) fn toggle_sync_step(config: &mut AppConfig, kind: &str) -> bool {
-    let on = !sync_step_on(config, kind);
+pub(super) fn toggle_sync_step(config: &mut AppConfig, step: SyncStep) -> bool {
+    let on = !sync_step_on(config, step);
     let steps = &mut config.settings.sync_steps;
-    match kind {
-        "step_likes" => steps.likes = on,
-        "step_navidrome" => steps.navidrome = on,
-        "step_audiomuse" => steps.audiomuse = on,
-        "step_artist_pictures" => steps.artist_pictures = on,
-        "step_podcast_feeds" => steps.podcast_feeds = on,
-        "step_lb_plays" => config.settings.active_profile_mut().ipod_listenbrainz_plays = on,
-        _ => {}
+    match step {
+        SyncStep::Likes => steps.likes = on,
+        SyncStep::Navidrome => steps.navidrome = on,
+        SyncStep::AudioMuse => steps.audiomuse = on,
+        SyncStep::ArtistPictures => steps.artist_pictures = on,
+        SyncStep::PodcastFeeds => steps.podcast_feeds = on,
+        SyncStep::ListenBrainzPlays => {
+            config.settings.active_profile_mut().ipod_listenbrainz_plays = on;
+        }
     }
     on
 }
 
 /// "on", "off", and why an on switch does nothing right now.
-pub(super) fn sync_step_value(config: &AppConfig, kind: &str) -> String {
-    if !sync_step_on(config, kind) {
+pub(super) fn sync_step_value(config: &AppConfig, step: SyncStep) -> String {
+    if !sync_step_on(config, step) {
         return "off".into();
     }
-    let missing = match kind {
-        "step_navidrome" if !crate::navidrome::configured(config) => "Navidrome",
-        "step_audiomuse" if !audiomuse::configured(config) => "AudioMuse",
-        "step_lb_plays" if !config.credentials.listenbrainz_ready() => "ListenBrainz",
+    let missing = match step {
+        SyncStep::Navidrome if !crate::navidrome::configured(config) => "Navidrome",
+        SyncStep::AudioMuse if !audiomuse::configured(config) => "AudioMuse",
+        SyncStep::ListenBrainzPlays if !config.credentials.listenbrainz_ready() => "ListenBrainz",
         _ => return "on".into(),
     };
     format!("on, but {missing} is not set up")
@@ -460,9 +480,8 @@ fn podcasts_by_show_value(config: &AppConfig) -> String {
     let why = no_podcasts_by_show(config);
     let profile = config.settings.active_profile();
     match profile.is_some_and(|p| p.ipod_podcasts_by_show) {
-        on if !why.is_empty() => format!("{} · {why}", if on { "on" } else { "off" }),
-        true => "on".into(),
-        false => "off".into(),
+        on if !why.is_empty() => format!("{} · {why}", on_or_off(on)),
+        on => on_or_off(on).into(),
     }
 }
 
@@ -515,62 +534,108 @@ fn folder_value(path: String) -> String {
     }
 }
 
-fn settings_value(app: &App, kind: &str) -> String {
-    match kind {
-        "index_library" => index_value(app, catalog::KIND_SOURCE),
-        "index_walkman" => {
-            let kind = match app.config.dest_is_internal() {
-                true => catalog::KIND_INTERNAL,
-                false => catalog::KIND_SD,
-            };
-            index_value(app, kind)
-        }
-        "source_dir" => folder_value(app.config.source_dir()),
-        "playlist_dir" => folder_value(app.config.playlist_dir()),
-        "name" => app.config.device_name(),
-        "known" => {
-            let others = app.config.settings.other_device_names();
-            if others.is_empty() {
-                "none".into()
-            } else {
-                others.join(", ")
+/// What a row shows as its value now.
+fn settings_value(app: &App, id: SettingId) -> String {
+    let config = &app.config;
+    match id {
+        SettingId::Typed(kind) => typed_value(app, kind),
+        SettingId::Choice(choice) => match choice {
+            Choice::DeviceKind | Choice::Destination | Choice::ZuneLossless => {
+                choice_name(config, choice)
             }
-        }
-        "dest" | "kind" | "zune_lossless" => choice_name(&app.config, kind),
-        "ipod_firmware" => ipod_firmware_value(&app.config),
-        "step_likes"
-        | "step_navidrome"
-        | "step_audiomuse"
-        | "step_lb_plays"
-        | "step_artist_pictures"
-        | "step_podcast_feeds" => sync_step_value(&app.config, kind),
-        "detect" => {
-            if app.config.settings.auto_detect_drives {
-                "found by itself".into()
-            } else {
-                "stays where you typed it".into()
-            }
-        }
-        "internal" => app.drives.view().mount(&app.config.internal_drive()),
-        "sd" => app.drives.view().mount(&app.config.sd_drive()),
-        "internal_max" | "sd_max" | "podcast_max" => match limit(&app.config, kind) {
-            gb if gb > 0.0 => format!("{gb} GB"),
-            _ if kind == "podcast_max" => "no limit".into(),
-            _ => "what is free".into(),
+            Choice::IpodFirmware => ipod_firmware_value(config),
+            Choice::SecretStore => store_value(&config.credentials.place),
         },
-        "workers" => app.config.settings.copy_workers.to_string(),
-        "excluded" if app.config.settings.excluded_albums.trim().is_empty() => "none".into(),
-        "excluded" => app.config.settings.excluded_albums.clone(),
-        "selection" => app.config.selection().summary(),
-        "podcasts" => match &app.podcast_note {
+        SettingId::Switch(switch) => match switch {
+            Switch::PodcastsByShow => podcasts_by_show_value(config),
+            Switch::SameVolume => on_or_off(config.guard().allow_same_volume).into(),
+            Switch::UpdateCheck => on_or_off(config.settings.update_check).into(),
+            Switch::Sync(step) => sync_step_value(config, step),
+        },
+        SettingId::Job(job) => job_value(app, job),
+        SettingId::Info(info) => match info {
+            Info::CredentialsFile if config.credentials.problem.is_empty() => {
+                Credentials::path().display().to_string()
+            }
+            Info::CredentialsFile => config.credentials.problem.clone(),
+            Info::Version => version_value(app),
+            Info::DataFolder => crate::paths::data_root().display().to_string(),
+        },
+    }
+}
+
+fn typed_value(app: &App, kind: PromptKind) -> String {
+    let config = &app.config;
+    match kind {
+        // no rows of Settings
+        PromptKind::FirstFolder | PromptKind::Vault => String::new(),
+        PromptKind::MusicFolder => folder_value(config.source_dir()),
+        PromptKind::PlaylistFolder => folder_value(config.playlist_dir()),
+        PromptKind::Excluded if config.settings.excluded_albums.trim().is_empty() => "none".into(),
+        PromptKind::Excluded => config.settings.excluded_albums.clone(),
+        PromptKind::Name => config.device_name(),
+        PromptKind::InternalMax => {
+            limit_value(limit(config, |p| p.internal_max_gb), "what is free")
+        }
+        PromptKind::SdMax => limit_value(limit(config, |p| p.sd_max_gb), "what is free"),
+        PromptKind::PodcastMax => limit_value(limit(config, |p| p.podcasts.max_gb), "no limit"),
+        PromptKind::Internal => app.drives.view().mount(&config.internal_drive()),
+        PromptKind::Sd => app.drives.view().mount(&config.sd_drive()),
+        PromptKind::ZuneKeys => crate::zune::keys::status(&config.settings.zune_key_file),
+        PromptKind::ZuneFfmpeg => {
+            let line = crate::zune::convert::status(&config.settings.zune_ffmpeg);
+            line.trim_start_matches("· ").into()
+        }
+        PromptKind::Workers => config.settings.copy_workers.to_string(),
+        PromptKind::Account(account) => account_value(&config.credentials, account),
+    }
+}
+
+fn account_value(creds: &Credentials, account: Account) -> String {
+    let field = account.field();
+    let address = |url: &String| match url.is_empty() {
+        true => "(empty)".into(),
+        false => server_value(creds, field, url.clone()),
+    };
+    match account {
+        Account::ListenBrainzUrl => server_value(creds, field, creds.listenbrainz_api()),
+        Account::AudioMuseUrl => address(&creds.audiomuse_url),
+        Account::NavidromeUrl => address(&creds.navidrome_url),
+        Account::NavidromeUser if creds.navidrome_user.is_empty() => "(empty)".into(),
+        Account::NavidromeUser => creds.navidrome_user.clone(),
+        Account::NavidromePassword if creds.navidrome_uses_key() && creds.has(field) => {
+            "saved, not used: there is an API key".into()
+        }
+        Account::ListenBrainzToken
+        | Account::AudioMuseToken
+        | Account::NavidromeKey
+        | Account::NavidromePassword
+        | Account::PodcastIndexKey
+        | Account::PodcastIndexSecret
+        | Account::FanartKey => secret_value(creds, field),
+    }
+}
+
+fn job_value(app: &App, job: Job) -> String {
+    let config = &app.config;
+    match job {
+        Job::IndexLibrary => index_value(app, catalog::KIND_SOURCE),
+        Job::IndexPlayer if config.dest_is_internal() => index_value(app, catalog::KIND_INTERNAL),
+        Job::IndexPlayer => index_value(app, catalog::KIND_SD),
+        Job::IndexLibraryFull | Job::CheckZune => String::new(),
+        Job::OtherPlayers => match config.settings.other_device_names() {
+            others if others.is_empty() => "none".into(),
+            others => others.join(", "),
+        },
+        Job::FindPlayer if config.settings.auto_detect_drives => "found by itself".into(),
+        Job::FindPlayer => "stays where you typed it".into(),
+        Job::ChooseMusic => config.selection().summary(),
+        Job::Podcasts => match &app.podcast_note {
             Some(n) => format!("{} of {} followed", n.on, n.followed),
             None => "none".into(),
         },
-        "lb_token" | "am_token" | "nd_key" | "pi_key" | "pi_secret" | "fanart_key" => {
-            secret_value(&app.config.credentials, credential_field(kind))
-        }
-        "lb_user" => {
-            let creds = &app.config.credentials;
+        Job::CheckListenBrainz => {
+            let creds = &config.credentials;
             if app.token_refused {
                 "ListenBrainz refused the token".into()
             } else if !creds.listenbrainz_user.is_empty() {
@@ -581,89 +646,23 @@ fn settings_value(app: &App, kind: &str) -> String {
                 "not signed in".into()
             }
         }
-        "lb_url" => {
-            let creds = &app.config.credentials;
-            server_value(creds, "listenbrainz_url", creds.listenbrainz_api())
-        }
-        "am_url" => {
-            let url = &app.config.credentials.audiomuse_url;
-            if url.is_empty() {
-                "(empty)".into()
-            } else {
-                server_value(&app.config.credentials, "audiomuse_url", url.clone())
-            }
-        }
-        "nd_url" | "nd_user" => {
-            let creds = &app.config.credentials;
-            let value = if kind == "nd_url" {
-                &creds.navidrome_url
-            } else {
-                &creds.navidrome_user
-            };
-            if value.is_empty() {
-                "(empty)".into()
-            } else {
-                match kind {
-                    "nd_url" => server_value(creds, "navidrome_url", value.clone()),
-                    _ => value.clone(),
-                }
-            }
-        }
-        "nd_password" => {
-            let creds = &app.config.credentials;
-            if creds.navidrome_uses_key() && creds.has("navidrome_password") {
-                "saved, not used: there is an API key".into()
-            } else {
-                secret_value(creds, "navidrome_password")
-            }
-        }
-        "secret_store" => store_value(&app.config.credentials.place),
-        "creds_file" => {
-            let problem = &app.config.credentials.problem;
-            if problem.is_empty() {
-                Credentials::path().display().to_string()
-            } else {
-                problem.clone()
-            }
-        }
-        "old_creds" => match crate::credentials::old_file() {
+        Job::DeleteOldCredentials => match crate::credentials::old_file() {
             Some(old) => old.display().to_string(),
             None => "deleted".into(),
         },
-        "zune_keys" => crate::zune::keys::status(&app.config.settings.zune_key_file),
-        "ipod_by_show" => podcasts_by_show_value(&app.config),
-        "same_volume" => if app.config.guard().allow_same_volume {
-            "on"
-        } else {
-            "off"
-        }
-        .into(),
-        "zune_ffmpeg" => {
-            let line = crate::zune::convert::status(&app.config.settings.zune_ffmpeg);
-            line.trim_start_matches("· ").into()
-        }
-        "version" => version_value(app),
-        "update_install" => app.updates.available().map_or(String::new(), |new| {
+        Job::InstallUpdate => app.updates.available().map_or(String::new(), |new| {
             format!("{} · {}", new.version, format::human_size(new.size))
         }),
-        "update_restart" => app.updates.replaced.clone().unwrap_or_default(),
-        "update_notes" => app
+        Job::Restart => app.updates.replaced.clone().unwrap_or_default(),
+        Job::ReleaseNotes => app
             .updates
             .available()
             .map_or(String::new(), |r| r.headline()),
-        "update_now" if app.updates.checking() => "checking…".into(),
-        "update_now" => match app.updates.checked_at() {
+        Job::CheckForUpdate if app.updates.checking() => "checking…".into(),
+        Job::CheckForUpdate => match app.updates.checked_at() {
             0 => "never".into(),
             at => format!("last {}", format::ago_short(at as f64)),
         },
-        "update_check" => if app.config.settings.update_check {
-            "on"
-        } else {
-            "off"
-        }
-        .into(),
-        "data_folder" => crate::paths::data_root().display().to_string(),
-        _ => String::new(),
     }
 }
 
@@ -752,12 +751,15 @@ mod tests {
             ..Default::default()
         };
         app.screen = Screen::Settings;
-        for kind in ["pi_key", "pi_secret"] {
+        for account in [Account::PodcastIndexKey, Account::PodcastIndexSecret] {
+            let kind = PromptKind::Account(account);
             assert!(is_secret_prompt(kind));
             assert_eq!(prompt_seed(&app, kind), "");
-            assert_eq!(settings_value(&app, kind), "saved");
+            assert_eq!(settings_value(&app, SettingId::Typed(kind)), "saved");
         }
-        app.page.go_to("lb_token");
+        app.page.go_to(SettingId::Typed(PromptKind::Account(
+            Account::ListenBrainzToken,
+        )));
         app.load_settings();
         let body = render(&app, 120, 60);
         assert!(
@@ -775,7 +777,13 @@ mod tests {
         // accents once crashed it, and a short password must not show either
         for secret in ["abcé", "pässwörd", "x"] {
             app.config.credentials.navidrome_password = secret.into();
-            assert_eq!(settings_value(&app, "nd_password"), "saved");
+            assert_eq!(
+                settings_value(
+                    &app,
+                    SettingId::Typed(PromptKind::Account(Account::NavidromePassword))
+                ),
+                "saved"
+            );
         }
 
         // a long result is not cut off beside the keys
@@ -789,7 +797,7 @@ mod tests {
         app.screen = Screen::Prompt;
         app.overlay_parent = Screen::Settings;
         app.prompt.label = "ListenBrainz token (- clears)".into();
-        app.prompt.kind = "lb_token".into();
+        app.prompt.kind = PromptKind::Account(Account::ListenBrainzToken);
         app.prompt.typed = "pasted-token".into();
         app.prompt.cursor = app.prompt.typed.chars().count();
         let body = render(&app, 120, 40);
@@ -808,7 +816,10 @@ mod tests {
         // l goes to the ListenBrainz token, and asks for it without showing it
         press(&mut app, KeyCode::Char('l'));
         press(&mut app, KeyCode::Enter);
-        assert!(app.screen == Screen::Prompt && app.prompt.kind == "lb_token");
+        assert!(
+            app.screen == Screen::Prompt
+                && app.prompt.kind == PromptKind::Account(Account::ListenBrainzToken)
+        );
         assert!(app.prompt.label.contains("ListenBrainz") && app.prompt.label.contains("- clears"));
         press(&mut app, KeyCode::Esc);
         press(&mut app, KeyCode::Char('4'));
@@ -817,14 +828,14 @@ mod tests {
         press(&mut app, KeyCode::Char('s'));
         assert_eq!(app.page.section(), crate::settings::Section::Sync);
         // the list of player types starts at this one; esc changes nothing
-        app.page.go_to("kind");
+        app.page.go_to(SettingId::Choice(Choice::DeviceKind));
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.page.choosing.as_ref().map(|c| c.at), Some(0));
         press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Esc);
         assert!(app.page.choosing.is_none() && app.config.is_cinder());
         // moving secrets is asked about first
-        app.page.go_to("secret_store");
+        app.page.go_to(SettingId::Choice(Choice::SecretStore));
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Enter);
@@ -844,13 +855,26 @@ mod tests {
                 .iter()
                 .filter(|r| r.applies(&loaded.facts))
             {
-                let bare = ["index_library_full", "zune_check"].contains(&row.id);
-                assert_eq!(loaded.values[row.id].is_empty(), bare, "{kind} {}", row.id);
-                let list = crate::settings::choices(row.id);
-                let saved = saved_choice(&app.config, row.id);
-                let there = list.iter().any(|(value, ..)| *value == saved);
-                assert!(there || list.is_empty(), "{kind} {} {saved}", row.id);
+                let bare = [Job::IndexLibraryFull, Job::CheckZune]
+                    .map(SettingId::Job)
+                    .contains(&row.id);
+                assert_eq!(
+                    loaded.values[&row.id].is_empty(),
+                    bare,
+                    "{kind} {:?}",
+                    row.id
+                );
+                if let SettingId::Choice(choice) = row.id {
+                    let saved = saved_choice(&app.config, choice);
+                    let there = choice.list().iter().any(|(value, ..)| *value == saved);
+                    assert!(there, "{kind} {:?} {saved}", row.id);
+                }
             }
+        }
+        // each firmware that can be picked is one that is understood
+        for (value, ..) in Choice::IpodFirmware.list() {
+            let read = crate::ipod::Firmware::parse_setting(value);
+            assert_eq!(read.map_or("auto", |firmware| firmware.name()), *value);
         }
         let mut app = settings_app("cinder");
         assert!(library_status(&app).amber, "no folder");
@@ -871,16 +895,28 @@ mod tests {
         let mut app = App::new();
         app.config.credentials = Default::default();
         let value = |app: &App, kind| settings_value(app, kind);
-        assert!(value(&app, "secret_store").contains("only by you"));
-        assert_eq!(value(&app, "lb_token"), "(empty)");
+        assert!(value(&app, SettingId::Choice(Choice::SecretStore)).contains("only by you"));
+        assert_eq!(
+            value(
+                &app,
+                SettingId::Typed(PromptKind::Account(Account::ListenBrainzToken))
+            ),
+            "(empty)"
+        );
         let place = &mut app.config.credentials.place;
         place.store = Store::OnePassword;
         place
             .held
             .insert("listenbrainz_token".into(), "op://Private/LB/token".into());
-        assert_eq!(value(&app, "lb_token"), "from op://Private/LB/token");
-        assert!(value(&app, "secret_store").contains("1Password"));
-        assert_eq!(saved_choice(&app.config, "secret_store"), "1password");
+        assert_eq!(
+            value(
+                &app,
+                SettingId::Typed(PromptKind::Account(Account::ListenBrainzToken))
+            ),
+            "from op://Private/LB/token"
+        );
+        assert!(value(&app, SettingId::Choice(Choice::SecretStore)).contains("1Password"));
+        assert_eq!(saved_choice(&app.config, Choice::SecretStore), "1password");
 
         let parse = |s: &str| parse_store(s);
         let none = String::new;

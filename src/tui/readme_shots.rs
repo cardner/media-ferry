@@ -7,8 +7,9 @@
 //! Ignored by `cargo test`; the script runs it with `SONY_SYNC_ROOT`,
 //! `SONY_SYNC_CATALOG`, `SONY_SYNC_CREDENTIALS` and `README_SHOTS_OUT` set.
 
-use super::task::ProgressUnit;
+use super::task::{ProgressUnit, TaskKind};
 use super::{App, Screen};
+use crate::settings::{Job, SettingId};
 use crate::walkman::{DetectedDevice, KIND_IPOD, KIND_STOCK};
 use ratatui::backend::TestBackend;
 use ratatui::style::{Color, Modifier};
@@ -177,14 +178,14 @@ fn readme_shots() {
     shot(&mut app, "choose-music");
 
     // Settings.
-    app.page.go_to("selection");
+    app.page.go_to(SettingId::Job(Job::ChooseMusic));
     app.open_settings();
     app.load_settings();
     shot(&mut app, "settings");
 
     // A sync under way.
     let mut app = scanned();
-    app.begin("Syncing");
+    app.begin(TaskKind::Sync);
     // Overgrown is mid-copy: two tracks landed, the third half there.
     let album = "Static Gardens/Overgrown";
     let tracks = [

@@ -122,9 +122,82 @@ pub(super) enum ProgressUnit {
     Bytes,
 }
 
+/// A background task. Only those that the progress screen treats in their own
+/// way have a name here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TaskKind {
+    Sync,
+    SyncPreview,
+    Cleanup,
+    CleanupPreview,
+    IndexLibrary,
+    IndexPlayer,
+    LikesApply,
+    LikesDryRun,
+    /// Puts a new version of the app in place.
+    Update,
+    /// Any other, by its title.
+    Other(&'static str),
+}
+
+impl Default for TaskKind {
+    fn default() -> Self {
+        TaskKind::Other("")
+    }
+}
+
+impl From<&'static str> for TaskKind {
+    fn from(title: &'static str) -> Self {
+        TaskKind::Other(title)
+    }
+}
+
+impl TaskKind {
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            TaskKind::Sync => "Syncing",
+            TaskKind::SyncPreview => "Sync preview",
+            TaskKind::Cleanup => "Cleanup",
+            TaskKind::CleanupPreview => "Cleanup preview",
+            TaskKind::IndexLibrary => "Indexing library",
+            TaskKind::IndexPlayer => "Indexing Walkman",
+            TaskKind::LikesApply => "Applying likes",
+            TaskKind::LikesDryRun => "Likes dry run",
+            TaskKind::Update => "Updating Media Ferry",
+            TaskKind::Other(title) => title,
+        }
+    }
+
+    /// Whether it shows how full the player is.
+    fn shows_space(self) -> bool {
+        match self {
+            TaskKind::Sync
+            | TaskKind::SyncPreview
+            | TaskKind::Cleanup
+            | TaskKind::CleanupPreview => true,
+            TaskKind::IndexLibrary
+            | TaskKind::IndexPlayer
+            | TaskKind::LikesApply
+            | TaskKind::LikesDryRun
+            | TaskKind::Update
+            | TaskKind::Other(_) => false,
+        }
+    }
+
+    /// Indexing shows the ferry instead of album art.
+    pub(super) fn is_indexing(self) -> bool {
+        matches!(self, TaskKind::IndexLibrary | TaskKind::IndexPlayer)
+    }
+
+    /// Applying likes shows the ferry too, carrying album covers.
+    pub(super) fn is_likes(self) -> bool {
+        matches!(self, TaskKind::LikesApply | TaskKind::LikesDryRun)
+    }
+}
+
 #[derive(Default, Clone)]
 pub(super) struct Progress {
-    pub(super) title: String,
+    pub(super) kind: TaskKind,
     pub(super) message: String,
     pub(super) lines: Vec<String>,
     pub(super) done: u64,
@@ -159,18 +232,15 @@ pub(super) struct Progress {
 impl App {
     /// Shows the progress screen for a task. Gives the folder whose free space
     /// it shows, if any.
-    pub(super) fn begin(&mut self, title: &str) -> Option<String> {
+    pub(super) fn begin(&mut self, kind: TaskKind) -> Option<String> {
         let now = Instant::now();
         let mut progress = Progress {
-            title: title.into(),
+            kind,
             started: Some(now),
             ..Progress::default()
         };
         let mut shown = None;
-        if matches!(
-            title,
-            "Syncing" | "Cleanup" | "Sync preview" | "Cleanup preview"
-        ) {
+        if kind.shows_space() {
             let view = self.drives.view();
             let (dest, space) = match view.connected {
                 Some(_) => (view.dest.clone(), view.space(&view.dest)),
@@ -185,9 +255,9 @@ impl App {
                 Some((total, free)) => (total, total.saturating_sub(free)),
                 None => (0, volume_used(self, &dest)),
             };
-            let (add, remove) = match (title, self.changes()) {
-                ("Syncing", Some(c)) => (c.add, c.remove),
-                ("Cleanup", Some(c)) => (0, c.remove),
+            let (add, remove) = match (kind, self.changes()) {
+                (TaskKind::Sync, Some(c)) => (c.add, c.remove),
+                (TaskKind::Cleanup, Some(c)) => (0, c.remove),
                 _ => (0, 0),
             };
             progress.dest_total = total;
@@ -204,7 +274,7 @@ impl App {
         shown
     }
 
-    pub(super) fn spawn<F>(&mut self, title: &str, work: F)
+    pub(super) fn spawn<F>(&mut self, task: impl Into<TaskKind>, work: F)
     where
         F: FnOnce(ProgressFn) -> TaskResult + Send + 'static,
     {
@@ -213,9 +283,10 @@ impl App {
         }
         // whoever said no to the last task may say yes to this one
         secrets::forget_trouble();
-        let shown = self.begin(title);
+        let kind = task.into();
+        let shown = self.begin(kind);
         let progress = Arc::clone(&self.progress);
-        crate::trace::mark(&format!("task.start {title}"));
+        crate::trace::mark(&format!("task.start {}", kind.title()));
         let player = self.drives.player();
         self.task = Some(thread::spawn(move || {
             let _player = drives::hold(&player);
