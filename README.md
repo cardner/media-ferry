@@ -96,7 +96,7 @@ Good to know:
 3. Press `i` to index your library, then `2` to preview what would change.
 4. Press `1` to sync.
 
-The preview groups changes by why: newly chosen, changed, no longer chosen, kept.
+The preview groups changes by why: newly chosen, changed, no longer chosen, left over (hidden files and cover art), kept. Every file is in one group, so the groups add up to the counts at the top.
 
 <img src="assets/screens/preview.png" width="840" alt="Preview: changes grouped by why">
 

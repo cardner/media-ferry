@@ -1,4 +1,4 @@
-  esc  ‹ Menu   MEDIA FERRY › PREVIEW   NW-ZX300 · Cinder                                                  +14 add   ~1 modify   −42 remove
+  esc  ‹ Menu   MEDIA FERRY › PREVIEW   NW-ZX300 · Cinder                                                  +13 add   ~1 modify   −42 remove
 
 ┌ Newly chosen  +12 tracks · 360.0 MB ─────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ + Aurora Vale/Night Ferry                                         12 tracks   artist Aurora Vale                                         │
@@ -9,9 +9,10 @@
 ┌ Changed  ~1 track ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ ~ The Copper Quartet/Blue Hours                                     1 track   changed in the library                                     │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-┌ No longer chosen  −41 tracks · 1.20 GB ──────────────────────────────────────────────────────────────────────────────────────────────────┐
+┌ No longer chosen  −42 tracks · 1.23 GB ──────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ − Neon Orchard/Fruit Machine                                      30 tracks   excluded album                                             │
 │ − Static Gardens/Overgrown                                        11 tracks   not in any rule                                            │
+│ − The Copper Quartet/Blue Hours                                     1 track   not in any rule                                            │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Kept / not copied ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ · rule chooses nothing: album Gone/Away                                                                                                  │
@@ -20,7 +21,6 @@
 ┌ Podcasts  +1 · −0 · 48.0 MB ─────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ + The Harbour at Night · Copper & Reed                                48 MB   newest                                                     │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-
 
 
 
@@ -55,13 +55,14 @@ styles, where not on ink
 11: 0 line, 2 red bold, 41 line
 12: 0 line, 2 red bold, 4 text, 68 muted, 139 line
 13: 0 line, 2 red bold, 4 text, 68 muted, 139 line
-14: 0 line
-15: 0 line, 2 muted bold, 20 line
-16: 0 line, 2 muted bold, 4 muted, 139 line
+14: 0 line, 2 red bold, 4 text, 70 muted, 139 line
+15: 0 line
+16: 0 line, 2 muted bold, 20 line
 17: 0 line, 2 muted bold, 4 muted, 139 line
-18: 0 line
-19: 0 line, 2 amber bold, 30 line
-20: 0 line, 2 green bold, 4 text, 72 muted, 139 line
-21: 0 line
+18: 0 line, 2 muted bold, 4 muted, 139 line
+19: 0 line
+20: 0 line, 2 amber bold, 30 line
+21: 0 line, 2 green bold, 4 text, 72 muted, 139 line
+22: 0 line
 40: 0 rule
 41: 1 on cap, 2 amber bold on cap, 4 blank, 5 muted, 12 on cap, 13 amber bold on cap, 15 blank, 16 muted, 26 on cap, 27 amber bold on cap, 30 blank, 31 muted, 40 on cap, 41 amber bold on cap, 45 blank, 46 muted
