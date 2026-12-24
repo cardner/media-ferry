@@ -260,12 +260,14 @@ pub(super) fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         gauge_idx = 2;
     }
     draw_task_meter(frame, meter_chunks[gauge_idx], &p);
+    // Newest first, so the current file stays under the bar that names it and
+    // a short box cuts off the oldest.
+    let rows = logs_area.height.saturating_sub(2) as usize;
     let recent: Vec<Line> = p
         .lines
         .iter()
         .rev()
-        .take(16)
-        .rev()
+        .take(rows)
         .map(|s| tagged_line(s))
         .collect();
     frame.render_widget(
@@ -558,6 +560,38 @@ mod tests {
         assert!(body.contains("Loading"), "{body}");
         assert!(body.contains("Scanning"), "{body}");
         assert!(body.contains("Detecting Walkman"), "{body}");
+    }
+
+    /// The numbers of the files in the recent list, from the top, on a screen
+    /// `height` rows tall after 60 files were removed.
+    fn recent_files(height: u16) -> Vec<usize> {
+        let mut app = App::new();
+        app.screen = Screen::Loading;
+        app.busy = true;
+        for i in 1..=60 {
+            note(&app.progress, &format!("- file {i:02}"), i, 60);
+        }
+        let backend = ratatui::backend::TestBackend::new(60, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(f, &app)).unwrap();
+        let buf = terminal.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| -> String { (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect() })
+            .skip_while(|row| !row.contains("recent"))
+            .filter_map(|row| row.split_once("- file ")?.1.get(..2)?.parse().ok())
+            .collect()
+    }
+
+    #[test]
+    fn recent_files_are_newest_first_and_fill_the_box() {
+        for height in [16, 24, 50] {
+            let files = recent_files(height);
+            let newest_first: Vec<usize> = (1..=60).rev().take(files.len()).collect();
+            assert_eq!(files, newest_first, "{height} rows");
+        }
+        let (short, tall) = (recent_files(24).len(), recent_files(50).len());
+        assert_eq!(tall - short, 50 - 24, "every added row shows a file");
+        assert!(tall > 16);
     }
 
     fn indexing_screen(width: u16) -> String {
