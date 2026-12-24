@@ -43,8 +43,6 @@ pub enum Firmware {
     RockWheel,
 }
 
-pub const FIRMWARE_CHOICES: &str = "auto, stock, repriseos, rockbox or rockwheel";
-
 impl Firmware {
     pub const ALL: [Firmware; 4] = [
         Firmware::Stock,
