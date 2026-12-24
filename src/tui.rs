@@ -31,7 +31,7 @@ use crate::secrets::{self, Place, Store};
 use crate::settings;
 use crate::sprites;
 use crate::sync::{self, AppConfig, ScanReport};
-use crate::ui::theme::{self, fg, AMBER, GREEN, LINE, MUTED, RED, YELLOW};
+use crate::ui::theme::{self, fg, AMBER, GREEN, RED, YELLOW};
 use crate::ui::widgets;
 use crate::update;
 use crate::util::format::{self, plural};
@@ -41,6 +41,7 @@ mod confirm;
 mod dashboard;
 mod devices;
 mod drives;
+mod likes_screen;
 mod pictures;
 mod preview;
 mod progress;
@@ -62,9 +63,10 @@ use confirm::{draw_confirm, ConfirmAction};
 use dashboard::{draw_dashboard, header, player_kind_label};
 use devices::draw_devices;
 use drives::Drives;
+use likes_screen::draw_likes;
 use pictures::{measure_cells, show_pictures, CELL_ASPECT, COVERS, IMAGE_PROTOCOL, PLACEMENTS};
 use preview::{draw_preview, ChangesKey, PreviewGroup, PreviewPage, PreviewRow, PREVIEW_ROWS};
-use progress::{draw_progress, is_updating, liked_covers, tagged_line, ArtCache, UPDATING};
+use progress::{draw_progress, is_updating, ArtCache, UPDATING};
 use prompt::{credential_field, draw_prompt, CLEAR};
 use scanned::{podcast_note, podcast_player, PlayerNotes, Scanned};
 use task::{Progress, TaskResult};
@@ -286,78 +288,6 @@ impl App {
             crate::podcast::sync::read_player(&config);
             let report = sync::build_scan_report(&config, sync::ScanOpts::CATALOG, p);
             TaskResult::scan(config, report)
-        });
-    }
-
-    fn ensure_likes(&mut self) {
-        if self.likes.is_none() {
-            self.likes = Some(likes::Session::new());
-        }
-    }
-
-    fn refresh_likes(&mut self) {
-        self.start_likes_refresh();
-    }
-
-    fn start_likes_refresh(&mut self) {
-        if self.busy {
-            return;
-        }
-        let mut session = self.likes.take().unwrap_or_default();
-        self.spawn("Loading likes", move |p| {
-            let mut status = |msg: &str| p(msg, 0, 0);
-            let plan = session.refresh(&mut status);
-            TaskResult::LikesReady { session, plan }
-        });
-    }
-
-    fn start_likes_apply(&mut self, dry_run: bool) {
-        if self.busy {
-            return;
-        }
-        let mut session = self.likes.take().unwrap_or_default();
-        let config = self.config.clone();
-        let progress = Arc::clone(&self.progress);
-        let title = if dry_run {
-            "Likes dry run"
-        } else {
-            "Applying likes"
-        };
-        self.spawn(title, move |p| {
-            let mut status = |msg: &str| p(msg, 0, 0);
-            if session.plan.is_none() {
-                session.refresh(&mut status);
-            }
-            if let Some(plan) = &session.plan {
-                status("Finding album covers");
-                let covers = liked_covers(&config.source_dir(), plan);
-                progress.lock().unwrap().covers = Arc::new(covers);
-            }
-            let result = session.apply(dry_run, &mut status);
-            let mut logs = result.logs;
-            // iPod: write the new ratings to the iTunesDB, and with liked songs
-            // always on copy the liked tracks it lacks
-            if !dry_run && config.is_ipod() {
-                logs.extend(sync::sync_playlist_tracks(&config, p).logs);
-            }
-            let mut status = |msg: &str| p(msg, 0, 0);
-            let plan = session.refresh(&mut status);
-            if !result.listenbrainz_failed.is_empty() {
-                logs.push(format!(
-                    "{} failed",
-                    plural(result.listenbrainz_failed.len(), "ListenBrainz call")
-                ));
-            }
-            TaskResult::LikesLogs {
-                session,
-                plan,
-                title: if dry_run {
-                    "Likes dry run".into()
-                } else {
-                    "Likes".into()
-                },
-                logs,
-            }
         });
     }
 
@@ -933,38 +863,6 @@ impl App {
         self.confirm_note = "They are checked there before the old ones are removed.".into();
     }
 
-    fn handle_likes(&mut self, code: KeyCode) {
-        match code {
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.likes_idx = self.likes_idx.saturating_sub(1);
-            }
-            KeyCode::Down | KeyCode::Char('j') => self.likes_idx += 1,
-            KeyCode::Esc | KeyCode::Char('q') => self.screen = Screen::Dashboard,
-            KeyCode::Char('r') => self.refresh_likes(),
-            KeyCode::Char('d') => self.start_likes_apply(true),
-            KeyCode::Char('a') => {
-                self.ask(
-                    "Apply these likes everywhere (writes to ListenBrainz and the device)?",
-                    ConfirmAction::LikesApply,
-                );
-            }
-            KeyCode::Char('c') => {
-                self.ensure_likes();
-                if let Some(session) = self.likes.as_mut() {
-                    session.config.conflict = if session.config.conflict == "liked" {
-                        "latest".into()
-                    } else {
-                        "liked".into()
-                    };
-                    session.config.save();
-                    self.toast = format!("conflict rule: {} wins", session.config.conflict);
-                    self.refresh_likes();
-                }
-            }
-            _ => {}
-        }
-    }
-
     /// Saves accounts, then says `done`. A secret kept in another store is
     /// saved by a task, as that store may ask the user.
     fn save_accounts(&mut self, pairs: &[(&'static str, &str)], done: String) {
@@ -1051,13 +949,6 @@ impl App {
             );
             self.confirm_note = "It still holds a copy of the secrets just moved.".into();
         }
-    }
-
-    fn reload_likes_credentials(&mut self) {
-        if let Some(session) = self.likes.as_mut() {
-            session.reload_credentials();
-        }
-        self.likes_plan = None;
     }
 
     /// Settings ▸ Player ▸ Test the connection: the active Zune, else the first one plugged in.
@@ -1669,48 +1560,6 @@ fn settings_value(app: &App, kind: &str) -> String {
     }
 }
 
-fn likes_rows(plan: &likes::Plan) -> Vec<String> {
-    let mut rows = vec!["Sources".into()];
-    for name in ["device", "listenbrainz", "musicbee"] {
-        if let Some(view) = plan.views.get(name) {
-            let mark = if view.available { "ok" } else { "--" };
-            rows.push(format!(
-                "  {mark} {name:<10} {:>4} liked  {}",
-                view.count(),
-                view.note
-            ));
-        }
-    }
-    rows.push(String::new());
-    rows.push(format!(
-        "Merged list: {}",
-        plural(plan.desired.len(), "liked track")
-    ));
-    for name in ["device", "listenbrainz", "musicbee"] {
-        if let Some(sink) = plan.sinks.get(name) {
-            if !sink.enabled {
-                rows.push(format!("  {name:<10} skipped — {}", sink.note));
-                continue;
-            }
-            rows.push(format!(
-                "  {name:<10} +{}  -{}",
-                sink.add.len(),
-                sink.remove.len()
-            ));
-            for key in sink.add.iter().take(80) {
-                rows.push(format!("      + {}", plan.label(key)));
-            }
-            for key in sink.remove.iter().take(80) {
-                rows.push(format!("      - {}", plan.label(key)));
-            }
-        }
-    }
-    for note in &plan.notes {
-        rows.push(format!("  {note}"));
-    }
-    rows
-}
-
 fn draw(frame: &mut Frame, app: &App) {
     // every frame: logged only when slow enough to notice
     let _span = crate::trace::span_over("tui.draw", 4.0);
@@ -1878,46 +1727,6 @@ impl PodcastNote {
     }
 }
 
-fn likes_summary_lines(app: &App) -> Vec<Line<'static>> {
-    let Some(plan) = &app.likes_plan else {
-        return vec![
-            Line::from(Span::styled("not loaded — open Likes (5)", fg(MUTED))),
-            Line::from(""),
-            Line::from(Span::styled("device ⇄ ListenBrainz ⇄ MusicBee", fg(MUTED))),
-        ];
-    };
-    let mut lines = vec![Line::from(format!(
-        "Merged    {}",
-        plural(plan.desired.len(), "liked track")
-    ))];
-    for name in ["device", "listenbrainz", "musicbee"] {
-        let view = plan.views.get(name);
-        let sink = plan.sinks.get(name);
-        let available = view.map(|v| v.available).unwrap_or(false);
-        let count = view.map(|v| v.count()).unwrap_or(0);
-        let mut spans = vec![
-            Span::styled(
-                if available { "ok " } else { "-- " },
-                if available { fg(GREEN) } else { fg(MUTED) },
-            ),
-            Span::raw(format!("{name:<9} {count:>4}")),
-        ];
-        if let Some(sink) = sink {
-            if available && sink.enabled && (!sink.add.is_empty() || !sink.remove.is_empty()) {
-                spans.push(Span::styled(format!("  +{}", sink.add.len()), fg(GREEN)));
-                spans.push(Span::styled(format!(" -{}", sink.remove.len()), fg(RED)));
-            }
-        }
-        lines.push(Line::from(spans));
-    }
-    let on_device: usize = plan.playlist.values().map(|p| p.len()).sum();
-    lines.push(Line::from(format!(
-        "Playlist  {} on the Walkman",
-        plural(on_device, "track")
-    )));
-    lines
-}
-
 fn draw_settings(frame: &mut Frame, area: Rect, app: &App) {
     let chunks = widgets::page(area);
     draw_page_header(frame, chunks[0], app, "Settings", &player_kind_label(app));
@@ -2025,40 +1834,6 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
     if status.width() as u16 + 64 <= area.width {
         frame.render_widget(Paragraph::new(status).alignment(Alignment::Right), row);
     }
-}
-
-fn draw_likes(frame: &mut Frame, area: Rect, app: &App) {
-    let chunks = widgets::page(area);
-    draw_page_header(
-        frame,
-        chunks[0],
-        app,
-        "Likes",
-        "device ⇄ ListenBrainz ⇄ MusicBee",
-    );
-    let rows = app
-        .likes_plan
-        .as_ref()
-        .map(likes_rows)
-        .unwrap_or_else(|| vec!["not loaded".into()]);
-    let start = app.likes_idx.min(rows.len().saturating_sub(1));
-    let lines: Vec<Line> = rows[start..].iter().map(|s| tagged_line(s)).collect();
-    frame.render_widget(
-        Paragraph::new(lines).block(widgets::panel("", LINE)),
-        chunks[2],
-    );
-    widgets::footer(
-        frame,
-        chunks[3],
-        &[
-            ("a", "apply"),
-            ("d", "dry run"),
-            ("r", "reload"),
-            ("c", "conflict"),
-            ("esc", "back to the menu"),
-        ],
-        &app.toast,
-    );
 }
 
 /// Whether a secret is set and where, and nothing of what it is.
