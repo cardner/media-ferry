@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::Frame;
 
 use super::scanned::{music_held, PlayerNotes, Scanned};
-use super::task::{dest_scan_report, TaskKind, TaskResult};
+use super::task::{TaskKind, TaskResult};
 use super::{App, Screen};
 use crate::audiomuse;
 use crate::eject;
@@ -17,10 +17,10 @@ use crate::playlists::IpodPlan;
 use crate::rain;
 use crate::secrets::{self, Place};
 use crate::storage;
-use crate::sync::{self, ScanReport};
+use crate::sync::confirmed::{self, NotAsShown, Outcome};
+use crate::sync::{self, CopyJob, ScanReport};
 use crate::ui::theme::{AMBER, MUTED, RED, TEXT};
 use crate::ui::widgets::Form;
-use crate::util::format::plural;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum ConfirmAction {
@@ -88,83 +88,43 @@ impl App {
                 // an iPod's likes (5-star ratings) ride along in the same iTunesDB write
                 self.likes.forget();
                 let progress = Arc::clone(&self.progress);
-                let confirmed = Arc::clone(&self.confirm.removals);
+                let shown = Arc::clone(&self.confirm.removals);
                 let held = music_held(&self.config, self.report.as_ref());
                 self.spawn(TaskKind::Sync, move |p| {
-                    // iPod playlists first (library, plus Navidrome / AudioMuse when
-                    // switched on in Settings), so their tracks join the plan
-                    let _ = config.refresh_drives();
-                    let stop = sync::library_problem(&config).or_else(|| config.target_refusal());
-                    if let Some(why) = stop {
-                        return TaskResult::Logs {
+                    let mut rain = |jobs: &[CopyJob]| {
+                        progress.lock().unwrap().copy_plan =
+                            Arc::new(rain::CopyPlan::from_jobs(jobs));
+                    };
+                    match confirmed::sync(&mut config, &shown, held, &mut rain, p) {
+                        Outcome::Done(logs) => TaskResult::Logs {
+                            title: "Sync complete".into(),
+                            logs,
+                            rescan: true,
+                        },
+                        Outcome::Stopped(why) => TaskResult::Logs {
                             title: "Sync stopped".into(),
                             logs: vec![why, "Nothing was changed.".into()],
                             rescan: true,
-                        };
-                    }
-                    let navidrome_logs = {
-                        let mut status = |msg: &str| p(msg, 0, 0);
-                        crate::playlists::sync_step(&config, &mut status)
-                    };
-                    // episodes first: the music is planned around their size
-                    let mut podcast_logs = Vec::new();
-                    crate::podcast::sync::prepare(&config, held, &mut podcast_logs, p);
-                    let report = dest_scan_report(&mut config, p);
-                    let extra = sync::unconfirmed_removals(&report, &confirmed);
-                    if !extra.is_empty() {
-                        let mut logs = removals_changed(&extra);
-                        logs.extend(navidrome_logs);
-                        logs.extend(podcast_logs);
-                        logs.extend(sync::sync_library(&config, &report, true, p).logs);
-                        return TaskResult::sync_preview(logs, config, report);
-                    }
-                    if let Some(plan) = &report.plan {
-                        let jobs = sync::build_copy_jobs(&config, plan, &report.device_scans);
-                        progress.lock().unwrap().copy_plan =
-                            Arc::new(rain::CopyPlan::from_jobs(&jobs));
-                    }
-                    let sync_likes = config.settings.sync_steps.likes;
-                    let mut likes_step = |result: &mut sync::SyncResult| {
-                        if !sync_likes {
-                            result.log("Likes: switched off in Settings");
-                            return;
+                        },
+                        Outcome::NotAsShown(NotAsShown(logs, report)) => {
+                            TaskResult::sync_preview(logs, config, *report)
                         }
-                        let mut session = likes::Session::new();
-                        session.refresh(&mut |_| {});
-                        let applied = session.apply(false, &mut |_| {});
-                        result.log("Likes:");
-                        for line in applied.logs {
-                            result.log(format!("  {line}"));
-                        }
-                    };
-                    let result =
-                        sync::sync_library_with(&config, &report, false, &mut likes_step, p);
-                    let mut logs = navidrome_logs;
-                    logs.extend(podcast_logs);
-                    logs.extend(result.logs);
-                    TaskResult::Logs {
-                        title: "Sync complete".into(),
-                        logs,
-                        rescan: true,
                     }
                 });
             }
             ConfirmAction::Cleanup => {
                 let mut config = self.config.clone();
-                let confirmed = Arc::clone(&self.confirm.removals);
+                let shown = Arc::clone(&self.confirm.removals);
                 self.spawn(TaskKind::Cleanup, move |p| {
-                    let report = dest_scan_report(&mut config, p);
-                    let extra = sync::unconfirmed_removals(&report, &confirmed);
-                    if !extra.is_empty() {
-                        let mut logs = removals_changed(&extra);
-                        logs.extend(sync::cleanup_stale(&config, &report, true, p).logs);
-                        return TaskResult::cleanup_preview(logs, config, report);
-                    }
-                    let result = sync::cleanup_stale(&config, &report, false, p);
-                    TaskResult::Logs {
-                        title: "Cleanup complete".into(),
-                        logs: result.logs,
-                        rescan: true,
+                    match confirmed::cleanup(&mut config, &shown, p) {
+                        Ok(logs) => TaskResult::Logs {
+                            title: "Cleanup complete".into(),
+                            logs,
+                            rescan: true,
+                        },
+                        Err(NotAsShown(logs, report)) => {
+                            TaskResult::cleanup_preview(logs, config, *report)
+                        }
                     }
                 });
             }
@@ -221,39 +181,11 @@ impl App {
                 };
                 let mut config = self.config.clone();
                 self.spawn("Writing playlists", move |p| {
-                    let _ = config.refresh_drives();
-                    let mut logs = Vec::new();
-                    let done = match config.target_refusal() {
-                        Some(why) => Err(why),
-                        None => {
-                            match config.refusal_for(&plan.root.join(&plan.dir).to_string_lossy()) {
-                                Some(why) => Err(why),
-                                None => crate::playlists::apply(&plan),
-                            }
-                        }
-                    };
-                    let written = match done {
-                        Ok((written, removed)) => {
-                            logs.push(format!(
-                                "{} written, {} unchanged, {removed} removed",
-                                plural(written, "playlist file"),
-                                plan.write.len() - written
-                            ));
-                            true
-                        }
-                        Err(e) => {
-                            logs.push(e);
-                            false
-                        }
-                    };
-                    // copy the playlists' missing tracks and list them in the iTunesDB
-                    if written {
-                        logs.extend(sync::sync_playlist_tracks(&config, p).logs);
-                    }
+                    let done = confirmed::write_playlists(&mut config, &plan, p);
                     TaskResult::Logs {
                         title: "Playlists updated".into(),
-                        logs,
-                        rescan: written,
+                        rescan: done.is_ok(),
+                        logs: done.unwrap_or_else(|why| vec![why]),
                     }
                 });
             }
@@ -436,8 +368,6 @@ pub(super) fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
     form.draw(frame, area);
 }
 
-/// Removing more than 10 % of the files on the player (and more than a few)
-/// asks for a typed "yes": the share removed, in percent.
 /// The removals a preview showed, to hold the real run to.
 pub(super) fn shown_removals(report: &ScanReport) -> Arc<HashSet<String>> {
     Arc::new(
@@ -449,18 +379,8 @@ pub(super) fn shown_removals(report: &ScanReport) -> Arc<HashSet<String>> {
     )
 }
 
-fn removals_changed(extra: &[String]) -> Vec<String> {
-    vec![
-        format!(
-            "Stopped: {} you were not shown would be removed too, such as {}.",
-            plural(extra.len(), "file"),
-            extra[0]
-        ),
-        "The library, playlists or player changed since the preview. No music was changed; this is the new preview:".into(),
-        String::new(),
-    ]
-}
-
+/// Removing more than 10 % of the files on the player (and more than a few)
+/// asks for a typed "yes": the share removed, in percent.
 pub(super) fn large_removal(removing: usize, held: usize) -> Option<usize> {
     (held > 0 && removing > 20 && removing * 10 > held).then(|| (removing * 100).div_ceil(held))
 }

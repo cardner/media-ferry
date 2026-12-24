@@ -12,6 +12,8 @@ use crate::target::{self, Guard};
 use crate::util::{atomic, clock, format, ProgressFn};
 use crate::walkman::{self, DetectedDevice, SyncSettings};
 
+pub mod confirmed;
+
 const MANAGED_PLAYLISTS: &[&str] = &["liked songs.m3u8", "liked songs.m3u"];
 
 #[derive(Clone, Debug)]
@@ -5012,7 +5014,7 @@ mod tests {
         assert!(folded.iter().all(|t| t == &want), "{folded:?}");
     }
 
-    fn test_config(dest: &str, kind: &str) -> AppConfig {
+    pub(super) fn test_config(dest: &str, kind: &str) -> AppConfig {
         let mut settings = crate::walkman::SyncSettings {
             auto_detect_drives: false,
             active_device: "wm".into(),

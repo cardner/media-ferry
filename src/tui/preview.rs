@@ -14,7 +14,7 @@ use super::dashboard::player_kind_label;
 use super::drives::Places;
 use super::podcasts::PodcastNote;
 use super::scanned::music_held;
-use super::task::{dest_scan_report, TaskKind, TaskResult};
+use super::task::{TaskKind, TaskResult};
 use super::{App, Screen};
 use crate::storage;
 use crate::sync;
@@ -79,7 +79,7 @@ impl App {
         self.spawn(TaskKind::SyncPreview, move |p| {
             let _ = config.refresh_drives();
             let podcasts = crate::podcast::sync::preview(&config, held, p);
-            let report = dest_scan_report(&mut config, p);
+            let report = sync::confirmed::scan(&mut config, p);
             let mut preview = sync::sync_library(&config, &report, true, p);
             preview.logs.splice(0..0, podcasts);
             if config.is_ipod() {
@@ -99,7 +99,7 @@ impl App {
         }
         let mut config = self.config.clone();
         self.spawn(TaskKind::CleanupPreview, move |p| {
-            let report = dest_scan_report(&mut config, p);
+            let report = sync::confirmed::scan(&mut config, p);
             let preview = sync::cleanup_stale(&config, &report, true, p);
             TaskResult::cleanup_preview(preview.logs, config, report)
         });
@@ -123,7 +123,7 @@ impl App {
         self.plan_shown = true;
         let mut config = self.config.clone();
         self.spawn("Refreshing plan", move |p| {
-            let report = dest_scan_report(&mut config, p);
+            let report = sync::confirmed::scan(&mut config, p);
             TaskResult::scan(config, report)
         });
     }

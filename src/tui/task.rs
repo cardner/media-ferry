@@ -23,7 +23,7 @@ use crate::navidrome;
 use crate::rain;
 use crate::secrets::{self, Store};
 use crate::storage;
-use crate::sync::{self, AppConfig, ScanReport};
+use crate::sync::AppConfig;
 use crate::ui::theme::{AMBER, FAINT};
 use crate::util::format::{self, plural};
 use crate::util::{clock, ProgressFn};
@@ -754,12 +754,6 @@ pub(super) fn meter_label(p: &Progress) -> String {
         parts.push(rate);
     }
     parts.join("  ")
-}
-
-pub(super) fn dest_scan_report(config: &mut AppConfig, progress: ProgressFn) -> ScanReport {
-    progress("Detecting Walkman...", 0, 0);
-    let _ = config.refresh_drives();
-    sync::build_scan_report(config, sync::ScanOpts::BEFORE_SYNC, progress)
 }
 
 #[cfg(test)]
