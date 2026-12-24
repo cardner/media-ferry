@@ -2892,28 +2892,36 @@ fn sort_changes(rows: &mut [AlbumChange]) {
     });
 }
 
-/// Album-level add / modify / remove for the Plan screen and dashboard.
-pub fn plan_diff(config: &AppConfig, report: &ScanReport) -> PlanDiff {
-    let jobs = match &report.plan {
-        Some(plan) => build_copy_jobs(config, plan, &report.device_scans),
-        None => Vec::new(),
-    };
-    plan_diff_from_jobs(config, report, &jobs)
+/// What a sync would do by a report. Making it reads the manifest on the
+/// player, so that is done once, for all that show it.
+#[derive(Clone, Debug, Default)]
+pub struct Changes {
+    /// By album, for the Preview and the dashboard.
+    pub diff: PlanDiff,
+    /// Bytes the player's volume gains and loses.
+    pub add: u64,
+    pub remove: u64,
 }
 
-/// `plan_diff` for copy jobs the caller already built from this report, so
-/// one `build_copy_jobs` (and one manifest read) serves both.
-pub fn plan_diff_from_jobs(config: &AppConfig, report: &ScanReport, jobs: &[CopyJob]) -> PlanDiff {
-    let _span = crate::trace::span("sync.plan_diff");
-    let dest = config.dest_drive();
-    classify_plan_diff(
-        report.plan.as_ref(),
-        report.device_scans.get(&dest),
-        &dest,
-        jobs,
-        &report.stale_files,
-        &report.device_names,
-    )
+impl Changes {
+    pub fn of(config: &AppConfig, report: &ScanReport) -> Self {
+        let jobs = match &report.plan {
+            Some(plan) => build_copy_jobs(config, plan, &report.device_scans),
+            None => Vec::new(),
+        };
+        let _span = crate::trace::span("sync.changes");
+        let dest = config.dest_drive();
+        let (add, remove) = dest_space_delta(&dest, report, &jobs);
+        let diff = classify_plan_diff(
+            report.plan.as_ref(),
+            report.device_scans.get(&dest),
+            &dest,
+            &jobs,
+            &report.stale_files,
+            &report.device_names,
+        );
+        Self { diff, add, remove }
+    }
 }
 
 /// `names` maps an iPod's folded `Fnn/` paths to library paths (empty on
@@ -3133,14 +3141,8 @@ pub fn classify_plan_diff(
 }
 
 /// Bytes the dest volume will gain and lose once this sync finishes.
-pub fn dest_space_delta(config: &AppConfig, report: &ScanReport) -> (u64, u64) {
-    let _span = crate::trace::span("sync.dest_space_delta");
-    let dest = config.dest_drive();
-    let dest_fold = storage::fold_path(&dest);
-    let jobs = match &report.plan {
-        Some(plan) => build_copy_jobs(config, plan, &report.device_scans),
-        None => Vec::new(),
-    };
+fn dest_space_delta(dest: &str, report: &ScanReport, jobs: &[CopyJob]) -> (u64, u64) {
+    let dest_fold = storage::fold_path(dest);
     let add = jobs
         .iter()
         .map(|job| match job.op {
@@ -3155,8 +3157,8 @@ pub fn dest_space_delta(config: &AppConfig, report: &ScanReport) -> (u64, u64) {
             }
         })
         .sum();
-    let scan = report.device_scans.get(&dest);
-    let held = dest_adopt_held(&jobs, &dest);
+    let scan = report.device_scans.get(dest);
+    let held = dest_adopt_held(jobs, dest);
     let remove = report
         .stale_files
         .iter()

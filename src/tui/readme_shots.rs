@@ -119,7 +119,8 @@ fn scanned() -> App {
         crate::sync::ScanOpts::BEFORE_SYNC,
         &mut |_, _, _| {},
     );
-    app.apply_scan(config, report);
+    let notes = super::PlayerNotes::read(&config, &report);
+    app.apply_scan(super::Scanned::new(config, report), notes);
     app.plan_shown = true;
     app.rebuild_preview();
     app
