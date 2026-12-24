@@ -8,12 +8,13 @@ use crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph};
+use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
 use crate::ui::text::{cut, pad, tail, wrap};
 use crate::ui::theme::{self, bold, fg, AMBER, CURSOR, FAINT, GREEN, GROUP, LINE, MUTED, TEXT};
+use crate::ui::widgets;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Section {
@@ -521,7 +522,7 @@ pub fn draw(frame: &mut Frame, area: Rect, page: &Page, loaded: &Loaded) {
         "" => page.section.name().to_string(),
         words => format!("Search: {words}"),
     };
-    let block = theme::panel(&title, LINE);
+    let block = widgets::panel(&title, LINE);
     let inner = block.inner(body);
     frame.render_widget(block, body);
     draw_rows(frame, inner, page, loaded);
@@ -531,7 +532,7 @@ pub fn draw(frame: &mut Frame, area: Rect, page: &Page, loaded: &Loaded) {
 }
 
 fn search_span(page: &Page, room: usize) -> Vec<Span<'static>> {
-    let key = theme::keycap("/");
+    let key = widgets::keycap("/");
     if !page.typing && page.query.is_empty() {
         return vec![key, Span::styled(" search", fg(MUTED))];
     }
@@ -693,7 +694,7 @@ fn row_lines(
         true => wrap(&shown, value_w),
         false => vec![cut(&shown, value_w)],
     };
-    let mark = if here { "▸ " } else { "  " };
+    let mark = widgets::pointer(here);
     let label_style = match here {
         true => base.fg(AMBER).add_modifier(Modifier::BOLD),
         false => base.fg(MUTED),
@@ -734,22 +735,15 @@ fn draw_list(frame: &mut Frame, area: Rect, open: &Choosing) {
     let list = choices(open.row.id);
     let name_w = list.iter().map(|c| c.1.width()).max().unwrap_or(0) + 3;
     let note_w = list.iter().map(|c| c.2.width()).max().unwrap_or(0);
-    let width = ((name_w + note_w + 8) as u16).max(42).min(area.width);
-    let height = (list.len() as u16 + 4).min(area.height);
-    let pop = Rect {
-        x: area.x + (area.width - width) / 2,
-        y: area.y + (area.height - height) / 2,
-        width,
-        height,
-    };
-    let block = theme::popup(open.row.label, AMBER);
-    let inner = block.inner(pop);
+    // the borders, a gap and the keys
+    let size = ((name_w + note_w + 8).max(42) as u16, list.len() as u16 + 4);
+    let inner = widgets::popup(frame, area, size, open.row.label, AMBER);
     let room = inner.width as usize;
     let mut lines: Vec<Line> = Vec::new();
     for (i, (_, name, note)) in list.iter().enumerate() {
         let here = i == open.at;
         let base = theme::row(here);
-        let mark = if here { "▸ " } else { "  " };
+        let mark = widgets::pointer(here);
         let color = if here { AMBER } else { TEXT };
         let name = pad(&format!("{mark}{name}"), name_w + 2);
         let left = room.saturating_sub(name.width());
@@ -758,13 +752,9 @@ fn draw_list(frame: &mut Frame, area: Rect, open: &Choosing) {
             Span::styled(pad(note, left), base.fg(MUTED)),
         ]));
     }
-    lines.push(Line::default());
-    let mut keys = theme::hint("⏎", "choose");
-    keys.extend(theme::hint("esc", "keep it as it is"));
-    lines.push(Line::from(keys));
-    frame.render_widget(Clear, pop);
-    frame.render_widget(block, pop);
     frame.render_widget(Paragraph::new(lines), inner);
+    let keys = [("⏎", "choose"), ("esc", "keep it as it is")];
+    widgets::popup_keys(frame, inner, &keys);
 }
 
 #[cfg(test)]

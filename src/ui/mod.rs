@@ -2,6 +2,7 @@
 
 pub mod text;
 pub mod theme;
+pub mod widgets;
 
 #[cfg(all(test, target_os = "macos"))]
 pub mod snapshot;

@@ -1,6 +1,6 @@
   esc  ‹ Menu   MEDIA FERRY › CHOOSE MUSIC   Night Walkman
 
-  m  Music on this player  ▕ Whole library  Only ch● unsaved changes    s  Save
+  m  Music on this player  ▕ Whole library  Only c ● unsaved changes    s  Save
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │ 1 Artists │ 2 Albums │ 3 Tracks │ 4 Playlists │  tab ⇥  Library              │
 │ /  filter — type to narrow, ⏎ or ↓ back to the list, esc clears              │
@@ -17,7 +17,7 @@
 │                                                                              │
 │                                                                              │
 └──────────────────────────────────────────────────────────────────────────────┘
- Selected 5 tracks · 136.0 MB of 60.0 MB budg+111.0 MB to copy   −0 B to remove
+ Selected 5 tracks · 136.0 MB of 60.0 MB     +111.0 MB to copy   −0 B to remove
  ██████████████████████████████████████████████████████████████████████████████
  76.0 MB won't fit: the broadest choices are cut first
 ────────────────────────────────────────────────────────────────────────────────
@@ -25,7 +25,7 @@
 
 styles, where not on ink
  0: 1 on cap, 2 amber bold on cap, 6 blank, 7 text, 16 amber bold, 28 sep, 30 text bold, 45 muted
- 2: 1 on cap, 2 amber bold on cap, 4 blank, 5 muted, 27 line, 28 on amber, 29 ink bold on amber, 43 blank, 44 text, 51 amber, 71 on cap, 72 amber bold on cap, 74 blank, 75 group
+ 2: 1 on cap, 2 amber bold on cap, 4 blank, 5 muted, 27 line, 28 on amber, 29 ink bold on amber, 43 blank, 44 text, 51 amber, 71 on cap, 72 amber bold on cap, 74 blank, 75 text
  3: 0 line
  4: 0 line, 1 on amber, 2 ink bold on amber, 12 line, 14 amber bold, 16 text bold, 23 line, 25 amber bold, 27 text bold, 34 line, 36 amber bold, 38 text bold, 48 line, 51 group, 58 muted, 79 line
  5: 0 line, 1 on cap, 2 amber bold on cap, 4 blank, 5 group, 79 line

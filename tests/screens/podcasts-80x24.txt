@@ -18,7 +18,7 @@
 │                                                                              │
 └──────────────────────────────────────────────────────────────────────────────┘
  Chosen 3 episodes · 2 h 30 min · 3.0 MB   with music 43.0 MB of 100.0 MB
- █████████████████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+ ██████████████████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
 ────────────────────────────────────────────────────────────────────────────────
   ⏎  episodes    space  on / off    n  how many    s  save    ?  keys
@@ -43,6 +43,6 @@ styles, where not on ink
 17: 0 amber
 18: 0 amber
 19: 1 text, 8 amber bold, 10 text, 34 text bold, 43 muted
-20: 1 yellow, 3 amber, 34 track
+20: 1 yellow, 3 amber, 35 track
 22: 0 rule
 23: 1 on cap, 2 amber bold on cap, 4 blank, 5 muted, 16 on cap, 17 amber bold on cap, 23 blank, 24 muted, 35 on cap, 36 amber bold on cap, 38 blank, 39 muted, 50 on cap, 51 amber bold on cap, 53 blank, 54 muted, 61 on cap, 62 amber bold on cap, 64 blank, 65 muted

@@ -35,11 +35,11 @@
 │                                                                                                                                          │
 │                                                                                                                                          │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
- Selected 3 tracks · 99.0 MB of 200.0 MB budget                                                       +99.0 MB to copy   −25.0 MB to remove
+ Selected 3 tracks · 99.0 MB of 200.0 MB                                                              +99.0 MB to copy   −25.0 MB to remove
  ████████████████████████████████████████████████████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
  If space runs out: tracks › playlists › albums › artists keep priority
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- ↑↓  move    space  choose    x  exclude    a  mark all    ⏎  open    ⌫  up    tab  view    /  filter    v  rules    s  save    ?  keys
+  ↑↓  move    space  choose    x  exclude    a  mark all    ⏎  open    ⌫  up    tab  view    /  filter    v  rules    s  save    ?  keys
 
 styles, where not on ink
  0: 1 on cap, 2 amber bold on cap, 6 blank, 7 text, 16 amber bold, 28 sep, 30 text bold, 45 muted
@@ -82,4 +82,4 @@ styles, where not on ink
 38: 1 amber, 69 track
 39: 1 group
 40: 0 rule
-41: 0 on cap, 1 amber bold on cap, 4 blank, 5 muted, 12 on cap, 13 amber bold on cap, 19 blank, 20 muted, 29 on cap, 30 amber bold on cap, 32 blank, 33 muted, 43 on cap, 44 amber bold on cap, 46 blank, 47 muted, 58 on cap, 59 amber bold on cap, 61 blank, 62 muted, 69 on cap, 70 amber bold on cap, 72 blank, 73 muted, 78 on cap, 79 amber bold on cap, 83 blank, 84 muted, 91 on cap, 92 amber bold on cap, 94 blank, 95 muted, 104 on cap, 105 amber bold on cap, 107 blank, 108 muted, 116 on cap, 117 amber bold on cap, 119 blank, 120 muted, 127 on cap, 128 amber bold on cap, 130 blank, 131 muted
+41: 1 on cap, 2 amber bold on cap, 5 blank, 6 muted, 13 on cap, 14 amber bold on cap, 20 blank, 21 muted, 30 on cap, 31 amber bold on cap, 33 blank, 34 muted, 44 on cap, 45 amber bold on cap, 47 blank, 48 muted, 59 on cap, 60 amber bold on cap, 62 blank, 63 muted, 70 on cap, 71 amber bold on cap, 73 blank, 74 muted, 79 on cap, 80 amber bold on cap, 84 blank, 85 muted, 92 on cap, 93 amber bold on cap, 95 blank, 96 muted, 105 on cap, 106 amber bold on cap, 108 blank, 109 muted, 117 on cap, 118 amber bold on cap, 120 blank, 121 muted, 128 on cap, 129 amber bold on cap, 131 blank, 132 muted

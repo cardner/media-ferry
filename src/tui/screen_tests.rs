@@ -368,6 +368,12 @@ fn screens_look_questions() {
     app.prompt_buf = "/Volumes/MEDIA/音楽/Library".into();
     app.prompt_cursor = 15;
     small("prompt", &app);
+    // longer than the field: the end, where the caret is, stays in view
+    app.prompt_buf =
+        "/Volumes/MEDIA/Music/Lossless/Bought on Bandcamp/2026/Aurora Vale/Night Ferry".into();
+    app.prompt_cursor = app.prompt_buf.chars().count();
+    small("prompt-long", &app);
+    app.prompt_buf = "/Volumes/MEDIA/音楽/Library".into();
     app.prompt_kind = "lb_token".into();
     app.prompt_cursor = app.prompt_buf.chars().count();
     small("prompt-secret", &app);

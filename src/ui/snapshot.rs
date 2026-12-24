@@ -185,7 +185,6 @@ fn name_of(color: Color) -> String {
         (30, 40, 58) => "mark",
         (48, 54, 61) => "track",
         (48, 120, 64) => "coming",
-        (12, 36, 18) => "coming-back",
         (255, 159, 67) => "near-limit",
         (255, 107, 107) => "over-limit",
         logo if logo == crate::channel::LOGO => "amber",

@@ -5,7 +5,6 @@
 
 use crossterm::event::KeyCode;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, Paragraph};
 use ratatui::Frame;
 
@@ -160,10 +159,7 @@ pub(super) fn draw_arrows(frame: &mut Frame, outer: Rect, margin: u16, page: usi
     // on the frame itself where the tiles leave no room beside them
     let inset = u16::from(margin > 0);
     let height = 3.min(outer.height);
-    let cap = Style::default()
-        .fg(theme::INK)
-        .bg(theme::AMBER)
-        .add_modifier(Modifier::BOLD);
+    let cap = theme::chosen();
     for (shown, arrow, x) in [
         (page > 0, "◄", outer.x + inset),
         (

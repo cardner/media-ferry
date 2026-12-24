@@ -20,7 +20,7 @@ use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, Borders, Clear, Gauge, List, ListItem, ListState, Padding, Paragraph, Widget, Wrap,
+    Block, Borders, Gauge, List, ListItem, ListState, Padding, Paragraph, Widget, Wrap,
 };
 use ratatui::{Frame, Terminal};
 
@@ -42,10 +42,11 @@ use crate::settings;
 use crate::sprites;
 use crate::storage;
 use crate::sync::{self, AppConfig, ScanReport};
-use crate::ui::text::{cut, cut_start, pad, pad_left, plural, wrap};
+use crate::ui::text::{cut, cut_start, pad, pad_left, plural};
 use crate::ui::theme::{
-    self, bold, fg, keycap, terminal, AMBER, FAINT, GREEN, GROUP, LINE, MUTED, RED, TEXT, YELLOW,
+    self, bold, fg, terminal, AMBER, FAINT, GREEN, GROUP, LINE, MUTED, RED, TEXT, YELLOW,
 };
+use crate::ui::widgets::{self, keycap, share, Form};
 use crate::update;
 use crate::walkman::{self, DetectedDevice};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -2882,30 +2883,6 @@ fn prompt_seed(app: &App, kind: &str) -> String {
     }
 }
 
-fn prompt_shown(buf: &str, hidden: bool) -> String {
-    if hidden {
-        "•".repeat(buf.chars().count())
-    } else {
-        buf.to_string()
-    }
-}
-
-fn prompt_line(buf: &str, cursor: usize, hidden: bool, caret_on: bool) -> Line<'static> {
-    let shown: Vec<char> = prompt_shown(buf, hidden).chars().collect();
-    let i = cursor.min(shown.len());
-    let mut spans = Vec::new();
-    if i > 0 {
-        spans.push(Span::raw(shown[..i].iter().collect::<String>()));
-    }
-    let caret_ch = shown.get(i).copied().unwrap_or(' ');
-    let caret_style = if caret_on { theme::chosen() } else { fg(AMBER) };
-    spans.push(Span::styled(caret_ch.to_string(), caret_style));
-    if i + 1 < shown.len() {
-        spans.push(Span::raw(shown[i + 1..].iter().collect::<String>()));
-    }
-    Line::from(spans)
-}
-
 fn spinner_frame(ms: u128) -> &'static str {
     const FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     FRAMES[(ms / 80) as usize % FRAMES.len()]
@@ -3777,7 +3754,6 @@ fn welcome_rows(app: &App) -> Vec<(&'static str, String)> {
 
 fn draw_welcome(frame: &mut Frame, area: Rect, app: &App) {
     let width = area.width.saturating_sub(4).clamp(20, 84);
-    let block = theme::popup("Welcome to Media Ferry", AMBER);
     let muted = fg(MUTED);
     let mut lines = vec![
         Line::from("Where is your music?"),
@@ -3793,7 +3769,7 @@ fn draw_welcome(frame: &mut Frame, area: Rect, app: &App) {
             true => bold(AMBER),
             false => Style::default(),
         };
-        let mark = if on { "▸ " } else { "  " };
+        let mark = widgets::pointer(on);
         lines.push(Line::from(Span::styled(format!("{mark}{words}"), style)));
     }
     lines.push(Line::default());
@@ -3803,9 +3779,7 @@ fn draw_welcome(frame: &mut Frame, area: Rect, app: &App) {
     });
     let text = Paragraph::new(lines).wrap(Wrap { trim: false });
     // room for the longer lines to wrap
-    let pop = popup_area(area, width, 15.min(area.height));
-    let inner = block.inner(pop);
-    frame.render_widget(block, pop);
+    let inner = widgets::popup(frame, area, (width, 15), "Welcome to Media Ferry", AMBER);
     frame.render_widget(text, inner);
 }
 
@@ -3874,51 +3848,6 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     if room {
         frame.render_widget(Paragraph::new(status).alignment(Alignment::Right), row);
     }
-}
-
-fn bar(fraction: f64, width: usize) -> String {
-    let width = width.max(4);
-    let frac = fraction.clamp(0.0, 1.0);
-    let filled = ((frac * width as f64).round() as usize).min(width);
-    format!("{}{}", "█".repeat(filled), "░".repeat(width - filled))
-}
-
-fn dest_bar_segments(
-    current: u64,
-    projected: u64,
-    total: u64,
-    width: usize,
-) -> (usize, usize, usize) {
-    let width = width.max(1);
-    let total = total.max(1) as f64;
-    let cur = ((current as f64 / total) * width as f64)
-        .round()
-        .clamp(0.0, width as f64) as usize;
-    let proj = ((projected as f64 / total) * width as f64)
-        .round()
-        .clamp(0.0, width as f64) as usize;
-    let solid = cur.min(width);
-    let ghost = proj.saturating_sub(cur).min(width.saturating_sub(solid));
-    let empty = width.saturating_sub(solid + ghost);
-    (solid, ghost, empty)
-}
-
-fn dest_capacity_line(current: u64, projected: u64, total: u64, width: usize) -> Line<'static> {
-    let (solid, ghost, empty) = dest_bar_segments(current, projected, total, width);
-    let mut spans = Vec::new();
-    if solid > 0 {
-        spans.push(Span::styled("█".repeat(solid), fg(GREEN).bg(GREEN)));
-    }
-    if ghost > 0 {
-        spans.push(Span::styled(
-            "█".repeat(ghost),
-            fg(theme::COMING).bg(theme::COMING_BG),
-        ));
-    }
-    if empty > 0 {
-        spans.push(Span::styled("░".repeat(empty), fg(theme::TRACK_BG)));
-    }
-    Line::from(spans)
 }
 
 fn live_dest_used(p: &Progress) -> u64 {
@@ -4002,11 +3931,7 @@ fn storage_line<'a>(
     files: Option<u64>,
     is_dest: bool,
 ) -> Line<'a> {
-    let frac = if total == 0 {
-        0.0
-    } else {
-        used as f64 / total as f64
-    };
+    let filled = share(used, total);
     let mut sizes = if total == 0 {
         if used == 0 {
             "  —".to_string()
@@ -4024,19 +3949,19 @@ fn storage_line<'a>(
         sizes.push_str(&format!("  {}", plural(n, "file")));
     }
     sizes.push(' ');
-    Line::from(vec![
-        Span::raw(format!("{label:<10}")),
-        Span::styled(bar(frac, 16), fg(bar_color(frac))),
-        Span::raw(sizes),
-        dest_mark(is_dest),
-    ])
+    let mut spans = vec![Span::raw(format!("{label:<10}"))];
+    let bar = (filled, bar_color(filled));
+    spans.extend(widgets::bar(&[bar], 16, theme::TRACK_BG));
+    spans.push(Span::raw(sizes));
+    spans.push(dest_mark(is_dest));
+    Line::from(spans)
 }
 
 /// The dashboard footer: a rule, then the keys as keycaps with muted labels
 /// (and the latest note, in yellow, when there is one).
 fn draw_dashboard_footer(frame: &mut Frame, area: Rect, app: &App) {
     if app.toast.is_empty() {
-        theme::footer(
+        widgets::footer(
             frame,
             area,
             &[
@@ -4049,7 +3974,7 @@ fn draw_dashboard_footer(frame: &mut Frame, area: Rect, app: &App) {
             "",
         );
     } else {
-        theme::footer(
+        widgets::footer(
             frame,
             area,
             &[("↑↓", "move"), ("⏎", "choose"), ("q", "quit")],
@@ -4213,11 +4138,11 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     // both rows split at the same column, so the grid lines up.
     let top_h = storage_lines.len().max(change_lines.len()) as u16 + 2;
     let (player_h, likes_h) = (player.len() as u16 + 2, likes_lines.len() as u16 + 2);
-    let storage_p = Paragraph::new(storage_lines).block(theme::panel("Storage", LINE));
-    let change_p = Paragraph::new(change_lines).block(theme::panel("This sync", AMBER));
-    let player_p = Paragraph::new(player).block(theme::panel("This player", LINE));
-    let likes_p = Paragraph::new(likes_lines).block(theme::panel("Likes", LINE));
-    let scrobble_p = Paragraph::new(scrobble_lines).block(theme::panel("Scrobbles", LINE));
+    let storage_p = Paragraph::new(storage_lines).block(widgets::panel("Storage", LINE));
+    let change_p = Paragraph::new(change_lines).block(widgets::panel("This sync", AMBER));
+    let player_p = Paragraph::new(player).block(widgets::panel("This player", LINE));
+    let likes_p = Paragraph::new(likes_lines).block(widgets::panel("Likes", LINE));
+    let scrobble_p = Paragraph::new(scrobble_lines).block(widgets::panel("Scrobbles", LINE));
 
     let rows = Layout::default()
         .direction(Direction::Vertical)
@@ -4311,7 +4236,7 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     state.select(Some(selected_row));
     frame.render_stateful_widget(
         List::new(items)
-            .block(theme::panel("Menu", LINE).padding(Padding::ZERO))
+            .block(widgets::panel("Menu", LINE).padding(Padding::ZERO))
             // the whole row lights up, as in the design
             .highlight_style(menu_item_style(true, selected_enabled))
             .highlight_symbol("▸"),
@@ -4636,15 +4561,7 @@ fn likes_summary_lines(app: &App) -> Vec<Line<'static>> {
 }
 
 fn draw_settings(frame: &mut Frame, area: Rect, app: &App) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(4),
-            Constraint::Length(2),
-        ])
-        .split(area);
+    let chunks = widgets::page(area);
     draw_page_header(frame, chunks[0], app, "Settings", &player_kind_label(app));
     if let Some(loaded) = &app.page.loaded {
         settings::draw(frame, chunks[2], &app.page, loaded);
@@ -4659,7 +4576,7 @@ fn draw_settings(frame: &mut Frame, area: Rect, app: &App) {
     // a message too long for beside the keys gets the row above the list
     let used: usize = keys
         .iter()
-        .flat_map(|(k, l)| theme::hint(k, l))
+        .flat_map(|(k, l)| widgets::hint(k, l))
         .map(|s| s.width())
         .sum();
     let fits = Line::raw(app.toast.as_str()).width() + used < area.width as usize;
@@ -4669,7 +4586,7 @@ fn draw_settings(frame: &mut Frame, area: Rect, app: &App) {
             chunks[1],
         );
     }
-    theme::footer(frame, chunks[3], &keys, if fits { &app.toast } else { "" });
+    widgets::footer(frame, chunks[3], &keys, if fits { &app.toast } else { "" });
 }
 
 /// The Preview screen: what a sync would change, grouped by why.
@@ -4952,13 +4869,15 @@ fn shrink_note(ipod: bool) -> String {
 
 /// The title row of a screen past the menu, with the player status on the right.
 fn draw_page_header(frame: &mut Frame, area: Rect, app: &App, name: &str, detail: &str) {
-    let title = theme::page_title(name, detail);
+    let title = widgets::page_title(name, detail);
     let status = header(app);
     let room = title.width() + status.width() + 2 <= area.width as usize;
-    frame.render_widget(Paragraph::new(title), area);
-    if room {
-        frame.render_widget(Paragraph::new(status).alignment(Alignment::Right), area);
-    }
+    widgets::ends(
+        frame,
+        area,
+        title,
+        if room { status } else { Line::default() },
+    );
 }
 
 fn player_kind_label(app: &App) -> String {
@@ -5015,20 +4934,8 @@ fn ipod_firmware_value(config: &AppConfig) -> String {
 }
 
 fn draw_preview(frame: &mut Frame, area: Rect, app: &App) {
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(4),
-            Constraint::Length(2),
-        ])
-        .split(area);
+    let rows = widgets::page(area);
     let Some(page) = &app.preview else { return };
-    frame.render_widget(
-        Paragraph::new(theme::page_title("Preview", &player_kind_label(app))),
-        rows[0],
-    );
     let counts = Line::from(vec![
         Span::styled(format!("+{} add", page.add), fg(GREEN)),
         Span::raw("   "),
@@ -5036,7 +4943,8 @@ fn draw_preview(frame: &mut Frame, area: Rect, app: &App) {
         Span::raw("   "),
         Span::styled(format!("−{} remove ", page.remove), fg(RED)),
     ]);
-    frame.render_widget(Paragraph::new(counts).alignment(Alignment::Right), rows[0]);
+    let title = widgets::page_title("Preview", &player_kind_label(app));
+    widgets::ends(frame, rows[0], title, counts);
 
     // the groups, one panel each; ↑↓ scrolls by group
     let body = rows[2];
@@ -5082,7 +4990,7 @@ fn draw_preview(frame: &mut Frame, area: Rect, app: &App) {
                 ])
             })
             .collect();
-        let block = theme::panel("", LINE).title(Span::styled(
+        let block = widgets::panel("", LINE).title(Span::styled(
             format!(" {} ", group.title),
             bold(group.color),
         ));
@@ -5105,19 +5013,11 @@ fn draw_preview(frame: &mut Frame, area: Rect, app: &App) {
     if first + 1 >= page.groups.len() {
         keys.retain(|k| k.0 != "↑↓");
     }
-    theme::footer(frame, rows[3], &keys, &app.toast);
+    widgets::footer(frame, rows[3], &keys, &app.toast);
 }
 
 fn draw_text(frame: &mut Frame, area: Rect, app: &App) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(4),
-            Constraint::Length(2),
-        ])
-        .split(area);
+    let chunks = widgets::page(area);
     let (name, detail) = app
         .text_title
         .split_once(" — ")
@@ -5131,10 +5031,10 @@ fn draw_text(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(
         Paragraph::new(body)
             .wrap(Wrap { trim: false })
-            .block(theme::panel("", LINE)),
+            .block(widgets::panel("", LINE)),
         chunks[2],
     );
-    theme::footer(
+    widgets::footer(
         frame,
         chunks[3],
         &[("↑↓", "scroll"), ("esc", "back to the menu")],
@@ -5174,15 +5074,7 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_likes(frame: &mut Frame, area: Rect, app: &App) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(4),
-            Constraint::Length(2),
-        ])
-        .split(area);
+    let chunks = widgets::page(area);
     draw_page_header(
         frame,
         chunks[0],
@@ -5198,10 +5090,10 @@ fn draw_likes(frame: &mut Frame, area: Rect, app: &App) {
     let start = app.likes_idx.min(rows.len().saturating_sub(1));
     let lines: Vec<Line> = rows[start..].iter().map(|s| tagged_line(s)).collect();
     frame.render_widget(
-        Paragraph::new(lines).block(theme::panel("", LINE)),
+        Paragraph::new(lines).block(widgets::panel("", LINE)),
         chunks[2],
     );
-    theme::footer(
+    widgets::footer(
         frame,
         chunks[3],
         &[
@@ -5423,6 +5315,11 @@ fn device_card_lines(entry: &DeviceEntry, width: usize) -> Vec<Line<'static>> {
     } else {
         Style::default().add_modifier(Modifier::BOLD)
     };
+    let dim = if entry.device.is_some() {
+        terminal::MUTED
+    } else {
+        terminal::FAINT
+    };
     let (mount, space) = match &entry.device {
         Some(d) => {
             let path = if d.internal.is_empty() {
@@ -5434,20 +5331,16 @@ fn device_card_lines(entry: &DeviceEntry, width: usize) -> Vec<Line<'static>> {
             if !d.internal.is_empty() && !d.sd.is_empty() {
                 mount.push_str(" + SD");
             }
-            let space = if d.total > 0 {
-                let used = d.total.saturating_sub(d.free) as f64 / d.total as f64;
-                format!("{} {} free", bar(used, 8), walkman::human_size(d.free))
-            } else {
-                String::new()
-            };
+            let mut space = Vec::new();
+            if d.total > 0 {
+                let used = share(d.total.saturating_sub(d.free), d.total);
+                space = widgets::bar(&[(used, dim)], 8, dim);
+                let free = format!(" {} free", walkman::human_size(d.free));
+                space.push(Span::styled(free, fg(dim)));
+            }
             (mount, space)
         }
-        None => ("not connected".to_string(), String::new()),
-    };
-    let dim = if entry.device.is_some() {
-        terminal::MUTED
-    } else {
-        terminal::FAINT
+        None => ("not connected".to_string(), Vec::new()),
     };
     vec![
         Line::from(Span::styled(cut_start(&name, width), name_style)),
@@ -5460,7 +5353,7 @@ fn device_card_lines(entry: &DeviceEntry, width: usize) -> Vec<Line<'static>> {
             }),
         )),
         Line::from(Span::styled(cut_start(&mount, width), fg(dim))),
-        Line::from(Span::styled(cut_start(&space, width), fg(dim))),
+        Line::from(space),
         if entry.music.is_empty() {
             Line::from(Span::styled("♪ whole library", fg(terminal::FAINT)))
         } else {
@@ -5554,7 +5447,7 @@ fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
                 } else {
                     "▮"
                 };
-                let marker = if i == selected { "▸ " } else { "  " };
+                let marker = widgets::pointer(i == selected);
                 Line::from(vec![
                     Span::raw(marker),
                     Span::styled(
@@ -5592,7 +5485,7 @@ fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
         } else {
             terminal::FAINT
         };
-        let card_block = theme::border(border);
+        let card_block = widgets::border(border);
         let body = card_block.inner(card);
         frame.render_widget(card_block, card);
         let sprite_h = tiles.sprite as u16 / 2;
@@ -5905,7 +5798,7 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         title_spans.push(Span::styled(text.clone(), bold(*color)));
     }
     frame.render_widget(
-        Paragraph::new(Line::from(title_spans)).block(theme::border(AMBER)),
+        Paragraph::new(Line::from(title_spans)).block(widgets::border(AMBER)),
         meter_chunks[0],
     );
     let mut gauge_idx = 1;
@@ -5932,13 +5825,18 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
             title.push(Span::styled("  OVERFLOW", bold(RED)));
         }
         frame.render_widget(
-            Paragraph::new(dest_capacity_line(
-                current,
-                projected,
-                p.dest_total,
+            Paragraph::new(Line::from(widgets::bar(
+                &[
+                    (share(current, p.dest_total), GREEN),
+                    (
+                        share(projected.saturating_sub(current), p.dest_total),
+                        theme::COMING,
+                    ),
+                ],
                 inner_width,
-            ))
-            .block(theme::border(LINE).title(Line::from(title))),
+                theme::TRACK_BG,
+            )))
+            .block(widgets::border(LINE).title(Line::from(title))),
             meter_chunks[1],
         );
         gauge_idx = 2;
@@ -5956,7 +5854,7 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
             ),
         ]);
         frame.render_widget(
-            Paragraph::new(loader).block(theme::border(AMBER).title(" Loading ")),
+            Paragraph::new(loader).block(widgets::border(AMBER).title(" Loading ")),
             meter_chunks[gauge_idx],
         );
     } else {
@@ -5969,7 +5867,7 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         };
         frame.render_widget(
             Gauge::default()
-                .block(theme::border(LINE).title(gauge_title))
+                .block(widgets::border(LINE).title(gauge_title))
                 .gauge_style(fg(AMBER).bg(theme::TRACK_BG))
                 .ratio(ratio)
                 .label(label),
@@ -5985,7 +5883,7 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         .map(|s| tagged_line(s))
         .collect();
     frame.render_widget(
-        Paragraph::new(recent).block(theme::panel(
+        Paragraph::new(recent).block(widgets::panel(
             match is_updating(&p) {
                 true => "recent — esc cancel",
                 false => "recent — q quit",
@@ -5995,7 +5893,7 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         logs_area,
     );
     if let (Some(art_area), true) = (art_area, indexing) {
-        let block = theme::border(LINE);
+        let block = widgets::border(LINE);
         let inner = block.inner(art_area);
         frame.render_widget(block, art_area);
         frame.render_widget(
@@ -6011,7 +5909,7 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         );
     } else if let Some(art_area) = art_area {
         let path = current_audio_path(app.drives.view(), &p.message);
-        let block = theme::border(LINE);
+        let block = widgets::border(LINE);
         // Album art while files go by; night music for anything else.
         let block = if path.is_some() {
             block.title(Span::styled(" art ", fg(MUTED)))
@@ -6064,180 +5962,54 @@ fn night_scene(p: &Progress) -> night::Scene {
     }
 }
 
-fn popup_area(area: Rect, width: u16, height: u16) -> Rect {
-    let x = area.x + area.width.saturating_sub(width) / 2;
-    let y = area.y + area.height.saturating_sub(height) / 2;
-    Rect {
-        x,
-        y,
-        width: width.min(area.width),
-        height: height.min(area.height),
-    }
-}
-
-fn caret_on() -> bool {
-    (clock::ms() / 400) % 2 == 0
-}
-
 fn draw_prompt(frame: &mut Frame, area: Rect, app: &App) {
-    let width = area.width.saturating_sub(8).clamp(42, 100);
-    let pop = popup_area(area, width, 8);
-    frame.render_widget(Clear, pop);
-    let hidden = is_secret_prompt(&app.prompt_kind);
-    let block = theme::popup("Type", AMBER);
-    let inner = block.inner(pop);
-    frame.render_widget(block, pop);
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Length(3),
-            Constraint::Min(1),
-        ])
-        .split(inner);
-    frame.render_widget(
-        Paragraph::new(Span::styled(app.prompt_label.clone(), fg(MUTED))),
-        chunks[0],
-    );
-    let input = prompt_line(&app.prompt_buf, app.prompt_cursor, hidden, caret_on());
-    frame.render_widget(
-        Paragraph::new(input).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(fg(LINE))
-                .style(Style::default().bg(theme::INK)),
-        ),
-        chunks[1],
-    );
-    let mut keys = Vec::new();
-    for (k, l) in [
-        ("⏎", "save"),
-        ("esc", "cancel"),
-        ("←→", "move"),
-        ("^U", "clear"),
-    ] {
-        keys.extend(theme::hint(k, l));
-    }
-    frame.render_widget(Paragraph::new(Line::from(keys)), chunks[2]);
-}
-
-fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
-    if app.confirm_action == ConfirmAction::SyncLarge {
-        draw_shrink_confirm(frame, area, app);
-        return;
-    }
-    let width = area.width.saturating_sub(8).clamp(42, 100);
-    let text_w = usize::from(width.min(area.width).saturating_sub(4)).max(1);
-    let note = match app.confirm_note.as_str() {
-        "" => Vec::new(),
-        note => wrap(note, text_w),
+    let form = Form {
+        title: "Type",
+        accent: AMBER,
+        words: &[(&app.prompt_label, MUTED)],
+        typed: &app.prompt_buf,
+        cursor: app.prompt_cursor,
+        hidden: is_secret_prompt(&app.prompt_kind),
+        keys: &[
+            ("⏎", "save"),
+            ("esc", "cancel"),
+            ("←→", "move"),
+            ("^U", "clear"),
+        ],
+        note: "",
     };
-    let note_h = note.len() as u16;
-    let pop = popup_area(area, width, 8 + note_h);
-    frame.render_widget(Clear, pop);
-    let block = theme::popup("Confirm", AMBER);
-    let inner = block.inner(pop);
-    frame.render_widget(block, pop);
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(2),
-            Constraint::Length(note_h),
-            Constraint::Length(3),
-            Constraint::Min(1),
-        ])
-        .split(inner);
-    frame.render_widget(
-        Paragraph::new(app.confirm_q.clone()).wrap(Wrap { trim: false }),
-        chunks[0],
-    );
-    let note = Paragraph::new(note.join("\n")).style(fg(MUTED));
-    frame.render_widget(note, chunks[1]);
-    let input = prompt_line(
-        &app.confirm_buf,
-        app.confirm_buf.chars().count(),
-        false,
-        caret_on(),
-    );
-    frame.render_widget(
-        Paragraph::new(input).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(fg(LINE))
-                .style(Style::default().bg(theme::INK)),
-        ),
-        chunks[2],
-    );
-    let mut keys = Vec::new();
-    keys.extend(theme::hint("y", "confirm"));
-    keys.extend(theme::hint("n", "cancel"));
-    keys.push(Span::styled("or type yes / no and ⏎", fg(MUTED)));
-    frame.render_widget(Paragraph::new(Line::from(keys)), chunks[3]);
+    form.draw(frame, area);
 }
 
-/// The shrink confirm: a sync that removes much of what is on the player
-/// asks for a typed "yes", in red, over the preview by reason.
-fn draw_shrink_confirm(frame: &mut Frame, area: Rect, app: &App) {
-    let width = area.width.saturating_sub(8).clamp(42, 110);
-    let text_w = width.saturating_sub(4).max(1) as usize;
-    let note = wrap(&app.confirm_note, text_w);
-    let note_h = note.len() as u16 + 1;
-    let pop = popup_area(area, width, note_h + 6);
-    frame.render_widget(Clear, pop);
-    let block = theme::popup(&app.confirm_q, RED);
-    let inner = block.inner(pop);
-    frame.render_widget(block, pop);
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(note_h),
-            Constraint::Length(1),
-            Constraint::Length(3),
-        ])
-        .split(inner);
-    frame.render_widget(Paragraph::new(note.join("\n")), chunks[0]);
-    let row = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Length(18),
-            Constraint::Length(16),
-            Constraint::Min(1),
-        ])
-        .split(chunks[2]);
-    frame.render_widget(
-        Paragraph::new(Span::styled("Type yes to sync:", fg(MUTED))),
-        Rect {
-            y: row[0].y + 1,
-            height: 1,
-            ..row[0]
+/// Asks before something is done. A sync that removes much of what is on the
+/// player asks in red, over the preview, and only for a typed "yes".
+fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
+    let (question, why) = (app.confirm_q.as_str(), app.confirm_note.as_str());
+    let form = Form {
+        title: "Confirm",
+        accent: AMBER,
+        words: match why {
+            "" => &[(question, TEXT), ("", TEXT)],
+            _ => &[(question, TEXT), ("", TEXT), (why, MUTED), ("", TEXT)],
         },
-    );
-    let input = prompt_line(
-        &app.confirm_buf,
-        app.confirm_buf.chars().count(),
-        false,
-        caret_on(),
-    );
-    frame.render_widget(
-        Paragraph::new(input).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(fg(LINE))
-                .style(Style::default().bg(theme::INK)),
-        ),
-        row[1],
-    );
-    let mut keys = vec![Span::raw("  ")];
-    keys.extend(theme::hint("⏎", "confirm"));
-    keys.extend(theme::hint("esc", "cancel"));
-    frame.render_widget(
-        Paragraph::new(Line::from(keys)),
-        Rect {
-            y: row[2].y + 1,
-            height: 1,
-            ..row[2]
+        typed: &app.confirm_buf,
+        cursor: app.confirm_buf.chars().count(),
+        hidden: false,
+        keys: &[("y", "confirm"), ("n", "cancel")],
+        note: "or type yes / no and ⏎",
+    };
+    let form = match app.confirm_action {
+        ConfirmAction::SyncLarge => Form {
+            title: question,
+            accent: RED,
+            words: &[(why, TEXT), ("", TEXT), ("Type yes to sync:", MUTED)],
+            keys: &[("⏎", "confirm"), ("esc", "cancel")],
+            note: "",
+            ..form
         },
-    );
+        _ => form,
+    };
+    form.draw(frame, area);
 }
 
 fn cinder_only(action: &str) -> bool {
@@ -6501,9 +6273,9 @@ fn show_pictures(
 #[cfg(test)]
 mod dest_bar_tests {
     use super::{
-        backspace_at, cap_text_rows, cinder_only, commit_eta, dest_bar_segments,
-        displayed_eta_secs, eta_label, insert_at, live_dest_used, menu_item_style, meter_label,
-        prompt_line, prompt_shown, sample_rate, spinner_frame, Progress, ProgressUnit,
+        backspace_at, cap_text_rows, cinder_only, commit_eta, displayed_eta_secs, eta_label,
+        insert_at, live_dest_used, menu_item_style, meter_label, sample_rate, spinner_frame,
+        Progress, ProgressUnit,
     };
     use ratatui::layout::Rect;
     use std::time::{Duration, Instant};
@@ -6644,22 +6416,6 @@ mod dest_bar_tests {
         let capped = cap_text_rows(rows);
         assert_eq!(capped.len(), 500);
         assert!(capped.last().unwrap().contains("more"));
-    }
-
-    #[test]
-    fn ghost_extends_past_current_when_adding() {
-        let (solid, ghost, empty) = dest_bar_segments(10, 40, 100, 10);
-        assert_eq!(solid, 1);
-        assert_eq!(ghost, 3);
-        assert_eq!(empty, 6);
-    }
-
-    #[test]
-    fn no_ghost_when_current_already_at_projected() {
-        let (solid, ghost, empty) = dest_bar_segments(40, 40, 100, 10);
-        assert_eq!(solid, 4);
-        assert_eq!(ghost, 0);
-        assert_eq!(empty, 6);
     }
 
     fn progress_at(elapsed: Duration, done: u64, total: u64, unit: ProgressUnit) -> Progress {
@@ -6817,15 +6573,6 @@ mod dest_bar_tests {
         assert_eq!((buf.as_str(), cur), ("abc", 2));
         let (buf, cur) = backspace_at("abc", 2);
         assert_eq!((buf.as_str(), cur), ("ac", 1));
-    }
-
-    #[test]
-    fn prompt_echoes_plain_text_and_masks_secrets() {
-        assert_eq!(prompt_shown("secret", false), "secret");
-        assert_eq!(prompt_shown("secret", true), "••••••");
-        let line = prompt_line("D:\\Music", 8, false, true);
-        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-        assert!(text.contains("D:\\Musi"), "{text}");
     }
 
     #[test]
@@ -7006,7 +6753,7 @@ mod dest_bar_tests {
         assert!(body.contains("MEDIA FERRY › PREVIEW"), "{body}");
         assert!(body.contains("Kept / not copied"), "{body}");
         assert!(body.contains("Remove 412 of 3400 files"), "{body}");
-        assert!(body.contains("iTunesDB entries"), "{body}");
+        assert!(body.contains("iTunesDB"), "{body}");
         assert!(body.contains("Type yes to sync:"), "{body}");
     }
 

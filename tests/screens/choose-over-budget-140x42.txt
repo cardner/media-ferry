@@ -1,6 +1,6 @@
   esc  ‹ Menu   MEDIA FERRY › CHOOSE MUSIC   Night Walkman
 
-  m  Music on this player  ▕ Whole library  Only chosen music ▏  everything except [-] items    L  ♥ liked song● unsaved changes    s  Save
+  m  Music on this player  ▕ Whole library  Only chosen music ▏  everything except [-] items    L  ♥ liked son ● unsaved changes    s  Save
 ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ 1 Artists │ 2 Albums │ 3 Tracks │ 4 Playlists │  tab ⇥  Library                                                                          │
 │ /  filter — type to narrow, ⏎ or ↓ back to the list, esc clears                                                                          │
@@ -35,7 +35,7 @@
 │                                                                                                                                          │
 │                                                                                                                                          │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
- Selected 5 tracks · 136.0 MB of 60.0 MB budget                                                          +111.0 MB to copy   −0 B to remove
+ Selected 5 tracks · 136.0 MB of 60.0 MB                                                                 +111.0 MB to copy   −0 B to remove
  ██████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████
  76.0 MB won't fit: the broadest choices are cut first
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────

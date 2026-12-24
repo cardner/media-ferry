@@ -45,8 +45,8 @@ styles, where not on ink
  0: 1 art, 7 blank
  1: 0 art, 10 blank, 11 amber bold, 91 green, 93 green bold, 107 green, 120 muted
  2: 0 line, 2 muted, 10 line, 70 amber, 72 muted, 82 amber
- 3: 0 line, 2 text, 12 amber, 30 text, 63 green bold, 69 line, 70 amber, 72 text, 82 green, 85 text, 91 yellow, 94 text, 103 red, 106 text, 139 amber
- 4: 0 line, 2 text, 12 over-limit, 30 text, 53 faint, 69 line, 70 amber, 72 text, 82 amber, 135 muted, 139 amber
+ 3: 0 line, 2 text, 12 amber, 25 track, 30 text, 63 green bold, 69 line, 70 amber, 72 text, 82 green, 85 text, 91 yellow, 94 text, 103 red, 106 text, 139 amber
+ 4: 0 line, 2 text, 12 over-limit, 27 track, 30 text, 53 faint, 69 line, 70 amber, 72 text, 82 amber, 135 muted, 139 amber
  5: 0 line, 2 text, 12 text bold, 24 text, 69 line, 70 amber, 72 text, 82 green, 85 text, 91 red, 94 text, 101 green, 139 amber
  6: 0 line, 2 text, 12 muted, 69 line, 70 amber, 72 text, 82 green bold, 85 text, 95 red bold, 98 text, 139 amber
  7: 0 line, 2 muted, 69 line, 70 amber, 72 text, 82 muted, 139 amber

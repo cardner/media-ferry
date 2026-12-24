@@ -28,7 +28,7 @@ styles, where not on ink
  1: 0 amber, 2 amber bold, 4 text, 31 muted, 44 amber bold, 79 amber
  2: 0 amber
  3: 0 line, 8 green bold, 18 line, 21 red, 30 line, 40 faint, 50 red bold, 58 line
- 4: 0 line, 1 green on green, 62 coming on coming-back, 79 line
+ 4: 0 line, 1 green, 62 coming, 79 line
  5: 0 line
  6: 0 line
  7: 0 line, 1 amber on track, 23 track on amber, 49 amber on track, 79 line

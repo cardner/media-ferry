@@ -1,11 +1,10 @@
-//! The look every screen shares (from the design mockup): an ink background,
-//! soft text, thin gray rules, amber for what needs the eye, and keys drawn
-//! as keycaps.
+//! The colours every screen shares (from the design mockup): an ink
+//! background, soft text, thin gray rules and amber for what needs the eye.
+//! No other file names a colour, apart from the artwork.
 
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Padding, Paragraph};
+use ratatui::widgets::Block;
 use ratatui::Frame;
 
 /// A colour from its red, green and blue, as the artwork has them.
@@ -46,7 +45,6 @@ pub const DISABLED_BG: Color = RULE;
 pub const TRACK_BG: Color = rgb((48, 54, 61));
 /// The part of a bar this sync is still to fill.
 pub const COMING: Color = rgb((48, 120, 64));
-pub const COMING_BG: Color = rgb((12, 36, 18));
 /// A bar that is nearly full.
 pub const NEAR_LIMIT: Color = rgb((255, 159, 67));
 /// A bar with more in it than fits, or a drive with no room left.
@@ -95,84 +93,4 @@ pub fn paint(frame: &mut Frame, area: Rect) {
         Block::default().style(Style::default().bg(INK).fg(TEXT)),
         area,
     );
-}
-
-/// A key drawn as a keycap: amber on a dark cap.
-pub fn keycap(key: &str) -> Span<'static> {
-    Span::styled(
-        format!(" {key} "),
-        fg(AMBER).bg(CAP).add_modifier(Modifier::BOLD),
-    )
-}
-
-/// A keycap and its muted label.
-pub fn hint(key: &str, label: &str) -> Vec<Span<'static>> {
-    vec![keycap(key), Span::styled(format!(" {label}   "), fg(MUTED))]
-}
-
-/// A thin border and nothing else, for what fills it to the edge.
-pub fn border(color: Color) -> Block<'static> {
-    Block::default()
-        .borders(Borders::ALL)
-        .border_style(fg(color))
-}
-
-/// A panel: a thin border (gray, or `accent` for the one that needs the
-/// eye), a muted title, and a column of space inside each side.
-pub fn panel(title: &str, accent: Color) -> Block<'static> {
-    let block = border(accent).padding(Padding::horizontal(1));
-    if title.is_empty() {
-        block
-    } else {
-        block.title(Span::styled(format!(" {title} "), fg(MUTED)))
-    }
-}
-
-/// A pop-up over a screen: dark cap background, `accent` border and title.
-pub fn popup(title: &str, accent: Color) -> Block<'static> {
-    border(accent)
-        .style(Style::default().bg(CAP).fg(TEXT))
-        .padding(Padding::horizontal(1))
-        .title(Span::styled(format!(" {title} "), bold(accent)))
-}
-
-/// The title of a screen past the menu: `esc ‹ Menu   MEDIA FERRY › NAME   detail`.
-pub fn page_title(name: &str, detail: &str) -> Line<'static> {
-    let mut spans = vec![
-        Span::raw(" "),
-        keycap("esc"),
-        Span::styled(" ‹ Menu   ", fg(TEXT)),
-        Span::styled("MEDIA FERRY", bold(LOGO)),
-        Span::styled(" › ", fg(SEP)),
-        Span::styled(
-            name.to_uppercase(),
-            Style::default().add_modifier(Modifier::BOLD),
-        ),
-    ];
-    if !detail.is_empty() {
-        spans.push(Span::styled(format!("   {detail}"), fg(MUTED)));
-    }
-    Line::from(spans)
-}
-
-/// A footer: a thin rule (when there are two rows), then the keys as
-/// keycaps, then `note` in yellow.
-pub fn footer(frame: &mut Frame, area: Rect, keys: &[(&str, &str)], note: &str) {
-    let mut spans = vec![Span::raw(" ")];
-    for (k, l) in keys {
-        spans.extend(hint(k, l));
-    }
-    if !note.is_empty() {
-        spans.push(Span::styled(note.to_string(), fg(YELLOW)));
-    }
-    let keys = Line::from(spans);
-    let lines = if area.height >= 2 {
-        vec![
-            Line::from(Span::styled("─".repeat(area.width as usize), fg(RULE))),
-            keys,
-        ]
-    } else {
-        vec![keys]
-    };
-    frame.render_widget(Paragraph::new(lines), area);
 }

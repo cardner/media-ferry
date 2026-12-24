@@ -6,31 +6,31 @@
 │                                                  ││                                                                                      │
 │ ▸ [x] Copper & Reed                              ││                                                                                      │
 │       2 newest unplayed                  +1.0 MB ││       CR                                                                             │
-│   [ ] 港のラジオ 🎙️ and a nam┌ Keys ──────────────────────────────────────────────────────────────────────┐                              │
-│       could not find the serv│  ↑ ↓  j k    move (PgUp PgDn Home End jump)                                │                              │
-│                              │  tab  ⏎  ⌫   podcasts ⇄ their episodes                                     │MB                            │
-│                              │  space       podcast: on this player or not (its rule is kept)             │                              │
-│                              │              episode: choose it, or not                                    │   played     why          on │
-│                              │  x           leave an episode out, whatever the rule says                  │   unplayed   left out        │
-│                              │  n           how many episodes: the podcast's rule                         │   unplayed   rule          + │
-│                              │  m           mark an episode played or unplayed                            │   at 24:10   rule          ● │
-│                              │  /           filter this pane                                              │   unplayed                   │
-│                              │  +  a        add a podcast: name, feed address or OPML file                │   unplayed                   │
-│                              │  o           import an OPML file                                           │                              │
-│                              │  u           check every feed for new episodes                             │                              │
-│                              │  r           check this podcast's feed                                     │                              │
-│                              │  d  del      unfollow                                                      │                              │
-│                              │  s           save this player's choices                                    │                              │
-│                              │  esc         clear the filter, then back to the menu                       │                              │
-│                              │                                                                            │                              │
-│                              │ Boxes: [x] chosen  [~] only what you pick  [-] left out  [!] no room       │                              │
-│                              │ On:    ● on the player  + goes on  ●− comes off                            │                              │
-│                              │ Left out wins, then picked, then half played, then the rule.               │                              │
-│                              │ Following, unfollowing and played marks are saved at once.                 │───────────────────────────── │
-│                              │                                                                            │     17 Dec · 50 min · 1.0 MB │
-│                              │                                                                            │old customs house. An evening │
-│                              │  esc  close                                                                │ house. An evening in the old │
-│                              └────────────────────────────────────────────────────────────────────────────┘evening in the old customs    │
+│   [ ] 港のラジオ 🎙️ and a name that is…          ││                   n  On this player   2 newest unplayed                              │
+│       could not find the server ┌ Keys ────────────────────────────────────────────────────────────────┐                                 │
+│                                 │  ↑ ↓  j k    move (PgUp PgDn Home End jump)                          │.0 MB                            │
+│                                 │  tab  ⏎  ⌫   podcasts ⇄ their episodes                               │                                 │
+│                                 │  space       podcast: on this player or not (its rule is kept)       │gth   played     why          on │
+│                                 │              episode: choose it, or not                              │min   unplayed   left out        │
+│                                 │  x           leave an episode out, whatever the rule says            │min   unplayed   rule          + │
+│                                 │  n           how many episodes: the podcast's rule                   │min   at 24:10   rule          ● │
+│                                 │  m           mark an episode played or unplayed                      │min   unplayed                   │
+│                                 │  /           filter this pane                                        │min   unplayed                   │
+│                                 │  +  a        add a podcast: name, feed address or OPML file          │                                 │
+│                                 │  o           import an OPML file                                     │                                 │
+│                                 │  u           check every feed for new episodes                       │                                 │
+│                                 │  r           check this podcast's feed                               │                                 │
+│                                 │  d  del      unfollow                                                │                                 │
+│                                 │  s           save this player's choices                              │                                 │
+│                                 │  esc         clear the filter, then back to the menu                 │                                 │
+│                                 │                                                                      │                                 │
+│                                 │ Boxes: [x] chosen  [~] only what you pick  [-] left out  [!] no room │                                 │
+│                                 │ On:    ● on the player  + goes on  ●− comes off                      │                                 │
+│                                 │ Left out wins, then picked, then half played, then the rule.         │──────────────────────────────── │
+│                                 │ Following, unfollowing and played marks are saved at once.           │        17 Dec · 50 min · 1.0 MB │
+│                                 │  esc  close                                                          │he old customs house. An evening │
+│                                 └──────────────────────────────────────────────────────────────────────┘oms house. An evening in the old │
+│                                                  ││ customs house. An evening in the old customs house. An evening in the old customs    │
 │                                                  ││ house. An evening in the old customs house. An evening in the old customs house. An  │
 │                                                  ││ evening in the old customs house. An evening in the old customs house. An evening in │
 │                                                  ││ the old customs house.                                                               │
@@ -49,31 +49,31 @@ styles, where not on ink
  5: 0 line, 52 amber, 54 on rule, 68 blank, 139 amber
  6: 0 line, 2 faint bold on cursor, 4 amber bold on cursor, 8 text on cursor, 50 blank, 51 line, 52 amber, 54 on rule, 68 blank, 139 amber
  7: 0 line, 2 on cursor, 8 muted on cursor, 43 green on cursor, 50 blank, 51 line, 52 amber, 54 on rule, 60 muted bold on rule, 68 blank, 139 amber
- 8: 0 line, 4 faint bold, 8 muted, 31 amber on cap, 33 amber bold on cap, 38 amber on cap, 109 on amber, 110 blank, 139 amber
- 9: 0 line, 8 red, 31 amber on cap, 34 amber bold on cap, 46 text on cap, 108 amber on cap, 109 blank, 139 amber
-10: 0 line, 31 amber on cap, 34 amber bold on cap, 46 text on cap, 108 amber on cap, 109 muted, 139 amber
-11: 0 line, 31 amber on cap, 34 amber bold on cap, 46 text on cap, 108 amber on cap, 109 blank, 139 amber
-12: 0 line, 31 amber on cap, 46 text on cap, 108 amber on cap, 109 blank, 112 faint, 139 amber
-13: 0 line, 31 amber on cap, 34 amber bold on cap, 46 text on cap, 108 amber on cap, 109 on cursor, 112 muted on cursor, 138 blank, 139 amber
-14: 0 line, 31 amber on cap, 34 amber bold on cap, 46 text on cap, 108 amber on cap, 109 blank, 112 muted, 137 green bold, 139 amber
-15: 0 line, 31 amber on cap, 34 amber bold on cap, 46 text on cap, 108 amber on cap, 109 blank, 112 yellow, 123 muted, 137 green bold, 139 amber
-16: 0 line, 31 amber on cap, 34 amber bold on cap, 46 text on cap, 108 amber on cap, 109 blank, 112 muted, 139 amber
-17: 0 line, 31 amber on cap, 34 amber bold on cap, 46 text on cap, 108 amber on cap, 109 blank, 112 muted, 139 amber
-18: 0 line, 31 amber on cap, 34 amber bold on cap, 46 text on cap, 108 amber on cap, 109 blank, 139 amber
-19: 0 line, 31 amber on cap, 34 amber bold on cap, 46 text on cap, 108 amber on cap, 109 blank, 139 amber
-20: 0 line, 31 amber on cap, 34 amber bold on cap, 46 text on cap, 108 amber on cap, 109 blank, 139 amber
-21: 0 line, 31 amber on cap, 34 amber bold on cap, 46 text on cap, 108 amber on cap, 109 blank, 139 amber
-22: 0 line, 31 amber on cap, 34 amber bold on cap, 46 text on cap, 108 amber on cap, 109 blank, 139 amber
-23: 0 line, 31 amber on cap, 34 amber bold on cap, 46 text on cap, 108 amber on cap, 109 blank, 139 amber
-24: 0 line, 31 amber on cap, 109 blank, 139 amber
-25: 0 line, 31 amber on cap, 33 group on cap, 108 amber on cap, 109 blank, 139 amber
-26: 0 line, 31 amber on cap, 33 group on cap, 108 amber on cap, 109 blank, 139 amber
-27: 0 line, 31 amber on cap, 33 group on cap, 108 amber on cap, 109 blank, 139 amber
-28: 0 line, 31 amber on cap, 33 group on cap, 108 amber on cap, 109 rule, 139 amber
-29: 0 line, 31 amber on cap, 109 blank, 114 muted, 139 amber
-30: 0 line, 31 amber on cap, 109 muted, 139 amber
-31: 0 line, 31 amber on cap, 34 amber bold on cap, 39 muted on cap, 108 amber on cap, 109 blank, 110 muted, 139 amber
-32: 0 line, 31 amber on cap, 109 muted, 139 amber
+ 8: 0 line, 4 faint bold, 8 muted, 51 line, 52 amber, 54 on rule, 68 blank, 71 on cap, 72 amber bold on cap, 74 blank, 75 muted, 91 on amber, 92 ink bold on amber, 110 blank, 139 amber
+ 9: 0 line, 8 red, 34 amber on cap, 36 amber bold on cap, 41 amber on cap, 106 blank, 139 amber
+10: 0 line, 34 amber on cap, 37 amber bold on cap, 49 text on cap, 105 amber on cap, 106 muted, 139 amber
+11: 0 line, 34 amber on cap, 37 amber bold on cap, 49 text on cap, 105 amber on cap, 106 blank, 139 amber
+12: 0 line, 34 amber on cap, 37 amber bold on cap, 49 text on cap, 105 amber on cap, 106 faint, 139 amber
+13: 0 line, 34 amber on cap, 49 text on cap, 105 amber on cap, 106 muted on cursor, 138 blank, 139 amber
+14: 0 line, 34 amber on cap, 37 amber bold on cap, 49 text on cap, 105 amber on cap, 106 muted, 137 green bold, 139 amber
+15: 0 line, 34 amber on cap, 37 amber bold on cap, 49 text on cap, 105 amber on cap, 106 muted, 112 yellow, 123 muted, 137 green bold, 139 amber
+16: 0 line, 34 amber on cap, 37 amber bold on cap, 49 text on cap, 105 amber on cap, 106 muted, 139 amber
+17: 0 line, 34 amber on cap, 37 amber bold on cap, 49 text on cap, 105 amber on cap, 106 muted, 139 amber
+18: 0 line, 34 amber on cap, 37 amber bold on cap, 49 text on cap, 105 amber on cap, 106 blank, 139 amber
+19: 0 line, 34 amber on cap, 37 amber bold on cap, 49 text on cap, 105 amber on cap, 106 blank, 139 amber
+20: 0 line, 34 amber on cap, 37 amber bold on cap, 49 text on cap, 105 amber on cap, 106 blank, 139 amber
+21: 0 line, 34 amber on cap, 37 amber bold on cap, 49 text on cap, 105 amber on cap, 106 blank, 139 amber
+22: 0 line, 34 amber on cap, 37 amber bold on cap, 49 text on cap, 105 amber on cap, 106 blank, 139 amber
+23: 0 line, 34 amber on cap, 37 amber bold on cap, 49 text on cap, 105 amber on cap, 106 blank, 139 amber
+24: 0 line, 34 amber on cap, 37 amber bold on cap, 49 text on cap, 105 amber on cap, 106 blank, 139 amber
+25: 0 line, 34 amber on cap, 106 blank, 139 amber
+26: 0 line, 34 amber on cap, 36 group on cap, 105 amber on cap, 106 blank, 139 amber
+27: 0 line, 34 amber on cap, 36 group on cap, 105 amber on cap, 106 blank, 139 amber
+28: 0 line, 34 amber on cap, 36 group on cap, 105 amber on cap, 106 rule, 139 amber
+29: 0 line, 34 amber on cap, 36 group on cap, 105 amber on cap, 106 blank, 114 muted, 139 amber
+30: 0 line, 34 amber on cap, 37 amber bold on cap, 42 muted on cap, 105 amber on cap, 106 muted, 139 amber
+31: 0 line, 34 amber on cap, 106 muted, 139 amber
+32: 0 line, 52 amber, 54 muted, 139 amber
 33: 0 line, 52 amber, 54 muted, 139 amber
 34: 0 line, 52 amber, 54 muted, 139 amber
 35: 0 line, 52 amber, 54 muted, 139 amber

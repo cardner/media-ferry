@@ -1,50 +1,50 @@
- ┌ Keys ──────────────────────────────────────────────────────────────────────┐
- │  ↑ ↓  j k    move (PgUp PgDn Home End jump)                                │
- │  tab  ⏎  ⌫   podcasts ⇄ their episodes                                     │
-┌│  space       podcast: on this player or not (its rule is kept)             │┐
-││              episode: choose it, or not                                    ││
-││  x           leave an episode out, whatever the rule says                  ││
-││  n           how many episodes: the podcast's rule                         ││
-││  m           mark an episode played or unplayed                            ││
-││  /           filter this pane                                              ││
-││  +  a        add a podcast: name, feed address or OPML file                ││
-││  o           import an OPML file                                           ││
-││  u           check every feed for new episodes                             ││
-││  r           check this podcast's feed                                     ││
-││  d  del      unfollow                                                      ││
-││  s           save this player's choices                                    ││
-││  esc         clear the filter, then back to the menu                       ││
-││                                                                            ││
-││ Boxes: [x] chosen  [~] only what you pick  [-] left out  [!] no room       ││
-└│ On:    ● on the player  + goes on  ●− comes off                            │┘
- │ Left out wins, then picked, then half played, then the rule.               │
- │ Following, unfollowing and played marks are saved at once.                 │
- │                                                                            │
-─│  esc  close                                                                │─
- └────────────────────────────────────────────────────────────────────────────┘
+  es┌ Keys ────────────────────────────────────────────────────────────────┐
+    │  ↑ ↓  j k    move (PgUp PgDn Home End jump)                          │
+  + │  tab  ⏎  ⌫   podcasts ⇄ their episodes                               │ave
+┌ Co│  space       podcast: on this player or not (its rule is kept)       │───┐
+│   │              episode: choose it, or not                              │   │
+│   │  x           leave an episode out, whatever the rule says            │   │
+│   │  n           how many episodes: the podcast's rule                   │   │
+│   │  m           mark an episode played or unplayed                      │   │
+│   │  /           filter this pane                                        │on │
+│ ▸ │  +  a        add a podcast: name, feed address or OPML file          │   │
+│   │  o           import an OPML file                                     │ + │
+│   │  u           check every feed for new episodes                       │ ● │
+│   │  r           check this podcast's feed                               │   │
+│   │  d  del      unfollow                                                │   │
+│   │  s           save this player's choices                              │   │
+│   │  esc         clear the filter, then back to the menu                 │   │
+│   │                                                                      │   │
+│   │ Boxes: [x] chosen  [~] only what you pick  [-] left out  [!] no room │   │
+└───│ On:    ● on the player  + goes on  ●− comes off                      │───┘
+ Cho│ Left out wins, then picked, then half played, then the rule.         │
+ ███│ Following, unfollowing and played marks are saved at once.           │░░░
+    │  esc  close                                                          │
+────└──────────────────────────────────────────────────────────────────────┘────
+  ⌫  podcasts    space  choose    m  mark played    s  save    ?  keys
 
 styles, where not on cap
- 0: 0 on ink, 1 amber, 3 amber bold, 8 amber, 79 on ink
- 1: 0 on ink, 1 amber, 4 amber bold, 16 text, 78 amber, 79 on ink
- 2: 0 on ink, 1 amber, 4 amber bold, 16 text, 78 amber, 79 on ink
- 3: 0 amber on ink, 1 amber, 4 amber bold, 16 text, 78 amber, 79 amber on ink
- 4: 0 amber on ink, 1 amber, 16 text, 78 amber, 79 amber on ink
- 5: 0 amber on ink, 1 amber, 4 amber bold, 16 text, 78 amber, 79 amber on ink
- 6: 0 amber on ink, 1 amber, 4 amber bold, 16 text, 78 amber, 79 amber on ink
- 7: 0 amber on ink, 1 amber, 4 amber bold, 16 text, 78 amber, 79 amber on ink
- 8: 0 amber on ink, 1 amber, 4 amber bold, 16 text, 78 amber, 79 amber on ink
- 9: 0 amber on ink, 1 amber, 4 amber bold, 16 text, 78 amber, 79 amber on ink
-10: 0 amber on ink, 1 amber, 4 amber bold, 16 text, 78 amber, 79 amber on ink
-11: 0 amber on ink, 1 amber, 4 amber bold, 16 text, 78 amber, 79 amber on ink
-12: 0 amber on ink, 1 amber, 4 amber bold, 16 text, 78 amber, 79 amber on ink
-13: 0 amber on ink, 1 amber, 4 amber bold, 16 text, 78 amber, 79 amber on ink
-14: 0 amber on ink, 1 amber, 4 amber bold, 16 text, 78 amber, 79 amber on ink
-15: 0 amber on ink, 1 amber, 4 amber bold, 16 text, 78 amber, 79 amber on ink
-16: 0 amber on ink, 1 amber, 79 amber on ink
-17: 0 amber on ink, 1 amber, 3 group, 78 amber, 79 amber on ink
-18: 0 amber on ink, 1 amber, 3 group, 78 amber, 79 amber on ink
-19: 0 on ink, 1 amber, 3 group, 78 amber, 79 on ink
-20: 0 on ink, 1 amber, 3 group, 78 amber, 79 on ink
-21: 0 on ink, 1 amber, 79 on ink
-22: 0 rule on ink, 1 amber, 4 amber bold, 9 muted, 78 amber, 79 rule on ink
-23: 0 on ink, 1 amber, 79 on ink
+ 0: 0 on ink, 1 blank, 2 amber bold, 4 amber, 6 amber bold, 11 amber, 76 on ink
+ 1: 0 on ink, 4 amber, 7 amber bold, 19 text, 75 amber, 76 on ink
+ 2: 0 on ink, 1 blank, 2 amber bold, 4 amber, 7 amber bold, 19 text, 75 amber, 76 text on ink
+ 3: 0 amber on ink, 2 muted on ink, 4 amber, 7 amber bold, 19 text, 75 amber, 76 amber on ink
+ 4: 0 amber on ink, 2 on rule, 4 amber, 19 text, 75 amber, 76 on ink, 79 amber on ink
+ 5: 0 amber on ink, 2 on rule, 4 amber, 7 amber bold, 19 text, 75 amber, 76 on ink, 79 amber on ink
+ 6: 0 amber on ink, 2 on rule, 4 amber, 7 amber bold, 19 text, 75 amber, 76 on ink, 79 amber on ink
+ 7: 0 amber on ink, 4 amber, 7 amber bold, 19 text, 75 amber, 76 on ink, 79 amber on ink
+ 8: 0 amber on ink, 4 amber, 7 amber bold, 19 text, 75 amber, 76 faint on ink, 79 amber on ink
+ 9: 0 amber on ink, 2 amber bold on cursor, 4 amber, 7 amber bold, 19 text, 75 amber, 76 on cursor, 78 on ink, 79 amber on ink
+10: 0 amber on ink, 4 amber, 7 amber bold, 19 text, 75 amber, 76 on ink, 77 green bold on ink, 79 amber on ink
+11: 0 amber on ink, 4 amber, 7 amber bold, 19 text, 75 amber, 76 on ink, 77 green bold on ink, 79 amber on ink
+12: 0 amber on ink, 4 amber, 7 amber bold, 19 text, 75 amber, 76 on ink, 79 amber on ink
+13: 0 amber on ink, 4 amber, 7 amber bold, 19 text, 75 amber, 76 on ink, 79 amber on ink
+14: 0 amber on ink, 4 amber, 7 amber bold, 19 text, 75 amber, 76 on ink, 79 amber on ink
+15: 0 amber on ink, 4 amber, 7 amber bold, 19 text, 75 amber, 76 on ink, 79 amber on ink
+16: 0 amber on ink, 4 amber, 76 on ink, 79 amber on ink
+17: 0 amber on ink, 4 amber, 6 group, 75 amber, 76 on ink, 79 amber on ink
+18: 0 amber on ink, 4 amber, 6 group, 75 amber, 76 amber on ink
+19: 0 on ink, 1 text on ink, 4 amber, 6 group, 75 amber, 76 on ink
+20: 0 on ink, 1 yellow on ink, 3 amber on ink, 4 amber, 6 group, 75 amber, 76 track on ink
+21: 0 on ink, 4 amber, 7 amber bold, 12 muted, 75 amber, 76 on ink
+22: 0 rule on ink, 4 amber, 76 rule on ink
+23: 0 on ink, 1 blank, 2 amber bold, 4 on ink, 5 muted on ink, 16 blank, 17 amber bold, 23 on ink, 24 muted on ink, 33 blank, 34 amber bold, 36 on ink, 37 muted on ink, 51 blank, 52 amber bold, 54 on ink, 55 muted on ink, 62 blank, 63 amber bold, 65 on ink, 66 muted on ink

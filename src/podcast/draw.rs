@@ -3,10 +3,10 @@
 
 use std::sync::Arc;
 
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph, Wrap};
+use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
@@ -17,9 +17,8 @@ use super::store::Podcast;
 use super::{now, Episode};
 use crate::termimg::Placement;
 use crate::ui::text::{cut, noun, pad, pad_left, plural, tail, wrap};
-use crate::ui::theme::{
-    self, bold, fg, AMBER, AMBER_SOFT, FAINT, GREEN, GROUP, MUTED, RED, TEXT, YELLOW,
-};
+use crate::ui::theme::{self, bold, fg, AMBER, FAINT, GREEN, MUTED, RED, TEXT, YELLOW};
+use crate::ui::widgets::{self, popup, popup_keys, share, Check};
 use crate::walkman::human_size;
 
 /// Narrower than this, one pane at a time.
@@ -200,7 +199,7 @@ pub fn draw(frame: &mut Frame, area: Rect, s: &PodcastScreen, covers: &mut Cover
         ])
         .split(area);
     frame.render_widget(
-        Paragraph::new(theme::page_title("Podcasts", &s.player.name)),
+        Paragraph::new(widgets::page_title("Podcasts", &s.player.name)),
         rows[0],
     );
     draw_actions(frame, rows[2], s);
@@ -226,7 +225,11 @@ pub fn draw(frame: &mut Frame, area: Rect, s: &PodcastScreen, covers: &mut Cover
     match &s.overlay {
         Overlay::None => {}
         Overlay::Help => draw_help(frame, area),
-        Overlay::Leave => draw_leave(frame, area),
+        Overlay::Leave => widgets::leave(
+            frame,
+            area,
+            "Your podcast choices for this player are not saved yet.",
+        ),
         Overlay::Unfollow(id) => draw_unfollow(frame, area, s.title_of(id), s.has_on_player(id)),
         Overlay::Rule(b) => draw_rule(frame, area, s, b),
         Overlay::Add(b) => {
@@ -243,12 +246,11 @@ fn draw_actions(frame: &mut Frame, area: Rect, s: &PodcastScreen) {
     } else {
         Span::raw("")
     };
-    let save = Line::from(vec![state, theme::keycap("s"), Span::raw(" Save ")]);
-    let save_w = save.width() as u16;
+    let save = Line::from(vec![state, widgets::keycap("s"), Span::raw(" Save ")]);
     let mut left = vec![Span::raw(" ")];
-    left.extend(theme::hint("+", "Add a podcast"));
+    left.extend(widgets::hint("+", "Add a podcast"));
     if !s.store.podcasts.is_empty() {
-        left.extend(theme::hint("u", "Check feeds"));
+        left.extend(widgets::hint("u", "Check feeds"));
         let status = match &s.checking {
             Some((title, n, of)) if *of > 0 => format!("checking: {n} of {of}   {title}"),
             Some(_) => "checking…".into(),
@@ -263,12 +265,7 @@ fn draw_actions(frame: &mut Frame, area: Rect, s: &PodcastScreen) {
         let color = if s.checking.is_some() { YELLOW } else { FAINT };
         left.push(Span::styled(status, fg(color)));
     }
-    let left_area = Rect {
-        width: area.width.saturating_sub(save_w + 1),
-        ..area
-    };
-    frame.render_widget(Paragraph::new(Line::from(left)), left_area);
-    frame.render_widget(Paragraph::new(save).alignment(Alignment::Right), area);
+    widgets::ends(frame, area, Line::from(left), save);
 }
 
 fn draw_empty(frame: &mut Frame, area: Rect) {
@@ -277,11 +274,11 @@ fn draw_empty(frame: &mut Frame, area: Rect) {
         Line::from(Span::styled("No podcasts yet", bold(TEXT))),
         Line::raw(""),
         Line::from(vec![
-            theme::keycap("+"),
+            widgets::keycap("+"),
             Span::styled(" adds one by name or by its feed's address.", fg(MUTED)),
         ]),
         Line::from(vec![
-            theme::keycap("o"),
+            widgets::keycap("o"),
             Span::styled(
                 " brings in the list another podcast app exported (OPML).",
                 fg(MUTED),
@@ -291,7 +288,7 @@ fn draw_empty(frame: &mut Frame, area: Rect) {
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
-            .block(theme::panel("Podcasts", theme::LINE)),
+            .block(widgets::panel("Podcasts", theme::LINE)),
         area,
     );
 }
@@ -299,10 +296,7 @@ fn draw_empty(frame: &mut Frame, area: Rect) {
 /// The first row to show so that `cursor` is in view.
 fn scroll(s: &PodcastScreen, pane: Pane, cursor: usize, height: usize) -> usize {
     let cell = &s.offsets[pane as usize];
-    let mut off = cell.get().min(cursor);
-    if height > 0 && cursor >= off + height {
-        off = cursor + 1 - height;
-    }
+    let off = widgets::first_row(cell.get(), cursor, height);
     cell.set(off);
     if s.pane == pane {
         s.page.set(height.saturating_sub(1).max(1));
@@ -314,7 +308,7 @@ fn filter_line(s: &PodcastScreen, pane: Pane) -> Option<Line<'static>> {
     let text = &s.filters[pane as usize];
     let typing = s.filtering && s.pane == pane;
     (typing || !text.is_empty()).then(|| {
-        let mut spans = vec![theme::keycap("/"), Span::raw(format!(" {text}"))];
+        let mut spans = vec![widgets::keycap("/"), Span::raw(format!(" {text}"))];
         if typing {
             spans.push(Span::styled("▏", fg(AMBER)));
         }
@@ -351,7 +345,7 @@ fn draw_about(
     };
     let rule = s.rule_of(&p.id);
     let mut on = vec![
-        theme::keycap("n"),
+        widgets::keycap("n"),
         Span::styled(" On this player  ", fg(MUTED)),
     ];
     let indent: usize = on.iter().map(Span::width).sum();
@@ -481,7 +475,7 @@ fn change_spans(add: u64, rm: u64, base: Style) -> Vec<Span<'static>> {
 
 fn draw_podcasts(frame: &mut Frame, area: Rect, s: &PodcastScreen) {
     let here = s.pane == Pane::Podcasts;
-    let block = theme::panel("Podcasts", if here { AMBER } else { theme::LINE });
+    let block = widgets::panel("Podcasts", if here { AMBER } else { theme::LINE });
     let inner = with_filter(frame, block.inner(area), s, Pane::Podcasts);
     frame.render_widget(block, area);
     let rows = s.rows();
@@ -501,7 +495,7 @@ fn draw_podcasts(frame: &mut Frame, area: Rect, s: &PodcastScreen) {
     for (i, row) in rows.iter().enumerate().skip(off).take(shown) {
         let base = theme::row(i == cursor);
         let mark = Span::styled(
-            if i == cursor { "▸ " } else { "  " },
+            widgets::pointer(i == cursor),
             base.fg(if here { AMBER } else { FAINT })
                 .add_modifier(Modifier::BOLD),
         );
@@ -526,10 +520,10 @@ fn draw_podcasts(frame: &mut Frame, area: Rect, s: &PodcastScreen) {
             Row::Podcast(p) => {
                 let p = &s.store.podcasts[*p];
                 let rule = s.rule_of(&p.id);
-                let (box_, color) = match rule {
-                    None => ("[ ]", FAINT),
-                    Some(r) if r.rule == Rule::PickedOnly => ("[~]", AMBER_SOFT),
-                    Some(_) => ("[x]", AMBER),
+                let check = match rule {
+                    None => Check::Off,
+                    Some(r) if r.rule == Rule::PickedOnly => Check::Part,
+                    Some(_) => Check::On,
                 };
                 let new = s.new_in(&p.id);
                 let new = if new > 0 {
@@ -539,10 +533,7 @@ fn draw_podcasts(frame: &mut Frame, area: Rect, s: &PodcastScreen) {
                 };
                 lines.push(Line::from(vec![
                     mark,
-                    Span::styled(
-                        format!("{box_} "),
-                        base.fg(color).add_modifier(Modifier::BOLD),
-                    ),
+                    check.span(base),
                     Span::styled(
                         pad(&p.title, w.saturating_sub(15)),
                         base.fg(if rule.is_some() { TEXT } else { MUTED }),
@@ -593,7 +584,7 @@ fn draw_episodes(frame: &mut Frame, area: Rect, s: &PodcastScreen, covers: &mut 
     let podcast = s.podcast();
     let title = podcast.map_or("New episodes", |p| p.title.as_str());
     let title = cut(title, (area.width as usize).saturating_sub(6));
-    let block = theme::panel(&title, if here { AMBER } else { theme::LINE });
+    let block = widgets::panel(&title, if here { AMBER } else { theme::LINE });
     let mut inner = block.inner(area);
     frame.render_widget(block, area);
     let take = |inner: &mut Rect, n: u16| {
@@ -675,23 +666,20 @@ fn draw_episodes(frame: &mut Frame, area: Rect, s: &PodcastScreen, covers: &mut 
         let e = &s.episodes[i];
         let d = s.decided[i].as_ref();
         let base = theme::row(here && n == cursor);
-        let (box_, color) = box_of(d);
+        let check = check_of(d);
         let name = match podcast {
             Some(_) => e.title.clone(),
             None => format!("{} · {}", e.title, s.title_of(&e.show)),
         };
         let mut spans = vec![
             Span::styled(
-                if here && n == cursor { "▸ " } else { "  " },
+                widgets::pointer(here && n == cursor),
                 base.fg(AMBER).add_modifier(Modifier::BOLD),
             ),
-            Span::styled(
-                format!("{box_} "),
-                base.fg(color).add_modifier(Modifier::BOLD),
-            ),
+            check.span(base),
             Span::styled(
                 pad(&name, w_title.saturating_sub(2)) + "  ",
-                base.fg(if box_ == "[x]" { TEXT } else { MUTED }),
+                base.fg(if check == Check::On { TEXT } else { MUTED }),
             ),
             Span::styled(pad(&day(e.published, today), w_date), base.fg(FAINT)),
         ];
@@ -723,12 +711,12 @@ fn draw_episodes(frame: &mut Frame, area: Rect, s: &PodcastScreen, covers: &mut 
     }
 }
 
-fn box_of(d: Option<&Decision>) -> (&'static str, Color) {
+fn check_of(d: Option<&Decision>) -> Check {
     match d {
-        Some(d) if matches!(d.action, Action::Add | Action::Keep) => ("[x]", AMBER),
-        Some(d) if d.why == Why::NoRoom => ("[!]", RED),
-        Some(d) if d.why == Why::LeftOut => ("[-]", RED),
-        _ => ("[ ]", FAINT),
+        Some(d) if matches!(d.action, Action::Add | Action::Keep) => Check::On,
+        Some(d) if d.why == Why::NoRoom => Check::NoRoom,
+        Some(d) if d.why == Why::LeftOut => Check::LeftOut,
+        _ => Check::Off,
     }
 }
 
@@ -777,7 +765,7 @@ fn draw_details(frame: &mut Frame, area: Rect, s: &PodcastScreen, e: &Episode) {
     facts.retain(|f| !f.is_empty());
     let facts = facts.join(" · ");
     let mut lines = vec![
-        Line::from(Span::styled("─".repeat(w), fg(theme::RULE))),
+        widgets::rule(w as u16),
         Line::from(vec![
             Span::styled(
                 pad(&e.title, w.saturating_sub(facts.width() + 2)),
@@ -869,41 +857,23 @@ fn draw_totals(frame: &mut Frame, [totals, bar, note]: [Rect; 3], s: &PodcastScr
         Span::styled(format!("−{} to remove ", human_size(rm)), fg(RED)),
     ]);
     let left = Line::from(spans);
-    if left.width() + change.width() + 2 <= totals.width as usize {
-        frame.render_widget(Paragraph::new(change).alignment(Alignment::Right), totals);
-        let left_w = left.width() as u16;
-        frame.render_widget(
-            Paragraph::new(left),
-            Rect {
-                width: left_w,
-                ..totals
-            },
-        );
-    } else {
-        frame.render_widget(Paragraph::new(left), totals);
-    }
+    let room = left.width() + change.width() + 2 <= totals.width as usize;
+    widgets::ends(
+        frame,
+        totals,
+        left,
+        if room { change } else { Line::default() },
+    );
 
     let over = no_room > 0 || (budget > 0 && bytes + music > budget);
-    let w = (bar.width as usize).saturating_sub(2);
-    let part = |b: u64| match budget {
-        0 => 0,
-        _ => ((b as f64 / budget as f64).min(1.0) * w as f64).round() as usize,
-    };
-    // a little is still something
-    let pod = part(bytes).max(usize::from(bytes > 0 && budget > 0 && w > 0));
-    let mus = part(music).min(w - pod.min(w));
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::raw(" "),
-            Span::styled(
-                "█".repeat(pod),
-                fg(if over { theme::OVER_LIMIT } else { YELLOW }),
-            ),
-            Span::styled("█".repeat(mus), fg(AMBER)),
-            Span::styled("░".repeat(w - pod - mus), fg(theme::TRACK_BG)),
-        ])),
-        bar,
-    );
+    let podcasts = if over { theme::OVER_LIMIT } else { YELLOW };
+    let parts = [
+        (share(bytes, budget), podcasts),
+        (share(music, budget), AMBER),
+    ];
+    let inside = bar.inner(Margin::new(1, 0));
+    let spans = widgets::bar(&parts, inside.width.into(), theme::TRACK_BG);
+    frame.render_widget(Paragraph::new(Line::from(spans)), inside);
 
     let (text, color) = match &s.note {
         Err(e) => (e.clone(), RED),
@@ -932,7 +902,7 @@ fn draw_totals(frame: &mut Frame, [totals, bar, note]: [Rect; 3], s: &PodcastScr
 
 fn draw_keys(frame: &mut Frame, area: Rect, s: &PodcastScreen) {
     // (key, label, priority): the lowest give way on a narrow terminal
-    let mut keys: Vec<(&str, &str, i32)> = if s.store.podcasts.is_empty() {
+    let keys = if s.store.podcasts.is_empty() {
         vec![
             ("+", "add", 9),
             ("o", "import OPML", 8),
@@ -964,66 +934,14 @@ fn draw_keys(frame: &mut Frame, area: Rect, s: &PodcastScreen) {
             ("?", "keys", 10),
         ]
     };
-    let width = |keys: &[(&str, &str, i32)]| -> usize {
-        1 + keys
-            .iter()
-            .map(|k| k.0.width() + k.1.width() + 6)
-            .sum::<usize>()
-    };
-    while width(&keys) > area.width as usize + 3 {
-        let Some(at) = (0..keys.len()).min_by_key(|&i| keys[i].2) else {
-            break;
-        };
-        keys.remove(at);
-    }
-    let keys: Vec<(&str, &str)> = keys.iter().map(|k| (k.0, k.1)).collect();
-    theme::footer(frame, area, &keys, "");
+    let keys = widgets::keys_that_fit(keys, area.width);
+    widgets::footer(frame, area, &keys, "");
 }
 
 // ---------------------------------------------------------------- popups
 
-fn popup(frame: &mut Frame, area: Rect, w: u16, h: u16, title: &str) -> Rect {
-    let (w, h) = (w.min(area.width), h.min(area.height));
-    let r = Rect {
-        x: area.x + (area.width - w) / 2,
-        y: area.y + (area.height - h) / 2,
-        width: w,
-        height: h,
-    };
-    let block = theme::popup(title, AMBER);
-    let inner = block.inner(r);
-    frame.render_widget(Clear, r);
-    frame.render_widget(block, r);
-    inner
-}
-
-fn key_line(keys: &[(&str, &str)]) -> Line<'static> {
-    Line::from(
-        keys.iter()
-            .flat_map(|(k, l)| theme::hint(k, l))
-            .collect::<Vec<_>>(),
-    )
-}
-
-/// The bottom row of a popup.
-fn foot(frame: &mut Frame, inner: Rect, keys: &[(&str, &str)]) {
-    if inner.height > 0 {
-        let row = Rect {
-            y: inner.y + inner.height - 1,
-            height: 1,
-            ..inner
-        };
-        frame.render_widget(Clear, row);
-        frame.render_widget(
-            Paragraph::new(key_line(keys)).style(Style::default().bg(theme::CAP)),
-            row,
-        );
-    }
-}
-
 fn draw_help(frame: &mut Frame, area: Rect) {
-    let inner = popup(frame, area, 78, 25, "Keys");
-    let rows = [
+    let keys = [
         ("↑ ↓  j k", "move (PgUp PgDn Home End jump)"),
         ("tab  ⏎  ⌫", "podcasts ⇄ their episodes"),
         ("space", "podcast: on this player or not (its rule is kept)"),
@@ -1040,52 +958,17 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         ("s", "save this player's choices"),
         ("esc", "clear the filter, then back to the menu"),
     ];
-    let mut lines: Vec<Line> = rows
-        .iter()
-        .map(|(k, l)| match *k {
-            "" => Line::from(Span::raw(format!("{:13}{l}", ""))),
-            k => {
-                let cap = theme::keycap(k);
-                let gap = " ".repeat(13usize.saturating_sub(cap.width()));
-                Line::from(vec![cap, Span::raw(format!("{gap}{l}"))])
-            }
-        })
-        .collect();
-    lines.push(Line::raw(""));
-    for t in [
+    let notes = [
         "Boxes: [x] chosen  [~] only what you pick  [-] left out  [!] no room",
         "On:    ● on the player  + goes on  ●− comes off",
         "Left out wins, then picked, then half played, then the rule.",
         "Following, unfollowing and played marks are saved at once.",
-    ] {
-        lines.push(Line::from(Span::styled(t, fg(GROUP))));
-    }
-    frame.render_widget(Paragraph::new(lines), inner);
-    foot(frame, inner, &[("esc", "close")]);
-}
-
-fn draw_leave(frame: &mut Frame, area: Rect) {
-    let inner = popup(frame, area, 66, 6, "Leave with unsaved changes?");
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            "Your podcast choices for this player are not saved yet.",
-            fg(MUTED),
-        )),
-        inner,
-    );
-    foot(
-        frame,
-        inner,
-        &[
-            ("s", "save and leave"),
-            ("y", "discard"),
-            ("n", "keep editing"),
-        ],
-    );
+    ];
+    widgets::help(frame, area, &keys, &notes);
 }
 
 fn draw_unfollow(frame: &mut Frame, area: Rect, title: &str, on_player: bool) {
-    let inner = popup(frame, area, 66, 8, "Unfollow?");
+    let inner = popup(frame, area, (66, 8), "Unfollow?", AMBER);
     let lines = vec![
         Line::from(Span::styled(title.to_string(), bold(TEXT))),
         Line::raw(""),
@@ -1101,15 +984,15 @@ fn draw_unfollow(frame: &mut Frame, area: Rect, title: &str, on_player: bool) {
             ("t", "and take its episodes off"),
             ("n", "keep it"),
         ];
-        foot(frame, inner, &keys);
+        popup_keys(frame, inner, &keys);
     } else {
-        foot(frame, inner, &[("y", "unfollow"), ("n", "keep it")]);
+        popup_keys(frame, inner, &[("y", "unfollow"), ("n", "keep it")]);
     }
 }
 
 fn draw_rule(frame: &mut Frame, area: Rect, s: &PodcastScreen, b: &RuleBox) {
     let title = format!("{} on {}", s.title_of(&b.show), s.player.name);
-    let inner = popup(frame, area, 76, 18, &cut(&title, 66));
+    let inner = popup(frame, area, (76, 18), &cut(&title, 66), AMBER);
     let w = inner.width as usize;
     let mut lines: Vec<Line> = CHOICES
         .iter()
@@ -1141,7 +1024,7 @@ fn draw_rule(frame: &mut Frame, area: Rect, s: &PodcastScreen, b: &RuleBox) {
             ])
         })
         .collect();
-    lines.push(Line::from(Span::styled("─".repeat(w), fg(theme::RULE))));
+    lines.push(widgets::rule(w as u16));
     lines.push(outcome_line(b));
     let room = (inner.height as usize).saturating_sub(lines.len() + 1);
     let extra = b.outcome.len().saturating_sub(room);
@@ -1176,7 +1059,7 @@ fn draw_rule(frame: &mut Frame, area: Rect, s: &PodcastScreen, b: &RuleBox) {
         )));
     }
     frame.render_widget(Paragraph::new(lines), inner);
-    foot(
+    popup_keys(
         frame,
         inner,
         &[
@@ -1212,7 +1095,7 @@ fn outcome_line(b: &RuleBox) -> Line<'static> {
 
 fn draw_add(frame: &mut Frame, area: Rect, s: &PodcastScreen, b: &AddBox, covers: &mut CoverSpots) {
     let h = if b.hits.is_empty() { 8 } else { 32 };
-    let inner = popup(frame, area, 96, h, "Add a podcast");
+    let inner = popup(frame, area, (96, h), "Add a podcast", AMBER);
     let w = inner.width as usize;
     let field = w.saturating_sub(2);
     // the end of a long address is the part being typed
@@ -1237,7 +1120,7 @@ fn draw_add(frame: &mut Frame, area: Rect, s: &PodcastScreen, b: &AddBox, covers
     }));
     frame.render_widget(Paragraph::new(lines), inner);
     if b.hits.is_empty() {
-        foot(frame, inner, &[("⏎", "search or add"), ("esc", "cancel")]);
+        popup_keys(frame, inner, &[("⏎", "search or add"), ("esc", "cancel")]);
         return;
     }
     let body = Rect {
@@ -1309,14 +1192,14 @@ fn draw_add(frame: &mut Frame, area: Rect, s: &PodcastScreen, b: &AddBox, covers
     };
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            theme::keycap("←→"),
+            widgets::keycap("←→"),
             Span::styled(format!(" On {}:  ", s.player.name), fg(MUTED)),
             Span::styled(format!("‹ {name} ›"), bold(AMBER)),
         ])),
         rule,
     );
     if b.in_list {
-        foot(
+        popup_keys(
             frame,
             inner,
             &[
@@ -1327,7 +1210,7 @@ fn draw_add(frame: &mut Frame, area: Rect, s: &PodcastScreen, b: &AddBox, covers
             ],
         );
     } else {
-        foot(
+        popup_keys(
             frame,
             inner,
             &[("⏎", "search"), ("tab", "results"), ("esc", "close")],

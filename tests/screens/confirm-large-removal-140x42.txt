@@ -13,17 +13,17 @@
 │ − Neon Orchard/Fruit Machine                                      30 tracks   excluded album                                             │
 │ − Static Gardens/Overgrown                                        11 tracks   not in any rule                                            │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-┌ Kept / not copied ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│ · rule choose┌ Remove 412 of 3400 files (13% of the player's music)? ─────────────────────────────────────────────────────┐              │
-│ · 1799 files │ Your choice for this player drops more than 10% of what's on it. The files and their iTunesDB entries are  │              │
-└──────────────│ removed from the iPod; your library is not touched, and ListenBrainz keeps your play counts.               │──────────────┘
-┌ Podcasts  +1 │                                                                                                            │──────────────┐
-│ + The Harbour│                                                                                                            │              │
-└──────────────│                   ┌──────────────┐                                                                         │──────────────┘
-               │ Type yes to sync: │ye            │   ⏎  confirm    esc  cancel                                             │
-               │                   └──────────────┘                                                                         │
-               └────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-
+┌ Kept / not copied ┌ Remove 412 of 3400 files (13% of the player's music)? ───────────────────────────────────────────┐───────────────────┐
+│ · rule chooses not│ Your choice for this player drops more than 10% of what's on it. The files and their iTunesDB    │                   │
+│ · 1799 files alrea│ entries are removed from the iPod; your library is not touched, and ListenBrainz keeps your play │                   │
+└───────────────────│ counts.                                                                                          │───────────────────┘
+┌ Podcasts  +1 · −0 │                                                                                                  │───────────────────┐
+│ + The Harbour at N│ Type yes to sync:                                                                                │                   │
+└───────────────────│ ┌──────────────────────────────────────────────────────────────────────────────────────────────┐ │───────────────────┘
+                    │ │ye                                                                                            │ │
+                    │ └──────────────────────────────────────────────────────────────────────────────────────────────┘ │
+                    │  ⏎  confirm    esc  cancel                                                                       │
+                    └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 
 
@@ -56,15 +56,16 @@ styles, where not on ink
 12: 0 line, 2 red bold, 4 text, 68 muted, 139 line
 13: 0 line, 2 red bold, 4 text, 68 muted, 139 line
 14: 0 line
-15: 0 line, 2 muted bold, 20 line
-16: 0 line, 2 muted bold, 4 muted, 15 red on cap, 17 red bold on cap, 71 red on cap, 125 blank, 139 line
-17: 0 line, 2 muted bold, 4 muted, 15 red on cap, 17 text on cap, 124 red on cap, 125 blank, 139 line
-18: 0 line, 15 red on cap, 17 text on cap, 124 red on cap, 125 line
-19: 0 line, 2 amber bold, 15 red on cap, 125 line
-20: 0 line, 2 green bold, 4 text, 15 red on cap, 125 blank, 139 line
-21: 0 line, 15 red on cap, 35 line, 51 on cap, 124 red on cap, 125 line
-22: 15 red on cap, 17 muted on cap, 35 line, 36 text, 38 on amber, 39 blank, 50 line, 51 on cap, 54 amber bold on cap, 57 muted on cap, 68 amber bold on cap, 73 muted on cap, 124 red on cap, 125 blank
-23: 15 red on cap, 35 line, 51 on cap, 124 red on cap, 125 blank
-24: 15 red on cap, 125 blank
+15: 0 line, 2 muted bold, 20 red on cap, 22 red bold on cap, 76 red on cap, 120 line
+16: 0 line, 2 muted bold, 4 muted, 20 red on cap, 22 text on cap, 119 red on cap, 120 blank, 139 line
+17: 0 line, 2 muted bold, 4 muted, 20 red on cap, 22 text on cap, 119 red on cap, 120 blank, 139 line
+18: 0 line, 20 red on cap, 22 text on cap, 119 red on cap, 120 line
+19: 0 line, 2 amber bold, 20 red on cap, 120 line
+20: 0 line, 2 green bold, 4 text, 20 red on cap, 22 muted on cap, 119 red on cap, 120 blank, 139 line
+21: 0 line, 20 red on cap, 22 line, 118 on cap, 119 red on cap, 120 line
+22: 20 red on cap, 22 line, 23 text, 25 on amber, 26 blank, 117 line, 118 on cap, 119 red on cap, 120 blank
+23: 20 red on cap, 22 line, 118 on cap, 119 red on cap, 120 blank
+24: 20 red on cap, 23 amber bold on cap, 26 muted on cap, 37 amber bold on cap, 42 muted on cap, 119 red on cap, 120 blank
+25: 20 red on cap, 120 blank
 40: 0 rule
 41: 1 on cap, 2 amber bold on cap, 4 blank, 5 muted, 12 on cap, 13 amber bold on cap, 15 blank, 16 muted, 26 on cap, 27 amber bold on cap, 30 blank, 31 muted, 40 on cap, 41 amber bold on cap, 45 blank, 46 muted
