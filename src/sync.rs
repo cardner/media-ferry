@@ -1,5 +1,6 @@
 //! Library plan, copy jobs, skip-if-present, cleanup.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -2686,6 +2687,77 @@ pub fn fix_ipod_playlist_paths(root: &Path, folder: &str) -> usize {
     changed
 }
 
+/// A song that [`migrate_ipod_layout`] moved, by its paths in the music folder.
+struct MovedSong {
+    /// None when it came from another folder, which no plan looks in.
+    old: Option<String>,
+    new: String,
+}
+
+/// Bring a plan made before [`migrate_ipod_layout`] up to date with it. `scan`
+/// is the player as the plan saw it. Returns what is to be removed, by the
+/// names of now.
+///
+/// A song may have moved to where the plan puts one. That one is not removed,
+/// and it is copied only if it is another song than the one now there.
+fn follow_moved_songs(
+    moved: &[MovedSong],
+    dest: &str,
+    scan: Option<&DeviceScan>,
+    jobs: &mut Vec<CopyJob>,
+    stale: &[String],
+) -> Vec<String> {
+    let new_of: HashMap<String, &str> = moved
+        .iter()
+        .filter_map(|m| Some((storage::fold_rel(m.old.as_ref()?), m.new.as_str())))
+        .collect();
+    let old_of: HashMap<String, Option<&String>> = moved
+        .iter()
+        .map(|m| (storage::fold_rel(&m.new), m.old.as_ref()))
+        .collect();
+    let planned: HashSet<String> = jobs
+        .iter()
+        .map(|j| storage::fold_rel(&j.rel_path))
+        .collect();
+
+    jobs.retain_mut(|job| {
+        let from = dest_relative(&job.adopt_from, dest)
+            .and_then(|rel| new_of.get(&storage::fold_rel(&rel)));
+        if let Some(new) = from {
+            if storage::fold_rel(new) == storage::fold_rel(&job.rel_path) {
+                return false; // it is where the plan moves it to
+            }
+            if planned.contains(&storage::fold_rel(new)) {
+                // another planned song is this same file, and keeps it
+                job.adopt_from.clear();
+                job.op = CopyOp::Add;
+            } else {
+                job.adopt_from = storage::join(dest, &[new]);
+            }
+        }
+        let Some(old) = old_of.get(&storage::fold_rel(&job.rel_path)) else {
+            return true;
+        };
+        let held = old
+            .and_then(|old| scan?.content_keys.get(&storage::fold_rel(old)))
+            .map_or("", String::as_str);
+        let differs = !held.is_empty() && !job.content_key.is_empty() && held != job.content_key;
+        differs
+            || fs::metadata(&job.dst)
+                .map(|m| m.len() != job.transfer_bytes)
+                .unwrap_or(true)
+    });
+
+    stale
+        .iter()
+        .filter_map(|rel| match new_of.get(&storage::fold_rel(rel)) {
+            Some(new) if planned.contains(&storage::fold_rel(new)) => None,
+            Some(new) => Some(new.to_string()),
+            None => Some(rel.clone()),
+        })
+        .collect()
+}
+
 /// iPod: put this app's music where the iPod's firmware lists it, and point
 /// playlists at the moved files.
 /// - In `iPod_Control/Music` (Apple, RepriseOS, Rockbox): long paths move to
@@ -2693,17 +2765,30 @@ pub fn fix_ipod_playlist_paths(root: &Path, folder: &str) -> usize {
 /// - On RockWheel (`/Music`): music an earlier sync left in
 ///   `iPod_Control/Music` moves out, back to the library's names, since
 ///   RockWheel lists that folder only from an iTunesDB.
-pub fn migrate_ipod_layout(config: &AppConfig, dest: &str, result: &mut SyncResult) -> usize {
+///
+/// Returns the songs that moved: a plan made before still has their old names
+/// ([`follow_moved_songs`]).
+fn migrate_ipod_layout(config: &AppConfig, dest: &str, result: &mut SyncResult) -> Vec<MovedSong> {
     let Some((root, folder)) = ipod_layout(dest) else {
-        return 0;
+        return Vec::new();
     };
     if let Some(why) = config.refusal_for(dest) {
         result.log(why);
-        return 0;
+        return Vec::new();
     }
     let mut logs = Vec::new();
-    let moved = if crate::ipod::uses_short_names(&folder) {
-        crate::ipod::migrate_to_short_paths(&root, &folder, &mut logs).len()
+    let moved: Vec<MovedSong> = if crate::ipod::uses_short_names(&folder) {
+        let prefix = format!("{}/", folder.trim_matches('/'));
+        let inner = |rel: &str| rel.strip_prefix(&prefix).map(str::to_string);
+        crate::ipod::migrate_to_short_paths(&root, &folder, &mut logs)
+            .into_iter()
+            .filter_map(|(old, new)| {
+                Some(MovedSong {
+                    old: inner(&old),
+                    new: inner(&new)?,
+                })
+            })
+            .collect()
     } else {
         let library: Vec<String> = Catalog::open(None)
             .map(|cat| {
@@ -2714,6 +2799,9 @@ pub fn migrate_ipod_layout(config: &AppConfig, dest: &str, result: &mut SyncResu
             })
             .unwrap_or_default();
         crate::ipod::rockwheel::migrate_out_of_control(&root, &folder, &library, &mut logs)
+            .into_iter()
+            .map(|(_, new)| MovedSong { old: None, new })
+            .collect()
     };
     for l in logs {
         result.log(l);
@@ -3930,17 +4018,17 @@ pub fn sync_library_with(
     let dest = config.dest_drive();
     let mut jobs = jobs;
     let mut pre = SyncResult::default();
-    if config.is_ipod() && migrate_ipod_layout(config, &dest, &mut pre) > 0 {
-        // files just moved into place need no copy
-        jobs.retain(|j| {
-            fs::metadata(&j.dst)
-                .map(|m| m.len() != j.transfer_bytes)
-                .unwrap_or(true)
-        });
+    let mut stale = Cow::Borrowed(&report.stale_files);
+    if config.is_ipod() {
+        let moved = migrate_ipod_layout(config, &dest, &mut pre);
+        if !moved.is_empty() {
+            let scan = report.device_scans.get(&dest);
+            stale = Cow::Owned(follow_moved_songs(&moved, &dest, scan, &mut jobs, &stale));
+        }
     }
     let held = dest_adopt_held(&jobs, &dest);
     let (ready, deferred): (Vec<String>, Vec<String>) = {
-        let (ready, deferred) = partition_stale(&report.stale_files, &held);
+        let (ready, deferred) = partition_stale(&stale, &held);
         (
             ready.into_iter().cloned().collect(),
             deferred.into_iter().cloned().collect(),
@@ -3985,7 +4073,7 @@ pub fn sync_library_with(
     if config.is_ipod() {
         progress("iPod: syncing likes", 0, 0);
         before_ipod_db(&mut result);
-        write_ipod_database(config, &mut result, &report.stale_files, progress);
+        write_ipod_database(config, &mut result, &stale, progress);
         write_rockwheel_covers(config, &jobs, &mut result, progress);
         clean_ipod_apple_double(config, &mut result);
     }
@@ -4548,6 +4636,97 @@ mod tests {
         let none = diff(&[]);
         assert_eq!(none.remove_files(), 0, "{none:?}");
         assert!(none.removed.is_empty(), "{none:?}");
+    }
+
+    #[test]
+    fn a_plan_follows_the_songs_an_ipod_sync_moved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().to_string_lossy().into_owned();
+        // every file is 4 bytes; the plan knew what is in these
+        let mut scan = DeviceScan::default();
+        for (rel, key) in [
+            ("A/same.mp3", "same"),
+            ("A/new.mp3", "old"),
+            ("B/older.mp3", "renamed"),
+        ] {
+            scan.files.insert(rel.to_lowercase(), (4, 0.0));
+            scan.content_keys.insert(rel.to_lowercase(), key.into());
+        }
+        let moved = [
+            (Some("A/same.mp3"), "F01/SAME.mp3"),
+            (Some("A/new.mp3"), "F02/NEW.mp3"),
+            (Some("B/older.mp3"), "F03/OLDER.mp3"),
+            (Some("C/unknown.mp3"), "F04/UNKNOW.mp3"),
+            (Some("D/gone.mp3"), "F05/GONE.mp3"),
+            // from another folder (RockWheel)
+            (None, "F06/OTHER.mp3"),
+        ]
+        .map(|(old, new)| MovedSong {
+            old: old.map(str::to_string),
+            new: new.to_string(),
+        });
+        for m in &moved {
+            let path = tmp.path().join(&m.new);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "song").unwrap();
+        }
+        let job = |rel: &str, key: &str, from: &str| CopyJob {
+            dst: storage::join(&dest, &[rel]),
+            rel_path: rel.into(),
+            transfer_bytes: 4,
+            content_key: key.into(),
+            adopt_from: match from {
+                "" => String::new(),
+                from => storage::join(&dest, &[from]),
+            },
+            op: match from {
+                "" => CopyOp::Add,
+                _ => CopyOp::Adopt,
+            },
+            ..CopyJob::default()
+        };
+        let mut jobs = vec![
+            job("F01/SAME.mp3", "same", "A/same.mp3"),
+            job("F10/TWIN.mp3", "same", "A/same.mp3"),
+            job("F02/NEW.mp3", "new", ""),
+            job("F11/RENAME.mp3", "renamed", "B/older.mp3"),
+            job("F04/UNKNOW.mp3", "k", ""),
+            job("F06/OTHER.mp3", "k", ""),
+            job("F12/ADDED.mp3", "k", ""),
+        ];
+        let stale = [
+            "A/same.mp3",
+            "A/new.mp3",
+            "B/older.mp3",
+            "C/unknown.mp3",
+            "D/gone.mp3",
+            "F20/DROP.mp3",
+        ]
+        .map(str::to_string);
+
+        let stale = follow_moved_songs(&moved, &dest, Some(&scan), &mut jobs, &stale);
+        let left: Vec<(&str, CopyOp, &str)> = jobs
+            .iter()
+            .map(|j| (j.rel_path.as_str(), j.op, j.adopt_from.as_str()))
+            .collect();
+        let older = storage::join(&dest, &["F03/OLDER.mp3"]);
+        assert_eq!(
+            left,
+            [
+                // the same file as the first, which keeps it
+                ("F10/TWIN.mp3", CopyOp::Add, ""),
+                // another recording of the same size
+                ("F02/NEW.mp3", CopyOp::Add, ""),
+                ("F11/RENAME.mp3", CopyOp::Adopt, older.as_str()),
+                ("F12/ADDED.mp3", CopyOp::Add, ""),
+            ]
+        );
+        // where the plan wants a song, nothing is removed
+        assert_eq!(stale, ["F03/OLDER.mp3", "F05/GONE.mp3", "F20/DROP.mp3"]);
+        let held = dest_adopt_held(&jobs, &dest);
+        let (ready, deferred) = partition_stale(&stale, &held);
+        assert_eq!(ready, ["F05/GONE.mp3", "F20/DROP.mp3"]);
+        assert_eq!(deferred, ["F03/OLDER.mp3"], "moved first");
     }
 
     #[test]

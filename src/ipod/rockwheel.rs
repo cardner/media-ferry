@@ -27,18 +27,19 @@ pub const CONTROL_MUSIC: &str = "iPod_Control/Music";
 /// e.g. "Music"). `library` is the library's relative paths: a short `Fnn/NAME`
 /// file whose long path is known goes back to that path; any other keeps its
 /// short name (RockWheel reads its tags either way). Files are renamed, never
-/// copied; a file whose new path is taken stays. Returns how many moved.
+/// copied; a file whose new path is taken stays. Returns (old, new) paths, each
+/// relative to its music folder.
 pub fn migrate_out_of_control(
     root: &Path,
     to: &str,
     library: &[String],
     logs: &mut Vec<String>,
-) -> usize {
+) -> Vec<(String, String)> {
     let Some(control) = crate::walkman::child_named(root, "iPod_Control") else {
-        return 0;
+        return Vec::new();
     };
     let Some(old_music) = crate::walkman::child_named(&control, "Music") else {
-        return 0;
+        return Vec::new();
     };
     let old_music_s = old_music.to_string_lossy().into_owned();
     let to = to.trim_matches('/');
@@ -57,7 +58,7 @@ pub fn migrate_out_of_control(
     }
     let mut old_manifest = Manifest::load(&old_music_s);
     if old_manifest.is_empty() {
-        return 0;
+        return Vec::new();
     }
     let new_music_s = new_music.to_string_lossy().into_owned();
     // on-disk spelling of the old folder, root-relative
@@ -155,7 +156,7 @@ pub fn migrate_out_of_control(
             "iPod (RockWheel): removed {emptied} empty Fnn folder(s) from /{from}"
         ));
     }
-    inner_moves.len()
+    inner_moves
 }
 
 /// `/Playlists` lines naming `/<from>/<old>` become `/<to>/<new>`. Playlists
@@ -422,8 +423,8 @@ mod tests {
         fs::write(old.join("Liked Songs.m3u8"), format!("#EXTM3U\n{s2}\n")).unwrap();
 
         let mut logs = Vec::new();
-        let n = migrate_out_of_control(root, "Music", &lib, &mut logs);
-        assert_eq!(n, 2, "{logs:?}");
+        let moved = migrate_out_of_control(root, "Music", &lib, &mut logs);
+        assert_eq!(moved.len(), 2, "{logs:?}");
         assert!(root.join("Music/Artist/Album/01 One.flac").is_file());
         assert!(root.join("Music/Artist/Album/02 Two.m4a").is_file());
         assert!(!old.join(&s1).exists());
@@ -446,10 +447,7 @@ mod tests {
             "old manifest removed once empty"
         );
         // a second run has nothing to do
-        assert_eq!(
-            migrate_out_of_control(root, "Music", &lib, &mut Vec::new()),
-            0
-        );
+        assert!(migrate_out_of_control(root, "Music", &lib, &mut Vec::new()).is_empty());
         // a stale copy left behind (the new folder already had its namesake)
         // goes once nothing in it is still in the old folder
         fs::write(old.join("Liked Songs.m3u8"), format!("#EXTM3U\n{s2}\n")).unwrap();

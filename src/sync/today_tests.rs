@@ -707,11 +707,9 @@ fn an_ipod_playlist_that_is_deleted() {
     assert!(!t.at("player/Music/Gone").join("Album/1.mp3").exists());
 }
 
-/// Two faults of today, kept until they are mended on purpose. Music under
-/// long names on an iPod's Apple side is moved to short names before a sync
-/// changes anything, and the plan does not follow:
-/// - a removal looks under the old name, so the song stays
-/// - a replacement of the same size is dropped, until the next sync
+/// Music under long names on an iPod's Apple side is moved to short names
+/// before a sync changes anything, and the plan follows: what was to be
+/// removed is, and a replacement of the same size is made.
 #[test]
 fn an_ipod_with_long_names() {
     let mut t = Trial::new("today-long", "iPod_Control/Music", with_playlists("ipod"));
@@ -724,30 +722,57 @@ fn an_ipod_with_long_names() {
         &format!("player/iPod_Control/Music/{theirs}"),
         song(theirs, 900),
     );
-    let old = song("Keep/Album/2.mp3", 101);
     t.change_everything();
     t.index();
     let changed = crate::ipod::short_path("Keep/Album/2.mp3");
-    let replaced = format!("replace Keep/Album/2.mp3 as {changed}\n");
     let plan = t.preview();
     assert!(plan.contains(&format!("remove {theirs}\n")), "{plan}");
-    assert!(plan.contains(&replaced), "{plan}");
+    assert!(
+        plan.contains(&format!("replace Keep/Album/2.mp3 as {changed}\n")),
+        "{plan}"
+    );
 
-    assert!(matches!(t.confirm(), Outcome::Done(_)));
+    t.sync();
     let music = t.at("player/iPod_Control/Music");
     assert!(!music.join(theirs).exists());
-    assert_eq!(
-        fs::read(music.join(crate::ipod::short_path(theirs))).unwrap(),
-        song(theirs, 900),
+    assert!(!music.join(crate::ipod::short_path(theirs)).exists());
+}
+
+/// Songs of the library that are on the iPod under long names. The plan
+/// removes those names, but the short ones they move to are where the plan
+/// wants a song: those are never removed. `follow_moved_songs` has the cases
+/// where the plan knows what is in the files.
+#[test]
+fn an_ipod_with_the_library_under_long_names() {
+    let mut t = Trial::new(
+        "today-long-library",
+        "iPod_Control/Music",
+        with_playlists("ipod"),
     );
-    assert!(fs::read(music.join(&changed)).unwrap() == old);
+    fixture_ipod(&t.at("player"), GUID);
+    t.first_library();
+    t.index();
+    let on_ipod = |rel: &str| format!("player/iPod_Control/Music/{rel}");
+    // one as it is in the library, one that is not, one the library lacks
+    let (same, other, older) = ("Keep/Album/1.mp3", "Keep/Album/2.mp3", "Older/Album/1.mp3");
+    let mut longer = song(other, 901);
+    longer.extend([0; 5000]);
+    t.put(&on_ipod(same), song(same, 100));
+    t.put(&on_ipod(other), longer);
+    t.put(&on_ipod(older), song(older, 902));
+    let id = |t: &Trial, rel: &str| file_id(&t.at(&on_ipod(rel)).to_string_lossy());
+    let before = id(&t, same);
     let plan = t.preview();
-    assert!(plan.contains(&replaced), "{plan}");
-    assert!(
-        !plan.contains("remove"),
-        "no longer known as theirs: {plan}"
-    );
+    for rel in [same, other, older] {
+        assert!(plan.contains(&format!("remove {rel}\n")), "{plan}");
+    }
+
     t.sync();
+    let after = id(&t, &crate::ipod::short_path(same));
+    assert_eq!(before, after, "copied again, not moved");
+    // the five of the library, and nothing else
+    let songs = t.on_player().matches(".mp3\n").count();
+    assert_eq!(songs, 5, "{}", t.on_player());
 }
 
 /// The Zune is in memory, and is given the work that the real one gets.
