@@ -28,13 +28,7 @@ thread_local! {
 
 /// A picture id per player model and state, for the terminal's image cache.
 pub(super) fn image_id(picture: Picture, connected: bool) -> u32 {
-    let model = match picture {
-        Picture::Ipod => 0,
-        Picture::Wm1a => 2,
-        Picture::Zx500 => 3,
-        Picture::A55 | Picture::Zune | Picture::ZuneHd => 1,
-    };
-    1 + model * 2 + u32::from(connected)
+    1 + picture as u32 * 2 + u32::from(connected)
 }
 
 /// A terminal cell's width over its height, from the window's pixel size
@@ -85,4 +79,28 @@ pub(super) fn show_pictures(
     };
     images.show(&mut std::io::stdout(), &places, png)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The terminal keeps a picture under its id: two with one id would show
+    /// a Zune as a Walkman.
+    #[test]
+    fn every_picture_has_an_id_of_its_own() {
+        let all = [
+            Picture::Ipod,
+            Picture::A55,
+            Picture::Wm1a,
+            Picture::Zx500,
+            Picture::Zune,
+            Picture::ZuneHd,
+        ];
+        let ids: std::collections::HashSet<u32> = all
+            .iter()
+            .flat_map(|p| [image_id(*p, true), image_id(*p, false)])
+            .collect();
+        assert_eq!(ids.len(), 2 * all.len());
+    }
 }
