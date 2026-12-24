@@ -35,7 +35,7 @@ pub(super) struct ChangesKey {
 impl App {
     pub(super) fn changes_key(&self) -> ChangesKey {
         ChangesKey {
-            report_gen: self.report_gen,
+            report_gen: self.caches.report_gen,
             places: Places::of(&self.config),
             keep_existing: self.config.keep_existing(),
         }
@@ -46,7 +46,7 @@ impl App {
     pub(super) fn changes(&self) -> Option<Arc<sync::Changes>> {
         let report = self.report.as_ref()?;
         let key = self.changes_key();
-        let mut cache = self.changes.lock().unwrap();
+        let mut cache = self.caches.changes.lock().unwrap();
         if let Some((k, changes)) = cache.as_ref() {
             if *k == key {
                 return Some(Arc::clone(changes));
@@ -135,7 +135,7 @@ impl App {
             return;
         }
         self.preview = self.preview_page();
-        self.scroll = 0;
+        self.preview_scroll = 0;
         self.screen = Screen::Preview;
     }
 
@@ -147,8 +147,12 @@ impl App {
 
     pub(super) fn handle_preview(&mut self, code: KeyCode) {
         match code {
-            KeyCode::Up | KeyCode::Char('k') => self.scroll = self.scroll.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => self.scroll = self.scroll.saturating_add(1),
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.preview_scroll = self.preview_scroll.saturating_sub(1)
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.preview_scroll = self.preview_scroll.saturating_add(1)
+            }
             KeyCode::Char('1') => self.dispatch("sync"),
             KeyCode::Char('r') => self.refresh_plan(),
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter | KeyCode::Backspace => {
@@ -457,7 +461,7 @@ pub(super) fn draw_preview(frame: &mut Frame, area: Rect, app: &App) {
     let w_name = (width * 45 / 100).max(20);
     let w_count = 12;
     let mut y = body.y;
-    let first = app.scroll.min(page.groups.len().saturating_sub(1));
+    let first = app.preview_scroll.min(page.groups.len().saturating_sub(1));
     for group in page.groups.iter().skip(first) {
         let left = body.y + body.height - y;
         if left < 3 {

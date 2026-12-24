@@ -64,7 +64,7 @@ impl App {
             KeyCode::Char(c @ ('/' | '\\' | '~' | '"' | '\'')) => {
                 self.toast.clear();
                 self.prompt(WELCOME_PROMPT, "first_dir");
-                self.prompt_insert(c);
+                self.prompt.insert(c);
             }
             _ => {}
         }
@@ -213,7 +213,7 @@ mod tests {
             press(&mut app, KeyCode::Char(c));
         }
         assert!(app.screen == Screen::Prompt);
-        assert_eq!(app.prompt_buf, "/no such/");
+        assert_eq!(app.prompt.typed, "/no such/");
         // one that won't do leaves the question up, with nothing saved
         press(&mut app, KeyCode::Enter);
         assert!(app.screen == Screen::Welcome && !app.toast.is_empty());
@@ -264,7 +264,8 @@ mod tests {
         let app = poll(TaskResult::cleanup_preview(Vec::new(), config, report));
         assert!(app.screen == Screen::Confirm);
         assert!(app
-            .confirmed
+            .confirm
+            .removals
             .contains(&crate::storage::fold_rel("A/Gone.flac")));
     }
 }

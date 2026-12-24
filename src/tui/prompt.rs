@@ -13,37 +13,52 @@ use crate::ui::theme::{AMBER, MUTED};
 use crate::ui::widgets::Form;
 use crate::walkman;
 
+/// What is asked for, and what is typed so far.
+#[derive(Default)]
+pub(super) struct PromptState {
+    pub(super) label: String,
+    pub(super) kind: String,
+    pub(super) typed: String,
+    /// In characters, not bytes.
+    pub(super) cursor: usize,
+}
+
+impl PromptState {
+    fn len(&self) -> usize {
+        self.typed.chars().count()
+    }
+
+    /// Keeps what an edit gave: the text and where the cursor went.
+    fn set(&mut self, (typed, cursor): (String, usize)) {
+        self.typed = typed;
+        self.cursor = cursor;
+    }
+
+    pub(super) fn insert(&mut self, c: char) {
+        self.set(insert_at(&self.typed, self.cursor, c));
+    }
+
+    fn clear(&mut self) {
+        self.set((String::new(), 0));
+    }
+}
+
 impl App {
     pub(super) fn prompt(&mut self, label: &str, kind: &str) {
         self.remember_parent();
-        self.prompt_label = label.into();
-        self.prompt_kind = kind.into();
-        self.prompt_buf = prompt_seed(self, kind);
-        self.prompt_cursor = self.prompt_buf.chars().count();
+        let typed = prompt_seed(self, kind);
+        self.prompt = PromptState {
+            label: label.into(),
+            kind: kind.into(),
+            cursor: typed.chars().count(),
+            typed,
+        };
         self.screen = Screen::Prompt;
     }
 
-    pub(super) fn prompt_insert(&mut self, c: char) {
-        let (buf, cursor) = insert_at(&self.prompt_buf, self.prompt_cursor, c);
-        self.prompt_buf = buf;
-        self.prompt_cursor = cursor;
-    }
-
-    fn prompt_backspace(&mut self) {
-        let (buf, cursor) = backspace_at(&self.prompt_buf, self.prompt_cursor);
-        self.prompt_buf = buf;
-        self.prompt_cursor = cursor;
-    }
-
-    fn prompt_delete(&mut self) {
-        let (buf, cursor) = delete_at(&self.prompt_buf, self.prompt_cursor);
-        self.prompt_buf = buf;
-        self.prompt_cursor = cursor;
-    }
-
     pub(super) fn apply_prompt(&mut self) {
-        let kind = self.prompt_kind.clone();
-        let answer = self.prompt_buf.trim().to_string();
+        let kind = self.prompt.kind.clone();
+        let answer = self.prompt.typed.trim().to_string();
         let back = self.overlay_back();
         if kind == "op_vault" {
             self.screen = back;
@@ -299,31 +314,19 @@ impl App {
 
     pub(super) fn handle_prompt(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let asked = &mut self.prompt;
         match key.code {
             KeyCode::Esc => self.screen = self.overlay_back(),
             KeyCode::Enter => self.apply_prompt(),
-            KeyCode::Backspace if ctrl => {
-                self.prompt_buf.clear();
-                self.prompt_cursor = 0;
-            }
-            KeyCode::Backspace => self.prompt_backspace(),
-            KeyCode::Delete => self.prompt_delete(),
-            KeyCode::Left => {
-                self.prompt_cursor = self.prompt_cursor.saturating_sub(1);
-            }
-            KeyCode::Right => {
-                let n = self.prompt_buf.chars().count();
-                if self.prompt_cursor < n {
-                    self.prompt_cursor += 1;
-                }
-            }
-            KeyCode::Home => self.prompt_cursor = 0,
-            KeyCode::End => self.prompt_cursor = self.prompt_buf.chars().count(),
-            KeyCode::Char('u') if ctrl => {
-                self.prompt_buf.clear();
-                self.prompt_cursor = 0;
-            }
-            KeyCode::Char(c) if !c.is_control() && !ctrl => self.prompt_insert(c),
+            KeyCode::Backspace if ctrl => asked.clear(),
+            KeyCode::Char('u') if ctrl => asked.clear(),
+            KeyCode::Backspace => asked.set(backspace_at(&asked.typed, asked.cursor)),
+            KeyCode::Delete => asked.set(delete_at(&asked.typed, asked.cursor)),
+            KeyCode::Left => asked.cursor = asked.cursor.saturating_sub(1),
+            KeyCode::Right => asked.cursor = (asked.cursor + 1).min(asked.len()),
+            KeyCode::Home => asked.cursor = 0,
+            KeyCode::End => asked.cursor = asked.len(),
+            KeyCode::Char(c) if !c.is_control() && !ctrl => asked.insert(c),
             _ => {}
         }
     }
@@ -409,10 +412,10 @@ pub(super) fn draw_prompt(frame: &mut Frame, area: Rect, app: &App) {
     let form = Form {
         title: "Type",
         accent: AMBER,
-        words: &[(&app.prompt_label, MUTED)],
-        typed: &app.prompt_buf,
-        cursor: app.prompt_cursor,
-        hidden: is_secret_prompt(&app.prompt_kind),
+        words: &[(&app.prompt.label, MUTED)],
+        typed: &app.prompt.typed,
+        cursor: app.prompt.cursor,
+        hidden: is_secret_prompt(&app.prompt.kind),
         keys: &[
             ("⏎", "save"),
             ("esc", "cancel"),
@@ -442,10 +445,10 @@ mod tests {
         let mut app = App::new();
         app.screen = Screen::Prompt;
         app.overlay_parent = Screen::Settings;
-        app.prompt_label = "Source library".into();
-        app.prompt_kind = "source_dir".into();
-        app.prompt_buf = "D:\\Music\\Library".into();
-        app.prompt_cursor = app.prompt_buf.chars().count();
+        app.prompt.label = "Source library".into();
+        app.prompt.kind = "source_dir".into();
+        app.prompt.typed = "D:\\Music\\Library".into();
+        app.prompt.cursor = app.prompt.typed.chars().count();
         let backend = ratatui::backend::TestBackend::new(80, 24);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal.draw(|f| draw(f, &app)).unwrap();

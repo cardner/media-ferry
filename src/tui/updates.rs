@@ -55,7 +55,7 @@ impl App {
         );
         self.ask(&question, ConfirmAction::InstallUpdate);
         let keychain = self.config.credentials.place.store == Store::Keychain;
-        self.confirm_note = match keychain && cfg!(target_os = "macos") {
+        self.confirm.note = match keychain && cfg!(target_os = "macos") {
             true => "Your settings are kept. macOS will ask again before the new version may read your keychain.",
             false => "Your settings are kept.",
         }
@@ -152,12 +152,12 @@ mod tests {
         // a copy that is not the installed one says how instead
         press(&mut app, KeyCode::Enter);
         assert!(app.screen == Screen::Text);
-        assert!(app.text_rows.contains(&crate::update::install_line()));
+        assert!(app.text.rows.contains(&crate::update::install_line()));
 
         app.updates.installed = true;
         app.open_settings();
         press(&mut app, KeyCode::Enter);
-        assert!(app.confirm_action == ConfirmAction::InstallUpdate && !app.busy);
+        assert!(app.confirm.action == ConfirmAction::InstallUpdate && !app.busy);
         let body = render(&app, 80, 24);
         assert!(
             body.contains("6.1 MB") && body.contains("Your settings are kept."),
@@ -181,7 +181,7 @@ mod tests {
         assert!(update_line(&app).unwrap().0.contains("is ready"));
 
         app.finish_update("999.0.0".into(), Ok(()));
-        assert!(app.confirm_action == ConfirmAction::Restart);
+        assert!(app.confirm.action == ConfirmAction::Restart);
         press(&mut app, KeyCode::Char('n'));
         assert!(!app.should_quit && !app.restart);
         app.screen = Screen::Dashboard;

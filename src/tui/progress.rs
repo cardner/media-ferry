@@ -183,13 +183,13 @@ fn prepare_art(app: &App, path: &Path, width: u16, height: u16) {
     let album = path.parent().unwrap_or(path).to_string_lossy().into_owned();
     let key = (album, width, height);
     {
-        let cache = app.art.lock().unwrap();
+        let cache = app.caches.art.lock().unwrap();
         if cache.key.as_ref() == Some(&key) {
             return;
         }
     }
     let raster = art::load_album_art(path).map(|img| art::rasterize(&img, width, height));
-    let mut cache = app.art.lock().unwrap();
+    let mut cache = app.caches.art.lock().unwrap();
     let new_album = cache.key.as_ref().map(|k| &k.0) != Some(&key.0);
     let old = cache.raster.take();
     cache.prev = if new_album { old } else { None };
@@ -409,7 +409,7 @@ pub(super) fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         frame.render_widget(block, art_area);
         if let Some(path) = path {
             prepare_art(app, &path, inner.width, inner.height);
-            let cache = app.art.lock().unwrap();
+            let cache = app.caches.art.lock().unwrap();
             let landing = p.album_run.landing(&p.copy_plan, p.done);
             let since = cache
                 .changed_at

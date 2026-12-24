@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use super::preview::{shrink_note, PreviewRow};
 use super::task::ProgressUnit;
 use crate::credentials::Credentials;
-use crate::likes::{SinkPlan, SourceView, TrackMeta};
+use crate::likes::{self, SinkPlan, SourceView, TrackMeta};
 use crate::selection::{Mode, Rule, Selection};
 use crate::sync::{AlbumChange, Changes, DeviceScan, FileEntry, LibraryPlan, PlanDiff};
 use crate::ui::snapshot::{check, LARGE, SMALL};
@@ -220,7 +220,7 @@ fn likes_plan() -> likes::Plan {
 fn screens_look_dashboard() {
     let _clock = clock::stop();
     let mut app = previewed();
-    app.likes_plan = Some(likes_plan());
+    app.likes.plan = Some(likes_plan());
     app.scrobble_note = "42 plays to send".into();
     app.scrobble_pending = 42;
     app.config.credentials.listenbrainz_token = "x".into();
@@ -258,8 +258,8 @@ fn screens_look_preview() {
         "Remove 412 of 3400 files (13% of the player's music)?",
         ConfirmAction::SyncLarge,
     );
-    app.confirm_note = shrink_note(true);
-    app.confirm_buf = "ye".into();
+    app.confirm.note = shrink_note(true);
+    app.confirm.typed = "ye".into();
     both("confirm-large-removal", &app);
 }
 
@@ -319,7 +319,7 @@ fn screens_look_text_and_likes() {
         .to_vec(),
     );
     both("text", &app);
-    app.likes_plan = Some(likes_plan());
+    app.likes.plan = Some(likes_plan());
     app.screen = Screen::Likes;
     both("likes", &app);
 }
@@ -374,24 +374,24 @@ fn screens_look_questions() {
     let _clock = clock::stop();
     let mut app = app();
     app.screen = Screen::Prompt;
-    app.prompt_label = "Music library folder".into();
-    app.prompt_kind = "source_dir".into();
-    app.prompt_buf = "/Volumes/MEDIA/音楽/Library".into();
-    app.prompt_cursor = 15;
+    app.prompt.label = "Music library folder".into();
+    app.prompt.kind = "source_dir".into();
+    app.prompt.typed = "/Volumes/MEDIA/音楽/Library".into();
+    app.prompt.cursor = 15;
     small("prompt", &app);
     // longer than the field: the end, where the caret is, stays in view
-    app.prompt_buf =
+    app.prompt.typed =
         "/Volumes/MEDIA/Music/Lossless/Bought on Bandcamp/2026/Aurora Vale/Night Ferry".into();
-    app.prompt_cursor = app.prompt_buf.chars().count();
+    app.prompt.cursor = app.prompt.typed.chars().count();
     small("prompt-long", &app);
-    app.prompt_buf = "/Volumes/MEDIA/音楽/Library".into();
-    app.prompt_kind = "lb_token".into();
-    app.prompt_cursor = app.prompt_buf.chars().count();
+    app.prompt.typed = "/Volumes/MEDIA/音楽/Library".into();
+    app.prompt.kind = "lb_token".into();
+    app.prompt.cursor = app.prompt.typed.chars().count();
     small("prompt-secret", &app);
     app.screen = Screen::Dashboard;
     app.ask("Eject Night Walkman now?", ConfirmAction::Eject);
     small("confirm", &app);
-    app.confirm_note = "The podcasts it plays are marked first. Do not unplug it before the message that it is safe, or the last files may be lost.".into();
+    app.confirm.note = "The podcasts it plays are marked first. Do not unplug it before the message that it is safe, or the last files may be lost.".into();
     both("confirm-note", &app);
 }
 

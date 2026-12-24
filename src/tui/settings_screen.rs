@@ -134,7 +134,7 @@ impl App {
                     "Delete the old credentials file? This cannot be undone.",
                     ConfirmAction::DeleteOldCredentials,
                 );
-                self.confirm_note = "It holds accounts that differ from the ones saved now.".into();
+                self.confirm.note = "It holds accounts that differ from the ones saved now.".into();
             }
             "update_now" => self.updates.start(update::Source::of_this_app(), true),
             "update_check" => {
@@ -200,8 +200,8 @@ impl App {
             "secret_store" => self.ask_to_move(value.into()),
             _ => {
                 self.remember_parent();
-                self.prompt_kind = row.id.into();
-                self.prompt_buf = value.into();
+                self.prompt.kind = row.id.into();
+                self.prompt.typed = value.into();
                 self.apply_prompt();
             }
         }
@@ -788,10 +788,10 @@ mod tests {
 
         app.screen = Screen::Prompt;
         app.overlay_parent = Screen::Settings;
-        app.prompt_label = "ListenBrainz token (- clears)".into();
-        app.prompt_kind = "lb_token".into();
-        app.prompt_buf = "pasted-token".into();
-        app.prompt_cursor = app.prompt_buf.chars().count();
+        app.prompt.label = "ListenBrainz token (- clears)".into();
+        app.prompt.kind = "lb_token".into();
+        app.prompt.typed = "pasted-token".into();
+        app.prompt.cursor = app.prompt.typed.chars().count();
         let body = render(&app, 120, 40);
         assert!(!body.contains("pasted-token"), "{body}");
         assert!(body.contains("••••"), "{body}");
@@ -808,8 +808,8 @@ mod tests {
         // l goes to the ListenBrainz token, and asks for it without showing it
         press(&mut app, KeyCode::Char('l'));
         press(&mut app, KeyCode::Enter);
-        assert!(app.screen == Screen::Prompt && app.prompt_kind == "lb_token");
-        assert!(app.prompt_label.contains("ListenBrainz") && app.prompt_label.contains("- clears"));
+        assert!(app.screen == Screen::Prompt && app.prompt.kind == "lb_token");
+        assert!(app.prompt.label.contains("ListenBrainz") && app.prompt.label.contains("- clears"));
         press(&mut app, KeyCode::Esc);
         press(&mut app, KeyCode::Char('4'));
         press(&mut app, KeyCode::Esc);
@@ -829,7 +829,7 @@ mod tests {
         press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Enter);
         assert!(app.screen == Screen::Confirm && !app.busy);
-        assert!(app.confirm_action == ConfirmAction::MoveSecrets);
+        assert!(app.confirm.action == ConfirmAction::MoveSecrets);
         press(&mut app, KeyCode::Char('n'));
         press(&mut app, KeyCode::Enter);
         assert!(app.screen == Screen::Settings && !app.busy);

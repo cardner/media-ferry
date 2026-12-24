@@ -1,6 +1,5 @@
 //! Ratatui dashboard — port of the Python front-end.
 
-use std::collections::HashSet;
 use std::io::stdout;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -21,8 +20,6 @@ use ratatui::widgets::Paragraph;
 use ratatui::{Frame, Terminal};
 
 use crate::audiomuse;
-use crate::likes;
-use crate::secrets::Place;
 use crate::settings;
 use crate::sync::{self, AppConfig, ScanReport};
 use crate::ui::{theme, widgets};
@@ -57,20 +54,20 @@ mod updates;
 mod welcome;
 
 use choose::draw_picker;
-use confirm::{draw_confirm, ConfirmAction};
+use confirm::{draw_confirm, ConfirmAction, ConfirmState};
 use dashboard::{draw_dashboard, header};
 use devices::draw_devices;
 use drives::Drives;
-use likes_screen::draw_likes;
+use likes_screen::{draw_likes, LikesView};
 use pictures::{measure_cells, show_pictures, COVERS, IMAGE_PROTOCOL, PLACEMENTS};
 use podcasts::{draw_podcasts, PodcastNote};
 use preview::{draw_preview, ChangesKey, PreviewPage};
 use progress::{draw_progress, is_updating, ArtCache};
-use prompt::draw_prompt;
+use prompt::{draw_prompt, PromptState};
 use scanned::{PlayerNotes, Scanned};
 use settings_screen::draw_settings;
 use task::{Progress, TaskResult};
-use text::draw_text;
+use text::{draw_text, TextView};
 use welcome::draw_welcome;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -101,14 +98,11 @@ struct App {
     plan_shown: bool,
     /// The Preview screen, rebuilt whenever the plan is.
     preview: Option<PreviewPage>,
-    /// More words under a confirm's question (the shrink confirm's why).
-    confirm_note: String,
+    preview_scroll: usize,
     toast: String,
     screen: Screen,
     menu: usize,
-    scroll: usize,
-    text_title: String,
-    text_rows: Vec<String>,
+    text: TextView,
     /// The Settings screen: its section, row and search (`settings.rs`).
     page: settings::Page,
     updates: update::Updates,
@@ -118,24 +112,10 @@ struct App {
     restart: bool,
     /// ListenBrainz refused the saved token when it was last checked.
     token_refused: bool,
-    /// Where secrets are to be moved (`parse_store`), once confirmed.
-    move_to: String,
     overlay_parent: Screen,
-    prompt_label: String,
-    prompt_buf: String,
-    prompt_kind: String,
-    prompt_cursor: usize,
-    confirm_q: String,
-    confirm_buf: String,
-    confirm_action: ConfirmAction,
-    /// The removals the last sync or cleanup preview showed (folded paths).
-    confirmed: Arc<HashSet<String>>,
-    /// Where secrets were kept before they were moved, to be asked about.
-    old_copy: Option<Place>,
-    likes: Option<likes::Session>,
-    likes_plan: Option<likes::Plan>,
-    /// A previewed iPod playlist plan waiting for its confirm.
-    pending_playlists: Option<crate::playlists::IpodPlan>,
+    prompt: PromptState,
+    confirm: ConfirmState,
+    likes: LikesView,
     /// The Choose music screen, while it is open.
     picker: Option<crate::picker::Picker>,
     /// The Podcasts screen, while it is open.
@@ -143,12 +123,7 @@ struct App {
     /// This player's podcasts for the dashboard and the Preview; None when
     /// none are followed.
     podcast_note: Option<PodcastNote>,
-    /// Devices screen: the player whose chosen music `c` copies.
-    copy_from: Option<String>,
-    likes_idx: usize,
     devices_idx: usize,
-    /// How the Devices screen last stood its tiles, for its keys.
-    devices_grid: std::cell::Cell<tiles::Grid>,
     welcome_idx: usize,
     /// Where music usually is here, for the first-run screen to suggest.
     usual_folder: Option<String>,
@@ -158,14 +133,22 @@ struct App {
     task: Option<JoinHandle<TaskResult>>,
     scrobble_note: String,
     scrobble_pending: usize,
-    /// Bumped whenever `report` is replaced, so cached views of it go stale.
-    report_gen: u64,
-    /// What a sync by `report` would change. It comes with the report, and is
-    /// made anew only when a setting it depends on changed.
-    changes: Mutex<Option<(ChangesKey, Arc<sync::Changes>)>>,
     /// The player's drives as last read, for every screen to draw.
     drives: Drives,
+    caches: Caches,
+}
+
+/// What was worked out once and is kept for the next frame or key.
+#[derive(Default)]
+struct Caches {
+    /// Bumped whenever `App::report` is replaced, so views of it go stale.
+    report_gen: u64,
+    /// What a sync by the report would change. It comes with the report, and
+    /// is made anew only when a setting it depends on changed.
+    changes: Mutex<Option<(ChangesKey, Arc<sync::Changes>)>>,
     art: Mutex<ArtCache>,
+    /// How the Devices screen last stood its tiles, for its keys.
+    devices_grid: std::cell::Cell<tiles::Grid>,
 }
 
 impl App {
@@ -181,39 +164,24 @@ impl App {
             report: None,
             plan_shown: false,
             preview: None,
-            confirm_note: String::new(),
+            preview_scroll: 0,
             toast,
             screen: Screen::Dashboard,
             menu: 0,
-            scroll: 0,
-            text_title: String::new(),
-            text_rows: Vec::new(),
+            text: TextView::default(),
             page: settings::Page::default(),
             updates: update::Updates::load(),
             scanned: false,
             restart: false,
             token_refused: false,
-            move_to: String::new(),
             overlay_parent: Screen::Dashboard,
-            prompt_label: String::new(),
-            prompt_buf: String::new(),
-            prompt_kind: String::new(),
-            prompt_cursor: 0,
-            confirm_q: String::new(),
-            confirm_buf: String::new(),
-            confirm_action: ConfirmAction::None,
-            confirmed: Arc::default(),
-            old_copy: None,
-            likes: None,
-            likes_plan: None,
-            pending_playlists: None,
+            prompt: PromptState::default(),
+            confirm: ConfirmState::default(),
+            likes: LikesView::default(),
             picker: None,
             podcasts: None,
             podcast_note: None,
-            copy_from: None,
-            likes_idx: 0,
             devices_idx: 0,
-            devices_grid: Default::default(),
             welcome_idx: 0,
             usual_folder: None,
             progress: Arc::new(Mutex::new(Progress::default())),
@@ -222,10 +190,8 @@ impl App {
             task: None,
             scrobble_note: "open Scrobbles (6) or rescan".into(),
             scrobble_pending: 0,
-            report_gen: 0,
-            changes: Mutex::new(None),
             drives: Drives::default(),
-            art: Mutex::new(ArtCache::default()),
+            caches: Caches::default(),
         }
     }
 
@@ -325,9 +291,9 @@ impl App {
 
     /// Replaces the scan report and the changes made from it.
     fn set_report(&mut self, found: Option<(ScanReport, sync::Changes)>) {
-        self.report_gen = self.report_gen.wrapping_add(1);
+        self.caches.report_gen = self.caches.report_gen.wrapping_add(1);
         let (report, changes) = found.unzip();
-        *self.changes.lock().unwrap() = changes.map(|c| (self.changes_key(), Arc::new(c)));
+        *self.caches.changes.lock().unwrap() = changes.map(|c| (self.changes_key(), Arc::new(c)));
         self.report = report;
     }
 
@@ -763,10 +729,10 @@ mod tests {
         assert!(app.screen == Screen::Confirm);
         let folder = music.to_string_lossy();
         let first = format!("First sync to {folder}");
-        assert!(app.confirm_note.starts_with(&first), "{}", app.confirm_note);
+        assert!(app.confirm.note.starts_with(&first), "{}", app.confirm.note);
         let preview = TaskResult::cleanup_preview(logs(), config, report());
         finish(&mut app, preview);
-        assert!(app.confirm_note.contains(&*folder), "{}", app.confirm_note);
+        assert!(app.confirm.note.contains(&*folder), "{}", app.confirm.note);
     }
 
     /// Asking what a volume is starts `diskutil` on a Mac, which takes about
@@ -789,12 +755,12 @@ mod tests {
         app.config.set_internal_drive(&music.to_string_lossy());
 
         press(&mut app, KeyCode::Char('b'));
-        assert!(app.screen == Screen::Confirm && app.confirm_action == ConfirmAction::IpodDb);
+        assert!(app.screen == Screen::Confirm && app.confirm.action == ConfirmAction::IpodDb);
         press(&mut app, KeyCode::Esc);
         press(&mut app, KeyCode::Esc);
         press(&mut app, KeyCode::Char('e'));
-        assert!(app.screen == Screen::Confirm && app.confirm_action == ConfirmAction::Eject);
-        assert!(app.text_rows.iter().any(|r| r.contains("internal")));
+        assert!(app.screen == Screen::Confirm && app.confirm.action == ConfirmAction::Eject);
+        assert!(app.text.rows.iter().any(|r| r.contains("internal")));
         press(&mut app, KeyCode::Esc);
         press(&mut app, KeyCode::Esc);
 

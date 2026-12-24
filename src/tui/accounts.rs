@@ -20,12 +20,12 @@ impl App {
             self.toast = "type a vault, or Vault@account".into();
             return;
         };
-        self.move_to = answer;
+        self.confirm.move_to = answer;
         self.ask(
             &format!("Move your secrets to {}?", to.name()),
             ConfirmAction::MoveSecrets,
         );
-        self.confirm_note = "They are checked there before the old ones are removed.".into();
+        self.confirm.note = "They are checked there before the old ones are removed.".into();
     }
 
     /// Saves accounts, then says `done`. A secret kept in another store is
@@ -107,12 +107,12 @@ impl App {
             self.toast = format!("{}, but {}", self.toast, moved.note);
         }
         if moved.left.is_some() {
-            self.old_copy = moved.left;
+            self.confirm.old_copy = moved.left;
             self.ask(
                 "Archive the Media Ferry item in 1Password?",
                 ConfirmAction::ArchiveOldCopy,
             );
-            self.confirm_note = "It still holds a copy of the secrets just moved.".into();
+            self.confirm.note = "It still holds a copy of the secrets just moved.".into();
         }
     }
 

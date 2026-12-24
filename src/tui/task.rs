@@ -254,8 +254,7 @@ impl App {
             }) => {
                 self.apply_scan(scanned, notes);
                 self.config.detected = devices;
-                self.likes = None;
-                self.likes_plan = None;
+                self.likes.forget();
                 self.devices_idx = 0;
                 self.screen = Screen::Devices;
                 self.toast = format!("{name} ejected — safe to unplug; choose a player");
@@ -281,7 +280,7 @@ impl App {
                 let held = target.files;
                 let removing = scanned.report.stale_files.len();
                 let planned = scanned.report.plan.is_some();
-                self.confirmed = shown_removals(&scanned.report);
+                self.confirm.removals = shown_removals(&scanned.report);
                 self.apply_dest_report(scanned);
                 self.show_notices();
                 self.show_text("Sync preview — nothing written yet", logs);
@@ -298,19 +297,19 @@ impl App {
                             ),
                             ConfirmAction::SyncLarge,
                         );
-                        self.confirm_note = shrink_note(self.config.is_ipod());
+                        self.confirm.note = shrink_note(self.config.is_ipod());
                     }
                     None => self.ask("Run the real sync now?", ConfirmAction::Sync),
                 }
                 if target.is_new {
                     let first = format!("First sync to {}.", target.line);
-                    self.confirm_note = format!("{first} {}", self.confirm_note);
+                    self.confirm.note = format!("{first} {}", self.confirm.note);
                 }
             }
             Ok(TaskResult::CleanupPreview(logs, scanned, target)) => {
                 let report = &scanned.report;
                 let blocked = report.plan.is_none().then(|| report.blocked.clone());
-                self.confirmed = shown_removals(report);
+                self.confirm.removals = shown_removals(report);
                 self.apply_dest_report(scanned);
                 if let Some(why) = blocked {
                     self.show_text("Cleanup preview", vec![why, "Nothing was changed.".into()]);
@@ -321,7 +320,7 @@ impl App {
                     "Delete the stale files listed above?",
                     ConfirmAction::Cleanup,
                 );
-                self.confirm_note = format!("They are in {}.", target.line);
+                self.confirm.note = format!("They are in {}.", target.line);
             }
             Ok(TaskResult::AudioMuse(preview)) => {
                 if !preview.skipped.is_empty() {
@@ -364,7 +363,7 @@ impl App {
                     self.show_text("Playlists", vec![pulled.error]);
                 } else {
                     self.show_text("Playlists preview — nothing written yet", pulled.rows);
-                    self.pending_playlists = Some(pulled.plan);
+                    self.confirm.playlists = Some(pulled.plan);
                     self.ask(
                         "Write these playlists to the iPod and copy their missing tracks?",
                         ConfirmAction::ApplyPlaylists,
@@ -383,9 +382,9 @@ impl App {
                 self.toast = notes.join(" · ");
             }
             Ok(TaskResult::LikesReady { session, plan }) => {
-                self.likes = Some(session);
-                self.likes_plan = Some(plan);
-                self.likes_idx = 0;
+                self.likes.session = Some(session);
+                self.likes.plan = Some(plan);
+                self.likes.row = 0;
                 self.screen = Screen::Likes;
             }
             Ok(TaskResult::LikesLogs {
@@ -394,8 +393,8 @@ impl App {
                 title,
                 logs,
             }) => {
-                self.likes = Some(session);
-                self.likes_plan = Some(plan);
+                self.likes.session = Some(session);
+                self.likes.plan = Some(plan);
                 self.show_text(&title, logs);
             }
             Ok(TaskResult::Devices(found)) => {

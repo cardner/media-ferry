@@ -18,10 +18,26 @@ use crate::ui::theme::{fg, GREEN, LINE, MUTED, RED};
 use crate::ui::widgets;
 use crate::util::format::plural;
 
+/// The Likes screen: what was read, what would be applied, and the row it is on.
+#[derive(Default)]
+pub(super) struct LikesView {
+    pub(super) session: Option<likes::Session>,
+    pub(super) plan: Option<likes::Plan>,
+    pub(super) row: usize,
+}
+
+impl LikesView {
+    /// To be read again: another player, or likes that a sync has changed.
+    pub(super) fn forget(&mut self) {
+        self.session = None;
+        self.plan = None;
+    }
+}
+
 impl App {
     fn ensure_likes(&mut self) {
-        if self.likes.is_none() {
-            self.likes = Some(likes::Session::new());
+        if self.likes.session.is_none() {
+            self.likes.session = Some(likes::Session::new());
         }
     }
 
@@ -33,7 +49,7 @@ impl App {
         if self.busy {
             return;
         }
-        let mut session = self.likes.take().unwrap_or_default();
+        let mut session = self.likes.session.take().unwrap_or_default();
         self.spawn("Loading likes", move |p| {
             let mut status = |msg: &str| p(msg, 0, 0);
             let plan = session.refresh(&mut status);
@@ -45,7 +61,7 @@ impl App {
         if self.busy {
             return;
         }
-        let mut session = self.likes.take().unwrap_or_default();
+        let mut session = self.likes.session.take().unwrap_or_default();
         let config = self.config.clone();
         let progress = Arc::clone(&self.progress);
         let title = if dry_run {
@@ -94,9 +110,9 @@ impl App {
     pub(super) fn handle_likes(&mut self, code: KeyCode) {
         match code {
             KeyCode::Up | KeyCode::Char('k') => {
-                self.likes_idx = self.likes_idx.saturating_sub(1);
+                self.likes.row = self.likes.row.saturating_sub(1);
             }
-            KeyCode::Down | KeyCode::Char('j') => self.likes_idx += 1,
+            KeyCode::Down | KeyCode::Char('j') => self.likes.row += 1,
             KeyCode::Esc | KeyCode::Char('q') => self.screen = Screen::Dashboard,
             KeyCode::Char('r') => self.refresh_likes(),
             KeyCode::Char('d') => self.start_likes_apply(true),
@@ -108,7 +124,7 @@ impl App {
             }
             KeyCode::Char('c') => {
                 self.ensure_likes();
-                if let Some(session) = self.likes.as_mut() {
+                if let Some(session) = self.likes.session.as_mut() {
                     session.config.conflict = if session.config.conflict == "liked" {
                         "latest".into()
                     } else {
@@ -124,10 +140,10 @@ impl App {
     }
 
     pub(super) fn reload_likes_credentials(&mut self) {
-        if let Some(session) = self.likes.as_mut() {
+        if let Some(session) = self.likes.session.as_mut() {
             session.reload_credentials();
         }
-        self.likes_plan = None;
+        self.likes.plan = None;
     }
 }
 
@@ -174,7 +190,7 @@ fn likes_rows(plan: &likes::Plan) -> Vec<String> {
 }
 
 pub(super) fn likes_summary_lines(app: &App) -> Vec<Line<'static>> {
-    let Some(plan) = &app.likes_plan else {
+    let Some(plan) = &app.likes.plan else {
         return vec![
             Line::from(Span::styled("not loaded — open Likes (5)", fg(MUTED))),
             Line::from(""),
@@ -223,11 +239,12 @@ pub(super) fn draw_likes(frame: &mut Frame, area: Rect, app: &App) {
         "device ⇄ ListenBrainz ⇄ MusicBee",
     );
     let rows = app
-        .likes_plan
+        .likes
+        .plan
         .as_ref()
         .map(likes_rows)
         .unwrap_or_else(|| vec!["not loaded".into()]);
-    let start = app.likes_idx.min(rows.len().saturating_sub(1));
+    let start = app.likes.row.min(rows.len().saturating_sub(1));
     let lines: Vec<Line> = rows[start..].iter().map(|s| tagged_line(s)).collect();
     frame.render_widget(
         Paragraph::new(lines).block(widgets::panel("", LINE)),

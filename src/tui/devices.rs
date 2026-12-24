@@ -91,7 +91,7 @@ impl App {
 
     pub(super) fn handle_devices(&mut self, code: KeyCode) {
         let entries = device_entries(&self.config, self.drives.view());
-        let grid = self.devices_grid.get();
+        let grid = self.caches.devices_grid.get();
         if let Some(idx) = grid.moved(self.devices_idx, entries.len(), code) {
             self.devices_idx = idx;
             return;
@@ -145,12 +145,12 @@ impl App {
             active_name(active),
             active.selection.summary()
         );
-        self.copy_from = Some(key);
+        self.confirm.copy_from = Some(key);
         self.ask(&question, ConfirmAction::CopySelection);
     }
 
     pub(super) fn copy_selection(&mut self) {
-        let Some(key) = self.copy_from.take() else {
+        let Some(key) = self.confirm.copy_from.take() else {
             return;
         };
         let Some(summary) = copy_selection_from(&mut self.config, &key) else {
@@ -174,8 +174,7 @@ impl App {
             self.screen = Screen::Dashboard;
             self.plan_shown = false;
             let mut config = self.config.clone();
-            self.likes = None;
-            self.likes_plan = None;
+            self.likes.forget();
             self.spawn("Switching player", move |p| {
                 p("Binding player...", 0, 0);
                 config.select_device(&device);
@@ -186,8 +185,7 @@ impl App {
             if self.config.select_saved(&key) {
                 self.set_report(None);
                 self.plan_shown = false;
-                self.likes = None;
-                self.likes_plan = None;
+                self.likes.forget();
                 self.toast = format!("{} selected — not connected", entry.name);
                 self.screen = Screen::Dashboard;
             }
@@ -456,7 +454,7 @@ pub(super) fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
         },
         |t| t.grid,
     );
-    app.devices_grid.set(grid);
+    app.caches.devices_grid.set(grid);
     let pages = entries.len().div_ceil(grid.page());
     let mut hint = vec![
         Span::raw(if grid.rows > 1 {
@@ -634,12 +632,12 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
         assert!(app.screen == Screen::Confirm);
         assert!(
-            app.confirm_q.contains("WM1A (chosen: 1 artist)")
-                && app.confirm_q.contains("Black Walkman"),
+            app.confirm.question.contains("WM1A (chosen: 1 artist)")
+                && app.confirm.question.contains("Black Walkman"),
             "{}",
-            app.confirm_q
+            app.confirm.question
         );
-        assert_eq!(app.copy_from.as_deref(), Some("cccc0003"));
+        assert_eq!(app.confirm.copy_from.as_deref(), Some("cccc0003"));
         // the copy itself (the app then saves sync.json, which a test must not)
         assert_eq!(
             copy_selection_from(&mut app.config, "cccc0003").as_deref(),

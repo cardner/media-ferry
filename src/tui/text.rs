@@ -11,21 +11,31 @@ use super::{draw_page_header, App, Screen};
 use crate::ui::theme::LINE;
 use crate::ui::widgets;
 
+/// The page shown, and how far down it is.
+#[derive(Default)]
+pub(super) struct TextView {
+    pub(super) title: String,
+    pub(super) rows: Vec<String>,
+    pub(super) scroll: usize,
+}
+
 impl App {
     pub(super) fn show_text(&mut self, title: &str, rows: Vec<String>) {
-        self.text_title = title.into();
-        self.text_rows = cap_text_rows(rows);
-        self.scroll = 0;
+        self.text = TextView {
+            title: title.into(),
+            rows: cap_text_rows(rows),
+            scroll: 0,
+        };
         self.screen = Screen::Text;
     }
 
     pub(super) fn handle_text(&mut self, code: KeyCode) {
         match code {
             KeyCode::Up | KeyCode::Char('k') => {
-                self.scroll = self.scroll.saturating_sub(1);
+                self.text.scroll = self.text.scroll.saturating_sub(1);
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                self.scroll = self.scroll.saturating_add(1);
+                self.text.scroll = self.text.scroll.saturating_add(1);
             }
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => {
                 self.screen = Screen::Dashboard;
@@ -38,12 +48,13 @@ impl App {
 pub(super) fn draw_text(frame: &mut Frame, area: Rect, app: &App) {
     let chunks = widgets::page(area);
     let (name, detail) = app
-        .text_title
+        .text
+        .title
         .split_once(" — ")
-        .unwrap_or((app.text_title.as_str(), ""));
+        .unwrap_or((app.text.title.as_str(), ""));
     draw_page_header(frame, chunks[0], app, name, detail);
-    let start = app.scroll.min(app.text_rows.len().saturating_sub(1));
-    let body: Vec<Line> = app.text_rows[start..]
+    let start = app.text.scroll.min(app.text.rows.len().saturating_sub(1));
+    let body: Vec<Line> = app.text.rows[start..]
         .iter()
         .map(|s| tagged_line(s))
         .collect();
