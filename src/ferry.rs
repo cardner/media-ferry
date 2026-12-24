@@ -16,13 +16,14 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 use ratatui::widgets::Widget;
 
 use image::imageops::FilterType;
 use image::RgbaImage;
 
 use crate::sprites::Rgb;
+use crate::ui::theme::rgb;
 
 /// Scene height in pixels (`ROWS` terminal rows).
 pub const HEIGHT: usize = 24;
@@ -708,7 +709,7 @@ impl Widget for Ferry<'_> {
             return;
         }
         let f = frame(self.ms, area.width, self.cargo);
-        let ink = Color::Rgb(INK.0, INK.1, INK.2);
+        let ink = rgb(INK);
         for y in area.top()..area.bottom() {
             for x in area.left()..area.right() {
                 buf[(x, y)]
@@ -724,15 +725,12 @@ impl Widget for Ferry<'_> {
                 let h = (x as u64).wrapping_mul(73_856_093) ^ (y as u64).wrapping_mul(19_349_663);
                 if h % 23 == 0 {
                     let lit = (self.ms / 300 + h % 9) % 9 == 0;
-                    buf[(x, y)].set_char('·').set_fg(if lit {
-                        Color::Rgb(TEXT.0, TEXT.1, TEXT.2)
-                    } else {
-                        Color::Rgb(SEP.0, SEP.1, SEP.2)
-                    });
+                    buf[(x, y)]
+                        .set_char('·')
+                        .set_fg(if lit { rgb(TEXT) } else { rgb(SEP) });
                 }
             }
         }
-        let rgb = |c: Rgb| Color::Rgb(c.0, c.1, c.2);
         for row in 0..ROWS as usize {
             for x in 0..f.width {
                 let (top, bottom) = (f.pixel(x, row * 2), f.pixel(x, row * 2 + 1));
@@ -747,7 +745,7 @@ impl Widget for Ferry<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme;
+    use crate::ui::theme;
 
     fn start(phase: Phase) -> u64 {
         PHASES
@@ -759,7 +757,6 @@ mod tests {
 
     #[test]
     fn colours_are_the_themes() {
-        let rgb = |c: Rgb| Color::Rgb(c.0, c.1, c.2);
         assert_eq!(rgb(INK), theme::INK);
         assert_eq!(rgb(RULE), theme::RULE);
         assert_eq!(rgb(LINE), theme::LINE);

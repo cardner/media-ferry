@@ -61,6 +61,14 @@ The first index is slow if every MP3 is hashed end to end, and the dashboard is 
 - `.sony-sync-serial` is written only when missing, and only with that 8-hex id, so an existing `sync.json` device is not replaced.
 - `adb-` and `mtp-` ids are left as they are.
 
+## What screens are made of
+
+Every screen is drawn from the same pieces, in `src/ui`, which knows nothing about players or music:
+
+- `text.rs` cuts, pads and wraps words by the columns they take, so Japanese titles and emoji stay in line. No screen counts characters itself.
+- `theme.rs` names every colour. Only the artwork (`sprites`, `ferry`, `night`, `rain`, `badge`) mixes its own. The Devices screen keeps the terminal's own background and colours on purpose.
+- `widgets.rs` has the page layout, keycaps and key rows, panels, popups, the field to type in, bars and check boxes.
+
 ## What the tests cover
 
 All without live hardware or live servers:
@@ -74,6 +82,7 @@ All without live hardware or live servers:
 - the secret stores (`src/secrets.rs`): moves between the file, a keychain kept in memory and a stand-in for 1Password's `op` (`tests/fake_op.py`, needs `python3`), with refusals, hangs and lost items. Tests never touch the real ones;
 - `.env` setting account variables only;
 - ListenBrainz listen payloads and feedback parsing, and scrobble batching that keeps unsent rows;
+- how every screen looks, words and colours, at two window sizes (`src/ui/snapshot.rs`, saved in `tests/screens`). They are drawn with the clock stopped (`src/clock.rs`) and only on a Mac;
 - the Devices screen (plugged vs saved players, sprite and list layouts, rows and pages in `src/tui/tiles.rs`) and the sprites themselves.
 
 Set `SONY_SYNC_CREDENTIALS` to a scratch path when running tests so your real credentials file is never read.

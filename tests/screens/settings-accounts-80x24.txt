@@ -1,0 +1,49 @@
+  esc  ‹ Menu   MEDIA FERRY › SETTINGS   NW-ZX300 · Cinder
+
+  1 Library●   2 Player   3 Accounts   4 Sync   5 About    /  search
+┌ Accounts ────────────────────────────────────────────────────────────────────┐
+│ ListenBrainz                                                                 │
+│ ▸ Token                          not set                                     │
+│   For likes and plays. Paste it from your ListenBrainz profile     ⏎ change  │
+│   page. It is checked, then hidden.                                          │
+│   User                           not signed in                               │
+│   Server                         https://api.listenbrainz.org                │
+│                                                                              │
+│ AudioMuse                                                                    │
+│   Server                         not set                                     │
+│   Token                          not set                                     │
+│                                                                              │
+│ Navidrome                                                                    │
+│   Server                         not set                                     │
+│   API key                        not set                                     │
+│   User                           not set                                     │
+│   Password                       not set                                     │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+────────────────────────────────────────────────────────────────────────────────
+  ↑↓  move    ←→  section    ⏎  change    /  search    esc  back   Saved
+
+styles, where not on ink
+ 0: 1 on cap, 2 amber bold on cap, 6 blank, 7 text, 16 amber bold, 28 sep, 30 text bold, 41 muted
+ 2: 2 amber, 15 muted, 25 on cursor, 26 amber bold on cursor, 37 blank, 39 muted, 58 on cap, 59 amber bold on cap, 61 blank, 62 muted
+ 3: 0 line, 2 muted, 11 line
+ 4: 0 line, 2 group bold, 79 line
+ 5: 0 line, 2 amber bold on cursor, 35 faint on cursor, 78 blank, 79 line
+ 6: 0 line, 2 on cursor, 4 muted on cursor, 69 amber on cursor, 78 blank, 79 line
+ 7: 0 line, 2 on cursor, 4 muted on cursor, 78 blank, 79 line
+ 8: 0 line, 4 muted, 35 text, 79 line
+ 9: 0 line, 4 muted, 35 text, 79 line
+10: 0 line
+11: 0 line, 2 group bold, 79 line
+12: 0 line, 4 muted, 35 faint, 79 line
+13: 0 line, 4 muted, 35 faint, 79 line
+14: 0 line
+15: 0 line, 2 group bold, 79 line
+16: 0 line, 4 muted, 35 faint, 79 line
+17: 0 line, 4 muted, 35 faint, 79 line
+18: 0 line, 4 muted, 35 faint, 79 line
+19: 0 line, 4 muted, 35 faint, 79 line
+20: 0 line
+21: 0 line
+22: 0 rule
+23: 1 on cap, 2 amber bold on cap, 5 blank, 6 muted, 13 on cap, 14 amber bold on cap, 17 blank, 18 muted, 28 on cap, 29 amber bold on cap, 31 blank, 32 muted, 41 on cap, 42 amber bold on cap, 44 blank, 45 muted, 54 on cap, 55 amber bold on cap, 59 blank, 60 muted, 67 yellow

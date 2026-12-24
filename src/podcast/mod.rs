@@ -187,10 +187,7 @@ pub(crate) fn decode_entities(text: &str) -> String {
 }
 
 pub(crate) fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    (crate::clock::ms() / 1000) as i64
 }
 
 #[cfg(test)]

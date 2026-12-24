@@ -1,0 +1,86 @@
+  esc  ‹ Menu   MEDIA FERRY › PODCASTS   Blue Zune
+
+  +  Add a podcast    u  Check feeds   checked 8 min ago                                                       ● unsaved changes    s  Save
+┌ Podcasts ────────────────────────────────────────┐┌ Copper & Reed ───────────────────────────────────────────────────────────────────────┐
+│   ★   New episodes                          none ││                  Dara Finch · 5 episodes                                             │
+│                     ┌ Add a podcast ───────────────────────────────────────────────────────────────────────────────┐                     │
+│ ▸ [x] Copper & Reed │  harbour                                                                                     │                     │
+│       2 newest unpla│ Name, feed address or OPML file. Names go to Apple.                                          │                     │
+│   [ ] 港のラジオ 🎙️ │                                                                                              │                     │
+│       could not find│           The Harbour at Night                                                               │                     │
+│                     │     HN    Dara Finch                                                                         │                     │
+│                     │           Society & Culture · 120 episodes · newest 2 Dec                                    │                     │
+│                     │                                                                                              │     why          on │
+│                     │ ▸         港のラジオ                                                                         │ed   left out        │
+│                     │     港    Dara Finch                                                                         │ed   rule          + │
+│                     │           Society & Culture · 120 episodes · newest 2 Dec                                    │10   rule          ● │
+│                     │                                                                                              │ed                   │
+│                     │           Tide Tables                                                                        │ed                   │
+│                     │     TT    Dara Finch                                                                         │                     │
+│                     │           Society & Culture · 120 episodes · newest 2 Dec                                    │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │──────────────────── │
+│                     │                                                                                              │ec · 50 min · 1.0 MB │
+│                     │                                                                                              │ms house. An evening │
+│                     │                                                                                              │n evening in the old │
+│                     │                                                                                              │n the old customs    │
+│                     │  ←→  On Blue Zune:  ‹ 3 newest unplayed ›                                                    │d customs house. An  │
+│                     │                                                                                              │house. An evening in │
+│                     │  ⏎  add    +  add, keep looking    tab  search again    esc  close                           │                     │
+└─────────────────────└──────────────────────────────────────────────────────────────────────────────────────────────┘─────────────────────┘
+ Chosen 2 episodes · 1 h 40 min · 2.0 MB   with music 42.0 MB of 41.0 MB                                   +1.0 MB to copy   −0 B to remove
+ ██████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████
+ Podcasts take their space first; music fills what is left
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑↓  move    ⌫  podcasts    space  choose    x  leave out    n  how many    m  mark played    /  filter    s  save    ?  keys
+
+styles, where not on cap
+ 0: 0 on ink, 1 blank, 2 amber bold, 6 on ink, 7 text on ink, 16 amber bold on ink, 28 sep on ink, 30 text bold on ink, 41 muted on ink
+ 1: 0 on ink
+ 2: 0 on ink, 1 blank, 2 amber bold, 4 on ink, 5 muted on ink, 21 blank, 22 amber bold, 24 on ink, 25 muted on ink, 39 faint on ink, 111 amber on ink, 131 blank, 132 amber bold, 134 on ink, 135 text on ink
+ 3: 0 line on ink, 2 muted on ink, 11 line on ink, 52 amber on ink, 54 muted on ink, 68 amber on ink
+ 4: 0 line on ink, 4 text on ink, 46 faint on ink, 51 line on ink, 52 amber on ink, 54 on rule, 68 on ink, 71 text bold on ink, 82 muted on ink, 139 amber on ink
+ 5: 0 line on ink, 22 amber, 24 amber bold, 38 amber, 118 on ink, 139 amber on ink
+ 6: 0 line on ink, 2 faint bold on cursor, 4 amber bold on cursor, 8 text on cursor, 22 amber, 24 on ink, 25 muted on ink, 116 blank, 117 amber, 118 on ink, 139 amber on ink
+ 7: 0 line on ink, 2 on cursor, 8 muted on cursor, 22 amber, 24 faint, 117 amber, 118 on ink, 139 amber on ink
+ 8: 0 line on ink, 4 faint bold on ink, 8 muted on ink, 22 amber, 118 on ink, 139 amber on ink
+ 9: 0 line on ink, 8 red on ink, 22 amber, 26 on rule, 32 blank, 34 text, 117 amber, 118 on ink, 139 amber on ink
+10: 0 line on ink, 22 amber, 26 on rule, 28 muted bold on rule, 32 blank, 34 muted, 117 amber, 118 on ink, 139 amber on ink
+11: 0 line on ink, 22 amber, 26 on rule, 32 blank, 34 faint, 117 amber, 118 on ink, 139 amber on ink
+12: 0 line on ink, 22 amber, 118 on ink, 123 faint on ink, 139 amber on ink
+13: 0 line on ink, 22 amber, 24 amber on cursor, 26 on rule, 32 on cursor, 34 text bold on cursor, 116 blank, 117 amber, 118 muted on cursor, 138 on ink, 139 amber on ink
+14: 0 line on ink, 22 amber, 24 on cursor, 26 on rule, 28 muted bold on rule, 32 on cursor, 34 muted on cursor, 116 blank, 117 amber, 118 muted on ink, 137 green bold on ink, 139 amber on ink
+15: 0 line on ink, 22 amber, 24 on cursor, 26 on rule, 32 on cursor, 34 faint on cursor, 116 blank, 117 amber, 118 yellow on ink, 123 muted on ink, 137 green bold on ink, 139 amber on ink
+16: 0 line on ink, 22 amber, 118 muted on ink, 139 amber on ink
+17: 0 line on ink, 22 amber, 26 on rule, 32 blank, 34 text, 117 amber, 118 muted on ink, 139 amber on ink
+18: 0 line on ink, 22 amber, 26 on rule, 28 muted bold on rule, 32 blank, 34 muted, 117 amber, 118 on ink, 139 amber on ink
+19: 0 line on ink, 22 amber, 26 on rule, 32 blank, 34 faint, 117 amber, 118 on ink, 139 amber on ink
+20: 0 line on ink, 22 amber, 118 on ink, 139 amber on ink
+21: 0 line on ink, 22 amber, 118 on ink, 139 amber on ink
+22: 0 line on ink, 22 amber, 118 on ink, 139 amber on ink
+23: 0 line on ink, 22 amber, 118 on ink, 139 amber on ink
+24: 0 line on ink, 22 amber, 118 on ink, 139 amber on ink
+25: 0 line on ink, 22 amber, 118 on ink, 139 amber on ink
+26: 0 line on ink, 22 amber, 118 on ink, 139 amber on ink
+27: 0 line on ink, 22 amber, 118 on ink, 139 amber on ink
+28: 0 line on ink, 22 amber, 118 rule on ink, 139 amber on ink
+29: 0 line on ink, 22 amber, 118 muted on ink, 139 amber on ink
+30: 0 line on ink, 22 amber, 118 muted on ink, 139 amber on ink
+31: 0 line on ink, 22 amber, 118 muted on ink, 139 amber on ink
+32: 0 line on ink, 22 amber, 118 muted on ink, 139 amber on ink
+33: 0 line on ink, 22 amber, 25 amber bold, 29 muted, 44 amber bold, 117 amber, 118 muted on ink, 139 amber on ink
+34: 0 line on ink, 22 amber, 118 muted on ink, 139 amber on ink
+35: 0 line on ink, 22 amber, 25 amber bold, 28 muted, 35 amber bold, 38 muted, 59 amber bold, 64 muted, 80 amber bold, 85 muted, 117 amber, 118 on ink, 139 amber on ink
+36: 0 line on ink, 22 amber, 118 amber on ink
+37: 0 on ink, 1 text on ink, 8 amber bold on ink, 10 text on ink, 34 text bold on ink, 43 muted on ink, 107 green on ink, 125 red on ink
+38: 0 on ink, 1 over-limit on ink, 8 amber on ink
+39: 0 on ink, 1 yellow on ink
+40: 0 rule on ink
+41: 0 on ink, 1 blank, 2 amber bold, 5 on ink, 6 muted on ink, 13 blank, 14 amber bold, 16 on ink, 17 muted on ink, 28 blank, 29 amber bold, 35 on ink, 36 muted on ink, 45 blank, 46 amber bold, 48 on ink, 49 muted on ink, 61 blank, 62 amber bold, 64 on ink, 65 muted on ink, 76 blank, 77 amber bold, 79 on ink, 80 muted on ink, 94 blank, 95 amber bold, 97 on ink, 98 muted on ink, 107 blank, 108 amber bold, 110 on ink, 111 muted on ink, 118 blank, 119 amber bold, 121 on ink, 122 muted on ink

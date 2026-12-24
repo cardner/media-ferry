@@ -1,0 +1,85 @@
+  esc  ‹ Menu   MEDIA FERRY › SETTINGS   NW-ZX300 · Cinder                          ● Night Walkman connected    listenbrainz not signed in
+
+  /  search                   ┌ Player ────────────────────────────────────────────────────────────────────────────────────────────────────┐
+                              │ This player                                                                                                │
+ 1  Library               ●   │ ▸ Name                             Night Walkman                                                           │
+    folder not connected      │   What Media Ferry calls this player.                                                            ⏎ change  │
+                              │   Other players                    Desk WM1A, Old iPod                                                     │
+ 2  Player                    │   Type                             Cinder Walkman                                                          │
+    Night Walkman, unplugg…   │                                                                                                            │
+                              │ Music                                                                                                      │
+ 3  Accounts                  │   Music on this player             whole library                                                           │
+    none set up               │   Index the player                 never                                                                   │
+                              │                                                                                                            │
+ 4  Sync                      │ Storage                                                                                                    │
+    likes included            │   Copy music to                    Automatic                                                               │
+                              │   Limit, in GB                     what is free                                                            │
+ 5  About                     │   SD card limit, in GB             what is free                                                            │
+    version 0.0.0             │                                                                                                            │
+                              │ Connection                                                                                                 │
+                              │   Find the player                  stays where you typed it                                                │
+                              │   Music folder on it               /Volumes/WALKMAN/MUSIC                                                  │
+                              │   Music folder on its SD card      /Volumes/CARD/MUSIC                                                     │
+                              │   Allow the library's own drive    ○ off                                                                   │
+                              │                                                                                                            │
+                              │                                                                                                            │
+                              │                                                                                                            │
+                              │                                                                                                            │
+                              │                                                                                                            │
+                              │                                                                                                            │
+                              │                                                                                                            │
+                              │                                                                                                            │
+                              │                                                                                                            │
+                              │                                                                                                            │
+                              │                                                                                                            │
+                              │                                                                                                            │
+                              │                                                                                                            │
+                              │                                                                                                            │
+                              │                                                                                                            │
+                              │                                                                                                            │
+                              └────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑↓  move    ←→  section    ⏎  change    /  search    esc  back   Saved
+
+styles, where not on ink
+ 0: 1 on cap, 2 amber bold on cap, 6 blank, 7 text, 16 amber bold, 28 sep, 30 text bold, 41 muted, 84 green, 86 green bold, 100 green, 113 muted, 126 yellow
+ 2: 1 on cap, 2 amber bold on cap, 4 blank, 5 muted, 30 line, 32 muted, 39 line
+ 3: 30 line, 32 group bold, 139 line
+ 4: 1 text, 26 amber, 30 line, 32 amber bold on cursor, 67 text on cursor, 138 blank, 139 line
+ 5: 4 amber, 30 line, 32 on cursor, 34 muted on cursor, 129 amber on cursor, 138 blank, 139 line
+ 6: 30 line, 34 muted, 67 text, 139 line
+ 7: 0 on cursor, 1 amber bold on cursor, 28 blank, 30 line, 34 muted, 67 text, 139 line
+ 8: 0 on cursor, 4 muted on cursor, 28 blank, 30 line
+ 9: 30 line, 32 group bold, 139 line
+10: 1 text, 30 line, 34 muted, 67 text, 139 line
+11: 4 muted, 30 line, 34 muted, 67 text, 139 line
+12: 30 line
+13: 1 text, 30 line, 32 group bold, 139 line
+14: 4 muted, 30 line, 34 muted, 67 text, 139 line
+15: 30 line, 34 muted, 67 text, 139 line
+16: 1 text, 30 line, 34 muted, 67 text, 139 line
+17: 4 muted, 30 line
+18: 30 line, 32 group bold, 139 line
+19: 30 line, 34 muted, 67 text, 139 line
+20: 30 line, 34 muted, 67 text, 139 line
+21: 30 line, 34 muted, 67 text, 139 line
+22: 30 line, 34 muted, 139 line
+23: 30 line
+24: 30 line
+25: 30 line
+26: 30 line
+27: 30 line
+28: 30 line
+29: 30 line
+30: 30 line
+31: 30 line
+32: 30 line
+33: 30 line
+34: 30 line
+35: 30 line
+36: 30 line
+37: 30 line
+38: 30 line
+39: 30 line
+40: 0 rule
+41: 1 on cap, 2 amber bold on cap, 5 blank, 6 muted, 13 on cap, 14 amber bold on cap, 17 blank, 18 muted, 28 on cap, 29 amber bold on cap, 31 blank, 32 muted, 41 on cap, 42 amber bold on cap, 44 blank, 45 muted, 54 on cap, 55 amber bold on cap, 59 blank, 60 muted, 67 yellow

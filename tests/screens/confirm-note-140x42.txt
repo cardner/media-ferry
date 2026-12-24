@@ -1,0 +1,86 @@
+ ▀▀▀▀▄▀
+▀▀▀▀▀▀▀▀▀▀ MEDIA FERRY                                                              ● Night Walkman connected    listenbrainz not signed in
+┌ Storage ───────────────────────────────────────────────────────────┐┌ This sync ─────────────────────────────────────────────────────────┐
+│ Internal  █████████████░░░  50.00 GB / 64.00 GB  dest              ││ No changes yet                                                     │
+│ SD card   ███████████████░  123.00 GB / 128.00 GB  unused          ││ Music     whole library   4 choose                                 │
+│ Source    0 B   0 albums                                           ││ Preview with  2  or choose music with  4                           │
+│ Excluded  1 album                                                  ││                                                                    │
+│ Library index never · Walkman index never                          ││                                                                    │
+│ SD leftover will be cleared                                        ││                                                                    │
+└────────────────────────────────────────────────────────────────────┘└────────────────────────────────────────────────────────────────────┘
+┌ Menu ──────────────────────────────────────────────────────────────┐┌ This player ───────────────────────────────────────────────────────┐
+│  Sync                                                              ││ Device    Night Walkman · NW-ZX300 · Cinder                        │
+│▸   1  Sync library to the player                                   ││ Max       no limit   s settings                                    │
+│    2  Preview (added / modified / removed)                         ││ Players   3 saved   d choose · c copies music                      │
+│    4  Choose music for this player                                 │└────────────────────────────────────────────────────────────────────┘
+│    7  Podcasts for┌ Confirm ─────────────────────────────────────────────────────────────────────────────────────────┐───────────────────┐
+│    r  Refresh the │ Eject Night Walkman now?                                                                         │                   │
+│  Playlists        │                                                                                                  │                   │
+│    3  Playlists (v│ The podcasts it plays are marked first. Do not unplug it before the message that it is safe, or  │                   │
+│  Likes & plays    │ the last files may be lost.                                                                      │───────────────────┘
+│    5  Likes       │                                                                                                  │───────────────────┐
+│    6  Upload scrob│ ┌──────────────────────────────────────────────────────────────────────────────────────────────┐ │                   │
+│  Player           │ │                                                                                              │ │                   │
+│    d  Choose playe│ └──────────────────────────────────────────────────────────────────────────────────────────────┘ │                   │
+│    e  Eject the pl│  y  confirm    n  cancel   or type yes / no and ⏎                                                │                   │
+│    w  Index the pl└──────────────────────────────────────────────────────────────────────────────────────────────────┘                   │
+│    9  Clean up stale files                                         ││                                                                    │
+│    b  Rebuild the iPod database                                    ││                                                                    │
+│  Library                                                           ││                                                                    │
+│    i  Index library (changed folders)                              ││                                                                    │
+│    I  Re-index whole library                                       ││                                                                    │
+│  Setup                                                             ││                                                                    │
+│    s  Settings                                                     ││                                                                    │
+│    l  Accounts                                                     ││                                                                    │
+│    q  Quit                                                         ││                                                                    │
+│                                                                    ││                                                                    │
+│                                                                    ││                                                                    │
+│                                                                    ││                                                                    │
+│                                                                    ││                                                                    │
+└────────────────────────────────────────────────────────────────────┘└────────────────────────────────────────────────────────────────────┘
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑↓  move    ⏎  choose    1–9  or a letter: jump straight there    r  refresh preview    q  quit
+
+styles, where not on ink
+ 0: 1 art, 7 blank
+ 1: 0 art, 10 blank, 11 amber bold, 84 green, 86 green bold, 100 green, 113 muted, 126 yellow
+ 2: 0 line, 2 muted, 10 line, 70 amber, 72 muted, 82 amber
+ 3: 0 line, 2 text, 12 amber, 25 track, 30 text, 51 green bold, 69 line, 70 amber, 72 muted, 139 amber
+ 4: 0 line, 2 text, 12 over-limit, 27 track, 30 text, 53 faint, 69 line, 70 amber, 72 text, 98 muted, 139 amber
+ 5: 0 line, 2 text, 12 text bold, 18 text, 69 line, 70 amber, 72 muted, 85 on cap, 86 amber bold on cap, 88 blank, 89 muted, 110 on cap, 111 amber bold on cap, 113 blank, 139 amber
+ 6: 0 line, 2 text, 12 muted, 69 line, 70 amber
+ 7: 0 line, 2 muted, 69 line, 70 amber
+ 8: 0 line, 2 yellow, 69 line, 70 amber
+ 9: 0 line, 70 amber
+10: 0 line, 2 muted, 7 line, 72 muted, 84 line
+11: 0 line, 3 group, 69 line, 72 muted, 82 text, 139 line
+12: 0 line, 1 ink bold on amber, 69 line, 72 muted, 82 text, 93 muted, 139 line
+13: 0 line, 5 text, 69 line, 72 muted, 82 text, 92 muted, 139 line
+14: 0 line, 5 text, 69 line
+15: 0 line, 5 sep, 20 amber on cap, 22 amber bold on cap, 30 amber on cap, 120 line
+16: 0 line, 5 text, 20 amber on cap, 22 text on cap, 119 amber on cap, 120 blank, 139 line
+17: 0 line, 3 group, 20 amber on cap, 120 blank, 139 line
+18: 0 line, 5 text, 20 amber on cap, 22 muted on cap, 119 amber on cap, 120 blank, 139 line
+19: 0 line, 3 group, 20 amber on cap, 22 muted on cap, 119 amber on cap, 120 line
+20: 0 line, 5 text, 20 amber on cap, 120 line
+21: 0 line, 5 text, 20 amber on cap, 22 line, 118 on cap, 119 amber on cap, 120 blank, 139 line
+22: 0 line, 3 group, 20 amber on cap, 22 line, 23 on amber, 24 blank, 117 line, 118 on cap, 119 amber on cap, 120 blank, 139 line
+23: 0 line, 5 text, 20 amber on cap, 22 line, 118 on cap, 119 amber on cap, 120 blank, 139 line
+24: 0 line, 5 text, 20 amber on cap, 23 amber bold on cap, 26 muted on cap, 37 amber bold on cap, 40 muted on cap, 119 amber on cap, 120 blank, 139 line
+25: 0 line, 5 text, 20 amber on cap, 120 blank, 139 line
+26: 0 line, 5 text, 69 line
+27: 0 line, 5 sep, 69 line
+28: 0 line, 3 group, 69 line
+29: 0 line, 5 text, 69 line
+30: 0 line, 5 text, 69 line
+31: 0 line, 3 group, 69 line
+32: 0 line, 5 text, 69 line
+33: 0 line, 5 text, 69 line
+34: 0 line, 5 text, 69 line
+35: 0 line
+36: 0 line
+37: 0 line
+38: 0 line
+39: 0 line
+40: 0 rule
+41: 1 on cap, 2 amber bold on cap, 5 blank, 6 muted, 13 on cap, 14 amber bold on cap, 16 blank, 17 muted, 26 on cap, 27 amber bold on cap, 31 blank, 32 muted, 67 on cap, 68 amber bold on cap, 70 blank, 71 muted, 89 on cap, 90 amber bold on cap, 92 blank, 93 muted

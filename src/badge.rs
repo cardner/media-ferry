@@ -8,11 +8,12 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 use ratatui::widgets::Widget;
 
 use crate::channel::{LOGO, LOGO_SOFT};
 use crate::sprites::Rgb;
+use crate::ui::theme::rgb;
 
 /// Size in cells.
 pub const WIDTH: u16 = 10;
@@ -82,7 +83,6 @@ impl Widget for Badge {
             return;
         }
         let f = frame(self.ms);
-        let rgb = |c: Rgb| Color::Rgb(c.0, c.1, c.2);
         for row in 0..ROWS as usize {
             for x in 0..W {
                 let cell = &mut buf[(area.x + x as u16, area.y + row as u16)];
@@ -107,6 +107,7 @@ impl Widget for Badge {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::style::Color;
 
     fn smoke(f: &Frame) -> Vec<usize> {
         (0..STACK_X)

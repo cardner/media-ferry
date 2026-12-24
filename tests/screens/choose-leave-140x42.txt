@@ -1,0 +1,85 @@
+  esc  ‹ Menu   MEDIA FERRY › CHOOSE MUSIC   Night Walkman
+
+  m  Music on this player  ▕ Whole library  Only chosen music ▏  nothing except [x] items    L  ♥ liked songs always on: yes (1)    s  Save
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ 1 Artists │ 2 Albums │ 3 Tracks │ 4 Playlists │  tab ⇥  Library                                                                          │
+│ /  filter — type to narrow, ⏎ or ↓ back to the list, esc clears                                                                          │
+│      artist                                                                                                  tracks      size  on player │
+│▸ [~] Aurora Vale ›                                                            2 albums · 2 chosen                 3   71.0 MB         +2 │
+│  [ ] The Copper Quartet ›                                                     1 album                             1   25.0 MB       ● −1 │
+│  [x] 夜の港 ›                                                                 1 album                             1   40.0 MB         +1 │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                    ┌ Leave with unsaved changes? ───────────────────────────────────┐                                    │
+│                                    │ Your choices for this player are not saved yet.                │                                    │
+│                                    │                                                                │                                    │
+│                                    │                                                                │                                    │
+│                                    │  s  save and leave    y  discard    n  keep editing            │                                    │
+│                                    └────────────────────────────────────────────────────────────────┘                                    │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ Selected 3 tracks · 99.0 MB of 200.0 MB                                                              +99.0 MB to copy   −25.0 MB to remove
+ ████████████████████████████████████████████████████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+ If space runs out: tracks › playlists › albums › artists keep priority
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑↓  move    space  choose    x  exclude    a  mark all    ⏎  open    ⌫  up    tab  view    /  filter    v  rules    s  save    ?  keys
+
+styles, where not on ink
+ 0: 1 on cap, 2 amber bold on cap, 6 blank, 7 text, 16 amber bold, 28 sep, 30 text bold, 45 muted
+ 2: 1 on cap, 2 amber bold on cap, 4 blank, 5 muted, 27 line, 29 text, 43 on amber, 44 ink bold on amber, 62 line, 65 group, 92 on cap, 93 amber bold on cap, 95 blank, 96 amber, 125 group, 131 on cap, 132 amber bold on cap, 134 blank, 135 text
+ 3: 0 line
+ 4: 0 line, 1 on amber, 2 ink bold on amber, 12 line, 14 amber bold, 16 text bold, 23 line, 25 amber bold, 27 text bold, 34 line, 36 amber bold, 38 text bold, 48 line, 51 group, 58 muted, 139 line
+ 5: 0 line, 1 on cap, 2 amber bold on cap, 4 blank, 5 group, 139 line
+ 6: 0 line, 7 group, 139 line
+ 7: 0 line, 1 amber bold on cursor, 3 yellow bold on cursor, 7 text on cursor, 80 group on cursor, 120 text on cursor, 136 green on cursor, 138 blank, 139 line
+ 8: 0 line, 3 faint bold, 7 text, 80 group, 120 text, 134 red, 139 line
+ 9: 0 line, 3 amber bold, 7 text, 80 group, 120 text, 136 green, 139 line
+10: 0 line
+11: 0 line
+12: 0 line
+13: 0 line
+14: 0 line
+15: 0 line
+16: 0 line
+17: 0 line
+18: 0 line, 37 amber on cap, 39 amber bold on cap, 67 amber on cap, 103 blank, 139 line
+19: 0 line, 37 amber on cap, 39 muted on cap, 102 amber on cap, 103 blank, 139 line
+20: 0 line, 37 amber on cap, 103 blank, 139 line
+21: 0 line, 37 amber on cap, 103 blank, 139 line
+22: 0 line, 37 amber on cap, 40 amber bold on cap, 43 muted on cap, 61 amber bold on cap, 64 muted on cap, 75 amber bold on cap, 78 muted on cap, 102 amber on cap, 103 blank, 139 line
+23: 0 line, 37 amber on cap, 103 blank, 139 line
+24: 0 line
+25: 0 line
+26: 0 line
+27: 0 line
+28: 0 line
+29: 0 line
+30: 0 line
+31: 0 line
+32: 0 line
+33: 0 line
+34: 0 line
+35: 0 line
+36: 0 line
+37: 1 text, 10 amber bold, 12 text, 21 text bold, 29 text, 102 green, 121 red
+38: 1 amber, 69 track
+39: 1 group
+40: 0 rule
+41: 1 on cap, 2 amber bold on cap, 5 blank, 6 muted, 13 on cap, 14 amber bold on cap, 20 blank, 21 muted, 30 on cap, 31 amber bold on cap, 33 blank, 34 muted, 44 on cap, 45 amber bold on cap, 47 blank, 48 muted, 59 on cap, 60 amber bold on cap, 62 blank, 63 muted, 70 on cap, 71 amber bold on cap, 73 blank, 74 muted, 79 on cap, 80 amber bold on cap, 84 blank, 85 muted, 92 on cap, 93 amber bold on cap, 95 blank, 96 muted, 105 on cap, 106 amber bold on cap, 108 blank, 109 muted, 117 on cap, 118 amber bold on cap, 120 blank, 121 muted, 128 on cap, 129 amber bold on cap, 131 blank, 132 muted

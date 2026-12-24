@@ -1,0 +1,71 @@
+  esc  ‹ Menu   MEDIA FERRY › PREVIEW   NW-ZX300 · Cinder                                                  +14 add   ~1 modify   −42 remove
+
+┌ Newly chosen  +12 tracks · 360.0 MB ─────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ + Aurora Vale/Night Ferry                                         12 tracks   artist Aurora Vale                                         │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Pulled in by playlists  +1 track · 30.0 MB ──────────────────────────────────────────────────────────────────────────────────────────────┐
+│ + 1 track for library playlist “Late”                            from 1 album not chosen                                                 │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Changed  ~1 track ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ ~ The Copper Quartet/Blue Hours                                     1 track   changed in the library                                     │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ No longer chosen  −41 tracks · 1.20 GB ──────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ − Neon Orchard/Fruit Machine                                      30 tracks   excluded album                                             │
+│ − Static Gardens/Overgrown                                        11 tracks   not in any rule                                            │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Kept / not copied ┌ Remove 412 of 3400 files (13% of the player's music)? ───────────────────────────────────────────┐───────────────────┐
+│ · rule chooses not│ Your choice for this player drops more than 10% of what's on it. The files and their iTunesDB    │                   │
+│ · 1799 files alrea│ entries are removed from the iPod; your library is not touched, and ListenBrainz keeps your play │                   │
+└───────────────────│ counts.                                                                                          │───────────────────┘
+┌ Podcasts  +1 · −0 │                                                                                                  │───────────────────┐
+│ + The Harbour at N│ Type yes to sync:                                                                                │                   │
+└───────────────────│ ┌──────────────────────────────────────────────────────────────────────────────────────────────┐ │───────────────────┘
+                    │ │ye                                                                                            │ │
+                    │ └──────────────────────────────────────────────────────────────────────────────────────────────┘ │
+                    │  ⏎  confirm    esc  cancel                                                                       │
+                    └──────────────────────────────────────────────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  1  sync    r  refresh    ↑↓  scroll    esc  back to the menu
+
+styles, where not on ink
+ 0: 1 on cap, 2 amber bold on cap, 6 blank, 7 text, 16 amber bold, 28 sep, 30 text bold, 40 muted, 107 green, 117 yellow, 129 red
+ 2: 0 line, 2 amber bold, 38 line
+ 3: 0 line, 2 green bold, 4 text, 68 muted, 139 line
+ 4: 0 line
+ 5: 0 line, 2 amber bold, 45 line
+ 6: 0 line, 2 green bold, 4 text, 67 muted, 139 line
+ 7: 0 line
+ 8: 0 line, 2 yellow bold, 20 line
+ 9: 0 line, 2 yellow bold, 4 text, 70 muted, 139 line
+10: 0 line
+11: 0 line, 2 red bold, 41 line
+12: 0 line, 2 red bold, 4 text, 68 muted, 139 line
+13: 0 line, 2 red bold, 4 text, 68 muted, 139 line
+14: 0 line
+15: 0 line, 2 muted bold, 20 red on cap, 22 red bold on cap, 76 red on cap, 120 line
+16: 0 line, 2 muted bold, 4 muted, 20 red on cap, 22 text on cap, 119 red on cap, 120 blank, 139 line
+17: 0 line, 2 muted bold, 4 muted, 20 red on cap, 22 text on cap, 119 red on cap, 120 blank, 139 line
+18: 0 line, 20 red on cap, 22 text on cap, 119 red on cap, 120 line
+19: 0 line, 2 amber bold, 20 red on cap, 120 line
+20: 0 line, 2 green bold, 4 text, 20 red on cap, 22 muted on cap, 119 red on cap, 120 blank, 139 line
+21: 0 line, 20 red on cap, 22 line, 118 on cap, 119 red on cap, 120 line
+22: 20 red on cap, 22 line, 23 text, 25 on amber, 26 blank, 117 line, 118 on cap, 119 red on cap, 120 blank
+23: 20 red on cap, 22 line, 118 on cap, 119 red on cap, 120 blank
+24: 20 red on cap, 23 amber bold on cap, 26 muted on cap, 37 amber bold on cap, 42 muted on cap, 119 red on cap, 120 blank
+25: 20 red on cap, 120 blank
+40: 0 rule
+41: 1 on cap, 2 amber bold on cap, 4 blank, 5 muted, 12 on cap, 13 amber bold on cap, 15 blank, 16 muted, 26 on cap, 27 amber bold on cap, 30 blank, 31 muted, 40 on cap, 41 amber bold on cap, 45 blank, 46 muted

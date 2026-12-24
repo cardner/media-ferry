@@ -800,7 +800,7 @@ fn cover_dir(downloads: &Path, image: &str) -> PathBuf {
 }
 
 fn count(n: usize) -> String {
-    format!("{n} episode{}", if n == 1 { "" } else { "s" })
+    crate::ui::text::plural(n, "episode")
 }
 
 fn fold(path: &str) -> String {

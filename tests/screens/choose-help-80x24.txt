@@ -1,0 +1,50 @@
+  e┌ Keys ──────────────────────────────────────────────────────────────────┐
+   │  ↑ ↓  j k        move (PgUp PgDn Home End jump)                        │
+  m│  space           choose / unchoose (all marked rows, if any)           │ve
+┌──│  a  ctrl+a       mark every row in the list (again: none)              │──┐
+│ 1│  ⇧↑ ⇧↓  J K      mark rows one by one                                  │  │
+│ /│  x               exclude (overrides a broader choice)                  │  │
+│  │  esc             clear the marks, then back to the menu                │r │
+│▸ │  ⏎ → l           open the next level                                   │2 │
+│  │  ← ⌫ h           up one level                                          │1 │
+│  │  tab ⇧tab  1–4   switch view                                           │1 │
+│  │  /               filter (⏎ back to the list, esc clears)               │  │
+│  │                  by tag: genre:jazz year:195 artist:…                  │  │
+│  │  m               whole library ⇄ only chosen music                     │  │
+│  │  L               liked songs always on / off (♥ marks them)            │  │
+│  │  p               pull Navidrome and AudioMuse playlists again          │  │
+│  │  o               playlists from: all → library → AudioMuse → Navidrome │  │
+│  │  i               mostly-missing playlists: hidden ⇄ shown dimmed       │  │
+│  │  v               rules (d deletes one)                                 │  │
+└──│  s               save                                                  │──┘
+ Se│                                                                        │ve
+ ██│ ⏎ drills down: artist › albums › tracks, playlist › its tracks.        │░░
+ If│ space only chooses — it never opens.                                   │
+───│  esc  close                                                            │───
+  s└────────────────────────────────────────────────────────────────────────┘
+
+styles, where not on cap
+ 0: 0 on ink, 1 blank, 2 amber bold, 3 amber, 5 amber bold, 10 amber, 77 on ink
+ 1: 0 on ink, 3 amber, 6 amber bold, 22 text, 76 amber, 77 on ink
+ 2: 0 on ink, 1 blank, 2 amber bold, 3 amber, 6 amber bold, 22 text, 76 amber, 77 text on ink
+ 3: 0 line on ink, 3 amber, 6 amber bold, 22 text, 76 amber, 77 line on ink
+ 4: 0 line on ink, 1 on amber, 2 ink bold on amber, 3 amber, 6 amber bold, 22 text, 76 amber, 77 on ink, 79 line on ink
+ 5: 0 line on ink, 1 blank, 2 amber bold, 3 amber, 6 amber bold, 22 text, 76 amber, 77 on ink, 79 line on ink
+ 6: 0 line on ink, 3 amber, 6 amber bold, 22 text, 76 amber, 77 group on ink, 79 line on ink
+ 7: 0 line on ink, 1 amber bold on cursor, 3 amber, 6 amber bold, 22 text, 76 amber, 77 green on cursor, 78 on ink, 79 line on ink
+ 8: 0 line on ink, 3 amber, 6 amber bold, 22 text, 76 amber, 77 red on ink, 79 line on ink
+ 9: 0 line on ink, 3 amber, 6 amber bold, 22 text, 76 amber, 77 green on ink, 79 line on ink
+10: 0 line on ink, 3 amber, 6 amber bold, 22 text, 76 amber, 77 on ink, 79 line on ink
+11: 0 line on ink, 3 amber, 22 text, 76 amber, 77 on ink, 79 line on ink
+12: 0 line on ink, 3 amber, 6 amber bold, 22 text, 76 amber, 77 on ink, 79 line on ink
+13: 0 line on ink, 3 amber, 6 amber bold, 22 text, 76 amber, 77 on ink, 79 line on ink
+14: 0 line on ink, 3 amber, 6 amber bold, 22 text, 76 amber, 77 on ink, 79 line on ink
+15: 0 line on ink, 3 amber, 6 amber bold, 22 text, 76 amber, 77 on ink, 79 line on ink
+16: 0 line on ink, 3 amber, 6 amber bold, 22 text, 76 amber, 77 on ink, 79 line on ink
+17: 0 line on ink, 3 amber, 6 amber bold, 22 text, 76 amber, 77 on ink, 79 line on ink
+18: 0 line on ink, 3 amber, 6 amber bold, 22 text, 76 amber, 77 line on ink
+19: 0 on ink, 1 text on ink, 3 amber, 77 red on ink
+20: 0 on ink, 1 amber on ink, 3 amber, 5 group, 76 amber, 77 track on ink
+21: 0 on ink, 1 group on ink, 3 amber, 5 group, 76 amber, 77 on ink
+22: 0 rule on ink, 3 amber, 6 amber bold, 11 muted, 76 amber, 77 rule on ink
+23: 0 on ink, 1 blank, 2 amber bold, 3 amber, 77 on ink

@@ -18,10 +18,11 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 use ratatui::widgets::Widget;
 
 use crate::sprites::Rgb;
+use crate::ui::theme::rgb;
 
 const INK: Rgb = (13, 16, 20);
 const LINE: Rgb = (58, 65, 75);
@@ -729,7 +730,7 @@ pub struct NightMusic {
 
 impl Widget for NightMusic {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let ink = Color::Rgb(INK.0, INK.1, INK.2);
+        let ink = rgb(INK);
         for y in area.top()..area.bottom() {
             for x in area.left()..area.right() {
                 buf[(x, y)]
@@ -744,7 +745,6 @@ impl Widget for NightMusic {
         let f = frame(n, &self.scene);
         let ox = area.x + (area.width - n as u16) / 2;
         let oy = area.y + (area.height - (n / 2) as u16) / 2;
-        let rgb = |c: Rgb| Color::Rgb(c.0, c.1, c.2);
         for row in 0..n / 2 {
             for x in 0..n {
                 let (top, bottom) = (f.pixel(x, row * 2), f.pixel(x, row * 2 + 1));

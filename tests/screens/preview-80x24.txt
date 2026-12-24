@@ -1,0 +1,43 @@
+  esc  ‹ Menu   MEDIA FERRY › PREVIEW   NW-ZX3 +14 add   ~1 modify   −42 remove
+
+┌ Newly chosen  +12 tracks · 360.0 MB ─────────────────────────────────────────┐
+│ + Aurora Vale/Night Ferry              12 tracks   artist Aurora Vale        │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Pulled in by playlists  +1 track · 30.0 MB ──────────────────────────────────┐
+│ + 1 track for library playlist “Lat…  from 1 album not chosen                │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Changed  ~1 track ───────────────────────────────────────────────────────────┐
+│ ~ The Copper Quartet/Blue Hours          1 track   changed in the library    │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ No longer chosen  −41 tracks · 1.20 GB ──────────────────────────────────────┐
+│ − Neon Orchard/Fruit Machine           30 tracks   excluded album            │
+│ − Static Gardens/Overgrown             11 tracks   not in any rule           │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Kept / not copied ───────────────────────────────────────────────────────────┐
+│ · rule chooses nothing: album Gone/Away                                      │
+│ · 1799 files already on the player stay as they are (35.14 GB)               │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Podcasts  +1 · −0 · 48.0 MB ─────────────────────────────────────────────────┐
+│ + The Harbour at Night · Copper & R…       48 MB   newest                    │
+└──────────────────────────────────────────────────────────────────────────────┘
+────────────────────────────────────────────────────────────────────────────────
+  1  sync    r  refresh    ↑↓  scroll    esc  back to the menu
+
+styles, where not line on ink
+ 0: 1 on cap, 2 amber bold on cap, 6 blank, 7 text, 16 amber bold, 28 sep, 30 text bold, 40 muted, 47 green, 57 yellow, 69 red
+ 2: 2 amber bold, 38 line
+ 3: 2 green bold, 4 text, 41 muted, 79 line
+ 5: 2 amber bold, 45 line
+ 6: 2 green bold, 4 text, 40 muted, 79 line
+ 8: 2 yellow bold, 20 line
+ 9: 2 yellow bold, 4 text, 43 muted, 79 line
+11: 2 red bold, 41 line
+12: 2 red bold, 4 text, 41 muted, 79 line
+13: 2 red bold, 4 text, 41 muted, 79 line
+15: 2 muted bold, 20 line
+16: 2 muted bold, 4 muted, 79 line
+17: 2 muted bold, 4 muted, 79 line
+19: 2 amber bold, 30 line
+20: 2 green bold, 4 text, 45 muted, 79 line
+22: 0 rule
+23: 1 on cap, 2 amber bold on cap, 4 blank, 5 muted, 12 on cap, 13 amber bold on cap, 15 blank, 16 muted, 26 on cap, 27 amber bold on cap, 30 blank, 31 muted, 40 on cap, 41 amber bold on cap, 45 blank, 46 muted

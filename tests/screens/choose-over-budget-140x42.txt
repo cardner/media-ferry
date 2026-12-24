@@ -1,0 +1,85 @@
+  esc  ‹ Menu   MEDIA FERRY › CHOOSE MUSIC   Night Walkman
+
+  m  Music on this player  ▕ Whole library  Only chosen music ▏  everything except [-] items    L  ♥ liked son ● unsaved changes    s  Save
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ 1 Artists │ 2 Albums │ 3 Tracks │ 4 Playlists │  tab ⇥  Library                                                                          │
+│ /  filter — type to narrow, ⏎ or ↓ back to the list, esc clears                                                                          │
+│      artist                                                                                                  tracks      size  on player │
+│ •[x] Aurora Vale ›                                                            2 albums                            3   71.0 MB         +3 │
+│▸•[x] The Copper Quartet ›                                                     1 album                             1   25.0 MB         ●  │
+│ •[x] 夜の港 ›                                                                 1 album                             1   40.0 MB         +1 │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ Selected 5 tracks · 136.0 MB of 60.0 MB                                                                 +111.0 MB to copy   −0 B to remove
+ ██████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████
+ 76.0 MB won't fit: the broadest choices are cut first
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ 3 marked    space  unchoose all    x  leave all out    ⇧↑↓  extend    a  mark all / none    esc  clear marks
+
+styles, where not on ink
+ 0: 1 on cap, 2 amber bold on cap, 6 blank, 7 text, 16 amber bold, 28 sep, 30 text bold, 45 muted
+ 2: 1 on cap, 2 amber bold on cap, 4 blank, 5 muted, 27 line, 28 on amber, 29 ink bold on amber, 43 blank, 44 text, 62 line, 65 group, 95 on cap, 96 amber bold on cap, 98 blank, 99 amber, 131 on cap, 132 amber bold on cap, 134 blank, 135 text
+ 3: 0 line
+ 4: 0 line, 1 on amber, 2 ink bold on amber, 12 line, 14 amber bold, 16 text bold, 23 line, 25 amber bold, 27 text bold, 34 line, 36 amber bold, 38 text bold, 48 line, 51 group, 58 muted, 139 line
+ 5: 0 line, 1 on cap, 2 amber bold on cap, 4 blank, 5 group, 139 line
+ 6: 0 line, 7 group, 139 line
+ 7: 0 line, 1 on mark, 2 blue bold on mark, 3 amber bold on mark, 7 text on mark, 80 group on mark, 120 text on mark, 136 green on mark, 138 blank, 139 line
+ 8: 0 line, 1 amber bold on cursor, 7 text on cursor, 80 group on cursor, 120 text on cursor, 136 green on cursor, 138 blank, 139 line
+ 9: 0 line, 1 on mark, 2 blue bold on mark, 3 amber bold on mark, 7 text on mark, 80 group on mark, 120 text on mark, 136 green on mark, 138 blank, 139 line
+10: 0 line
+11: 0 line
+12: 0 line
+13: 0 line
+14: 0 line
+15: 0 line
+16: 0 line
+17: 0 line
+18: 0 line
+19: 0 line
+20: 0 line
+21: 0 line
+22: 0 line
+23: 0 line
+24: 0 line
+25: 0 line
+26: 0 line
+27: 0 line
+28: 0 line
+29: 0 line
+30: 0 line
+31: 0 line
+32: 0 line
+33: 0 line
+34: 0 line
+35: 0 line
+36: 0 line
+37: 1 text, 10 amber bold, 12 text, 21 text bold, 30 text, 105 green, 125 red
+38: 1 over-limit
+39: 1 red
+40: 0 rule
+41: 1 blue bold, 12 on cap, 13 amber bold on cap, 19 blank, 20 muted, 35 on cap, 36 amber bold on cap, 38 blank, 39 muted, 55 on cap, 56 amber bold on cap, 60 blank, 61 muted, 70 on cap, 71 amber bold on cap, 73 blank, 74 muted, 92 on cap, 93 amber bold on cap, 97 blank, 98 muted

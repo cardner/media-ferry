@@ -1,0 +1,49 @@
+  esc  ‹ Menu   MEDIA FERRY › PODCASTS   Blue Zune
+
+  +  Add a podcast    u  Check feeds   checked 8 m ● unsaved changes    s  Save
+┌ Copper & Reed ───────────────────────────────────────────────────────────────┐
+│         Dara Finch · 5 episodes                                              │
+│   CR     n  On this player   2 newest unplayed   1 left out                  │
+│         Chosen: 2 episodes · 1 h 40 min · 2.0 MB                             │
+│                                                                              │
+│       episode                   date     length   played     why          on │
+│ ▸ [-] Episode 5                 17 Dec   50 min   unplayed   left out        │
+│   [x] 霧の夜に聞く話 — an eve…  16 Dec   50 min   unplayed   rule          + │
+│   [x] Episode 3                 15 Dec   50 min   at 24:10   rule          ● │
+│   [ ] Episode 2                 14 Dec   50 min   unplayed                   │
+│   [ ] Episode 1                 13 Dec   50 min   unplayed                   │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+ Chosen 2 episodes · 1 h 40 min · 2.0 MB   with music 42.0 MB of 41.0 MB
+ ██████████████████████████████████████████████████████████████████████████████
+ Podcasts take their space first; music fills what is left
+────────────────────────────────────────────────────────────────────────────────
+  ⌫  podcasts    space  choose    m  mark played    s  save    ?  keys
+
+styles, where not on ink
+ 0: 1 on cap, 2 amber bold on cap, 6 blank, 7 text, 16 amber bold, 28 sep, 30 text bold, 41 muted
+ 2: 1 on cap, 2 amber bold on cap, 4 blank, 5 muted, 21 on cap, 22 amber bold on cap, 24 blank, 25 muted, 39 faint, 51 amber, 71 on cap, 72 amber bold on cap, 74 blank, 75 text
+ 3: 0 amber, 2 muted, 16 amber
+ 4: 0 amber, 2 on rule, 8 blank, 10 text bold, 21 muted, 79 amber
+ 5: 0 amber, 2 on rule, 4 muted bold on rule, 8 blank, 10 on cap, 11 amber bold on cap, 13 blank, 14 muted, 30 on amber, 31 ink bold on amber, 49 blank, 51 muted, 79 amber
+ 6: 0 amber, 2 on rule, 8 blank, 10 muted, 18 text bold, 29 muted, 79 amber
+ 7: 0 amber
+ 8: 0 amber, 8 faint, 79 amber
+ 9: 0 amber, 2 amber bold on cursor, 4 red bold on cursor, 8 muted on cursor, 34 faint on cursor, 43 muted on cursor, 78 blank, 79 amber
+10: 0 amber, 4 amber bold, 8 text, 34 faint, 43 muted, 77 green bold, 79 amber
+11: 0 amber, 4 amber bold, 8 text, 34 faint, 43 muted, 52 yellow, 63 muted, 77 green bold, 79 amber
+12: 0 amber, 4 faint bold, 8 muted, 34 faint, 43 muted, 79 amber
+13: 0 amber, 4 faint bold, 8 muted, 34 faint, 43 muted, 79 amber
+14: 0 amber
+15: 0 amber
+16: 0 amber
+17: 0 amber
+18: 0 amber
+19: 1 text, 8 amber bold, 10 text, 34 text bold, 43 muted
+20: 1 over-limit, 5 amber
+21: 1 yellow
+22: 0 rule
+23: 1 on cap, 2 amber bold on cap, 4 blank, 5 muted, 16 on cap, 17 amber bold on cap, 23 blank, 24 muted, 33 on cap, 34 amber bold on cap, 36 blank, 37 muted, 51 on cap, 52 amber bold on cap, 54 blank, 55 muted, 62 on cap, 63 amber bold on cap, 65 blank, 66 muted

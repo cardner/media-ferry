@@ -1,0 +1,32 @@
+ MEDIA FERRY            ● Night Walkman connected    listenbrainz not signed in
+┌ Players — 2 connected, 2 saved ──────────────────────────────────────────────┐
+│  ▮ Night Walkman ●  NW-ZX300 · Cinder                                        │
+│▸ ◉ A PLAYER WITH A VERY LONG NAME  iPod · Rockbox                            │
+│  ▮ Desk WM1A  NW-WM1A · stock                                                │
+│  ◉ Old iPod  iPod · Rockbox                                                  │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+ ←→↑↓ move   ⏎ use this player   c copy its music here   r rescan   esc back   C
+
+styles, where not plain
+ 0: 1 amber bold on terminal, 24 green on terminal, 26 green bold on terminal, 40 green on terminal, 53 muted on terminal, 66 yellow on terminal
+ 2: 3 amber on terminal, 5 plain on terminal, 22 terminal-darkgray on terminal, 79 plain on terminal
+ 3: 3 #a8c8e6 on terminal, 5 terminal-cyan on terminal, 37 terminal-darkgray on terminal, 79 plain on terminal
+ 4: 3 terminal-darkgray on terminal, 5 plain on terminal, 16 terminal-darkgray on terminal, 79 plain on terminal
+ 5: 3 terminal-darkgray on terminal, 5 plain on terminal, 15 terminal-darkgray on terminal, 79 plain on terminal
+23: 79 amber on terminal

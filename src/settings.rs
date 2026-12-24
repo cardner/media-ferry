@@ -6,13 +6,15 @@ use std::collections::HashMap;
 
 use crossterm::event::KeyCode;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph};
+use ratatui::widgets::Paragraph;
 use ratatui::Frame;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
-use crate::theme::{self, AMBER, CURSOR, FAINT, GREEN, GROUP, LINE, MUTED, TEXT};
+use crate::ui::text::{cut, pad, tail, wrap};
+use crate::ui::theme::{self, bold, fg, AMBER, CURSOR, FAINT, GREEN, GROUP, LINE, MUTED, TEXT};
+use crate::ui::widgets;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Section {
@@ -520,7 +522,7 @@ pub fn draw(frame: &mut Frame, area: Rect, page: &Page, loaded: &Loaded) {
         "" => page.section.name().to_string(),
         words => format!("Search: {words}"),
     };
-    let block = theme::panel(&title, LINE);
+    let block = widgets::panel(&title, LINE);
     let inner = block.inner(body);
     frame.render_widget(block, body);
     draw_rows(frame, inner, page, loaded);
@@ -530,21 +532,15 @@ pub fn draw(frame: &mut Frame, area: Rect, page: &Page, loaded: &Loaded) {
 }
 
 fn search_span(page: &Page, room: usize) -> Vec<Span<'static>> {
-    let key = theme::keycap("/");
+    let key = widgets::keycap("/");
     if !page.typing && page.query.is_empty() {
-        return vec![key, Span::styled(" search", Style::default().fg(MUTED))];
+        return vec![key, Span::styled(" search", fg(MUTED))];
     }
     // the end of a long search is the part being typed
-    let mut words = page.query.clone();
-    while words.width() + 2 > room.max(6) {
-        words.remove(0);
-    }
-    let mut spans = vec![
-        key,
-        Span::styled(format!(" {words}"), Style::default().fg(TEXT)),
-    ];
+    let words = tail(&page.query, room.max(6) - 2);
+    let mut spans = vec![key, Span::styled(format!(" {words}"), fg(TEXT))];
     if page.typing {
-        spans.push(Span::styled("▏", Style::default().fg(AMBER)));
+        spans.push(Span::styled("▏", fg(AMBER)));
     }
     spans
 }
@@ -559,10 +555,7 @@ fn side_lines(page: &Page, loaded: &Loaded, height: u16) -> Vec<Line<'static>> {
     for (i, section) in Section::ALL.into_iter().enumerate() {
         let status = &loaded.status[i];
         let here = section == page.section && page.query.trim().is_empty();
-        let base = match here {
-            true => Style::default().bg(CURSOR),
-            false => Style::default(),
-        };
+        let base = theme::row(here);
         let name = match here {
             true => base.fg(AMBER).add_modifier(Modifier::BOLD),
             false => base.fg(TEXT),
@@ -575,7 +568,7 @@ fn side_lines(page: &Page, loaded: &Loaded, height: u16) -> Vec<Line<'static>> {
         ]));
         if statuses {
             let color = if status.amber { AMBER } else { MUTED };
-            let text = fit(&status.text, room - 5);
+            let text = cut(&status.text, room - 5);
             lines.push(Line::from(Span::styled(
                 pad(&format!("    {text}"), room),
                 base.fg(color),
@@ -596,12 +589,9 @@ fn tab_line(page: &Page, loaded: &Loaded, width: u16) -> Line<'static> {
     for (i, section) in Section::ALL.into_iter().enumerate() {
         let here = section == page.section && page.query.trim().is_empty();
         let style = match (here, loaded.status[i].amber) {
-            (true, _) => Style::default()
-                .fg(AMBER)
-                .bg(CURSOR)
-                .add_modifier(Modifier::BOLD),
-            (false, true) => Style::default().fg(AMBER),
-            (false, false) => Style::default().fg(MUTED),
+            (true, _) => fg(AMBER).bg(CURSOR).add_modifier(Modifier::BOLD),
+            (false, true) => fg(AMBER),
+            (false, false) => fg(MUTED),
         };
         let dot = if loaded.status[i].amber { "●" } else { "" };
         let text = match names || section == page.section {
@@ -635,7 +625,7 @@ fn draw_rows(frame: &mut Frame, area: Rect, page: &Page, loaded: &Loaded) {
         let none = "Nothing here matches. Settings for other kinds of player are hidden.";
         let lines: Vec<Line> = wrap(none, area.width as usize)
             .into_iter()
-            .map(|l| Line::from(Span::styled(l, Style::default().fg(MUTED))))
+            .map(|l| Line::from(Span::styled(l, fg(MUTED))))
             .collect();
         frame.render_widget(Paragraph::new(lines), area);
         return;
@@ -656,10 +646,7 @@ fn draw_rows(frame: &mut Frame, area: Rect, page: &Page, loaded: &Loaded) {
                 true => format!("{} › {}", row.section.name(), row.group),
                 false => row.group.to_string(),
             };
-            lines.push(Line::from(Span::styled(
-                head,
-                Style::default().fg(GROUP).add_modifier(Modifier::BOLD),
-            )));
+            lines.push(Line::from(Span::styled(head, bold(GROUP))));
             last = Some((row.section, row.group));
         }
         let value = loaded.values.get(row.id).map_or("", String::as_str);
@@ -693,10 +680,7 @@ fn row_lines(
     label_w: usize,
     width: usize,
 ) -> Vec<Line<'static>> {
-    let base = match here {
-        true => Style::default().bg(CURSOR),
-        false => Style::default(),
-    };
+    let base = theme::row(here);
     let value_w = width.saturating_sub(label_w + 3).max(4);
     let (shown, color) = match (row.kind, value) {
         (Kind::Switch, v) if v.starts_with("on") => (format!("● {v}"), GREEN),
@@ -708,9 +692,9 @@ fn row_lines(
     // all of a long value shows while its row is highlighted
     let values = match here {
         true => wrap(&shown, value_w),
-        false => vec![fit(&shown, value_w)],
+        false => vec![cut(&shown, value_w)],
     };
-    let mark = if here { "▸ " } else { "  " };
+    let mark = widgets::pointer(here);
     let label_style = match here {
         true => base.fg(AMBER).add_modifier(Modifier::BOLD),
         false => base.fg(MUTED),
@@ -718,7 +702,7 @@ fn row_lines(
     let mut lines = Vec::new();
     for (i, v) in values.into_iter().enumerate() {
         let label = if i == 0 {
-            fit(row.label, label_w)
+            cut(row.label, label_w)
         } else {
             String::new()
         };
@@ -751,89 +735,26 @@ fn draw_list(frame: &mut Frame, area: Rect, open: &Choosing) {
     let list = choices(open.row.id);
     let name_w = list.iter().map(|c| c.1.width()).max().unwrap_or(0) + 3;
     let note_w = list.iter().map(|c| c.2.width()).max().unwrap_or(0);
-    let width = ((name_w + note_w + 8) as u16).max(42).min(area.width);
-    let height = (list.len() as u16 + 4).min(area.height);
-    let pop = Rect {
-        x: area.x + (area.width - width) / 2,
-        y: area.y + (area.height - height) / 2,
-        width,
-        height,
-    };
-    let block = theme::popup(open.row.label, AMBER);
-    let inner = block.inner(pop);
+    // the borders, a gap and the keys
+    let size = ((name_w + note_w + 8).max(42) as u16, list.len() as u16 + 4);
+    let inner = widgets::popup(frame, area, size, open.row.label, AMBER);
     let room = inner.width as usize;
     let mut lines: Vec<Line> = Vec::new();
     for (i, (_, name, note)) in list.iter().enumerate() {
         let here = i == open.at;
-        let base = match here {
-            true => Style::default().bg(CURSOR),
-            false => Style::default(),
-        };
-        let mark = if here { "▸ " } else { "  " };
+        let base = theme::row(here);
+        let mark = widgets::pointer(here);
         let color = if here { AMBER } else { TEXT };
         let name = pad(&format!("{mark}{name}"), name_w + 2);
         let left = room.saturating_sub(name.width());
         lines.push(Line::from(vec![
             Span::styled(name, base.fg(color)),
-            Span::styled(pad(&fit(note, left), left), base.fg(MUTED)),
+            Span::styled(pad(note, left), base.fg(MUTED)),
         ]));
     }
-    lines.push(Line::default());
-    let mut keys = theme::hint("⏎", "choose");
-    keys.extend(theme::hint("esc", "keep it as it is"));
-    lines.push(Line::from(keys));
-    frame.render_widget(Clear, pop);
-    frame.render_widget(block, pop);
     frame.render_widget(Paragraph::new(lines), inner);
-}
-
-/// `text` in `width` columns, with `…` where it was cut.
-fn fit(text: &str, width: usize) -> String {
-    if text.width() <= width {
-        return text.to_string();
-    }
-    let mut out = String::new();
-    let mut used = 0;
-    for c in text.chars() {
-        let w = c.width().unwrap_or(0);
-        if used + w + 1 > width {
-            break;
-        }
-        out.push(c);
-        used += w;
-    }
-    out.push('…');
-    out
-}
-
-fn pad(text: &str, width: usize) -> String {
-    let gap = width.saturating_sub(text.width());
-    format!("{text}{}", " ".repeat(gap))
-}
-
-/// Lines of at most `width` columns, broken between words where there are any.
-fn wrap(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(2);
-    let mut lines = vec![String::new()];
-    for word in text.split(' ') {
-        let line = lines.last_mut().expect("never empty");
-        if !line.is_empty() && line.width() + 1 + word.width() <= width {
-            line.push(' ');
-            line.push_str(word);
-            continue;
-        }
-        if !line.is_empty() {
-            lines.push(String::new());
-        }
-        for c in word.chars() {
-            let w = c.width().unwrap_or(0);
-            if lines.last().is_some_and(|l| l.width() + w > width) {
-                lines.push(String::new());
-            }
-            lines.last_mut().expect("never empty").push(c);
-        }
-    }
-    lines
+    let keys = [("⏎", "choose"), ("esc", "keep it as it is")];
+    widgets::popup_keys(frame, inner, &keys);
 }
 
 #[cfg(test)]

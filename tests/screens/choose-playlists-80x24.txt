@@ -1,0 +1,49 @@
+  esc  ‹ Menu   MEDIA FERRY › CHOOSE MUSIC   Night Walkman
+
+  m  Music on this player  ▕ Whole library  Only chosen music ▏  nothi  s  Save
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ 1 Artists │ 2 Albums │ 3 Tracks │ 4 Playlists │  tab ⇥  All sources · 2 shown│
+│ /  filter — type to narrow, ⏎ or ↓ back to the list, esc clears              │
+│      playlist                                    tracks      size  on player │
+│▸ [ ] Late ›                                           1   31.0 MB            │
+│  [ ] 霧の夜 ›                                         2   68.0 MB            │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+ Selected 3 tracks · 99.0 MB of 200.0 MB  +99.0 MB to copy   −25.0 MB to remove
+ ███████████████████████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+ If space runs out: tracks › playlists › albums › artists keep priority
+────────────────────────────────────────────────────────────────────────────────
+  space  choose    x  exclude    ⏎  open    o  source    s  save    ?  keys
+
+styles, where not on ink
+ 0: 1 on cap, 2 amber bold on cap, 6 blank, 7 text, 16 amber bold, 28 sep, 30 text bold, 45 muted
+ 2: 1 on cap, 2 amber bold on cap, 4 blank, 5 muted, 27 line, 29 text, 43 on amber, 44 ink bold on amber, 62 line, 65 group, 71 on cap, 72 amber bold on cap, 74 blank, 75 text
+ 3: 0 line
+ 4: 0 line, 2 amber bold, 4 text bold, 12 line, 14 amber bold, 16 text bold, 23 line, 25 amber bold, 27 text bold, 34 line, 35 on amber, 36 ink bold on amber, 48 line, 51 group, 58 muted, 79 line
+ 5: 0 line, 1 on cap, 2 amber bold on cap, 4 blank, 5 group, 79 line
+ 6: 0 line, 7 group, 79 line
+ 7: 0 line, 1 amber bold on cursor, 3 faint bold on cursor, 7 text on cursor, 56 group on cursor, 60 text on cursor, 78 blank, 79 line
+ 8: 0 line, 3 faint bold, 7 text, 56 group, 60 text, 79 line
+ 9: 0 line
+10: 0 line
+11: 0 line
+12: 0 line
+13: 0 line
+14: 0 line
+15: 0 line
+16: 0 line
+17: 0 line
+18: 0 line
+19: 1 text, 10 amber bold, 12 text, 21 text bold, 29 text, 42 green, 61 red
+20: 1 amber, 40 track
+21: 1 group
+22: 0 rule
+23: 1 on cap, 2 amber bold on cap, 8 blank, 9 muted, 18 on cap, 19 amber bold on cap, 21 blank, 22 muted, 32 on cap, 33 amber bold on cap, 35 blank, 36 muted, 43 on cap, 44 amber bold on cap, 46 blank, 47 muted, 56 on cap, 57 amber bold on cap, 59 blank, 60 muted, 67 on cap, 68 amber bold on cap, 70 blank, 71 muted

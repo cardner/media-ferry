@@ -1,0 +1,48 @@
+  esc  ‹ Menu   MEDIA FERRY › PODCASTS   Blue Zune
+
+  +  Add a podcast                                 ● unsaved changes    s  Save
+┌ Podcasts ────────────────────────────────────────────────────────────────────┐
+│                                                                              │
+│ No podcasts yet                                                              │
+│                                                                              │
+│  +  adds one by name or by its feed's address.                               │
+│  o  brings in the list another podcast app exported (OPML).                  │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+ Chosen 0 episodes   with music 40.0 MB of 41.0 MB
+ ████████████████████████████████████████████████████████████████████████████░░
+
+────────────────────────────────────────────────────────────────────────────────
+  +  add    o  import OPML    esc  back    ?  keys
+
+styles, where not on ink
+ 0: 1 on cap, 2 amber bold on cap, 6 blank, 7 text, 16 amber bold, 28 sep, 30 text bold, 41 muted
+ 2: 1 on cap, 2 amber bold on cap, 4 blank, 5 muted, 51 amber, 71 on cap, 72 amber bold on cap, 74 blank, 75 text
+ 3: 0 line, 2 muted, 11 line
+ 4: 0 line
+ 5: 0 line, 2 text bold, 79 line
+ 6: 0 line
+ 7: 0 line, 2 on cap, 3 amber bold on cap, 5 blank, 6 muted, 79 line
+ 8: 0 line, 2 on cap, 3 amber bold on cap, 5 blank, 6 muted, 79 line
+ 9: 0 line
+10: 0 line
+11: 0 line
+12: 0 line
+13: 0 line
+14: 0 line
+15: 0 line
+16: 0 line
+17: 0 line
+18: 0 line
+19: 1 text, 8 amber bold, 10 text, 21 muted
+20: 1 amber, 77 track
+22: 0 rule
+23: 1 on cap, 2 amber bold on cap, 4 blank, 5 muted, 11 on cap, 12 amber bold on cap, 14 blank, 15 muted, 29 on cap, 30 amber bold on cap, 34 blank, 35 muted, 42 on cap, 43 amber bold on cap, 45 blank, 46 muted

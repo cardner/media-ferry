@@ -1,0 +1,84 @@
+  esc  ‹ Menu   MEDIA FERRY › PODCASTS   Blue Zune
+
+  +  Add a podcast    u  Check feeds   checked 8 min ago                                                                            s  Save
+┌ Podcasts ────────────────────────────────────────┐┌ Copper & Reed ───────────────────────────────────────────────────────────────────────┐
+│   ★   New episodes                          none ││                  Dara Finch · 5 episodes                                             │
+│                                                  ││                                                                                      │
+│ ▸ [x] Copper & Reed                              ││                                                                                      │
+│       2 newest unplayed                  +2.0 MB ││       CR                                                                             │
+│   [ ] 港のラジオ 🎙️ and a name that is…          ││                   n  On this player   2 newest unplayed                              │
+│       could not find the server (are you onlin…  ││                                                                                      │
+│                                                  ││                  Chosen: 3 episodes · 2 h 30 min · 3.0 MB                            │
+│                                                  ││                                                                                      │
+│                               ┌ Copper & Reed on Blue Zune ──────────────────────────────────────────────┐h   played     why          on │
+│                               │ (•) Newest unplayed        ‹ 2 ›   news and talk: always the latest      │n   unplayed   rule          + │
+│                               │ ( ) Next unplayed            2     stories: in order, from the oldest    │n   unplayed   rule          + │
+│                               │ ( ) All unplayed                   everything not played yet             │n   at 24:10   half played   ● │
+│                               │ ( ) Only the ones I pick           nothing goes on by itself             │n   unplayed                   │
+│                               │ ( ) Not on this player             keep following it                     │n   unplayed                   │
+│                               │ ──────────────────────────────────────────────────────────────────────── │                               │
+│                               │ With this: 3 episodes · 2 h 30 min · 3.0 MB                              │                               │
+│                               │ + Episode 5                                               rule           │                               │
+│                               │ + 霧の夜に聞く話 — an evening by the harbour with frien…  rule           │                               │
+│                               │ ● Episode 3                                               half played    │                               │
+│                               │                                                                          │                               │
+│                               │                                                                          │                               │
+│                               │                                                                          │                               │
+│                               │                                                                          │                               │
+│                               │                                                                          │                               │
+│                               │  ↑↓  rule    ←→  how many    ⏎  use this    esc  cancel                  │────────────────────────────── │
+│                               └──────────────────────────────────────────────────────────────────────────┘      17 Dec · 50 min · 1.0 MB │
+│                                                  ││ An evening in the old customs house. An evening in the old customs house. An evening │
+│                                                  ││ in the old customs house. An evening in the old customs house. An evening in the old │
+│                                                  ││ customs house. An evening in the old customs house. An evening in the old customs    │
+│                                                  ││ house. An evening in the old customs house. An evening in the old customs house. An  │
+│                                                  ││ evening in the old customs house. An evening in the old customs house. An evening in │
+│                                                  ││ the old customs house.                                                               │
+└──────────────────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────────────────────┘
+ Chosen 3 episodes · 2 h 30 min · 3.0 MB   with music 43.0 MB of 100.0 MB                                  +2.0 MB to copy   −0 B to remove
+ ███████████████████████████████████████████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑↓  move    ⌫  podcasts    space  choose    x  leave out    n  how many    m  mark played    /  filter    s  save    ?  keys
+
+styles, where not on ink
+ 0: 1 on cap, 2 amber bold on cap, 6 blank, 7 text, 16 amber bold, 28 sep, 30 text bold, 41 muted
+ 2: 1 on cap, 2 amber bold on cap, 4 blank, 5 muted, 21 on cap, 22 amber bold on cap, 24 blank, 25 muted, 39 faint, 131 on cap, 132 amber bold on cap, 134 blank, 135 text
+ 3: 0 line, 2 muted, 11 line, 52 amber, 54 muted, 68 amber
+ 4: 0 line, 4 text, 46 faint, 51 line, 52 amber, 54 on rule, 68 blank, 71 text bold, 82 muted, 139 amber
+ 5: 0 line, 52 amber, 54 on rule, 68 blank, 139 amber
+ 6: 0 line, 2 faint bold on cursor, 4 amber bold on cursor, 8 text on cursor, 50 blank, 51 line, 52 amber, 54 on rule, 68 blank, 139 amber
+ 7: 0 line, 2 on cursor, 8 muted on cursor, 43 green on cursor, 50 blank, 51 line, 52 amber, 54 on rule, 60 muted bold on rule, 68 blank, 139 amber
+ 8: 0 line, 4 faint bold, 8 muted, 51 line, 52 amber, 54 on rule, 68 blank, 71 on cap, 72 amber bold on cap, 74 blank, 75 muted, 91 on amber, 92 ink bold on amber, 110 blank, 139 amber
+ 9: 0 line, 8 red, 51 line, 52 amber, 54 on rule, 68 blank, 139 amber
+10: 0 line, 52 amber, 54 on rule, 68 blank, 71 muted, 79 text bold, 90 muted, 139 amber
+11: 0 line, 52 amber
+12: 0 line, 32 amber on cap, 34 amber bold on cap, 61 amber on cap, 108 faint, 139 amber
+13: 0 line, 32 amber on cap, 34 amber on cursor, 38 text on cursor, 61 amber on cursor, 69 faint on cursor, 106 on cap, 107 amber on cap, 108 muted on cursor, 137 green bold on cursor, 138 blank, 139 amber
+14: 0 line, 32 amber on cap, 34 faint on cap, 38 muted on cap, 63 amber on cap, 69 faint on cap, 107 amber on cap, 108 muted, 137 green bold, 139 amber
+15: 0 line, 32 amber on cap, 34 faint on cap, 38 muted on cap, 69 faint on cap, 107 amber on cap, 108 muted, 112 yellow, 123 muted, 137 green bold, 139 amber
+16: 0 line, 32 amber on cap, 34 faint on cap, 38 muted on cap, 69 faint on cap, 107 amber on cap, 108 muted, 139 amber
+17: 0 line, 32 amber on cap, 34 faint on cap, 38 muted on cap, 69 faint on cap, 107 amber on cap, 108 muted, 139 amber
+18: 0 line, 32 amber on cap, 34 rule on cap, 107 amber on cap, 108 blank, 139 amber
+19: 0 line, 32 amber on cap, 34 muted on cap, 107 amber on cap, 108 blank, 139 amber
+20: 0 line, 32 amber on cap, 34 green bold on cap, 36 text on cap, 92 muted on cap, 107 amber on cap, 108 blank, 139 amber
+21: 0 line, 32 amber on cap, 34 green bold on cap, 36 text on cap, 92 muted on cap, 107 amber on cap, 108 blank, 139 amber
+22: 0 line, 32 amber on cap, 34 green bold on cap, 36 text on cap, 92 muted on cap, 107 amber on cap, 108 blank, 139 amber
+23: 0 line, 32 amber on cap, 108 blank, 139 amber
+24: 0 line, 32 amber on cap, 108 blank, 139 amber
+25: 0 line, 32 amber on cap, 108 blank, 139 amber
+26: 0 line, 32 amber on cap, 108 blank, 139 amber
+27: 0 line, 32 amber on cap, 108 blank, 139 amber
+28: 0 line, 32 amber on cap, 35 amber bold on cap, 39 muted on cap, 47 amber bold on cap, 51 muted on cap, 63 amber bold on cap, 66 muted on cap, 78 amber bold on cap, 83 muted on cap, 107 amber on cap, 108 rule, 139 amber
+29: 0 line, 32 amber on cap, 108 blank, 114 muted, 139 amber
+30: 0 line, 52 amber, 54 muted, 139 amber
+31: 0 line, 52 amber, 54 muted, 139 amber
+32: 0 line, 52 amber, 54 muted, 139 amber
+33: 0 line, 52 amber, 54 muted, 139 amber
+34: 0 line, 52 amber, 54 muted, 139 amber
+35: 0 line, 52 amber, 54 muted, 139 amber
+36: 0 line, 52 amber
+37: 1 text, 8 amber bold, 10 text, 34 text bold, 43 muted, 107 green, 125 red
+38: 1 yellow, 5 amber, 60 track
+40: 0 rule
+41: 1 on cap, 2 amber bold on cap, 5 blank, 6 muted, 13 on cap, 14 amber bold on cap, 16 blank, 17 muted, 28 on cap, 29 amber bold on cap, 35 blank, 36 muted, 45 on cap, 46 amber bold on cap, 48 blank, 49 muted, 61 on cap, 62 amber bold on cap, 64 blank, 65 muted, 76 on cap, 77 amber bold on cap, 79 blank, 80 muted, 94 on cap, 95 amber bold on cap, 97 blank, 98 muted, 107 on cap, 108 amber bold on cap, 110 blank, 111 muted, 118 on cap, 119 amber bold on cap, 121 blank, 122 muted
