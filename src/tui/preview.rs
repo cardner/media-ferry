@@ -293,6 +293,18 @@ pub(super) struct PreviewRow {
     pub(super) why: String,
 }
 
+impl PreviewRow {
+    /// A row of words, with no count or reason.
+    fn note(sign: &'static str, name: String) -> Self {
+        Self {
+            sign,
+            name,
+            count: String::new(),
+            why: String::new(),
+        }
+    }
+}
+
 /// Rows a Preview group lists before "… N more".
 pub(super) const PREVIEW_ROWS: usize = 8;
 
@@ -352,38 +364,51 @@ pub(super) fn preview_from(
     sel: &crate::selection::Selection,
 ) -> PreviewPage {
     let chosen = !sel.is_default();
-    let reasons_in = |album: &str| {
-        let prefix = format!("{}/", storage::fold_rel(album));
-        let mut m: BTreeMap<String, usize> = BTreeMap::new();
-        for (rel, r) in why {
-            if rel.starts_with(&prefix) {
-                *m.entry(r.clone()).or_default() += 1;
-            }
-        }
-        m
-    };
-    let more = |rows: &mut Vec<PreviewRow>, total: usize, what: &str| {
-        if total > PREVIEW_ROWS {
-            rows.truncate(PREVIEW_ROWS);
-            rows.push(PreviewRow {
-                sign: "…",
-                name: plural(total - PREVIEW_ROWS, &format!("more {what}")),
-                count: String::new(),
-                why: String::new(),
-            });
-        }
-    };
-
-    let mut page = PreviewPage {
+    let mut groups = added_groups(diff, why, chosen);
+    groups.extend(changed_group(diff));
+    groups.extend(removed_group(diff, sel));
+    groups.push(kept_group(diff, why, sel));
+    PreviewPage {
         add: diff.add_files(),
+        modify: diff.modified.iter().map(|a| a.add_files).sum(),
         remove: diff.remove_files(),
-        ..PreviewPage::default()
-    };
+        groups,
+    }
+}
+
+/// How many files of an album are wanted for each reason.
+fn reasons_in(why: &HashMap<String, String>, album: &str) -> BTreeMap<String, usize> {
+    let prefix = format!("{}/", storage::fold_rel(album));
+    let mut reasons = BTreeMap::new();
+    for (_, reason) in why.iter().filter(|(rel, _)| rel.starts_with(&prefix)) {
+        *reasons.entry(reason.clone()).or_default() += 1;
+    }
+    reasons
+}
+
+/// The first rows, and how many more `what` there are.
+fn first_rows(mut rows: Vec<PreviewRow>, what: &str) -> Vec<PreviewRow> {
+    let total = rows.len();
+    if total > PREVIEW_ROWS {
+        rows.truncate(PREVIEW_ROWS);
+        let more = plural(total - PREVIEW_ROWS, &format!("more {what}"));
+        rows.push(PreviewRow::note("…", more));
+    }
+    rows
+}
+
+/// Albums chosen or new, and those that only a playlist asks for.
+fn added_groups(
+    diff: &sync::PlanDiff,
+    why: &HashMap<String, String>,
+    chosen: bool,
+) -> Vec<PreviewGroup> {
+    let mut groups = Vec::new();
     let (mut new_rows, mut new_n, mut new_b) = (Vec::new(), 0u32, 0u64);
     // playlist -> (tracks, albums, bytes)
     let mut pulled: BTreeMap<String, (u32, u32, u64)> = BTreeMap::new();
     for album in &diff.added {
-        let reasons = reasons_in(&album.name);
+        let reasons = reasons_in(why, &album.name);
         if !reasons.is_empty() && reasons.keys().all(|r| r.contains("playlist “")) {
             let n = reasons.len() as u64;
             for (r, count) in &reasons {
@@ -404,9 +429,7 @@ pub(super) fn preview_from(
         });
     }
     if !new_rows.is_empty() {
-        let total = new_rows.len();
-        more(&mut new_rows, total, "albums");
-        page.groups.push(PreviewGroup {
+        groups.push(PreviewGroup {
             title: format!(
                 "{}  +{} · {}",
                 if chosen { "Newly chosen" } else { "Added" },
@@ -414,14 +437,14 @@ pub(super) fn preview_from(
                 format::human_size(new_b)
             ),
             color: AMBER,
-            rows: new_rows,
+            rows: first_rows(new_rows, "albums"),
         });
     }
     if !pulled.is_empty() {
         let (n, b) = pulled
             .values()
             .fold((0u32, 0u64), |(n, b), v| (n + v.0, b + v.2));
-        let mut rows: Vec<PreviewRow> = pulled
+        let rows: Vec<PreviewRow> = pulled
             .iter()
             .map(|(r, (t, a, _))| PreviewRow {
                 sign: "+",
@@ -430,111 +453,112 @@ pub(super) fn preview_from(
                 why: format!("from {} not chosen", plural(*a, "album")),
             })
             .collect();
-        let total = rows.len();
-        more(&mut rows, total, "playlist");
-        page.groups.push(PreviewGroup {
+        groups.push(PreviewGroup {
             title: format!(
                 "Pulled in by playlists  +{} · {}",
                 plural(n, "track"),
                 format::human_size(b)
             ),
             color: AMBER,
-            rows,
+            rows: first_rows(rows, "playlist"),
         });
     }
-    if !diff.modified.is_empty() {
-        page.modify = diff.modified.iter().map(|a| a.add_files).sum();
-        let mut rows: Vec<PreviewRow> = diff
-            .modified
-            .iter()
-            .map(|a| PreviewRow {
-                sign: "~",
-                name: a.name.clone(),
-                count: plural(a.add_files.max(a.remove_files), "track"),
-                why: "changed in the library".into(),
-            })
-            .collect();
-        let total = rows.len();
-        more(&mut rows, total, "album");
-        page.groups.push(PreviewGroup {
-            title: format!("Changed  ~{}", plural(page.modify, "track")),
-            color: YELLOW,
-            rows,
-        });
+    groups
+}
+
+fn changed_group(diff: &sync::PlanDiff) -> Option<PreviewGroup> {
+    if diff.modified.is_empty() {
+        return None;
     }
-    if !diff.removed.is_empty() {
-        let (n, b) = diff.removed.iter().fold((0u32, 0u64), |(n, b), a| {
-            (n + a.remove_files, b + a.remove_bytes)
-        });
-        let mut rows: Vec<PreviewRow> = diff
-            .removed
-            .iter()
-            .map(|a| PreviewRow {
-                sign: "−",
-                name: a.name.clone(),
-                count: plural(a.remove_files, "track"),
-                why: removal_reason(sel, &a.name, chosen),
-            })
-            .collect();
-        let total = rows.len();
-        more(&mut rows, total, "album");
-        page.groups.push(PreviewGroup {
-            title: format!(
-                "{}  −{} · {}",
-                if chosen {
-                    "No longer chosen"
-                } else {
-                    "Removed"
-                },
-                plural(n, "track"),
-                format::human_size(b)
-            ),
-            color: RED,
-            rows,
-        });
+    let files: u32 = diff.modified.iter().map(|a| a.add_files).sum();
+    let rows: Vec<PreviewRow> = diff
+        .modified
+        .iter()
+        .map(|a| PreviewRow {
+            sign: "~",
+            name: a.name.clone(),
+            count: plural(a.add_files.max(a.remove_files), "track"),
+            why: "changed in the library".into(),
+        })
+        .collect();
+    Some(PreviewGroup {
+        title: format!("Changed  ~{}", plural(files, "track")),
+        color: YELLOW,
+        rows: first_rows(rows, "album"),
+    })
+}
+
+fn removed_group(diff: &sync::PlanDiff, sel: &crate::selection::Selection) -> Option<PreviewGroup> {
+    if diff.removed.is_empty() {
+        return None;
     }
-    // kept, and rules that bring nothing
+    let chosen = !sel.is_default();
+    let (n, b) = diff.removed.iter().fold((0u32, 0u64), |(n, b), a| {
+        (n + a.remove_files, b + a.remove_bytes)
+    });
+    let rows: Vec<PreviewRow> = diff
+        .removed
+        .iter()
+        .map(|a| PreviewRow {
+            sign: "−",
+            name: a.name.clone(),
+            count: plural(a.remove_files, "track"),
+            why: removal_reason(sel, &a.name, chosen),
+        })
+        .collect();
+    Some(PreviewGroup {
+        title: format!(
+            "{}  −{} · {}",
+            if chosen {
+                "No longer chosen"
+            } else {
+                "Removed"
+            },
+            plural(n, "track"),
+            format::human_size(b)
+        ),
+        color: RED,
+        rows: first_rows(rows, "album"),
+    })
+}
+
+/// What is kept, and rules that bring nothing.
+fn kept_group(
+    diff: &sync::PlanDiff,
+    why: &HashMap<String, String>,
+    sel: &crate::selection::Selection,
+) -> PreviewGroup {
     let mut kept = Vec::new();
-    if chosen {
+    if !sel.is_default() {
         for rule in &sel.include {
             let d = rule.describe();
             if !why.values().any(|w| *w == d) {
-                kept.push(PreviewRow {
-                    sign: "·",
-                    name: format!("rule chooses nothing: {d}"),
-                    count: String::new(),
-                    why: String::new(),
-                });
+                kept.push(PreviewRow::note("·", format!("rule chooses nothing: {d}")));
             }
         }
     }
-    kept.push(PreviewRow {
-        sign: "·",
-        name: format!(
+    kept.push(PreviewRow::note(
+        "·",
+        format!(
             "{} already on the player stay as they are ({})",
             plural(diff.unchanged, "file"),
             format::human_size(diff.unchanged_bytes)
         ),
-        count: String::new(),
-        why: String::new(),
-    });
+    ));
     if diff.moved > 0 {
-        kept.push(PreviewRow {
-            sign: "·",
-            name: format!(
+        kept.push(PreviewRow::note(
+            "·",
+            format!(
                 "{} moved or renamed in the library: renamed on the player, not copied again",
                 plural(diff.moved, "track")
             ),
-            count: String::new(),
-            why: String::new(),
-        });
+        ));
     }
-    page.groups.push(PreviewGroup {
+    PreviewGroup {
         title: "Kept / not copied".into(),
         color: MUTED,
         rows: kept,
-    });
-    page
+    }
 }
 
 /// The shrink confirm's explanation.

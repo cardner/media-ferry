@@ -16,7 +16,7 @@ use crate::badge;
 use crate::catalog;
 use crate::sprites;
 use crate::storage;
-use crate::sync::{self, AppConfig};
+use crate::sync::{self, AppConfig, ScanReport};
 use crate::ui::theme::{
     self, bold, fg, AMBER, FAINT, GREEN, GROUP, LINE, MUTED, RED, TEXT, YELLOW,
 };
@@ -366,110 +366,10 @@ pub(super) fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     let narrow = area.width < 72;
     // A tall screen has a 2-row header, with the ferry beside the title.
     let header_h = 1 + u16::from(area.height >= 30);
-    let drives = app.drives.view();
-    let (internal, sd) = (&drives.internal, &drives.sd);
-    let dest_internal = drives.dest_is_internal();
-    let internal_used = volume_used(app, internal);
-    let sd_used = volume_used(app, sd);
-    let profile = app.config.settings.active_profile();
-    let internal_cap = volume_cap(
-        app,
-        internal,
-        internal_used,
-        profile.map(|p| p.internal_max_gb).unwrap_or(0.0),
-    );
-    let sd_cap = volume_cap(
-        app,
-        sd,
-        sd_used,
-        profile.map(|p| p.sd_max_gb).unwrap_or(0.0),
-    );
-    let albums = app
-        .report
-        .as_ref()
-        .and_then(|r| r.plan.as_ref())
-        .map(|p| p.source_artists.len())
-        .unwrap_or(0);
-    let source_bytes = app
-        .report
-        .as_ref()
-        .map(|r| r.source_total_bytes)
-        .unwrap_or(0);
-    let index_line = app
-        .report
-        .as_ref()
-        .map(|r| sync::catalog_index_line(r, dest_internal, drives.connected))
-        .unwrap_or_else(|| "Library index never · Walkman index never".into());
-    let excluded = app.config.excluded_albums();
-    let mut storage_lines = vec![
-        storage_line(
-            "Internal",
-            internal_used,
-            internal_cap,
-            volume_file_count(app, internal, catalog::KIND_INTERNAL),
-            dest_internal,
-        ),
-        if app.config.settings.has_sd_slot() {
-            storage_line(
-                "SD card",
-                sd_used,
-                sd_cap,
-                volume_file_count(app, sd, catalog::KIND_SD),
-                !dest_internal && !sd.is_empty(),
-            )
-        } else {
-            Line::from(vec![
-                Span::raw(format!("{:<10}", "SD card")),
-                Span::styled("none — an iPod has no card slot", fg(FAINT)),
-            ])
-        },
-        Line::from(vec![
-            Span::raw("Source    "),
-            Span::styled(format::human_size(source_bytes), bold(TEXT)),
-            Span::raw(format!("   {}", plural(albums, "album"))),
-        ]),
-        Line::from(vec![
-            Span::raw("Excluded  "),
-            Span::styled(
-                if excluded.is_empty() {
-                    "none".into()
-                } else {
-                    plural(excluded.len(), "album")
-                },
-                fg(MUTED),
-            ),
-        ]),
-        Line::from(Span::styled(index_line, fg(MUTED))),
-    ];
-    if dest_internal && sd_used > 0 {
-        storage_lines.push(Line::from(Span::styled(
-            "SD leftover will be cleared",
-            fg(YELLOW),
-        )));
-    }
-    if !dest_internal && internal_used > 0 {
-        storage_lines.push(Line::from(Span::styled(
-            "Internal leftover will be cleared",
-            fg(YELLOW),
-        )));
-    }
-
+    let storage_lines = storage_lines(app);
     let change_lines = sync_change_lines(app);
     let likes_lines = likes_summary_lines(app);
-    let scrobble_lines = vec![
-        Line::from(Span::styled(
-            app.scrobble_note.clone(),
-            if app.scrobble_pending > 0 {
-                fg(GREEN)
-            } else {
-                fg(MUTED)
-            },
-        )),
-        Line::from(vec![
-            keycap("6"),
-            Span::styled(" upload to ListenBrainz", fg(MUTED)),
-        ]),
-    ];
+    let scrobble_lines = scrobble_lines(app);
     let player = player_lines(app);
     let news = update_line(app);
 
@@ -548,6 +448,120 @@ pub(super) fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
         lower[0]
     };
 
+    draw_menu(frame, menu_area, app);
+    draw_dashboard_footer(frame, rows[3], app);
+}
+
+/// The "Storage" panel: how full the player is, the library and its index.
+fn storage_lines(app: &App) -> Vec<Line<'static>> {
+    let drives = app.drives.view();
+    let (internal, sd) = (&drives.internal, &drives.sd);
+    let dest_internal = drives.dest_is_internal();
+    let internal_used = volume_used(app, internal);
+    let sd_used = volume_used(app, sd);
+    let profile = app.config.settings.active_profile();
+    let internal_cap = volume_cap(
+        app,
+        internal,
+        internal_used,
+        profile.map(|p| p.internal_max_gb).unwrap_or(0.0),
+    );
+    let sd_cap = volume_cap(
+        app,
+        sd,
+        sd_used,
+        profile.map(|p| p.sd_max_gb).unwrap_or(0.0),
+    );
+    let albums = app
+        .report
+        .as_ref()
+        .and_then(|r| r.plan.as_ref())
+        .map(|p| p.source_artists.len())
+        .unwrap_or(0);
+    let source_bytes = app
+        .report
+        .as_ref()
+        .map(|r| r.source_total_bytes)
+        .unwrap_or(0);
+    let index_line = app
+        .report
+        .as_ref()
+        .map(|r| sync::catalog_index_line(r, dest_internal, drives.connected))
+        .unwrap_or_else(|| "Library index never · Walkman index never".into());
+    let excluded = app.config.excluded_albums();
+    let mut lines = vec![
+        storage_line(
+            "Internal",
+            internal_used,
+            internal_cap,
+            volume_file_count(app, internal, catalog::KIND_INTERNAL),
+            dest_internal,
+        ),
+        if app.config.settings.has_sd_slot() {
+            storage_line(
+                "SD card",
+                sd_used,
+                sd_cap,
+                volume_file_count(app, sd, catalog::KIND_SD),
+                !dest_internal && !sd.is_empty(),
+            )
+        } else {
+            Line::from(vec![
+                Span::raw(format!("{:<10}", "SD card")),
+                Span::styled("none — an iPod has no card slot", fg(FAINT)),
+            ])
+        },
+        Line::from(vec![
+            Span::raw("Source    "),
+            Span::styled(format::human_size(source_bytes), bold(TEXT)),
+            Span::raw(format!("   {}", plural(albums, "album"))),
+        ]),
+        Line::from(vec![
+            Span::raw("Excluded  "),
+            Span::styled(
+                if excluded.is_empty() {
+                    "none".into()
+                } else {
+                    plural(excluded.len(), "album")
+                },
+                fg(MUTED),
+            ),
+        ]),
+        Line::from(Span::styled(index_line, fg(MUTED))),
+    ];
+    if dest_internal && sd_used > 0 {
+        lines.push(Line::from(Span::styled(
+            "SD leftover will be cleared",
+            fg(YELLOW),
+        )));
+    }
+    if !dest_internal && internal_used > 0 {
+        lines.push(Line::from(Span::styled(
+            "Internal leftover will be cleared",
+            fg(YELLOW),
+        )));
+    }
+    lines
+}
+
+fn scrobble_lines(app: &App) -> Vec<Line<'static>> {
+    vec![
+        Line::from(Span::styled(
+            app.scrobble_note.clone(),
+            if app.scrobble_pending > 0 {
+                fg(GREEN)
+            } else {
+                fg(MUTED)
+            },
+        )),
+        Line::from(vec![
+            keycap("6"),
+            Span::styled(" upload to ListenBrainz", fg(MUTED)),
+        ]),
+    ]
+}
+
+fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
     // a heading above each group; the selection still counts menu items only
     let mut items: Vec<ListItem> = Vec::new();
     let mut selected_row = 0;
@@ -580,11 +594,9 @@ pub(super) fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
             // the whole row lights up, as in the design
             .highlight_style(menu_item_style(true, selected_enabled))
             .highlight_symbol("▸"),
-        menu_area,
+        area,
         &mut state,
     );
-
-    draw_dashboard_footer(frame, rows[3], app);
 }
 
 fn sync_change_lines(app: &App) -> Vec<Line<'static>> {
@@ -636,8 +648,6 @@ fn music_change_lines(app: &App) -> Vec<Line<'static>> {
     let additions = diff.added.len();
     let modified = diff.modified.len();
     let deletions = diff.removed.len();
-    let net = additions as i64 - deletions as i64;
-    let net_size = diff.net_bytes();
     let jobs = diff.add_files() as usize;
     let remove_files = diff.remove_files() as usize;
 
@@ -661,38 +671,11 @@ fn music_change_lines(app: &App) -> Vec<Line<'static>> {
             Span::raw(" to remove"),
         ]),
     ];
-    let net = format!(
-        "net {}{} ({}{})",
-        if net_size >= 0 { "+" } else { "−" },
-        format::human_size(net_size.unsigned_abs()),
-        if net >= 0 { "+" } else { "" },
-        plural(net, "album")
-    );
-    let drives = app.drives.view();
-    let held = report
-        .device_scans
-        .get(&drives.dest)
-        .map(|s| s.total_size())
-        .unwrap_or(0);
-    let free = || Some(drives.space(&drives.dest)?.1);
-    let budget = app
-        .config
-        .budget_bytes(drives.dest_is_internal(), held, free);
+    let budget = planned_budget(app, report);
     let planned = source_planned_bytes(plan);
     lines.push(Line::from(vec![
         label("Size"),
-        Span::styled(
-            if budget > 0 {
-                format!(
-                    "{} of {} · {net}",
-                    format::human_size(planned),
-                    format::human_size(budget)
-                )
-            } else {
-                format!("{} · {net}", format::human_size(planned))
-            },
-            fg(MUTED),
-        ),
+        Span::styled(size_words(planned, budget, diff), fg(MUTED)),
     ]));
     lines.push(Line::from(vec![
         label("Playlists"),
@@ -708,6 +691,37 @@ fn music_change_lines(app: &App) -> Vec<Line<'static>> {
         )));
     }
     lines
+}
+
+/// The most the plan may take up on the player; 0 is no limit.
+fn planned_budget(app: &App, report: &ScanReport) -> u64 {
+    let drives = app.drives.view();
+    let held = report
+        .device_scans
+        .get(&drives.dest)
+        .map(|s| s.total_size())
+        .unwrap_or(0);
+    let free = || Some(drives.space(&drives.dest)?.1);
+    app.config
+        .budget_bytes(drives.dest_is_internal(), held, free)
+}
+
+/// `40 GB of 58 GB · net +1.2 GB (+3 albums)`
+fn size_words(planned: u64, budget: u64, diff: &sync::PlanDiff) -> String {
+    let albums = diff.added.len() as i64 - diff.removed.len() as i64;
+    let bytes = diff.net_bytes();
+    let net = format!(
+        "net {}{} ({}{})",
+        if bytes >= 0 { "+" } else { "−" },
+        format::human_size(bytes.unsigned_abs()),
+        if albums >= 0 { "+" } else { "" },
+        plural(albums, "album")
+    );
+    let planned = format::human_size(planned);
+    match budget {
+        0 => format!("{planned} · {net}"),
+        most => format!("{planned} of {} · {net}", format::human_size(most)),
+    }
 }
 
 /// "Music     whole library   4 choose", or the chosen music in amber.

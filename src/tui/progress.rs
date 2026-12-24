@@ -253,100 +253,13 @@ pub(super) fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
             vec![Constraint::Length(3), Constraint::Min(3)]
         })
         .split(meters);
-    let eta = eta_label(&p);
-    let spin = spinner_frame(elapsed_ms(&p));
-    let mut title_spans = vec![
-        Span::styled(format!(" {spin} "), bold(AMBER)),
-        Span::raw(match p.kind == TaskKind::Update {
-            true => format!("{}  ", p.kind.title()),
-            false => format!("{}  →  {}  ", p.kind.title(), app.config.device_name()),
-        }),
-    ];
-    title_spans.push(Span::styled(
-        format!("{} elapsed", format::human_elapsed(elapsed_secs(&p))),
-        fg(MUTED),
-    ));
-    if let Some((text, color)) = &eta {
-        title_spans.push(Span::raw("  "));
-        title_spans.push(Span::styled(text.clone(), bold(*color)));
-    }
-    frame.render_widget(
-        Paragraph::new(Line::from(title_spans)).block(widgets::border(AMBER)),
-        meter_chunks[0],
-    );
+    draw_task_title(frame, meter_chunks[0], app, &p);
     let mut gauge_idx = 1;
     if show_dest {
-        let current = live_dest_used(&p);
-        let projected = p.dest_projected.min(p.dest_total);
-        let inner_width = meter_chunks[1].width.saturating_sub(2).max(8) as usize;
-        let overflow = p.dest_projected > p.dest_total;
-        let mut title = vec![
-            Span::raw(" dest  "),
-            Span::styled(format::human_size(current), bold(GREEN)),
-        ];
-        if p.dest_projected != current {
-            title.push(Span::raw("  →  "));
-            title.push(Span::styled(
-                format::human_size(p.dest_projected.min(p.dest_total)),
-                fg(if overflow { RED } else { theme::COMING }),
-            ));
-            title.push(Span::raw(" after"));
-        }
-        title.push(Span::raw("  /  "));
-        title.push(Span::styled(format::human_size(p.dest_total), fg(FAINT)));
-        if overflow {
-            title.push(Span::styled("  OVERFLOW", bold(RED)));
-        }
-        frame.render_widget(
-            Paragraph::new(Line::from(widgets::bar(
-                &[
-                    (share(current, p.dest_total), GREEN),
-                    (
-                        share(projected.saturating_sub(current), p.dest_total),
-                        theme::COMING,
-                    ),
-                ],
-                inner_width,
-                theme::TRACK_BG,
-            )))
-            .block(widgets::border(LINE).title(Line::from(title))),
-            meter_chunks[1],
-        );
+        draw_dest_meter(frame, meter_chunks[1], &p);
         gauge_idx = 2;
     }
-    if p.total == 0 {
-        let msg = match doing(&p) {
-            none if none.is_empty() => "please wait".to_string(),
-            message => message,
-        };
-        let loader = Line::from(vec![
-            Span::styled(format!(" {spin}  {msg}  "), bold(AMBER)),
-            Span::styled(
-                format!("{} elapsed", format::human_elapsed(elapsed_secs(&p))),
-                fg(FAINT),
-            ),
-        ]);
-        frame.render_widget(
-            Paragraph::new(loader).block(widgets::border(AMBER).title(" Loading ")),
-            meter_chunks[gauge_idx],
-        );
-    } else {
-        let ratio = (p.done as f64 / p.total as f64).clamp(0.0, 1.0);
-        let label = meter_label(&p);
-        let gauge_title = if p.message.is_empty() {
-            Line::from("")
-        } else {
-            tagged_line(&doing(&p)).style(fg(TEXT))
-        };
-        frame.render_widget(
-            Gauge::default()
-                .block(widgets::border(LINE).title(gauge_title))
-                .gauge_style(fg(AMBER).bg(theme::TRACK_BG))
-                .ratio(ratio)
-                .label(label),
-            meter_chunks[gauge_idx],
-        );
-    }
+    draw_task_meter(frame, meter_chunks[gauge_idx], &p);
     let recent: Vec<Line> = p
         .lines
         .iter()
@@ -365,58 +278,169 @@ pub(super) fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         )),
         logs_area,
     );
-    if let (Some(art_area), true) = (art_area, indexing) {
-        let block = widgets::border(LINE);
-        let inner = block.inner(art_area);
-        frame.render_widget(block, art_area);
+    match art_area {
+        Some(area) if indexing => draw_ferry(frame, area, &p),
+        Some(area) => draw_art(frame, area, app, &p),
+        None => {}
+    }
+}
+
+/// What runs, for which player, for how long now and how much longer.
+fn draw_task_title(frame: &mut Frame, area: Rect, app: &App, p: &Progress) {
+    let eta = eta_label(p);
+    let spin = spinner_frame(elapsed_ms(p));
+    let mut title_spans = vec![
+        Span::styled(format!(" {spin} "), bold(AMBER)),
+        Span::raw(match p.kind == TaskKind::Update {
+            true => format!("{}  ", p.kind.title()),
+            false => format!("{}  →  {}  ", p.kind.title(), app.config.device_name()),
+        }),
+    ];
+    title_spans.push(Span::styled(
+        format!("{} elapsed", format::human_elapsed(elapsed_secs(p))),
+        fg(MUTED),
+    ));
+    if let Some((text, color)) = &eta {
+        title_spans.push(Span::raw("  "));
+        title_spans.push(Span::styled(text.clone(), bold(*color)));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(title_spans)).block(widgets::border(AMBER)),
+        area,
+    );
+}
+
+/// How full the player is, and will be.
+fn draw_dest_meter(frame: &mut Frame, area: Rect, p: &Progress) {
+    let current = live_dest_used(p);
+    let projected = p.dest_projected.min(p.dest_total);
+    let inner_width = area.width.saturating_sub(2).max(8) as usize;
+    let overflow = p.dest_projected > p.dest_total;
+    let mut title = vec![
+        Span::raw(" dest  "),
+        Span::styled(format::human_size(current), bold(GREEN)),
+    ];
+    if p.dest_projected != current {
+        title.push(Span::raw("  →  "));
+        title.push(Span::styled(
+            format::human_size(p.dest_projected.min(p.dest_total)),
+            fg(if overflow { RED } else { theme::COMING }),
+        ));
+        title.push(Span::raw(" after"));
+    }
+    title.push(Span::raw("  /  "));
+    title.push(Span::styled(format::human_size(p.dest_total), fg(FAINT)));
+    if overflow {
+        title.push(Span::styled("  OVERFLOW", bold(RED)));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(widgets::bar(
+            &[
+                (share(current, p.dest_total), GREEN),
+                (
+                    share(projected.saturating_sub(current), p.dest_total),
+                    theme::COMING,
+                ),
+            ],
+            inner_width,
+            theme::TRACK_BG,
+        )))
+        .block(widgets::border(LINE).title(Line::from(title))),
+        area,
+    );
+}
+
+/// How far the task is, once it knows how much there is.
+fn draw_task_meter(frame: &mut Frame, area: Rect, p: &Progress) {
+    if p.total == 0 {
+        let msg = match doing(p) {
+            none if none.is_empty() => "please wait".to_string(),
+            message => message,
+        };
+        let spin = spinner_frame(elapsed_ms(p));
+        let loader = Line::from(vec![
+            Span::styled(format!(" {spin}  {msg}  "), bold(AMBER)),
+            Span::styled(
+                format!("{} elapsed", format::human_elapsed(elapsed_secs(p))),
+                fg(FAINT),
+            ),
+        ]);
         frame.render_widget(
-            ferry::Ferry {
-                ms: elapsed_ms(&p) as u64,
-                cargo: if p.kind.is_likes() {
-                    ferry::Cargo::Covers(&p.covers)
-                } else {
-                    ferry::Cargo::Crates
-                },
+            Paragraph::new(loader).block(widgets::border(AMBER).title(" Loading ")),
+            area,
+        );
+    } else {
+        let ratio = (p.done as f64 / p.total as f64).clamp(0.0, 1.0);
+        let label = meter_label(p);
+        let gauge_title = if p.message.is_empty() {
+            Line::from("")
+        } else {
+            tagged_line(&doing(p)).style(fg(TEXT))
+        };
+        frame.render_widget(
+            Gauge::default()
+                .block(widgets::border(LINE).title(gauge_title))
+                .gauge_style(fg(AMBER).bg(theme::TRACK_BG))
+                .ratio(ratio)
+                .label(label),
+            area,
+        );
+    }
+}
+
+fn draw_ferry(frame: &mut Frame, area: Rect, p: &Progress) {
+    let block = widgets::border(LINE);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    frame.render_widget(
+        ferry::Ferry {
+            ms: elapsed_ms(p) as u64,
+            cargo: if p.kind.is_likes() {
+                ferry::Cargo::Covers(&p.covers)
+            } else {
+                ferry::Cargo::Crates
+            },
+        },
+        inner,
+    );
+}
+
+/// Album art while files go by; night music for anything else.
+fn draw_art(frame: &mut Frame, area: Rect, app: &App, p: &Progress) {
+    let path = current_audio_path(app.drives.view(), &p.message);
+    let block = widgets::border(LINE);
+    let block = if path.is_some() {
+        block.title(" art ")
+    } else {
+        block
+    };
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if let Some(path) = path {
+        prepare_art(app, &path, inner.width, inner.height);
+        let cache = app.caches.art.lock().unwrap();
+        let landing = p.album_run.landing(&p.copy_plan, p.done);
+        let since = cache
+            .changed_at
+            .map(|t| clock::since(t).as_millis() as u64)
+            .unwrap_or(u64::MAX);
+        let shown = cache
+            .raster
+            .as_ref()
+            .map(|art| rain::frame(art, cache.prev.as_ref(), landing, since, cache.seed));
+        frame.render_widget(
+            ArtView {
+                raster: shown.as_ref(),
             },
             inner,
         );
-    } else if let Some(art_area) = art_area {
-        let path = current_audio_path(app.drives.view(), &p.message);
-        let block = widgets::border(LINE);
-        // Album art while files go by; night music for anything else.
-        let block = if path.is_some() {
-            block.title(" art ")
-        } else {
-            block
-        };
-        let inner = block.inner(art_area);
-        frame.render_widget(block, art_area);
-        if let Some(path) = path {
-            prepare_art(app, &path, inner.width, inner.height);
-            let cache = app.caches.art.lock().unwrap();
-            let landing = p.album_run.landing(&p.copy_plan, p.done);
-            let since = cache
-                .changed_at
-                .map(|t| clock::since(t).as_millis() as u64)
-                .unwrap_or(u64::MAX);
-            let shown = cache
-                .raster
-                .as_ref()
-                .map(|art| rain::frame(art, cache.prev.as_ref(), landing, since, cache.seed));
-            frame.render_widget(
-                ArtView {
-                    raster: shown.as_ref(),
-                },
-                inner,
-            );
-        } else {
-            frame.render_widget(
-                night::NightMusic {
-                    scene: night_scene(&p),
-                },
-                inner,
-            );
-        }
+    } else {
+        frame.render_widget(
+            night::NightMusic {
+                scene: night_scene(p),
+            },
+            inner,
+        );
     }
 }
 

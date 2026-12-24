@@ -506,19 +506,7 @@ pub(super) fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
     );
     app.caches.devices_grid.set(grid);
     let pages = entries.len().div_ceil(grid.page());
-    let mut hint = vec![
-        Span::raw(if grid.rows > 1 {
-            " ←→↑↓ move"
-        } else {
-            " ←→ move"
-        }),
-        Span::raw(if pages > 1 { "   pgup/pgdn page" } else { "" }),
-        Span::raw("   ⏎ use this player   c copy its music here   r rescan   esc back"),
-    ];
-    if !app.toast.is_empty() {
-        hint.push(Span::styled(format!("   {}", app.toast), fg(AMBER)));
-    }
-    frame.render_widget(Paragraph::new(Line::from(hint)), chunks[2]);
+    draw_devices_keys(frame, chunks[2], app, grid.rows > 1, pages > 1);
     if entries.is_empty() {
         frame.render_widget(
             Paragraph::new("No players found. Plug in a Walkman or iPod and press r."),
@@ -549,92 +537,124 @@ pub(super) fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
     }
     let Some(tiles) = tiles else {
         let lines: Vec<Line> = on_page()
-            .map(|(i, e)| {
-                let icon = if e.kind == walkman::KIND_IPOD {
-                    "◉"
-                } else {
-                    "▮"
-                };
-                let marker = widgets::pointer(i == selected);
-                Line::from(vec![
-                    Span::raw(marker),
-                    Span::styled(
-                        format!("{icon} "),
-                        fg(if e.device.is_some() {
-                            kind_accent(&e.kind)
-                        } else {
-                            terminal::FAINT
-                        }),
-                    ),
-                    Span::styled(
-                        format!("{}{}  ", e.name, if e.active { " ●" } else { "" }),
-                        if i == selected {
-                            fg(terminal::HERE)
-                        } else {
-                            Style::default()
-                        },
-                    ),
-                    Span::styled(
-                        sprites::device_label(&e.kind, &e.model, &e.firmware),
-                        fg(terminal::FAINT),
-                    ),
-                ])
-            })
+            .map(|(i, entry)| player_line(entry, i == selected))
             .collect();
         frame.render_widget(Paragraph::new(lines), inner);
         return;
     };
     for (slot, (i, entry)) in on_page().enumerate() {
         let card = tiles.place(inner, slot);
-        let border = if i == selected {
-            AMBER
-        } else if entry.active {
-            terminal::OK
+        draw_tile(frame, card, entry, i == selected, tiles.sprite, pictures);
+    }
+}
+
+fn draw_devices_keys(frame: &mut Frame, area: Rect, app: &App, rows: bool, pages: bool) {
+    let mut hint = vec![
+        Span::raw(if rows {
+            " ←→↑↓ move"
         } else {
-            terminal::FAINT
+            " ←→ move"
+        }),
+        Span::raw(if pages { "   pgup/pgdn page" } else { "" }),
+        Span::raw("   ⏎ use this player   c copy its music here   r rescan   esc back"),
+    ];
+    if !app.toast.is_empty() {
+        hint.push(Span::styled(format!("   {}", app.toast), fg(AMBER)));
+    }
+    frame.render_widget(Paragraph::new(Line::from(hint)), area);
+}
+
+/// A player on a screen too small for tiles.
+fn player_line(e: &DeviceEntry, here: bool) -> Line<'static> {
+    let icon = if e.kind == walkman::KIND_IPOD {
+        "◉"
+    } else {
+        "▮"
+    };
+    let marker = widgets::pointer(here);
+    Line::from(vec![
+        Span::raw(marker),
+        Span::styled(
+            format!("{icon} "),
+            fg(if e.device.is_some() {
+                kind_accent(&e.kind)
+            } else {
+                terminal::FAINT
+            }),
+        ),
+        Span::styled(
+            format!("{}{}  ", e.name, if e.active { " ●" } else { "" }),
+            if here {
+                fg(terminal::HERE)
+            } else {
+                Style::default()
+            },
+        ),
+        Span::styled(
+            sprites::device_label(&e.kind, &e.model, &e.firmware),
+            fg(terminal::FAINT),
+        ),
+    ])
+}
+
+/// A player's tile: its picture (or, where the terminal shows none, a sprite
+/// `sprite` pixels high) over its name and what it is.
+fn draw_tile(
+    frame: &mut Frame,
+    card: Rect,
+    entry: &DeviceEntry,
+    here: bool,
+    sprite: usize,
+    pictures: bool,
+) {
+    let border = if here {
+        AMBER
+    } else if entry.active {
+        terminal::OK
+    } else {
+        terminal::FAINT
+    };
+    let card_block = widgets::border(border);
+    let body = card_block.inner(card);
+    frame.render_widget(card_block, card);
+    let sprite_h = sprite as u16 / 2;
+    let connected = entry.device.is_some();
+    let art = sprites::picture(&entry.kind, &entry.model);
+    if pictures {
+        // The PNG itself, as wide as its shape needs at this height.
+        let cols = (f64::from(sprite_h) * sprites::aspect(art) / CELL_ASPECT.get())
+            .round()
+            .clamp(1.0, f64::from(body.width)) as u16;
+        let placement = crate::termimg::Placement {
+            image: image_id(art, connected),
+            x: body.x + (body.width - cols) / 2,
+            y: body.y,
+            cols,
+            rows: sprite_h,
         };
-        let card_block = widgets::border(border);
-        let body = card_block.inner(card);
-        frame.render_widget(card_block, card);
-        let sprite_h = tiles.sprite as u16 / 2;
-        let connected = entry.device.is_some();
-        let art = sprites::picture(&entry.kind, &entry.model);
-        if pictures {
-            // The PNG itself, as wide as its shape needs at this height.
-            let cols = (f64::from(sprite_h) * sprites::aspect(art) / CELL_ASPECT.get())
-                .round()
-                .clamp(1.0, f64::from(body.width)) as u16;
-            let placement = crate::termimg::Placement {
-                image: image_id(art, connected),
-                x: body.x + (body.width - cols) / 2,
-                y: body.y,
-                cols,
-                rows: sprite_h,
-            };
-            PLACEMENTS.with_borrow_mut(|p| p.push((placement, art.to_string(), connected)));
-        } else {
-            frame.render_widget(
-                SpriteView {
-                    kind: art,
-                    connected,
-                    height: tiles.sprite,
-                },
-                Rect {
-                    height: sprite_h,
-                    ..body
-                },
-            );
-        }
-        let text = Rect {
-            y: body.bottom() - tiles::TEXT_H,
-            height: tiles::TEXT_H,
-            ..body
-        };
+        PLACEMENTS.with_borrow_mut(|p| p.push((placement, art.to_string(), connected)));
+    } else {
         frame.render_widget(
-            Paragraph::new(device_card_lines(entry, text.width as usize)),
-            text,
+            SpriteView {
+                kind: art,
+                connected,
+                height: sprite,
+            },
+            Rect {
+                height: sprite_h,
+                ..body
+            },
         );
     }
+    let text = Rect {
+        y: body.bottom() - tiles::TEXT_H,
+        height: tiles::TEXT_H,
+        ..body
+    };
+    frame.render_widget(
+        Paragraph::new(device_card_lines(entry, text.width as usize)),
+        text,
+    );
 }
 
 #[cfg(test)]
