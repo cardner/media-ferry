@@ -262,7 +262,14 @@ pub(super) fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
     draw_task_meter(frame, meter_chunks[gauge_idx], &p);
     // Newest first, so the current file stays under the bar that names it and
     // a short box cuts off the oldest.
-    let rows = logs_area.height.saturating_sub(2) as usize;
+    let block = widgets::feed(
+        match p.kind == TaskKind::Update {
+            true => "recent — esc cancel",
+            false => "recent — q quit",
+        },
+        LINE,
+    );
+    let rows = block.inner(logs_area).height as usize;
     let recent: Vec<Line> = p
         .lines
         .iter()
@@ -270,16 +277,7 @@ pub(super) fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         .take(rows)
         .map(|s| tagged_line(s))
         .collect();
-    frame.render_widget(
-        Paragraph::new(recent).block(widgets::panel(
-            match p.kind == TaskKind::Update {
-                true => "recent — esc cancel",
-                false => "recent — q quit",
-            },
-            LINE,
-        )),
-        logs_area,
-    );
+    frame.render_widget(Paragraph::new(recent).block(block), logs_area);
     match art_area {
         Some(area) if indexing => draw_ferry(frame, area, &p),
         Some(area) => draw_art(frame, area, app, &p),
@@ -592,6 +590,26 @@ mod tests {
         let (short, tall) = (recent_files(24).len(), recent_files(50).len());
         assert_eq!(tall - short, 50 - 24, "every added row shows a file");
         assert!(tall > 16);
+    }
+
+    #[test]
+    fn a_blank_row_is_above_the_newest_file() {
+        let mut app = App::new();
+        app.screen = Screen::Loading;
+        app.busy = true;
+        for i in 1..=60 {
+            note(&app.progress, &format!("- file {i:02}"), i, 60);
+        }
+        for height in [16, 24, 50] {
+            // too narrow for a picture beside the list
+            let screen = crate::tui::testing::render(&app, 50, height);
+            let rows: Vec<&str> = screen
+                .lines()
+                .skip_while(|row| !row.contains("recent"))
+                .collect();
+            assert_eq!(rows[1].trim_matches(['│', ' ']), "", "{screen}");
+            assert!(rows[2].contains("- file 60"), "{screen}");
+        }
     }
 
     fn indexing_screen(width: u16) -> String {

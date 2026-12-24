@@ -136,6 +136,12 @@ pub fn panel(title: &str, accent: Color) -> Block<'static> {
     }
 }
 
+/// A [`panel`] for a list with the newest line at the top: a blank row keeps
+/// that line off the title.
+pub fn feed(title: &str, accent: Color) -> Block<'static> {
+    panel(title, accent).padding(Padding::new(1, 1, 1, 0))
+}
+
 // ---------------------------------------------------------------- lists
 
 /// Before a row of a list.

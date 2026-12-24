@@ -18,6 +18,8 @@ pub(super) struct TextView {
     pub(super) title: String,
     pub(super) rows: Vec<String>,
     pub(super) scroll: usize,
+    /// A finished task's log, the newest line at the top.
+    pub(super) feed: bool,
 }
 
 impl App {
@@ -26,8 +28,15 @@ impl App {
             title: title.into(),
             rows: cap_text_rows(rows),
             scroll: 0,
+            feed: false,
         };
         self.screen = Screen::Text;
+    }
+
+    /// The log of a finished task, the last thing done first.
+    pub(super) fn show_log(&mut self, title: &str, logs: Vec<String>) {
+        self.show_text(title, newest_first(logs));
+        self.text.feed = true;
     }
 
     pub(super) fn handle_text(&mut self, code: KeyCode) {
@@ -59,10 +68,12 @@ pub(super) fn draw_text(frame: &mut Frame, area: Rect, app: &App) {
         .iter()
         .map(|s| tagged_line(s))
         .collect();
+    let block = match app.text.feed {
+        true => widgets::feed("", LINE),
+        false => widgets::panel("", LINE),
+    };
     frame.render_widget(
-        Paragraph::new(body)
-            .wrap(Wrap { trim: false })
-            .block(widgets::panel("", LINE)),
+        Paragraph::new(body).wrap(Wrap { trim: false }).block(block),
         chunks[2],
     );
     widgets::footer(
@@ -87,7 +98,7 @@ fn with_details(rows: Vec<String>) -> Vec<Vec<String>> {
 
 /// The log of a finished task in the order of the list shown while it ran:
 /// the last thing done first. Details stay under the line they belong to.
-pub(super) fn newest_first(logs: Vec<String>) -> Vec<String> {
+fn newest_first(logs: Vec<String>) -> Vec<String> {
     with_details(logs).into_iter().rev().flatten().collect()
 }
 
@@ -186,6 +197,21 @@ mod tests {
                 "- A/x/1.flac",
             ]
         );
+    }
+
+    #[test]
+    fn only_a_finished_log_has_a_blank_row_above_its_first_line() {
+        let first_row = |app: &App| {
+            let screen = crate::tui::testing::render(app, 60, 24);
+            let mut rows = screen.lines().skip_while(|row| !row.starts_with('┌'));
+            rows.nth(1).unwrap().trim_matches(['│', ' ']).to_string()
+        };
+        let mut app = App::new();
+        app.show_log("Sync complete", lines(&["- A/1.flac", "+ B/2.flac"]));
+        assert_eq!(first_row(&app), "");
+        // the page is not a feed any more
+        app.show_text("Scrobbles", lines(&["3 pending"]));
+        assert_eq!(first_row(&app), "3 pending");
     }
 
     #[test]
