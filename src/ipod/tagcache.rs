@@ -84,7 +84,7 @@ fn i32_at(b: &[u8], at: usize) -> Option<i32> {
 }
 
 fn rockbox_dir(root: &Path) -> Option<PathBuf> {
-    crate::walkman::child_named(root, ".rockbox")
+    crate::storage::volume::child_named(root, ".rockbox")
 }
 
 /// Whether the iPod has a RockWheel library database to read.

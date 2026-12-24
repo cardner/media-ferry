@@ -48,7 +48,7 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
         // one made by an older version; never a folder that is not the app's
         if dir
             .file_name()
-            .is_some_and(|n| n == crate::walkman::APP_TITLE)
+            .is_some_and(|n| n == crate::channel::APP_TITLE)
         {
             let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
         }
@@ -107,7 +107,7 @@ mod tests {
     #[test]
     fn only_the_owner_can_read_it() {
         let tmp = tempfile::tempdir().unwrap();
-        let app = tmp.path().join(crate::walkman::APP_TITLE);
+        let app = tmp.path().join(crate::channel::APP_TITLE);
         std::fs::create_dir(&app).unwrap();
         std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
         // a leftover anyone can read must not lend its permissions

@@ -6,8 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::storage;
-use crate::walkman;
+use crate::storage::{self, volume};
 
 pub const CONTROL_DIR: &str = "iPod_Control";
 pub const ITUNES_DIR: &str = "iPod_Control/iTunes";
@@ -23,7 +22,7 @@ pub fn ipod_layout(dest: &str) -> Option<(PathBuf, String)> {
     if dest.is_empty() || storage::is_remote(dest) {
         return None;
     }
-    let root = PathBuf::from(walkman::volume_root(dest));
+    let root = PathBuf::from(volume::volume_root(dest));
     if !is_ipod_root(&root) {
         return None;
     }
@@ -35,7 +34,7 @@ pub fn ipod_layout(dest: &str) -> Option<(PathBuf, String)> {
     let mut parts: Vec<String> = Vec::new();
     for comp in rel.components() {
         let name = comp.as_os_str().to_string_lossy().into_owned();
-        on_disk = walkman::child_named(&on_disk, &name).unwrap_or_else(|| on_disk.join(&name));
+        on_disk = volume::child_named(&on_disk, &name).unwrap_or_else(|| on_disk.join(&name));
         parts.push(
             on_disk
                 .file_name()
@@ -180,7 +179,7 @@ impl RockboxInfo {
 
 /// The Rockbox build installed on the iPod, if any (`.rockbox/rockbox-info.txt`).
 pub fn rockbox_info(root: &Path) -> Option<RockboxInfo> {
-    let dir = crate::walkman::child_named(root, ".rockbox")?;
+    let dir = crate::storage::volume::child_named(root, ".rockbox")?;
     std::fs::read_to_string(dir.join("rockbox-info.txt"))
         .ok()
         .map(|t| RockboxInfo::parse(&t))
@@ -189,7 +188,7 @@ pub fn rockbox_info(root: &Path) -> Option<RockboxInfo> {
 /// RockWheel's own files, for a build older than 3.0 whose rockbox-info.txt
 /// has no `Distribution:` line (named in RockWheel's install.sh).
 fn has_rockwheel_state(root: &Path) -> bool {
-    let Some(dir) = crate::walkman::child_named(root, ".rockbox") else {
+    let Some(dir) = crate::storage::volume::child_named(root, ".rockbox") else {
         return false;
     };
     ["itunesdb_ids.dat", "health.log"]
@@ -210,7 +209,7 @@ pub fn detect_firmware_uncached(root: &Path) -> crate::ipod::Firmware {
     } else if has_repriseos(root) {
         Firmware::RepriseOs
     } else if info.is_some()
-        || crate::walkman::child_named(root, ".rockbox").is_some_and(|d| d.is_dir())
+        || crate::storage::volume::child_named(root, ".rockbox").is_some_and(|d| d.is_dir())
     {
         Firmware::Rockbox
     } else {

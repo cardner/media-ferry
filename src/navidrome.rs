@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::credentials::Credentials;
+use crate::credentials::{navidrome_base, Credentials};
 use crate::likes::{Entry, LibraryIndex};
 use crate::sync::config::AppConfig;
 use crate::util::http;
@@ -41,16 +41,6 @@ pub fn configured(config: &AppConfig) -> bool {
 }
 
 // ── Subsonic API ───────────────────────────────────────────────
-
-pub(crate) fn base_url(url: &str) -> String {
-    let text = url.trim().trim_end_matches('/');
-    let text = text.strip_suffix("/rest").unwrap_or(text);
-    if text.is_empty() || text.starts_with("http://") || text.starts_with("https://") {
-        text.to_string()
-    } else {
-        format!("http://{text}")
-    }
-}
 
 fn encode(value: &str) -> String {
     let mut out = String::new();
@@ -163,7 +153,7 @@ fn call(creds: &Credentials, method: &str, extra: &str) -> Result<Value, String>
     creds.set(field, &secret.map_err(|e| format!("Navidrome: {e}"))?);
     let url = format!(
         "{}/rest/{method}?{}{extra}",
-        base_url(&creds.navidrome_url),
+        navidrome_base(&creds.navidrome_url),
         auth_query(&creds, &new_salt())
     );
     get(&url).map_err(|e| e.to_string())
@@ -208,7 +198,7 @@ fn key_problem(e: ApiError) -> KeyProblem {
 /// (`getOpenSubsonicExtensions` needs no auth), then `tokenInfo` names the
 /// key's user.
 pub fn check_api_key(url: &str, key: &str) -> Result<String, KeyProblem> {
-    let base = base_url(url);
+    let base = navidrome_base(url);
     let common = format!("v={API_VERSION}&c={CLIENT}&f=json");
     match get(&format!("{base}/rest/getOpenSubsonicExtensions?{common}")) {
         Ok(resp) if supports_api_keys(&resp) => {}
@@ -382,7 +372,10 @@ mod tests {
         assert!(q.contains("t=26719a1196d2a940705a59634eb18eab"), "{q}");
         assert!(q.contains("u=joe%20user&"), "{q}");
         assert!(!q.contains("sesame"));
-        assert_eq!(base_url("nd.local:4533/rest/"), "http://nd.local:4533");
+        assert_eq!(
+            navidrome_base("nd.local:4533/rest/"),
+            "http://nd.local:4533"
+        );
     }
 
     #[test]

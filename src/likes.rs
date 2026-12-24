@@ -14,7 +14,7 @@ use crate::credentials::{self, Credentials};
 use crate::keys as audio_keys;
 use crate::listenbrainz::{self, LbError, Listen, ListenBrainz};
 use crate::paths;
-use crate::storage;
+use crate::storage::{self, volume};
 use crate::sync::config::AppConfig;
 use crate::sync::result::SyncResult;
 use crate::util::clock;
@@ -513,10 +513,10 @@ impl LikesConfig {
             .active_profile()
             .is_some_and(|p| p.allow_same_volume);
         if config.internal_root.is_empty() {
-            config.internal_root = walkman::volume_root(&settings.internal_drive());
+            config.internal_root = volume::volume_root(&settings.internal_drive());
         }
         if config.sd_root.is_empty() {
-            config.sd_root = walkman::volume_root(&settings.sd_drive());
+            config.sd_root = volume::volume_root(&settings.sd_drive());
         }
         credentials::import_first_run(&config.internal_root, &config.sd_root);
         config
@@ -2178,7 +2178,7 @@ pub struct Session {
 impl Session {
     pub fn new() -> Self {
         let _span = crate::trace::span("likes.session_new");
-        paths::load_dotenv();
+        crate::credentials::load_dotenv();
         let config = LikesConfig::load();
         let mut state = State::load(&paths::likes_state_path());
         if state.migrate_legacy_device_snapshot(&config.device_id) {
@@ -2452,7 +2452,7 @@ pub fn list_scrobble_files(config: &AppConfig) -> Vec<ScrobbleFile> {
         if root.is_empty() {
             continue;
         }
-        let vol = walkman::volume_root(&root);
+        let vol = volume::volume_root(&root);
         for name in [".scrobbler.log", "scrobble.logs"] {
             let path = storage::join(&vol, &[name]);
             if storage::exists(&path) {

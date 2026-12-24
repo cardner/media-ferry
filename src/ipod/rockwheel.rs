@@ -35,10 +35,10 @@ pub fn migrate_out_of_control(
     library: &[String],
     logs: &mut Vec<String>,
 ) -> Vec<(String, String)> {
-    let Some(control) = crate::walkman::child_named(root, "iPod_Control") else {
+    let Some(control) = crate::storage::volume::child_named(root, "iPod_Control") else {
         return Vec::new();
     };
-    let Some(old_music) = crate::walkman::child_named(&control, "Music") else {
+    let Some(old_music) = crate::storage::volume::child_named(&control, "Music") else {
         return Vec::new();
     };
     let old_music_s = old_music.to_string_lossy().into_owned();
@@ -175,7 +175,7 @@ fn repoint_playlists(
     }
     let abs_prefix = format!("/{}/", from.to_ascii_lowercase());
     let mut changed = 0;
-    if let Some(dir) = crate::walkman::child_named(root, super::PLAYLISTS) {
+    if let Some(dir) = crate::storage::volume::child_named(root, super::PLAYLISTS) {
         for file in storage::playlist_files(&dir) {
             let rewrite = |entry: &str| {
                 let lower = entry.to_ascii_lowercase();

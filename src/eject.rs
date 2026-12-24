@@ -12,10 +12,10 @@
 //!   Explorer, needs no admin rights and also releases the USB device; the verb
 //!   returns nothing, so success is judged by the drive going away.
 
-use crate::storage;
+use crate::storage::volume::{find_mount, parse_proc_mounts, MountEntry};
+use crate::storage::{self, volume};
 use crate::sync::config::AppConfig;
 use crate::util::ProgressFn;
-use crate::walkman;
 use std::process::Command;
 
 /// One mounted volume of the player.
@@ -59,7 +59,7 @@ pub fn pick_volumes(
         if music.trim().is_empty() {
             continue;
         }
-        let root = walkman::volume_root(music);
+        let root = volume::volume_root(music);
         if root.is_empty() || !mounted(&root) {
             continue;
         }
@@ -185,65 +185,6 @@ fn eject_macos(v: &Volume, logs: &mut Vec<String>) -> bool {
 }
 
 // ---------------------------------------------------------------- Linux
-
-/// One line of `/proc/mounts`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MountEntry {
-    pub device: String,
-    pub mount: String,
-}
-
-/// Undo the octal escapes `/proc/mounts` uses for space, tab, newline, `\`.
-fn unescape_mount(field: &str) -> String {
-    let bytes = field.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 4 <= bytes.len() {
-            let oct = &bytes[i + 1..i + 4];
-            if oct.iter().all(|b| (b'0'..=b'7').contains(b)) {
-                let n = oct
-                    .iter()
-                    .fold(0u32, |acc, b| acc * 8 + u32::from(b - b'0'));
-                if let Ok(n) = u8::try_from(n) {
-                    out.push(n);
-                    i += 4;
-                    continue;
-                }
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-pub fn parse_proc_mounts(text: &str) -> Vec<MountEntry> {
-    text.lines()
-        .filter_map(|line| {
-            let mut fields = line.split_whitespace();
-            let device = fields.next()?;
-            let mount = fields.next()?;
-            Some(MountEntry {
-                device: unescape_mount(device),
-                mount: unescape_mount(mount),
-            })
-        })
-        .collect()
-}
-
-/// The mount holding `path`: the longest mount point that is `path` or a parent of it.
-pub fn find_mount<'a>(mounts: &'a [MountEntry], path: &str) -> Option<&'a MountEntry> {
-    let path = path.trim_end_matches('/');
-    let path = if path.is_empty() { "/" } else { path };
-    mounts
-        .iter()
-        .filter(|m| {
-            let mp = m.mount.trim_end_matches('/');
-            mp.is_empty() || path == mp || path.starts_with(&format!("{mp}/"))
-        })
-        .max_by_key(|m| m.mount.len())
-}
 
 /// Never unmount the system's own file systems.
 pub fn linux_mount_is_safe(entry: &MountEntry) -> bool {

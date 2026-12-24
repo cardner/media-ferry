@@ -9,7 +9,7 @@ use crate::catalog::{self, Catalog, FileRow, RefreshOpts};
 use crate::ipod::device::ipod_layout;
 use crate::manifest::Manifest;
 use crate::playlists::{library_playlist_files, playlist_tracks, MANAGED_PLAYLISTS};
-use crate::storage;
+use crate::storage::{self, volume};
 use crate::target;
 use crate::util::{atomic, clock, format, ProgressFn};
 use crate::walkman;
@@ -139,7 +139,7 @@ pub fn resolve_source_folders(source_dir: &str) -> HashSet<String> {
             // a copy a sync made; only a folder of that name is looked into,
             // as each look is a request to a share
             if storage::is_ignored_dir(&name)
-                || (name.eq_ignore_ascii_case("music") && target::is_synced_copy(&entry.path()))
+                || (name.eq_ignore_ascii_case("music") && storage::is_synced_copy(&entry.path()))
             {
                 continue;
             }
@@ -2732,7 +2732,7 @@ pub fn write_playlist_files(config: &AppConfig, plan: &LibraryPlan) -> Vec<Strin
             }
         }
         if config.is_cinder() {
-            let root = walkman::volume_root(drive);
+            let root = volume::volume_root(drive);
             let cinder = storage::join(&root, &["cinder_playlists", name]);
             let prefix = if config.dest_is_internal() {
                 "/MUSIC/"
@@ -2780,7 +2780,7 @@ fn forget_library_playlists(config: &AppConfig, plan: &LibraryPlan) -> Vec<Strin
         return Vec::new();
     }
     let dest = config.dest_drive();
-    let root = walkman::volume_root(&dest);
+    let root = volume::volume_root(&dest);
     let record = storage::join(&root, &[LIBRARY_PLAYLISTS]);
     let before: Vec<String> = storage::read_text(&record)
         .ok()
@@ -2820,7 +2820,7 @@ fn write_remote_playlists(config: &AppConfig, plan: &LibraryPlan) -> Vec<String>
         return Vec::new();
     };
     let dest = config.dest_drive();
-    let root = walkman::volume_root(&dest);
+    let root = volume::volume_root(&dest);
     let record = storage::join(&root, &[CHOSEN_PLAYLISTS]);
     let before: Vec<String> = storage::read_text(&record)
         .ok()
@@ -3018,7 +3018,7 @@ fn ipod_refusal(config: &AppConfig) -> Option<String> {
     if !config.is_ipod() || dest.is_empty() || storage::is_remote(&dest) {
         return None;
     }
-    let root = walkman::volume_root(&dest);
+    let root = volume::volume_root(&dest);
     let root = Path::new(&root);
     let profile = config.settings.active_profile();
     let setting = profile.map_or("", |p| p.ipod_firmware.trim());
@@ -3433,7 +3433,7 @@ pub fn write_ipod_database(
         result.log(why);
         return;
     }
-    let root = walkman::volume_root(&dest);
+    let root = volume::volume_root(&dest);
     let root_path = std::path::Path::new(&root);
     if !crate::ipod::device::is_ipod_root(root_path) {
         result.log(format!(
@@ -3617,7 +3617,7 @@ pub fn rebuild_ipod_database(config: &AppConfig, progress: ProgressFn) -> SyncRe
         result.log("iPod not connected");
         return result;
     }
-    if !crate::ipod::device::is_ipod_root(std::path::Path::new(&walkman::volume_root(
+    if !crate::ipod::device::is_ipod_root(std::path::Path::new(&volume::volume_root(
         &config.dest_drive(),
     ))) {
         result.failed += 1;

@@ -73,6 +73,61 @@ pub fn is_account_var(name: &str) -> bool {
     FIELDS.iter().any(|(_, env, _)| *env == name)
 }
 
+/// Reads account variables from `.env` into the environment, where they are not
+/// set already. Only those: a file must not choose which programs run or where
+/// other files are (`SONY_SYNC_ADB`, `SONY_SYNC_CREDENTIALS`, …).
+pub fn load_dotenv() {
+    let Ok(text) = std::fs::read_to_string(crate::paths::env_path()) else {
+        return;
+    };
+    for (key, value) in parse_dotenv(&text) {
+        if std::env::var_os(&key).is_none() {
+            std::env::set_var(key, value);
+        }
+    }
+}
+
+fn parse_dotenv(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.split_once('='))
+        .map(|(key, value)| (key.trim(), value.trim()))
+        .filter(|(key, _)| is_account_var(key))
+        .map(|(key, value)| {
+            let bare = ['"', '\'']
+                .iter()
+                .find_map(|q| value.strip_prefix(*q)?.strip_suffix(*q))
+                .unwrap_or(value);
+            (key.to_string(), bare.to_string())
+        })
+        .collect()
+}
+
+/// AudioMuse's address, from what was typed.
+pub(crate) fn audiomuse_base(url: &str) -> String {
+    let text = url.trim().trim_end_matches('/');
+    if text.is_empty() {
+        return String::new();
+    }
+    if text.starts_with("http://") || text.starts_with("https://") {
+        text.to_string()
+    } else {
+        format!("http://{text}")
+    }
+}
+
+/// Navidrome's address, from what was typed.
+pub(crate) fn navidrome_base(url: &str) -> String {
+    let text = url.trim().trim_end_matches('/');
+    let text = text.strip_suffix("/rest").unwrap_or(text);
+    if text.is_empty() || text.starts_with("http://") || text.starts_with("https://") {
+        text.to_string()
+    } else {
+        format!("http://{text}")
+    }
+}
+
 /// Each server's address, and the secrets sent to it.
 const SERVERS: [(&str, &[&str]); 3] = [
     ("listenbrainz_url", &["listenbrainz_token"]),
@@ -167,7 +222,7 @@ impl Credentials {
             }
         }
         match dirs::config_dir() {
-            Some(dir) => dir.join(crate::walkman::APP_TITLE).join("credentials.json"),
+            Some(dir) => dir.join(crate::channel::APP_TITLE).join("credentials.json"),
             None => crate::paths::data_root().join(".credentials.json"),
         }
     }
@@ -419,8 +474,8 @@ impl Credentials {
         // as it is used: these two take an address without a scheme as http
         let address = self.get(url_field);
         let address = match url_field {
-            "navidrome_url" => crate::navidrome::base_url(address),
-            "audiomuse_url" => crate::audiomuse::normalize_base(address),
+            "navidrome_url" => navidrome_base(address),
+            "audiomuse_url" => audiomuse_base(address),
             _ => address.trim().to_string(),
         };
         secret
@@ -516,7 +571,7 @@ fn old_path() -> Option<PathBuf> {
     if std::env::var("SONY_SYNC_CREDENTIALS").is_ok_and(|v| !v.trim().is_empty()) {
         return None;
     }
-    let dir = dirs::config_dir()?.join(crate::walkman::OLD_APP_TITLE);
+    let dir = dirs::config_dir()?.join(crate::channel::OLD_APP_TITLE);
     Some(dir.join("credentials.json"))
 }
 
@@ -613,6 +668,25 @@ fn fill_first_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dotenv_sets_accounts_and_nothing_else() {
+        let got = parse_dotenv(
+            "# note\nLISTENBRAINZ_TOKEN = \"tok\"\nNAVIDROME_USER='joe'\nAUDIOMUSE_URL=http://am\n\
+             SONY_SYNC_ADB=/tmp/evil\nSONY_SYNC_ROOT=/tmp\nSONY_SYNC_CREDENTIALS=/tmp/c\n\
+             MEDIA_FERRY_TRACE_FILE=/tmp/t\nPATH=/tmp\nFANART_KEY=\"\nbroken",
+        );
+        let got: Vec<(&str, &str)> = got.iter().map(|(k, v)| (&**k, &**v)).collect();
+        assert_eq!(
+            got,
+            [
+                ("LISTENBRAINZ_TOKEN", "tok"),
+                ("NAVIDROME_USER", "joe"),
+                ("AUDIOMUSE_URL", "http://am"),
+                ("FANART_KEY", "\""),
+            ]
+        );
+    }
 
     #[test]
     fn round_trip_and_partial_store() {

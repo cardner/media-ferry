@@ -2,7 +2,7 @@
 
 use crate::credentials::Credentials;
 use crate::manifest::Manifest;
-use crate::storage;
+use crate::storage::{self, volume};
 use crate::target::Guard;
 use crate::walkman::{self, DetectedDevice, SyncSettings};
 
@@ -26,7 +26,7 @@ impl AppConfig {
     /// Read settings and `.env` without touching USB/ADB. The TUI uses this so the
     /// first frame can paint before drive detection and the library walk.
     pub fn load_without_detect() -> Self {
-        crate::paths::load_dotenv();
+        crate::credentials::load_dotenv();
         let settings = SyncSettings::load();
         Self {
             settings,
@@ -195,7 +195,7 @@ impl AppConfig {
     /// Every player plugged in now. One marked volume (or none) is found the
     /// same way as before multi-device support; two or more are listed each.
     pub fn detect_devices(&self) -> Vec<DetectedDevice> {
-        let _look = walkman::OneLook::start();
+        let _look = volume::OneLook::start();
         self.look_for_devices().0
     }
 
@@ -252,7 +252,7 @@ impl AppConfig {
             }
             return dropped;
         }
-        let _look = walkman::OneLook::start();
+        let _look = volume::OneLook::start();
         let (detected, unsure) = self.look_for_devices();
         self.detected = detected;
         self.settings.notices.clear();

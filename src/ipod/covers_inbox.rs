@@ -637,7 +637,7 @@ pub fn write_for_songs(
     let Some(side) = inbox_side(root) else {
         return Ok(None);
     };
-    let Some(dir) = crate::walkman::child_named(root, ".rockbox") else {
+    let Some(dir) = crate::storage::volume::child_named(root, ".rockbox") else {
         return Ok(None);
     };
     let done = std::sync::atomic::AtomicUsize::new(0);

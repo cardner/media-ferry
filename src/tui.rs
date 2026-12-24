@@ -793,7 +793,7 @@ mod tests {
         assert!(named.ends_with(']'), "{named}");
         app.say_mounts(false);
         assert!(app.toast.starts_with(&named), "{}", app.toast);
-        assert_eq!(crate::walkman::DISK_QUESTIONS.get(), 0);
+        assert_eq!(crate::storage::volume::DISK_QUESTIONS.get(), 0);
 
         // gone: said on the screen it was asked from
         std::fs::remove_dir_all(dir.path().join("IPOD")).unwrap();
@@ -803,7 +803,7 @@ mod tests {
             assert!(app.screen == Screen::Dashboard && !app.busy);
             assert!(app.toast.contains(said), "{}", app.toast);
         }
-        assert_eq!(crate::walkman::DISK_QUESTIONS.get(), 0);
+        assert_eq!(crate::storage::volume::DISK_QUESTIONS.get(), 0);
     }
 
     #[test]

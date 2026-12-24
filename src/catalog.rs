@@ -10,9 +10,8 @@ use crate::keys;
 use crate::manifest;
 use crate::paths;
 use crate::podcast::{Episode, OnPlayer};
-use crate::storage;
+use crate::storage::{self, volume};
 use crate::util::clock;
-use crate::walkman;
 
 /// A progress callback: message, done, total.
 pub type ProgressFn<'a> = &'a mut dyn FnMut(&str, usize, usize);
@@ -424,7 +423,7 @@ impl Catalog {
 
     pub fn volume_for_root(&self, kind: &str, root: &str) -> Option<VolumeInfo> {
         let serial = if kind == KIND_SOURCE {
-            walkman::source_serial(root)
+            volume::source_serial(root)
         } else {
             storage::serial(root)
         };
@@ -546,7 +545,7 @@ impl Catalog {
 
     fn ensure_volume(&self, kind: &str, root: &str) -> rusqlite::Result<i64> {
         let (serial, label) = if kind == KIND_SOURCE {
-            (walkman::source_serial(root), "library".to_string())
+            (volume::source_serial(root), "library".to_string())
         } else {
             (storage::serial(root), storage::label(root))
         };
@@ -594,7 +593,7 @@ impl Catalog {
         let _span = crate::trace::span("catalog.refresh_dest");
         let stats = self.refresh(kind, music_path, true, opts, progress);
         if storage::isdir(music_path) {
-            walkman::ensure_fat_serial_marker(music_path);
+            volume::ensure_fat_serial_marker(music_path);
         }
         stats
     }
@@ -2462,7 +2461,7 @@ mod tests {
         {
             let _ = Catalog::open(Some(&db_path)).unwrap();
         }
-        let serial = walkman::source_serial(&src_s);
+        let serial = volume::source_serial(&src_s);
         {
             let conn = rusqlite::Connection::open(&db_path).unwrap();
             conn.execute(

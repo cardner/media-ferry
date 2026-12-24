@@ -4,10 +4,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::storage;
+use crate::storage::{self, volume};
 use crate::sync::config::AppConfig;
 use crate::util::http;
-use crate::walkman;
 
 pub const PLAYLIST_IMPORT: &str = "cinder_playlist_import.tsv";
 pub const SCORE_IMPORT: &str = "cinder_audiomuse_import.tsv";
@@ -87,18 +86,6 @@ impl PullResult {
 
 pub fn configured(config: &AppConfig) -> bool {
     config.credentials.audiomuse_ready()
-}
-
-pub(crate) fn normalize_base(url: &str) -> String {
-    let text = url.trim().trim_end_matches('/');
-    if text.is_empty() {
-        return String::new();
-    }
-    if text.starts_with("http://") || text.starts_with("https://") {
-        text.to_string()
-    } else {
-        format!("http://{text}")
-    }
 }
 
 fn clean(value: &str) -> String {
@@ -399,7 +386,7 @@ fn token(config: &AppConfig) -> Result<String, String> {
 
 /// The server's address and token.
 fn server(config: &AppConfig) -> Result<(String, String), String> {
-    let base = normalize_base(&config.credentials.audiomuse_url);
+    let base = crate::credentials::audiomuse_base(&config.credentials.audiomuse_url);
     Ok((base, token(config)?))
 }
 
@@ -484,7 +471,7 @@ fn pull(
         &dest,
         "Walkman internal volume is not connected",
     )?;
-    let root = walkman::volume_root(&dest);
+    let root = volume::volume_root(&dest);
     result.playlist_path = storage::join(&root, &[PLAYLIST_IMPORT]);
     result.score_path = storage::join(&root, &[SCORE_IMPORT]);
     let (base, token) = pull_mixes(config, result, progress)?;
@@ -699,6 +686,7 @@ mod tests {
     use std::thread;
 
     use super::*;
+    use crate::walkman;
 
     /// An AudioMuse on localhost that takes one request and answers it with
     /// `parts`, `pause` apart, then keeps the line open without a word.

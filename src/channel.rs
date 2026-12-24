@@ -9,13 +9,13 @@
 /// This is Media Ferry Dev.
 pub const DEV: bool = option_env!("GITHUB_ACTIONS").is_none();
 
+pub const APP_TITLE: &str = "Media Ferry";
+/// The app's name before it carried more than Walkmans: its folders are still read.
+pub const OLD_APP_TITLE: &str = "Walkman Sync";
+
 /// The name on the shortcuts, their windows and the data folder of this app.
-/// Accounts and downloaded tools are in `walkman::APP_TITLE`'s, for both.
-pub const TITLE: &str = if DEV {
-    "Media Ferry Dev"
-} else {
-    crate::walkman::APP_TITLE
-};
+/// Accounts and downloaded tools are in [`APP_TITLE`]'s, for both.
+pub const TITLE: &str = if DEV { "Media Ferry Dev" } else { APP_TITLE };
 
 pub const ICON_ICO: &[u8] = if DEV {
     include_bytes!("../assets/media-ferry-dev.ico")
