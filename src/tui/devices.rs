@@ -18,6 +18,7 @@ use super::tiles::Tiles;
 use super::{tiles, App, Screen};
 use crate::eject;
 use crate::sprites;
+use crate::storage::volume;
 use crate::sync::{self, AppConfig};
 use crate::ui::text::{cut, cut_start};
 use crate::ui::theme::{self, bold, fg, terminal, AMBER};
@@ -32,7 +33,7 @@ impl App {
         let mut config = self.config.clone();
         self.spawn("Looking for players", move |p| {
             p("Detecting Walkmans and iPods...", 0, 0);
-            let _look = walkman::OneLook::start();
+            let _look = volume::OneLook::start();
             let changed = config.refresh_drives();
             let source = config.source_dir();
             TaskResult::Looked {
@@ -405,7 +406,7 @@ fn short_mount(path: &str) -> String {
             return format!("{} {id}", &scheme[..3]);
         }
     }
-    let root = walkman::volume_root(path);
+    let root = volume::volume_root(path);
     if root.is_empty() {
         path.to_string()
     } else {

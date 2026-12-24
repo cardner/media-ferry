@@ -35,6 +35,17 @@ pub const PLAYED_FRACTION: f64 = 0.95;
 /// Less than this and it was started by accident, not half played.
 pub const STARTED_MS: u64 = 30_000;
 
+/// Where episodes go on an iPod.
+pub(crate) const FOLDER: &str = "Podcasts";
+
+/// Whether a root-relative path on an iPod is a podcast's.
+pub fn is_podcast_path(path: &str) -> bool {
+    path.split('/')
+        .rev()
+        .skip(1)
+        .any(|dir| dir.eq_ignore_ascii_case(FOLDER))
+}
+
 /// One episode as the catalog knows it (`podcast_episodes`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Episode {

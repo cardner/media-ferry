@@ -28,6 +28,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::storage::{self, volume};
+
 use crate::secrets::{self, Place, Secrets, Store};
 
 pub const DEFAULT_LISTENBRAINZ_API: &str = "https://api.listenbrainz.org";
@@ -71,6 +73,61 @@ const FIELDS: [(&str, &str, &str); 12] = [
 /// Is `name` an environment variable for an account?
 pub fn is_account_var(name: &str) -> bool {
     FIELDS.iter().any(|(_, env, _)| *env == name)
+}
+
+/// Reads account variables from `.env` into the environment, where they are not
+/// set already. Only those: a file must not choose which programs run or where
+/// other files are (`SONY_SYNC_ADB`, `SONY_SYNC_CREDENTIALS`, …).
+pub fn load_dotenv() {
+    let Ok(text) = std::fs::read_to_string(crate::paths::env_path()) else {
+        return;
+    };
+    for (key, value) in parse_dotenv(&text) {
+        if std::env::var_os(&key).is_none() {
+            std::env::set_var(key, value);
+        }
+    }
+}
+
+fn parse_dotenv(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.split_once('='))
+        .map(|(key, value)| (key.trim(), value.trim()))
+        .filter(|(key, _)| is_account_var(key))
+        .map(|(key, value)| {
+            let bare = ['"', '\'']
+                .iter()
+                .find_map(|q| value.strip_prefix(*q)?.strip_suffix(*q))
+                .unwrap_or(value);
+            (key.to_string(), bare.to_string())
+        })
+        .collect()
+}
+
+/// AudioMuse's address, from what was typed.
+pub(crate) fn audiomuse_base(url: &str) -> String {
+    let text = url.trim().trim_end_matches('/');
+    if text.is_empty() {
+        return String::new();
+    }
+    if text.starts_with("http://") || text.starts_with("https://") {
+        text.to_string()
+    } else {
+        format!("http://{text}")
+    }
+}
+
+/// Navidrome's address, from what was typed.
+pub(crate) fn navidrome_base(url: &str) -> String {
+    let text = url.trim().trim_end_matches('/');
+    let text = text.strip_suffix("/rest").unwrap_or(text);
+    if text.is_empty() || text.starts_with("http://") || text.starts_with("https://") {
+        text.to_string()
+    } else {
+        format!("http://{text}")
+    }
 }
 
 /// Each server's address, and the secrets sent to it.
@@ -167,7 +224,7 @@ impl Credentials {
             }
         }
         match dirs::config_dir() {
-            Some(dir) => dir.join(crate::walkman::APP_TITLE).join("credentials.json"),
+            Some(dir) => dir.join(crate::channel::APP_TITLE).join("credentials.json"),
             None => crate::paths::data_root().join(".credentials.json"),
         }
     }
@@ -419,8 +476,8 @@ impl Credentials {
         // as it is used: these two take an address without a scheme as http
         let address = self.get(url_field);
         let address = match url_field {
-            "navidrome_url" => crate::navidrome::base_url(address),
-            "audiomuse_url" => crate::audiomuse::normalize_base(address),
+            "navidrome_url" => navidrome_base(address),
+            "audiomuse_url" => audiomuse_base(address),
             _ => address.trim().to_string(),
         };
         secret
@@ -516,7 +573,7 @@ fn old_path() -> Option<PathBuf> {
     if std::env::var("SONY_SYNC_CREDENTIALS").is_ok_and(|v| !v.trim().is_empty()) {
         return None;
     }
-    let dir = dirs::config_dir()?.join(crate::walkman::OLD_APP_TITLE);
+    let dir = dirs::config_dir()?.join(crate::channel::OLD_APP_TITLE);
     Some(dir.join("credentials.json"))
 }
 
@@ -568,6 +625,49 @@ fn delete_old(old: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Values from a `listen_sources.conf` on the Walkman (music folder first, then
+/// the volume root). Read only to seed the computer's credentials file on first
+/// run — see [`import_first_run`].
+pub fn read_listen_sources(internal: &str, sd: &str) -> BTreeMap<String, String> {
+    for root in [internal, sd] {
+        if root.is_empty() {
+            continue;
+        }
+        let vol = volume::volume_root(root);
+        for candidate in [
+            storage::join(root, &["listen_sources.conf"]),
+            storage::join(&vol, &["listen_sources.conf"]),
+        ] {
+            let Ok(text) = storage::read_text(&candidate) else {
+                continue;
+            };
+            let parsed = parse_listen_sources(&text);
+            if !parsed.is_empty() {
+                return parsed;
+            }
+        }
+    }
+    BTreeMap::new()
+}
+
+pub fn parse_listen_sources(text: &str) -> BTreeMap<String, String> {
+    let mut values = BTreeMap::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || !line.contains('=') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim().trim_matches(|c| c == '"' || c == '\'');
+        if !value.is_empty() {
+            values.insert(key.trim().to_string(), value.to_string());
+        }
+    }
+    values
+}
+
 /// First run only: when no credentials file exists yet, copy any values from the
 /// Walkman's `listen_sources.conf` and the environment into it, so they keep
 /// working after the player is unplugged. Once the file exists the device is
@@ -581,7 +681,7 @@ pub fn import_first_run_to(path: &Path, internal: &str, sd: &str) -> bool {
         return false;
     }
     let mut creds = Credentials::default();
-    let player = crate::walkman::read_listen_sources(internal, sd);
+    let player = read_listen_sources(internal, sd);
     fill_first_run(&mut creds, &player, |env| std::env::var(env).ok());
     if creds == Credentials::default() {
         return false;
@@ -613,6 +713,25 @@ fn fill_first_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dotenv_sets_accounts_and_nothing_else() {
+        let got = parse_dotenv(
+            "# note\nLISTENBRAINZ_TOKEN = \"tok\"\nNAVIDROME_USER='joe'\nAUDIOMUSE_URL=http://am\n\
+             SONY_SYNC_ADB=/tmp/evil\nSONY_SYNC_ROOT=/tmp\nSONY_SYNC_CREDENTIALS=/tmp/c\n\
+             MEDIA_FERRY_TRACE_FILE=/tmp/t\nPATH=/tmp\nFANART_KEY=\"\nbroken",
+        );
+        let got: Vec<(&str, &str)> = got.iter().map(|(k, v)| (&**k, &**v)).collect();
+        assert_eq!(
+            got,
+            [
+                ("LISTENBRAINZ_TOKEN", "tok"),
+                ("NAVIDROME_USER", "joe"),
+                ("AUDIOMUSE_URL", "http://am"),
+                ("FANART_KEY", "\""),
+            ]
+        );
+    }
 
     #[test]
     fn round_trip_and_partial_store() {

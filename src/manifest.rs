@@ -1,8 +1,8 @@
 //! Per-volume skip manifest.
 
 use crate::storage;
+pub use crate::storage::MANIFEST_NAME;
 
-pub const MANIFEST_NAME: &str = ".sony-sync-manifest.tsv";
 pub const PARTIAL_SUFFIX: &str = ".partial";
 
 #[derive(Clone, Debug)]

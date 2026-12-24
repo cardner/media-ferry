@@ -40,9 +40,9 @@ pub fn managed_dir() -> Option<PathBuf> {
     let base = dirs::data_local_dir()?;
     // platform-tools fetched before the rename stay where they are
     let old = base
-        .join(crate::walkman::OLD_APP_TITLE)
+        .join(crate::channel::OLD_APP_TITLE)
         .join("platform-tools");
-    let new = base.join(crate::walkman::APP_TITLE).join("platform-tools");
+    let new = base.join(crate::channel::APP_TITLE).join("platform-tools");
     Some(if !new.exists() && old.is_dir() {
         old
     } else {

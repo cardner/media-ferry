@@ -11,12 +11,16 @@ use std::time::{Duration, Instant};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::util::clock;
-use crate::walkman;
+
+pub mod volume;
 
 pub const AUDIO_EXT: &[&str] = &[
     ".flac", ".wav", ".mp3", ".m4a", ".aac", ".alac", ".dsf", ".dff", ".aiff", ".aif",
 ];
 pub const PLAYLIST_EXT: &[&str] = &[".m3u", ".m3u8"];
+
+/// The list of what a sync copied, in the folder it wrote to.
+pub const MANIFEST_NAME: &str = ".sony-sync-manifest.tsv";
 
 const SKIP_NAMES: &[&str] = &[
     ".sony-sync-manifest.tsv",
@@ -169,6 +173,11 @@ pub enum Scheme {
 
 const ZUNE_NO_FILES: &str = "a Zune has no files to read or write this way";
 
+/// A folder a sync wrote: a copy, not the library.
+pub fn is_synced_copy(dir: &Path) -> bool {
+    dir.join(MANIFEST_NAME).is_file()
+}
+
 pub fn is_remote(path: &str) -> bool {
     path.starts_with("adb://")
         || path.starts_with("mtp://")
@@ -211,7 +220,7 @@ fn platform_network_mount(path: &str) -> bool {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
         const DRIVE_REMOTE: u32 = 4;
-        let root = walkman::drive_root_of(path);
+        let root = volume::drive_root_of(path);
         if root.is_empty() {
             return false;
         }
@@ -223,7 +232,7 @@ fn platform_network_mount(path: &str) -> bool {
     }
     #[cfg(target_os = "macos")]
     {
-        macos_statfs(&walkman::drive_root_of(path))
+        macos_statfs(&volume::drive_root_of(path))
             .is_some_and(|fs| (fs.f_flags as i64) & (libc::MNT_LOCAL as i64) == 0)
     }
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -417,7 +426,7 @@ pub fn serial(path: &str) -> String {
         Scheme::Zune => crate::zune::device::serial_of(path)
             .map(|s| format!("{}{s}", crate::zune::device::SERIAL_PREFIX))
             .unwrap_or_default(),
-        Scheme::Fs => walkman::get_volume_serial(path),
+        Scheme::Fs => volume::get_volume_serial(path),
     }
 }
 
@@ -428,7 +437,7 @@ pub fn label(path: &str) -> String {
         Scheme::Zune => crate::zune::device::model(path)
             .map_or("Zune", |m| m.name())
             .into(),
-        Scheme::Fs => walkman::volume_label_for(path),
+        Scheme::Fs => volume::volume_label_for(path),
     }
 }
 
@@ -595,7 +604,7 @@ fn walk_fs(root: &str, dest: bool, keep: FileKeep) -> Vec<(String, u64, f64)> {
     let mut stack = vec![root_path.to_path_buf()];
     while let Some(current) = stack.pop() {
         // in the library, a folder a sync wrote is a copy of what is there
-        if !dest && current != root_path && crate::target::is_synced_copy(&current) {
+        if !dest && current != root_path && is_synced_copy(&current) {
             continue;
         }
         let Ok(read) = fs::read_dir(&current) else {
@@ -876,7 +885,7 @@ pub fn walk_source_dirs(
                         && path
                             .file_name()
                             .is_some_and(|n| n.eq_ignore_ascii_case("music"))
-                        && crate::target::is_synced_copy(&path);
+                        && is_synced_copy(&path);
                     let same = !copy
                         && mtime > 0.0
                         && prev_dirs
@@ -919,9 +928,7 @@ pub fn walk_source_dirs(
                         return visit;
                     };
                     copy = !visit.rel.is_empty()
-                        && items
-                            .iter()
-                            .any(|i| i.file_name() == crate::manifest::MANIFEST_NAME);
+                        && items.iter().any(|i| i.file_name() == MANIFEST_NAME);
                     if copy {
                         visit.copy = true;
                         visit.same = false;

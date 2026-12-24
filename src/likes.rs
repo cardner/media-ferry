@@ -14,7 +14,9 @@ use crate::credentials::{self, Credentials};
 use crate::keys as audio_keys;
 use crate::listenbrainz::{self, LbError, Listen, ListenBrainz};
 use crate::paths;
-use crate::storage;
+use crate::storage::{self, volume};
+use crate::sync::config::AppConfig;
+use crate::sync::result::SyncResult;
 use crate::util::clock;
 use crate::walkman::{self, KIND_ANDROID, KIND_IPOD, KIND_STOCK, KIND_ZUNE};
 
@@ -511,10 +513,10 @@ impl LikesConfig {
             .active_profile()
             .is_some_and(|p| p.allow_same_volume);
         if config.internal_root.is_empty() {
-            config.internal_root = walkman::volume_root(&settings.internal_drive());
+            config.internal_root = volume::volume_root(&settings.internal_drive());
         }
         if config.sd_root.is_empty() {
-            config.sd_root = walkman::volume_root(&settings.sd_drive());
+            config.sd_root = volume::volume_root(&settings.sd_drive());
         }
         credentials::import_first_run(&config.internal_root, &config.sd_root);
         config
@@ -1140,7 +1142,7 @@ fn song_files(
 /// Zune tracks by handle: their like key (matched loosely to a known like, as
 /// for the iPod), artist and title, and rating. Podcasts are left out.
 fn zune_keys(
-    tracks: &[crate::zune::library::DeviceTrack],
+    tracks: &[crate::zune::track::DeviceTrack],
     known: &BTreeMap<String, TrackMeta>,
 ) -> HashMap<u32, (String, TrackMeta, u8)> {
     let loose: HashMap<String, &String> = known
@@ -2176,7 +2178,7 @@ pub struct Session {
 impl Session {
     pub fn new() -> Self {
         let _span = crate::trace::span("likes.session_new");
-        paths::load_dotenv();
+        crate::credentials::load_dotenv();
         let config = LikesConfig::load();
         let mut state = State::load(&paths::likes_state_path());
         if state.migrate_legacy_device_snapshot(&config.device_id) {
@@ -2414,15 +2416,65 @@ pub fn submit_scrobbles(
     (sent, None)
 }
 
-pub fn upload_scrobbles(config: &crate::sync::AppConfig, dry_run: bool) -> crate::sync::SyncResult {
-    let mut result = crate::sync::SyncResult::default();
+#[derive(Clone, Debug)]
+pub struct ScrobbleFile {
+    pub path: String,
+    pub pending: usize,
+}
+
+pub fn missing_scrobble_message(config: &AppConfig) -> &'static str {
+    if config.is_zune() {
+        "No Zune plays waiting. A sync reads the Zune's play counts and queues new plays here."
+    } else if config.is_ipod() {
+        "No .scrobbler.log on the iPod. In RepriseOS install the Playback Log extension (Settings > Playback Log > Format: Scrobbler); in Rockbox turn on Settings > Playback Settings > Last.fm Log."
+    } else if config.is_stock() {
+        "Stock firmware does not record plays. A .scrobbler.log at the internal volume root is uploaded."
+    } else {
+        "No scrobble log on the Walkman."
+    }
+}
+
+pub fn list_scrobble_files(config: &AppConfig) -> Vec<ScrobbleFile> {
+    let _span = crate::trace::span("sync.list_scrobble_files");
+    let mut files = Vec::new();
+    // a Zune's plays wait on this computer (`zune::stats`)
+    if let Some(serial) = crate::zune::device::serial_of(&config.internal_drive()) {
+        let path = crate::zune::stats::log_path(serial)
+            .to_string_lossy()
+            .into_owned();
+        if let Ok(text) = storage::read_text(&path) {
+            let pending = count_uploadable_scrobbles(&text);
+            files.push(ScrobbleFile { path, pending });
+        }
+        return files;
+    }
+    for root in [config.internal_drive(), config.sd_drive()] {
+        if root.is_empty() {
+            continue;
+        }
+        let vol = volume::volume_root(&root);
+        for name in [".scrobbler.log", "scrobble.logs"] {
+            let path = storage::join(&vol, &[name]);
+            if storage::exists(&path) {
+                let pending = storage::read_text(&path)
+                    .map(|t| count_uploadable_scrobbles(&t))
+                    .unwrap_or(0);
+                files.push(ScrobbleFile { path, pending });
+            }
+        }
+    }
+    files
+}
+
+pub fn upload_scrobbles(config: &AppConfig, dry_run: bool) -> SyncResult {
+    let mut result = SyncResult::default();
     let Some(mut lb) = ListenBrainz::new(&config.credentials) else {
         result.log("ListenBrainz token is not set — add it in Settings.");
         return result;
     };
-    let files = crate::sync::list_scrobble_files(config);
+    let files = list_scrobble_files(config);
     if files.is_empty() {
-        result.log(crate::sync::missing_scrobble_message(config));
+        result.log(missing_scrobble_message(config));
         return result;
     }
     for file in files {
@@ -3261,8 +3313,8 @@ mod plan_tests {
 #[cfg(test)]
 mod zune_tests {
     use super::*;
-    use crate::zune::library::DeviceTrack;
     use crate::zune::stats::{BROKEN_HEART, HEART};
+    use crate::zune::track::DeviceTrack;
 
     fn t(handle: u32, artist: &str, title: &str, rating: u8) -> DeviceTrack {
         DeviceTrack {
@@ -3328,7 +3380,7 @@ mod zune_tests {
 
     #[test]
     fn replayed_hearts_read_as_likes_and_follow_them() {
-        let tracks = crate::zune::library::classic_tracks();
+        let tracks = crate::zune::track::classic_tracks();
         let keys = zune_keys(&tracks, &BTreeMap::new());
         assert_eq!(keys.len(), 9, "the podcast is left out");
         let mut hearted: Vec<&str> = keys

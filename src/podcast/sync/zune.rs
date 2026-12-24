@@ -395,7 +395,7 @@ mod tests {
     use crate::podcast::feed::Item;
     use crate::podcast::rules::{Rule, ShowRule};
     use crate::zune::objects::{fake::Fake, format, zprop, PropValue, ROOT};
-    use crate::zune::stats::USE_COUNT;
+    use crate::zune::track::USE_COUNT;
 
     const EPISODES: &str = "Podcasts/Salt & Tide";
 

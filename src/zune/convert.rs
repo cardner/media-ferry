@@ -153,7 +153,7 @@ fn exe_name() -> &'static str {
 pub fn managed_dir() -> Option<PathBuf> {
     Some(
         dirs::data_local_dir()?
-            .join(crate::walkman::APP_TITLE)
+            .join(crate::channel::APP_TITLE)
             .join("ffmpeg"),
     )
 }

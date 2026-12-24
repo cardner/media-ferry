@@ -19,19 +19,13 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::device::{Session, ZuneError};
-use super::library::DeviceTrack;
 use super::objects::Link;
+use super::track::{DeviceTrack, RATING};
 use crate::catalog::Catalog;
 use crate::likes::ScrobbleEntry;
-use crate::sync::SyncResult;
+use crate::sync::result::SyncResult;
 use crate::util::clock;
 
-/// Use Count: plays, all told.
-pub const USE_COUNT: u16 = 0xDC91;
-/// Rating: see [`HEART`] and [`BROKEN_HEART`].
-pub const RATING: u16 = 0xDC8A;
-/// Set on podcast episodes (it refers to the series).
-pub const PODCAST_REF: u16 = 0xDA9E;
 pub const HEART: u8 = 8;
 pub const BROKEN_HEART: u8 = 3;
 
@@ -246,7 +240,7 @@ mod tests {
 
     #[test]
     fn replayed_plays_are_queued_once_and_podcasts_left_out() {
-        let tracks = crate::zune::library::classic_tracks();
+        let tracks = crate::zune::track::classic_tracks();
         assert!(
             new_plays(&tracks, None, 1_000_000).is_empty(),
             "the first read sends nothing"

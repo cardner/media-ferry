@@ -6,532 +6,25 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::catalog::{self, Catalog, FileRow, RefreshOpts};
-use crate::credentials::Credentials;
+use crate::ipod::device::ipod_layout;
 use crate::manifest::Manifest;
-use crate::storage;
-use crate::target::{self, Guard};
+use crate::playlists::{library_playlist_files, playlist_tracks, MANAGED_PLAYLISTS};
+use crate::storage::{self, volume};
+use crate::target;
 use crate::util::{atomic, clock, format, ProgressFn};
-use crate::walkman::{self, DetectedDevice, SyncSettings};
+use crate::walkman;
 
+pub(crate) mod config;
 pub mod confirmed;
+pub(crate) mod plan;
+pub(crate) mod result;
 #[cfg(test)]
 mod today_tests;
 
-const MANAGED_PLAYLISTS: &[&str] = &["liked songs.m3u8", "liked songs.m3u"];
-
-#[derive(Clone, Debug)]
-pub struct AppConfig {
-    pub settings: SyncSettings,
-    /// ListenBrainz + AudioMuse accounts, saved per computer user (Settings).
-    pub credentials: Credentials,
-    pub new_walkman: String,
-    /// Players found by the last detection (Devices screen).
-    pub detected: Vec<DetectedDevice>,
-}
-
-impl AppConfig {
-    pub fn load() -> Self {
-        let mut cfg = Self::load_without_detect();
-        cfg.refresh_drives();
-        cfg
-    }
-
-    /// Read settings and `.env` without touching USB/ADB. The TUI uses this so the
-    /// first frame can paint before drive detection and the library walk.
-    pub fn load_without_detect() -> Self {
-        crate::paths::load_dotenv();
-        let settings = SyncSettings::load();
-        Self {
-            settings,
-            credentials: Credentials::load(),
-            new_walkman: String::new(),
-            detected: Vec::new(),
-        }
-    }
-
-    pub fn source_dir(&self) -> String {
-        walkman::resolve_library_path(&self.settings.source_dir)
-    }
-    pub fn playlist_dir(&self) -> String {
-        walkman::resolve_library_path(&self.settings.playlist_dir)
-    }
-    pub fn internal_drive(&self) -> String {
-        self.settings.internal_drive()
-    }
-    pub fn sd_drive(&self) -> String {
-        self.settings.sd_drive()
-    }
-    pub fn dest_drive(&self) -> String {
-        walkman::pick_dest(
-            &self.settings.dest(),
-            &self.internal_drive(),
-            &self.sd_drive(),
-        )
-    }
-    /// What this player's folders are checked against before a write.
-    pub fn guard(&self) -> Guard {
-        self.guard_for(self.settings.active_profile())
-    }
-    fn guard_for(&self, profile: Option<&walkman::DeviceProfile>) -> Guard {
-        Guard {
-            library: vec![self.source_dir(), self.playlist_dir()],
-            allow_same_volume: profile.is_some_and(|p| p.allow_same_volume),
-        }
-    }
-    /// Why nothing may be written to the folder music goes to; `None` when it
-    /// may. Every step that changes the player asks again, just before.
-    pub fn target_refusal(&self) -> Option<String> {
-        let dest = self.dest_drive();
-        if dest.is_empty() {
-            // paths on it would be ones in the folder the app was started from
-            return Some(self.no_target().into());
-        }
-        self.refusal_for(&dest)
-    }
-    /// What to do about a player without a folder to sync to.
-    fn no_target(&self) -> &'static str {
-        if self.dest_choice() == walkman::DEST_SD {
-            "Music goes to this player's SD card, and none was found. Put the card in, or change Settings > Player > Copy music to."
-        } else {
-            "No player to sync to was found. Plug it in, or set Settings > Player > Music folder on it."
-        }
-    }
-    pub fn refusal_for(&self, path: &str) -> Option<String> {
-        self.guard().refusal(path).map(|r| r.to_string())
-    }
-    /// Where a sync writes, in full: `/Volumes/WALKMAN/MUSIC on volume WALKMAN`.
-    pub fn target_line(&self) -> String {
-        let dest = self.dest_drive();
-        match storage::label(&dest) {
-            _ if dest.is_empty() => "no player".into(),
-            label if label.is_empty() => dest,
-            label => format!("{dest} on volume {label}"),
-        }
-    }
-    /// No sync has written there yet, as far as its files tell.
-    pub fn target_is_new(&self) -> bool {
-        let dest = self.dest_drive();
-        !dest.is_empty()
-            && matches!(
-                storage::scheme(&dest),
-                storage::Scheme::Fs | storage::Scheme::Adb
-            )
-            && !storage::exists(&Manifest::path_for(&dest))
-    }
-    pub fn other_drive(&self) -> String {
-        let dest = self.dest_drive();
-        if storage::fold_path(&dest) == storage::fold_path(&self.internal_drive()) {
-            self.sd_drive()
-        } else {
-            self.internal_drive()
-        }
-    }
-    pub fn is_android(&self) -> bool {
-        self.settings.device_kind() == walkman::KIND_ANDROID
-    }
-    pub fn is_cinder(&self) -> bool {
-        self.settings.device_kind() == walkman::KIND_CINDER
-    }
-    pub fn is_stock(&self) -> bool {
-        self.settings.device_kind() == walkman::KIND_STOCK
-    }
-    pub fn is_ipod(&self) -> bool {
-        self.settings.device_kind() == walkman::KIND_IPOD
-    }
-    /// Zune: lossless music goes on as WMA Lossless (else AAC 256k).
-    pub fn zune_lossless(&self) -> bool {
-        self.is_zune()
-            && self
-                .settings
-                .active_profile()
-                .is_some_and(|p| p.zune_lossless)
-    }
-    pub fn is_zune(&self) -> bool {
-        self.settings.device_kind() == walkman::KIND_ZUNE
-    }
-    /// The active iPod's firmware sub-type (None when it is not an iPod).
-    pub fn ipod_firmware(&self) -> Option<crate::ipod::Firmware> {
-        self.settings.ipod_firmware()
-    }
-    /// iPod whose music goes under short `Fnn/NAME` paths (in `iPod_Control`).
-    pub fn ipod_short_names(&self) -> bool {
-        self.is_ipod() && crate::ipod::uses_short_names(&self.internal_drive())
-    }
-    pub fn dest_is_connected(&self) -> bool {
-        let d = self.dest_drive();
-        !d.is_empty() && storage::isdir(&d)
-    }
-    pub fn dest_is_internal(&self) -> bool {
-        storage::fold_path(&self.dest_drive()) == storage::fold_path(&self.internal_drive())
-    }
-    pub fn device_name(&self) -> String {
-        self.settings.device_name()
-    }
-    pub fn persist(&self) -> std::io::Result<()> {
-        self.settings.save()
-    }
-
-    pub fn dest_choice(&self) -> String {
-        self.settings.dest()
-    }
-    pub fn set_dest(&mut self, dest: &str) {
-        self.settings.active_profile_mut().dest = dest.to_string();
-    }
-    pub fn set_device_kind(&mut self, kind: &str) {
-        self.settings.active_profile_mut().device_kind = kind.to_string();
-    }
-    pub fn set_device_name(&mut self, name: &str) {
-        self.settings.active_profile_mut().name = name.to_string();
-    }
-    pub fn set_internal_drive(&mut self, path: &str) {
-        self.settings.active_profile_mut().internal_drive = path.to_string();
-        self.settings.auto_detect_drives = false;
-    }
-    pub fn set_sd_drive(&mut self, path: &str) {
-        self.settings.active_profile_mut().sd_drive = path.to_string();
-        self.settings.auto_detect_drives = false;
-    }
-    pub fn set_internal_max_gb(&mut self, value: f64) {
-        self.settings.active_profile_mut().internal_max_gb = value;
-    }
-    pub fn set_sd_max_gb(&mut self, value: f64) {
-        self.settings.active_profile_mut().sd_max_gb = value;
-    }
-    /// First run only: copy a Walkman's `listen_sources.conf` into the computer's
-    /// credentials file. After that the device is never read for credentials.
-    pub fn import_device_credentials(&mut self) {
-        if crate::credentials::import_first_run(&self.internal_drive(), &self.sd_drive()) {
-            self.credentials = Credentials::load();
-        }
-    }
-
-    /// Every player plugged in now. One marked volume (or none) is found the
-    /// same way as before multi-device support; two or more are listed each.
-    pub fn detect_devices(&self) -> Vec<DetectedDevice> {
-        let _look = walkman::OneLook::start();
-        self.look_for_devices().0
-    }
-
-    /// [`Self::detect_devices`], and the volumes that may be the SD card.
-    fn look_for_devices(&self) -> (Vec<DetectedDevice>, Vec<String>) {
-        let volumes = walkman::without_refused(walkman::mounted_volumes(), &self.guard());
-        let (mut found, unsure) = self.detect_volume_devices(&volumes);
-        found.extend(detect_zunes());
-        (found, unsure)
-    }
-
-    fn detect_volume_devices(
-        &self,
-        volumes: &[walkman::VolumeCandidate],
-    ) -> (Vec<DetectedDevice>, Vec<String>) {
-        if walkman::marked_volumes(volumes) >= 2 {
-            let found = walkman::detect_marked_devices(volumes, &self.settings);
-            return (found, Vec::new());
-        }
-        // An iPod keeps its music in `Music/`, like an Android Walkman.
-        let android = self.is_android() || self.is_ipod();
-        let look = |android| {
-            let found = walkman::detect_walkman_paths(volumes, &self.settings, android);
-            ((found.internal, found.sd), found.unsure)
-        };
-        let (mut paths, unsure) = look(android);
-        if paths.0.is_empty() && paths.1.is_empty() {
-            paths = storage::detect_android_mounts();
-        }
-        if android
-            && walkman::infer_device_kind(&paths.0, &paths.1) == walkman::KIND_CINDER
-            && !storage::is_remote(&paths.0)
-            && !storage::is_remote(&paths.1)
-        {
-            let (cinder_paths, _) = look(false);
-            if !cinder_paths.0.is_empty() || !cinder_paths.1.is_empty() {
-                paths = cinder_paths;
-            }
-        }
-        if paths.0.is_empty() && paths.1.is_empty() {
-            return (Vec::new(), unsure);
-        }
-        let kind = walkman::infer_device_kind(&paths.0, &paths.1);
-        (vec![DetectedDevice::new(&paths.0, &paths.1, &kind)], unsure)
-    }
-
-    /// Re-detect players and bind one: the active player if it is plugged in,
-    /// otherwise the first one found.
-    pub fn refresh_drives(&mut self) -> bool {
-        if !self.settings.auto_detect_drives {
-            let dropped = self.drop_refused_drives();
-            if dropped {
-                let _ = self.persist();
-            }
-            return dropped;
-        }
-        let _look = walkman::OneLook::start();
-        let (detected, unsure) = self.look_for_devices();
-        self.detected = detected;
-        self.settings.notices.clear();
-        if !unsure.is_empty() {
-            self.settings.notices.push(format!(
-                "Any of these could be the SD card, so none is used: {}. Type the right one in Settings > Player > Music folder on its SD card",
-                unsure.join(", ")
-            ));
-        }
-        let dropped = self.drop_refused_drives();
-        let active = self.settings.active_profile().cloned();
-        let pick = self
-            .detected
-            .iter()
-            .find(|d| {
-                active
-                    .as_ref()
-                    .map(|p| p.matches(&d.internal_serial, &d.sd_serial))
-                    .unwrap_or(false)
-            })
-            .or_else(|| self.detected.first())
-            .cloned();
-        match pick {
-            Some(device) => self.bind(&device) || dropped,
-            None => {
-                if dropped {
-                    let _ = self.persist();
-                }
-                dropped
-            }
-        }
-    }
-
-    /// Forgets saved player folders that can never be right, such as one in
-    /// the library, and says so in `settings.notices`. A folder of a player
-    /// plugged in now stays: it is found there each time, and the sync says
-    /// why it will not write to it.
-    fn drop_refused_drives(&mut self) -> bool {
-        let mut dropped = false;
-        for (key, profile) in self.settings.devices.clone() {
-            let guard = self.guard_for(Some(&profile));
-            let refused = |path: &str| {
-                let found = |d: &DetectedDevice| d.internal == path || d.sd == path;
-                guard
-                    .refusal(path)
-                    .filter(|r| r.is_final() && !self.detected.iter().any(found))
-            };
-            let internal = refused(&profile.internal_drive);
-            let sd = refused(&profile.sd_drive);
-            let Some(saved) = self.settings.devices.get_mut(&key) else {
-                continue;
-            };
-            for why in [&internal, &sd].into_iter().flatten() {
-                dropped = true;
-                self.settings.notices.push(format!(
-                    "Saved folder of {} forgotten. {why}",
-                    if profile.name.is_empty() {
-                        &key
-                    } else {
-                        &profile.name
-                    }
-                ));
-            }
-            if internal.is_some() {
-                saved.internal_drive.clear();
-            }
-            if sd.is_some() {
-                saved.sd_drive.clear();
-                // else the share would be known as this player's card
-                saved.sd_serial.clear();
-            }
-        }
-        dropped
-    }
-
-    /// Make `device` the active player (the Devices screen calls this).
-    pub fn select_device(&mut self, device: &DetectedDevice) -> bool {
-        self.bind(device)
-    }
-
-    /// Make a saved, unplugged player active so its settings can be edited.
-    pub fn select_saved(&mut self, key: &str) -> bool {
-        if !self.settings.devices.contains_key(key) {
-            return false;
-        }
-        self.settings.active_device = key.to_string();
-        let _ = self.persist();
-        true
-    }
-
-    fn bind(&mut self, device: &DetectedDevice) -> bool {
-        let (created, changed) = walkman::bind_live_device(
-            &mut self.settings,
-            &device.internal,
-            &device.sd,
-            &device.kind,
-        );
-        if created {
-            self.new_walkman = self.device_name();
-        }
-        self.import_device_credentials();
-        let _ = self.persist();
-        created || changed
-    }
-
-    pub fn dest_budget_bytes(&self, held: u64) -> u64 {
-        self.budget_bytes(self.dest_is_internal(), held, || {
-            Some(storage::disk_usage(&self.dest_drive())?.1)
-        })
-    }
-
-    /// How much music may be on the drive: the player's own limit, or what is
-    /// free with the `held` bytes a sync may replace. 0 when neither is known.
-    /// `free` is asked only without a limit, as that can mean opening a Zune.
-    pub fn budget_bytes(
-        &self,
-        internal: bool,
-        held: u64,
-        free: impl FnOnce() -> Option<u64>,
-    ) -> u64 {
-        let limit = self
-            .settings
-            .active_profile()
-            .map_or(0.0, |p| match internal {
-                true => p.internal_max_gb,
-                false => p.sd_max_gb,
-            });
-        if limit > 0.0 {
-            return (limit * 1024.0 * 1024.0 * 1024.0) as u64;
-        }
-        free().map_or(0, |free| walkman::budget_from_free(free, held))
-    }
-
-    /// Size of the random album sample, in bytes (0 = whole library).
-    pub fn sample_bytes(&self) -> u64 {
-        let gb = self
-            .settings
-            .active_profile()
-            .map(|p| p.sample_gb)
-            .unwrap_or(0.0);
-        if gb > 0.0 {
-            (gb * 1024.0 * 1024.0 * 1024.0) as u64
-        } else {
-            0
-        }
-    }
-    /// Seed of the sample: the profile's, else one derived from the player id,
-    /// so every sync of this player picks the same albums.
-    pub fn sample_seed(&self) -> u64 {
-        match self.settings.active_profile().map(|p| p.sample_seed) {
-            Some(seed) if seed != 0 => seed,
-            _ => fnv64(0, self.settings.active_device.as_bytes()),
-        }
-    }
-    /// Where a library file goes on the player, relative to its music folder:
-    /// an iPod stores it under a short `Fnn/NAME` path.
-    pub fn device_rel(&self, rel: &str) -> String {
-        if self.ipod_short_names() {
-            crate::ipod::short_path(rel)
-        } else {
-            rel.to_string()
-        }
-    }
-    pub fn keep_existing(&self) -> bool {
-        self.settings
-            .active_profile()
-            .is_some_and(|p| p.keep_existing)
-    }
-
-    /// What goes on the active player (the whole library by default).
-    pub fn selection(&self) -> crate::selection::Selection {
-        self.settings
-            .active_profile()
-            .map(|p| p.selection.clone())
-            .unwrap_or_default()
-    }
-
-    pub fn excluded_albums(&self) -> Vec<String> {
-        self.settings
-            .excluded_albums
-            .split([',', '\n', ';'])
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect()
-    }
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct FileEntry {
-    pub rel_path: String,
-    pub size: u64,
-    pub mtime: f64,
-    pub content_key: String,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct DeviceScan {
-    pub root: String,
-    pub files: HashMap<String, (u64, f64)>,
-    pub content_keys: HashMap<String, String>,
-    pub artist_files: HashMap<String, Vec<String>>,
-    pub playlists: HashSet<String>,
-}
-
-impl DeviceScan {
-    pub fn total_size(&self) -> u64 {
-        self.files.values().map(|(s, _)| *s).sum()
-    }
-    pub fn lookup(&self, rel: &str) -> Option<(u64, f64)> {
-        self.files
-            .get(&storage::fold_rel(rel))
-            .copied()
-            .or_else(|| self.files.get(rel).copied())
-    }
-    pub fn rel_for_key(&self, key: &str) -> Option<String> {
-        self.content_keys
-            .iter()
-            .find(|(_, v)| *v == key)
-            .map(|(k, _)| k.clone())
-    }
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct LibraryPlan {
-    pub assignments: HashMap<String, String>,
-    pub source_files: HashMap<String, Vec<FileEntry>>,
-    pub source_artists: HashSet<String>,
-    pub playlist: HashMap<String, Vec<String>>,
-    pub playlist_drive: HashMap<String, String>,
-    pub desired_files: HashSet<String>,
-    /// iPod: library files outside the assigned folders that a playlist on
-    /// the device needs.
-    pub extra_files: Vec<FileEntry>,
-    /// iPod: every track a device playlist references (folded rel paths).
-    pub playlist_refs: HashSet<String>,
-    /// iPod: files are stored under short `Fnn/NAME` paths, not library paths.
-    pub short_names: bool,
-    /// Why each file chosen by a selection is on the player (folded rel ->
-    /// the rule), for Preview. Empty for a whole-library sync.
-    pub why: HashMap<String, String>,
-    /// Walkman: the Navidrome playlists chosen for it (from the playlist
-    /// cache), tracks as library paths. None when nothing is cached: the
-    /// Navidrome playlists already on the player are kept as they are.
-    pub remote_playlists: Option<Vec<RemotePlaylist>>,
-    /// The library playlist folder was read for this plan, so `playlist` is
-    /// every library playlist chosen for the player. False when it could not
-    /// be read: the playlists already on the player are kept as they are.
-    pub library_playlists_read: bool,
-    /// iPod: library files moved or renamed since they were copied (folded
-    /// library rel -> the device rel the copy is still under), so the copy is
-    /// renamed into place instead of deleted and copied again.
-    pub moves: HashMap<String, String>,
-    /// Zune: files on it (folded rels) to send again, unchanged, as the
-    /// player's format for lossless music was changed (`zune_reconvert`).
-    pub reconvert: HashSet<String>,
-}
-
-/// A Navidrome playlist written to a Walkman because its selection chose it.
-#[derive(Clone, Debug, Default)]
-pub struct RemotePlaylist {
-    pub name: String,
-    pub id: String,
-    /// `<name>.m3u8` (Cinder, Android); a stock Walkman names its own.
-    pub file_name: String,
-    pub tracks: Vec<String>,
-}
+use config::fnv64;
+pub use config::AppConfig;
+pub use plan::{CopyJob, CopyOp, DeviceScan, FileEntry, LibraryPlan, RemotePlaylist, ScanReport};
+pub use result::{is_file_line, SyncResult};
 
 /// On a Cinder or Android Walkman: the chosen Navidrome playlist files this
 /// app wrote, under the volume root, so one no longer chosen is removed.
@@ -541,182 +34,8 @@ pub const CHOSEN_PLAYLISTS: &str = ".walkman-sync/chosen_playlists.json";
 /// under the volume root, so one no longer chosen (or now empty) is removed.
 pub const LIBRARY_PLAYLISTS: &str = ".walkman-sync/library_playlists.json";
 
-impl LibraryPlan {
-    /// Where a library file goes on the player, relative to its music folder.
-    pub fn device_rel(&self, rel: &str) -> String {
-        if self.short_names {
-            crate::ipod::short_path(rel)
-        } else {
-            rel.to_string()
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CopyOp {
-    #[default]
-    Add,
-    Replace,
-    Adopt,
-}
-
-impl CopyOp {
-    pub fn mark(self) -> &'static str {
-        match self {
-            CopyOp::Add => "+",
-            CopyOp::Replace | CopyOp::Adopt => "~",
-        }
-    }
-
-    fn transfer_rank(self) -> u8 {
-        match self {
-            CopyOp::Adopt => 0,
-            CopyOp::Replace => 1,
-            CopyOp::Add => 2,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct CopyJob {
-    pub src: String,
-    pub dst: String,
-    /// Path on the player, relative to its music folder.
-    pub rel_path: String,
-    /// Library path, when the player stores it under another name (iPod).
-    pub source_rel: String,
-    pub transfer_bytes: u64,
-    pub source_mtime: f64,
-    pub content_key: String,
-    pub adopt_from: String,
-    pub op: CopyOp,
-}
-
-impl CopyJob {
-    pub fn progress_label(&self) -> String {
-        format!("{} {}", self.op.mark(), self.library_rel())
-    }
-    /// The library path (what the user recognises).
-    pub fn library_rel(&self) -> &str {
-        if self.source_rel.is_empty() {
-            &self.rel_path
-        } else {
-            &self.source_rel
-        }
-    }
-}
-
-/// Lines about files that a log keeps: the latest ones.
-const LOG_CAP: usize = 400;
-
 /// Files that a sync preview lists of its removals, and of its copies.
 const PREVIEW_CAP: usize = 80;
-
-#[derive(Clone, Debug, Default)]
-pub struct SyncResult {
-    pub logs: Vec<String>,
-    pub copied: u32,
-    pub skipped: u32,
-    pub failed: u32,
-    pub artists_internal: u32,
-    pub artists_sd: u32,
-    pub artists_skipped: u32,
-    /// Lines about files that gave way to later ones.
-    omitted: u32,
-}
-
-/// A line about one file ("+ a.flac", "- b.mp3", "~ c", "! d: why"). Only the
-/// last [`LOG_CAP`] of these are kept, and the others are counted; any other
-/// line (a summary, a step's result) is always kept.
-pub fn is_file_line(m: &str) -> bool {
-    ["+ ", "- ", "~ ", "! "].iter().any(|p| m.starts_with(p))
-}
-
-impl SyncResult {
-    pub fn log(&mut self, m: impl Into<String>) {
-        let m = m.into();
-        let of_file = is_file_line(&m);
-        self.logs.push(m);
-        if of_file && self.logs.iter().filter(|l| is_file_line(l)).count() > LOG_CAP {
-            self.omit_oldest();
-        }
-    }
-
-    /// The log of a later step, after this one.
-    fn append_log(&mut self, later: SyncResult) {
-        let left_out = later.omitted_line();
-        for line in later.logs {
-            if left_out.as_ref() != Some(&line) {
-                self.log(line);
-            }
-        }
-        if later.omitted > 0 {
-            // it kept LOG_CAP files of its own, so its first one is the oldest
-            let at = self.take_omitted_line();
-            self.omitted = self.omitted.saturating_add(later.omitted);
-            let at = at.or_else(|| self.logs.iter().position(|l| is_file_line(l)));
-            self.put_omitted_line(at.unwrap_or(self.logs.len()));
-        }
-    }
-
-    /// Counts the oldest file instead of listing it: one that failed only when
-    /// all have, as why it did is said nowhere else.
-    fn omit_oldest(&mut self) {
-        self.take_omitted_line();
-        let done = |l: &String| is_file_line(l) && !l.starts_with("! ");
-        let oldest = self.logs.iter().position(done);
-        if let Some(at) = oldest.or_else(|| self.logs.iter().position(|l| is_file_line(l))) {
-            self.logs.remove(at);
-            self.omitted = self.omitted.saturating_add(1);
-            self.put_omitted_line(at);
-        }
-    }
-
-    /// "… and N more", which stands where the files left out were.
-    fn omitted_line(&self) -> Option<String> {
-        (self.omitted > 0).then(|| format!("… and {} more", self.omitted))
-    }
-
-    /// Takes that line out, and gives where it was.
-    fn take_omitted_line(&mut self) -> Option<usize> {
-        let line = self.omitted_line()?;
-        let at = self.logs.iter().position(|l| *l == line)?;
-        self.logs.remove(at);
-        Some(at)
-    }
-
-    fn put_omitted_line(&mut self, at: usize) {
-        if let Some(line) = self.omitted_line() {
-            self.logs.insert(at, line);
-        }
-    }
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct ScanReport {
-    pub plan: Option<LibraryPlan>,
-    pub result: SyncResult,
-    pub device_scans: HashMap<String, DeviceScan>,
-    pub dest_walked: bool,
-    /// The library was walked for this report (not only read from the catalog).
-    pub library_walked: bool,
-    pub source_total_bytes: u64,
-    pub catalog_coverage: HashMap<String, Option<catalog::VolumeInfo>>,
-    pub stale_files: Vec<String>,
-    /// Files on the player (folded) that the library's index does not have,
-    /// from folders this computer cannot tell apart: they may still be in the
-    /// library, so they are not in `stale_files` ([`storage::CaseTwins`]).
-    pub kept_twins: HashSet<String>,
-    /// What to say about those folders; empty when there are none.
-    pub twin_warnings: Vec<String>,
-    /// Why there is no plan; empty when there is one.
-    pub blocked: String,
-    /// iPod: the name each `Fnn/` file on the player goes by in the library
-    /// (folded device rel -> library rel), so Preview groups by album. Files
-    /// this app put there whose library file is gone are named from their
-    /// tags. Empty on other players.
-    pub device_names: HashMap<String, String>,
-}
 
 pub fn device_scan_from_catalog(cat: &Catalog, kind: &str, root: &str) -> DeviceScan {
     let _span = crate::trace::span("sync.device_scan_from_catalog");
@@ -820,7 +139,7 @@ pub fn resolve_source_folders(source_dir: &str) -> HashSet<String> {
             // a copy a sync made; only a folder of that name is looked into,
             // as each look is a request to a share
             if storage::is_ignored_dir(&name)
-                || (name.eq_ignore_ascii_case("music") && target::is_synced_copy(&entry.path()))
+                || (name.eq_ignore_ascii_case("music") && storage::is_synced_copy(&entry.path()))
             {
                 continue;
             }
@@ -1099,15 +418,6 @@ fn index_zune(
             false
         }
     }
-}
-
-/// Every Zune on USB, as players. Opening one to read its space is quick, and
-/// skipped when the bus has none.
-fn detect_zunes() -> Vec<DetectedDevice> {
-    crate::zune::device::list()
-        .iter()
-        .map(|z| DetectedDevice::new(&z.uri(), "", walkman::KIND_ZUNE))
-        .collect()
 }
 
 pub fn build_scan_report(config: &AppConfig, opts: ScanOpts, progress: ProgressFn) -> ScanReport {
@@ -2176,32 +1486,6 @@ fn add_remote_playlists(
     plan.remote_playlists = Some(out);
 }
 
-impl LibraryPlan {
-    /// The playlists for a Zune, file name → tracks: the library's and the
-    /// Navidrome ones chosen for it. And whether that is every one chosen:
-    /// false when a source could not be read, so the ones on it stay.
-    pub fn zune_playlists(&self) -> (HashMap<String, Vec<String>>, bool) {
-        let mut all = self.playlist.clone();
-        for r in self.remote_playlists.iter().flatten() {
-            all.insert(r.file_name.clone(), r.tracks.clone());
-        }
-        let read = self.library_playlists_read && self.remote_playlists.is_some();
-        (all, read)
-    }
-}
-
-fn fnv64(seed: u64, bytes: &[u8]) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64 ^ seed;
-    for b in bytes {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    // splitmix64 finalizer: spread nearby inputs
-    h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    h ^ (h >> 31)
-}
-
 /// A random sample of whole albums (a file's folder) up to `cap` bytes. Albums
 /// are ranked by a hash of the seed and their path, so the same seed picks the
 /// same albums every sync, and a new album only takes the place it ranks into.
@@ -2379,23 +1663,6 @@ fn playlist_stem(name: &str) -> String {
         .to_string()
 }
 
-/// Library playlists (`playlist_dir`), excluding the ones the likes sync manages.
-pub(crate) fn library_playlist_files(playlist_dir: &str) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = fs::read_dir(playlist_dir)
-        .ok()
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            storage::is_playlist(&lower) && !MANAGED_PLAYLISTS.contains(&lower.as_str())
-        })
-        .map(|entry| entry.path())
-        .collect();
-    files.sort();
-    files
-}
-
 /// iPod: the library tracks that playlists will reference on the device (the
 /// library playlists, `/Playlists`, and playlists in the music folder such as
 /// AudioMuse mixes) join the plan even when their folder was excluded or did
@@ -2541,40 +1808,6 @@ fn source_entry(src: &str, rel: &str) -> Option<FileEntry> {
         mtime,
         content_key: String::new(),
     })
-}
-
-/// iPod volume root and its music folder relative to it ("iPod_Control/Music"),
-/// in the on-disk spelling: the iTunesDB and the playlists store exact paths.
-pub fn ipod_layout(dest: &str) -> Option<(PathBuf, String)> {
-    if dest.is_empty() || storage::is_remote(dest) {
-        return None;
-    }
-    let root = PathBuf::from(walkman::volume_root(dest));
-    if !crate::ipod::device::is_ipod_root(&root) {
-        return None;
-    }
-    let rel = Path::new(dest)
-        .strip_prefix(&root)
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|_| PathBuf::from("Music"));
-    let mut on_disk = root.clone();
-    let mut parts: Vec<String> = Vec::new();
-    for comp in rel.components() {
-        let name = comp.as_os_str().to_string_lossy().into_owned();
-        on_disk = walkman::child_named(&on_disk, &name).unwrap_or_else(|| on_disk.join(&name));
-        parts.push(
-            on_disk
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or(name),
-        );
-    }
-    let folder = if parts.is_empty() {
-        "Music".to_string()
-    } else {
-        parts.join("/")
-    };
-    Some((root, folder))
 }
 
 /// [`ipod_layout`] of the active iPod, when it may be written to.
@@ -2827,58 +2060,6 @@ fn clean_ipod_apple_double(config: &AppConfig, result: &mut SyncResult) {
     if removed > 0 {
         result.log(format!("iPod: removed {removed} macOS ._ file(s)"));
     }
-}
-
-/// Map a playlist line onto a source-relative path without touching the network.
-/// Prefer paths that already look catalog-relative; otherwise strip the source prefix
-/// as a string. Never `canonicalize` (UNC round-trips hang planning).
-pub(crate) fn playlist_tracks(path: &Path, source_dir: &str) -> Vec<String> {
-    let Ok(text) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let mut tracks = Vec::new();
-    let src = PathBuf::from(source_dir);
-    let playlist_dir = path.parent().unwrap_or(&src);
-    for raw in text.lines() {
-        let line = raw.trim().trim_matches('"');
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let normalized = line.replace(['\\', '/'], std::path::MAIN_SEPARATOR_STR);
-        let candidate = PathBuf::from(&normalized);
-        if let Some(rel) = strip_source_prefix(&candidate, source_dir) {
-            tracks.push(rel);
-            continue;
-        }
-        if !candidate.is_absolute() {
-            if let Some(rel) = strip_source_prefix(&src.join(&candidate), source_dir) {
-                tracks.push(rel);
-                continue;
-            }
-            let joined = playlist_dir.join(&candidate);
-            if let Some(rel) = strip_source_prefix(&joined, source_dir) {
-                tracks.push(rel);
-                continue;
-            }
-        }
-        tracks.push(normalized);
-    }
-    tracks
-}
-
-fn strip_source_prefix(path: &Path, source_dir: &str) -> Option<String> {
-    let path = path.to_string_lossy();
-    let folded = storage::fold_path(&path);
-    let src = storage::fold_path(source_dir);
-    let src = src.trim_end_matches(['\\', '/']);
-    folded.strip_prefix(src)?;
-    // folding keeps every length: the rest as it was written, for its case
-    let rest = path.get(src.len()..)?;
-    let rest = rest.trim_start_matches(['\\', '/']);
-    if rest.is_empty() {
-        return None;
-    }
-    Some(rest.replace(['\\', '/'], std::path::MAIN_SEPARATOR_STR))
 }
 
 pub fn build_copy_jobs(
@@ -3551,7 +2732,7 @@ pub fn write_playlist_files(config: &AppConfig, plan: &LibraryPlan) -> Vec<Strin
             }
         }
         if config.is_cinder() {
-            let root = walkman::volume_root(drive);
+            let root = volume::volume_root(drive);
             let cinder = storage::join(&root, &["cinder_playlists", name]);
             let prefix = if config.dest_is_internal() {
                 "/MUSIC/"
@@ -3599,7 +2780,7 @@ fn forget_library_playlists(config: &AppConfig, plan: &LibraryPlan) -> Vec<Strin
         return Vec::new();
     }
     let dest = config.dest_drive();
-    let root = walkman::volume_root(&dest);
+    let root = volume::volume_root(&dest);
     let record = storage::join(&root, &[LIBRARY_PLAYLISTS]);
     let before: Vec<String> = storage::read_text(&record)
         .ok()
@@ -3639,7 +2820,7 @@ fn write_remote_playlists(config: &AppConfig, plan: &LibraryPlan) -> Vec<String>
         return Vec::new();
     };
     let dest = config.dest_drive();
-    let root = walkman::volume_root(&dest);
+    let root = volume::volume_root(&dest);
     let record = storage::join(&root, &[CHOSEN_PLAYLISTS]);
     let before: Vec<String> = storage::read_text(&record)
         .ok()
@@ -3837,7 +3018,7 @@ fn ipod_refusal(config: &AppConfig) -> Option<String> {
     if !config.is_ipod() || dest.is_empty() || storage::is_remote(&dest) {
         return None;
     }
-    let root = walkman::volume_root(&dest);
+    let root = volume::volume_root(&dest);
     let root = Path::new(&root);
     let profile = config.settings.active_profile();
     let setting = profile.map_or("", |p| p.ipod_firmware.trim());
@@ -4252,7 +3433,7 @@ pub fn write_ipod_database(
         result.log(why);
         return;
     }
-    let root = walkman::volume_root(&dest);
+    let root = volume::volume_root(&dest);
     let root_path = std::path::Path::new(&root);
     if !crate::ipod::device::is_ipod_root(root_path) {
         result.log(format!(
@@ -4436,7 +3617,7 @@ pub fn rebuild_ipod_database(config: &AppConfig, progress: ProgressFn) -> SyncRe
         result.log("iPod not connected");
         return result;
     }
-    if !crate::ipod::device::is_ipod_root(std::path::Path::new(&walkman::volume_root(
+    if !crate::ipod::device::is_ipod_root(std::path::Path::new(&volume::volume_root(
         &config.dest_drive(),
     ))) {
         result.failed += 1;
@@ -4453,56 +3634,6 @@ fn refresh_dest_usage(config: &AppConfig) {
     let _ = storage::refresh_disk_usage(&dest);
 }
 
-#[derive(Clone, Debug)]
-pub struct ScrobbleFile {
-    pub path: String,
-    pub pending: usize,
-}
-
-pub fn missing_scrobble_message(config: &AppConfig) -> &'static str {
-    if config.is_zune() {
-        "No Zune plays waiting. A sync reads the Zune's play counts and queues new plays here."
-    } else if config.is_ipod() {
-        "No .scrobbler.log on the iPod. In RepriseOS install the Playback Log extension (Settings > Playback Log > Format: Scrobbler); in Rockbox turn on Settings > Playback Settings > Last.fm Log."
-    } else if config.is_stock() {
-        "Stock firmware does not record plays. A .scrobbler.log at the internal volume root is uploaded."
-    } else {
-        "No scrobble log on the Walkman."
-    }
-}
-
-pub fn list_scrobble_files(config: &AppConfig) -> Vec<ScrobbleFile> {
-    let _span = crate::trace::span("sync.list_scrobble_files");
-    let mut files = Vec::new();
-    // a Zune's plays wait on this computer (`zune::stats`)
-    if let Some(serial) = crate::zune::device::serial_of(&config.internal_drive()) {
-        let path = crate::zune::stats::log_path(serial)
-            .to_string_lossy()
-            .into_owned();
-        if let Ok(text) = storage::read_text(&path) {
-            let pending = crate::likes::count_uploadable_scrobbles(&text);
-            files.push(ScrobbleFile { path, pending });
-        }
-        return files;
-    }
-    for root in [config.internal_drive(), config.sd_drive()] {
-        if root.is_empty() {
-            continue;
-        }
-        let vol = walkman::volume_root(&root);
-        for name in [".scrobbler.log", "scrobble.logs"] {
-            let path = storage::join(&vol, &[name]);
-            if storage::exists(&path) {
-                let pending = storage::read_text(&path)
-                    .map(|t| crate::likes::count_uploadable_scrobbles(&t))
-                    .unwrap_or(0);
-                files.push(ScrobbleFile { path, pending });
-            }
-        }
-    }
-    files
-}
-
 pub fn file_row_to_entry(row: FileRow) -> FileEntry {
     FileEntry {
         rel_path: row.rel,
@@ -4515,6 +3646,8 @@ pub fn file_row_to_entry(row: FileRow) -> FileEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::credentials::Credentials;
+    use crate::likes::{list_scrobble_files, missing_scrobble_message};
 
     fn sep(parts: &[&str]) -> String {
         parts.join(std::path::MAIN_SEPARATOR_STR)
@@ -5252,109 +4385,6 @@ mod tests {
         );
     }
 
-    /// A log of `files` removals, numbered from 0.
-    fn long_log(files: usize) -> SyncResult {
-        let mut result = SyncResult::default();
-        for i in 0..files {
-            result.log(format!("- line {i}"));
-        }
-        result
-    }
-
-    #[test]
-    fn a_long_log_keeps_the_latest_files() {
-        let logs = long_log(450).logs;
-        assert_eq!(logs.len(), LOG_CAP + 1);
-        assert_eq!(logs[..2], ["… and 50 more", "- line 50"]);
-        assert_eq!(logs[LOG_CAP], "- line 449");
-        assert_eq!(long_log(LOG_CAP).logs[0], "- line 0", "all of them fit");
-    }
-
-    #[test]
-    fn summary_and_failed_lines_survive_a_long_log() {
-        let mut result = SyncResult::default();
-        result.log("Zune: 89 file(s) converted");
-        result.log("- first");
-        result.log("! bad.flac: could not read");
-        for i in 0..450 {
-            result.log(format!("+ {i}"));
-        }
-        result.log("Likes: 67 hearts set");
-        assert_eq!(
-            result.logs[..4],
-            [
-                "Zune: 89 file(s) converted",
-                "! bad.flac: could not read",
-                "… and 52 more",
-                "+ 51"
-            ]
-        );
-        assert_eq!(result.logs.last().unwrap(), "Likes: 67 hearts set");
-    }
-
-    #[test]
-    fn long_logs_of_two_steps_count_what_is_left_out_once() {
-        let more = |r: &SyncResult| -> Vec<String> {
-            let more = r.logs.iter().filter(|l| l.starts_with('…'));
-            more.cloned().collect()
-        };
-        for (first, then) in [(10, 450), (450, 10), (450, 450), (300, 300)] {
-            let mut result = long_log(first);
-            result.log("a step's result");
-            result.append_log(long_log(then));
-            let left_out = first + then - LOG_CAP;
-            assert_eq!(more(&result), [format!("… and {left_out} more")]);
-            let files = result.logs.iter().filter(|l| is_file_line(l)).count();
-            assert_eq!(files, LOG_CAP, "{first} then {then}");
-            assert_eq!(result.logs.last(), Some(&format!("- line {}", then - 1)));
-            // where the files left out were: before all that are listed
-            let at = |what: fn(&str) -> bool| result.logs.iter().position(|l| what(l));
-            assert!(at(|l| l.starts_with('…')) < at(is_file_line));
-        }
-    }
-
-    #[test]
-    fn playlist_line_strips_source_prefix_without_canonicalize() {
-        let src = if cfg!(windows) {
-            r"\\server\Music"
-        } else {
-            "/Volumes/Music"
-        };
-        let abs = storage::join(src, &["Artist", "Album", "01.flac"]);
-        let rel = strip_source_prefix(Path::new(&abs), src).expect("prefix");
-        assert_eq!(
-            storage::fold_rel(&rel),
-            storage::fold_rel(&sep(&["Artist", "Album", "01.flac"]))
-        );
-        assert_eq!(
-            strip_source_prefix(Path::new(&sep(&["Artist", "Album", "01.flac"])), src),
-            None,
-            "relative catalog paths are not a source prefix"
-        );
-    }
-
-    #[test]
-    fn playlist_tracks_prefers_catalog_relative_and_string_strip() {
-        let tmp = tempfile::tempdir().unwrap();
-        let src = tmp.path().join("Music");
-        let lists = tmp.path().join("Playlists");
-        fs::create_dir_all(&src).unwrap();
-        fs::create_dir_all(&lists).unwrap();
-        let m3u = lists.join("mix.m3u8");
-        let src_s = src.to_string_lossy().into_owned();
-        let abs = storage::join(&src_s, &["Kept", "a.flac"]);
-        let body = format!(
-            "#EXTM3U\nKept{sep}a.flac\n{abs}\n# comment\n",
-            sep = std::path::MAIN_SEPARATOR
-        );
-        fs::write(&m3u, body).unwrap();
-        let tracks = playlist_tracks(&m3u, &src_s);
-        assert_eq!(tracks.len(), 2, "{tracks:?}");
-        let folded: Vec<String> = tracks.iter().map(|t| storage::fold_rel(t)).collect();
-        let want = storage::fold_rel(&sep(&["Kept", "a.flac"]));
-        assert!(folded.iter().all(|t| t == &want), "{folded:?}");
-    }
-
     pub(super) fn test_config(dest: &str, kind: &str) -> AppConfig {
         let mut settings = crate::walkman::SyncSettings {
             auto_detect_drives: false,
@@ -5378,37 +4408,6 @@ mod tests {
             detected: Vec::new(),
             new_walkman: String::new(),
         }
-    }
-
-    /// Folders saved before the check: one in the library goes, one on an
-    /// unplugged player stays, and the user is told.
-    #[test]
-    fn saved_folders_in_the_library_are_forgotten_and_said_so() {
-        let tmp = tempfile::tempdir().unwrap();
-        let share = tmp.path().join("Music").to_string_lossy().into_owned();
-        fs::create_dir_all(&share).unwrap();
-        let away = "/Volumes/no such player/MUSIC";
-        let mut config = test_config(away, walkman::KIND_CINDER);
-        config.settings.source_dir = share.clone();
-        let profile = config.settings.active_profile_mut();
-        profile.sd_drive = storage::join(&share, &["MUSIC"]);
-        profile.sd_serial = "nas".into();
-        assert!(config.drop_refused_drives());
-        let profile = config.settings.active_profile().unwrap();
-        assert_eq!(profile.internal_drive, away);
-        assert_eq!(
-            (profile.sd_drive.as_str(), profile.sd_serial.as_str()),
-            ("", "")
-        );
-        let said = config.settings.notices.join("\n");
-        assert!(said.contains("WM1A") && said.contains(&share), "{said}");
-        assert!(!config.drop_refused_drives(), "said once");
-        // the library's own drive is the user's to allow, so it stays saved
-        let player = tmp.path().join("Player/MUSIC");
-        fs::create_dir_all(&player).unwrap();
-        config.settings.active_profile_mut().allow_same_volume = false;
-        config.settings.active_profile_mut().sd_drive = player.to_string_lossy().into_owned();
-        assert!(!config.drop_refused_drives());
     }
 
     #[test]

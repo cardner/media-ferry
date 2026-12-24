@@ -31,13 +31,14 @@ use super::store::{Podcast, Store};
 use super::{art, download, refresh, short_hash, Episode, OnPlayer};
 use crate::catalog::Catalog;
 use crate::ipod::{build, tagcache, Firmware};
-use crate::sync::AppConfig;
+use crate::sync::config::AppConfig;
 use crate::util::format::{civil, human_size};
 use crate::util::{atomic, clock, ProgressFn};
 
 mod zune;
 
-const FOLDER: &str = "Podcasts";
+use super::{is_podcast_path, FOLDER};
+
 const COVER: &str = "cover.jpg";
 const COVER_SIDE: u32 = 600;
 /// Feeds checked this recently are not checked again: the preview has just
@@ -45,14 +46,6 @@ const COVER_SIDE: u32 = 600;
 const FRESH_S: i64 = 30 * 60;
 /// Left free on the iPod for its own files.
 const KEEP_FREE: u64 = 64 << 20;
-
-/// Whether a root-relative path on an iPod is a podcast's.
-pub fn is_podcast_path(path: &str) -> bool {
-    path.split('/')
-        .rev()
-        .skip(1)
-        .any(|dir| dir.eq_ignore_ascii_case(FOLDER))
-}
 
 /// Why this player gets no podcasts, for the screen; empty when it does.
 pub fn unsupported(config: &AppConfig) -> &'static str {
@@ -112,7 +105,7 @@ impl Job {
             key_file: config.settings.zune_key_file.clone(),
             ffmpeg: config.settings.zune_ffmpeg.clone(),
         });
-        let (root, music) = match crate::sync::ipod_layout(&config.dest_drive()) {
+        let (root, music) = match crate::ipod::device::ipod_layout(&config.dest_drive()) {
             _ if zune.is_some() => Default::default(),
             Some(layout) => layout,
             None => return Ok(None),

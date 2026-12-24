@@ -90,7 +90,7 @@ pub fn run(args: &[String]) -> i32 {
         println!("media-ferry {}", env!("CARGO_PKG_VERSION"));
         return 0;
     }
-    paths::load_dotenv();
+    crate::credentials::load_dotenv();
     if has("--uninstall") {
         return uninstall(has("--yes"));
     }

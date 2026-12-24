@@ -233,10 +233,10 @@ impl App {
         }
     }
 
-    fn show_plays(&mut self, files: &[sync::ScrobbleFile]) {
+    fn show_plays(&mut self, files: &[crate::likes::ScrobbleFile]) {
         self.scrobble_pending = files.iter().map(|f| f.pending).sum();
         self.scrobble_note = if files.is_empty() {
-            sync::missing_scrobble_message(&self.config).into()
+            crate::likes::missing_scrobble_message(&self.config).into()
         } else {
             format!(
                 "{} · {} to upload",
@@ -793,7 +793,7 @@ mod tests {
         assert!(named.ends_with(']'), "{named}");
         app.say_mounts(false);
         assert!(app.toast.starts_with(&named), "{}", app.toast);
-        assert_eq!(crate::walkman::DISK_QUESTIONS.get(), 0);
+        assert_eq!(crate::storage::volume::DISK_QUESTIONS.get(), 0);
 
         // gone: said on the screen it was asked from
         std::fs::remove_dir_all(dir.path().join("IPOD")).unwrap();
@@ -803,7 +803,7 @@ mod tests {
             assert!(app.screen == Screen::Dashboard && !app.busy);
             assert!(app.toast.contains(said), "{}", app.toast);
         }
-        assert_eq!(crate::walkman::DISK_QUESTIONS.get(), 0);
+        assert_eq!(crate::storage::volume::DISK_QUESTIONS.get(), 0);
     }
 
     #[test]

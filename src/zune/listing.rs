@@ -14,8 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use super::device::{self, AnyValue, Session, ZuneError};
-use super::library::{track_from_props, DeviceTrack, MUSIC_FORMATS};
-use super::stats::{RATING, USE_COUNT};
+use super::track::{track_from_props, DeviceTrack, MUSIC_FORMATS, RATING, USE_COUNT};
 
 const EVERY_OBJECT: u32 = 0xFFFF_FFFF;
 const EVERY_PROP: u32 = 0xFFFF_FFFF;
@@ -168,8 +167,8 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::super::library::{classic_tracks, CLASSIC_FIXTURE};
     use super::super::objects::zprop;
+    use super::super::track::{classic_tracks, CLASSIC_FIXTURE};
     use super::*;
 
     /// The recorded Zune, answering property lists and counting single reads.

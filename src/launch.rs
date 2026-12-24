@@ -6,9 +6,9 @@ use std::process::Command;
 
 use anyhow::{bail, Context, Result};
 
+use crate::channel::OLD_APP_TITLE;
 use crate::channel::{ICON_ICO, ICON_PNG, TITLE};
 use crate::paths;
-use crate::walkman::OLD_APP_TITLE;
 
 /// Default terminal window size (columns, rows) the app opens at.
 pub const WINDOW_SIZE: (u16, u16) = (140, 45);

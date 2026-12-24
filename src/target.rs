@@ -10,9 +10,7 @@ use std::path::{Component, Path, PathBuf};
 
 use unicode_normalization::UnicodeNormalization;
 
-use crate::manifest::MANIFEST_NAME;
-use crate::storage;
-use crate::walkman;
+use crate::storage::{self, is_synced_copy, volume, MANIFEST_NAME};
 
 /// Why a folder is no place to sync to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,7 +83,7 @@ impl Guard {
         }
         // the volume is judged where it is mounted, not where it would be
         let there = existing(&place)
-            .filter(|_| place.is_dir() || Path::new(&walkman::volume_root(target)).is_dir())?;
+            .filter(|_| place.is_dir() || Path::new(&volume::volume_root(target)).is_dir())?;
         let shown = there.to_string_lossy();
         if storage::is_network_fs(target)
             || storage::is_network_fs(&shown)
@@ -148,10 +146,6 @@ pub fn synced_copy_warnings(library: &str) -> Vec<String> {
             ),
         })
         .collect()
-}
-
-pub fn is_synced_copy(dir: &Path) -> bool {
-    dir.join(MANIFEST_NAME).is_file()
 }
 
 /// `path` as the disk has it, links followed, as far as it exists.
@@ -261,8 +255,8 @@ fn on_share(mounts: &str, path: &str) -> bool {
         "fuse.rclone",
         "fuse.davfs2",
     ];
-    let entries = crate::eject::parse_proc_mounts(mounts);
-    let Some(at) = crate::eject::find_mount(&entries, path) else {
+    let entries = volume::parse_proc_mounts(mounts);
+    let Some(at) = volume::find_mount(&entries, path) else {
         return false;
     };
     mounts
