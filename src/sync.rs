@@ -609,7 +609,7 @@ pub struct SyncResult {
 /// A line about one file ("+ a.flac", "- b.mp3", "~ c", "! d: why"). Past
 /// [`LOG_CAP`] lines these are counted instead of kept; any other line (a
 /// summary, a step's result) is always kept.
-fn is_file_line(m: &str) -> bool {
+pub fn is_file_line(m: &str) -> bool {
     ["+ ", "- ", "~ ", "! "].iter().any(|p| m.starts_with(p))
 }
 
@@ -4225,11 +4225,11 @@ pub fn sync_playlist_tracks(config: &AppConfig, progress: ProgressFn) -> SyncRes
         let copies = execute_copies_ordered(config, &jobs, progress);
         result.copied += copies.copied;
         result.failed += copies.failed;
+        result.logs.extend(copies.logs);
         result.log(format!(
             "Playlists: copied {} track(s) to the iPod",
             copies.copied
         ));
-        result.logs.extend(copies.logs);
     }
     for line in trim_ipod_playlists(config) {
         result.log(line);

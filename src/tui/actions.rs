@@ -137,6 +137,10 @@ impl App {
             let preview = audiomuse::prepare(&config, &mut status);
             let result = audiomuse::commit(&preview, false);
             let mut logs = audiomuse::preview_rows(&result);
+            if !result.error.is_empty() || !result.skipped.is_empty() {
+                // why it stopped is the last thing that happened
+                logs.rotate_left(1);
+            }
             // iPod: copy the mixes' missing tracks and list the mixes in the iTunesDB
             let ipod = result.ipod && result.written;
             if ipod {

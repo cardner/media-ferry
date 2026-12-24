@@ -8,6 +8,7 @@ use ratatui::Frame;
 
 use super::progress::tagged_line;
 use super::{draw_page_header, App, Screen};
+use crate::sync;
 use crate::ui::theme::LINE;
 use crate::ui::widgets;
 
@@ -72,6 +73,40 @@ pub(super) fn draw_text(frame: &mut Frame, area: Rect, app: &App) {
     );
 }
 
+/// A line and the indented ones under it, which belong to it.
+fn with_details(rows: Vec<String>) -> Vec<Vec<String>> {
+    let mut entries: Vec<Vec<String>> = Vec::new();
+    for row in rows {
+        match entries.last_mut() {
+            Some(entry) if row.starts_with(' ') => entry.push(row),
+            _ => entries.push(vec![row]),
+        }
+    }
+    entries
+}
+
+/// The log of a finished task in the order of the list shown while it ran:
+/// the last thing done first. Details stay under the line they belong to.
+pub(super) fn newest_first(logs: Vec<String>) -> Vec<String> {
+    with_details(logs).into_iter().rev().flatten().collect()
+}
+
+/// What a task would do: where it writes, how much and any warnings, then its
+/// files in the order the finished log will have them, the last one first.
+pub(super) fn preview_order(logs: Vec<String>) -> Vec<String> {
+    let of_files = |entry: &Vec<String>| {
+        let line = &entry[0];
+        // "... 12 more copies" stands for the files after those listed
+        sync::is_file_line(line) || line.starts_with("...") || line.starts_with('…')
+    };
+    let (files, about): (Vec<_>, Vec<_>) = with_details(logs).into_iter().partition(of_files);
+    about
+        .into_iter()
+        .chain(files.into_iter().rev())
+        .flatten()
+        .collect()
+}
+
 fn cap_text_rows(mut rows: Vec<String>) -> Vec<String> {
     const CAP: usize = 500;
     if rows.is_empty() {
@@ -90,6 +125,68 @@ fn cap_text_rows(mut rows: Vec<String>) -> Vec<String> {
 mod tests {
 
     use super::*;
+
+    fn lines(rows: &[&str]) -> Vec<String> {
+        rows.iter().map(|r| r.to_string()).collect()
+    }
+
+    #[test]
+    fn a_finished_log_is_newest_first_with_details_under_their_line() {
+        let log = lines(&[
+            "Playlists:",
+            "  2 playlist(s): 1 written",
+            "  Late.m3u8 — 9 track(s)",
+            "- A/x/1.flac",
+            "+ B/y/2.flac",
+            "Likes: 67 hearts set",
+            "Log saved: sync.log",
+        ]);
+        assert_eq!(
+            newest_first(log),
+            [
+                "Log saved: sync.log",
+                "Likes: 67 hearts set",
+                "+ B/y/2.flac",
+                "- A/x/1.flac",
+                "Playlists:",
+                "  2 playlist(s): 1 written",
+                "  Late.m3u8 — 9 track(s)",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_preview_says_what_it_is_about_then_its_files_newest_first() {
+        let log = lines(&[
+            "Writes to MEDIA",
+            "Two folders differ only in case",
+            "  3 file(s) are left as they are",
+            "2 file(s) would remove, 0 would modify, 90 would add",
+            "- A/x/1.flac",
+            "- A/x/2.flac",
+            "+ B/y/1.flac",
+            "+ B/y/2.flac",
+            "... 88 more copies",
+            "Podcasts: 0 episode(s) would be removed, 1 added (48 MB)",
+            "+ podcast: The Harbour at Night",
+        ]);
+        assert_eq!(
+            preview_order(log),
+            [
+                "Writes to MEDIA",
+                "Two folders differ only in case",
+                "  3 file(s) are left as they are",
+                "2 file(s) would remove, 0 would modify, 90 would add",
+                "Podcasts: 0 episode(s) would be removed, 1 added (48 MB)",
+                "+ podcast: The Harbour at Night",
+                "... 88 more copies",
+                "+ B/y/2.flac",
+                "+ B/y/1.flac",
+                "- A/x/2.flac",
+                "- A/x/1.flac",
+            ]
+        );
+    }
 
     #[test]
     fn cap_text_rows_truncates_with_summary() {
