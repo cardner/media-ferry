@@ -96,7 +96,7 @@ Good to know:
 3. Press `i` to index your library, then `2` to preview what would change.
 4. Press `1` to sync.
 
-The preview groups changes by why: newly chosen, changed, no longer chosen, kept.
+The preview groups changes by why: newly chosen, changed, no longer chosen, left over (hidden files and cover art), kept. Every file is in one group, so the groups add up to the counts at the top.
 
 <img src="assets/screens/preview.png" width="840" alt="Preview: changes grouped by why">
 
@@ -104,7 +104,7 @@ A sync shows player space before and after, transfer progress, recent files, and
 
 <img src="assets/screens/syncing.png" width="840" alt="A sync under way: player space before and after, transfer progress, recent files, and the album cover filling in">
 
-A sync that would remove more than 10 % of the files on the player asks you to type `yes`.
+A sync that would remove more than 10 % of the songs on the player asks you to type `yes`.
 
 ## While it works
 

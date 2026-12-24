@@ -20,7 +20,7 @@ use super::scanned::{music_held, Scanned, Target};
 use super::task::{TaskKind, TaskResult};
 use super::{App, Screen};
 use crate::storage;
-use crate::sync::{self, CopyJob};
+use crate::sync::{self, AlbumChange, CopyJob, RemovedFile};
 use crate::ui::text::{pad, pad_left};
 use crate::ui::theme::{bold, fg, AMBER, GREEN, LINE, MUTED, RED, YELLOW};
 use crate::ui::widgets;
@@ -173,8 +173,8 @@ impl App {
         scanned: Scanned,
         target: Target,
     ) {
-        let held = target.files;
-        let removing = scanned.report.stale_files.len();
+        let held = target.songs;
+        let removing = scanned.changes.diff.remove_songs();
         let planned = scanned.report.plan.is_some();
         self.confirm.removals = shown_removals(&scanned.report);
         self.apply_dest_report(scanned);
@@ -188,7 +188,7 @@ impl App {
                 // the shrink confirm sits over the preview by reason
                 self.do_plan();
                 self.ask(
-                    &format!("Remove {removing} of {held} files ({pct}% of the player's music)?"),
+                    &format!("Remove {removing} of {held} songs ({pct}% of the player's music)?"),
                     ConfirmAction::SyncLarge,
                 );
                 self.confirm.note = shrink_note(self.config.is_ipod());
@@ -328,36 +328,43 @@ fn reason_label(reasons: &BTreeMap<String, usize>, chosen: bool) -> String {
     }
 }
 
-/// Why an album on the player is no longer wanted there.
-fn removal_reason(sel: &crate::selection::Selection, album: &str, chosen: bool) -> String {
+/// Why a song on the player is no longer wanted there.
+fn removal_reason(sel: &crate::selection::Selection, song: &RemovedFile, chosen: bool) -> String {
     use crate::selection::Rule;
-    let fold = storage::fold_rel(album);
-    let artist = fold.split('/').next().unwrap_or("").to_string();
+    let fold = storage::fold_rel(&song.rel);
+    let under = |folder: &str| {
+        let rest = fold.strip_prefix(&storage::fold_rel(folder));
+        rest.is_some_and(|rest| rest.starts_with('/'))
+    };
     for rule in &sel.exclude {
         match rule {
-            Rule::Album { album } if storage::fold_rel(album) == fold => {
-                return "excluded album".into()
-            }
-            Rule::Artist { artist: a } if storage::fold_rel(a) == artist => {
-                return format!("excluded artist {a}")
-            }
-            Rule::Track { track, .. }
-                if storage::fold_rel(track).starts_with(&format!("{fold}/")) =>
-            {
+            Rule::Album { album } if under(album) => return "excluded album".into(),
+            Rule::Artist { artist } if under(artist) => return format!("excluded artist {artist}"),
+            Rule::Track { track, .. } if storage::fold_rel(track) == fold => {
                 return "excluded track".into()
             }
             _ => {}
         }
     }
-    if chosen {
+    let named = |rule: &Rule| match rule {
+        Rule::Album { album } => under(album),
+        Rule::Artist { artist } => under(artist),
+        Rule::Track { track, .. } => storage::fold_rel(track) == fold,
+        Rule::Playlist { .. } => false,
+    };
+    if !song.in_library {
+        "no longer in the library".into()
+    } else if chosen && !sel.include.iter().any(named) {
         "not in any rule".into()
     } else {
-        "no longer in the library".into()
+        // wanted, and still left out of the plan
+        "over the size limit".into()
     }
 }
 
 /// Group a plan's changes by why they happen: newly chosen, pulled in by
-/// playlists, changed, no longer chosen, and what is kept or not copied.
+/// playlists, changed, no longer chosen, and what is kept or not copied. Each
+/// file is in one group, so the counts in their titles add up to the page's.
 pub(super) fn preview_from(
     diff: &sync::PlanDiff,
     why: &HashMap<String, String>,
@@ -367,23 +374,28 @@ pub(super) fn preview_from(
     let mut groups = added_groups(diff, why, chosen);
     groups.extend(changed_group(diff));
     groups.extend(removed_group(diff, sel));
+    groups.extend(leftover_group(diff));
     groups.push(kept_group(diff, why, sel));
     PreviewPage {
-        add: diff.add_files(),
-        modify: diff.modified.iter().map(|a| a.add_files).sum(),
+        add: diff.folders().map(|a| a.added.len() as u32).sum(),
+        modify: diff.folders().map(|a| a.replaced.len() as u32).sum(),
         remove: diff.remove_files(),
         groups,
     }
 }
 
-/// How many files of an album are wanted for each reason.
-fn reasons_in(why: &HashMap<String, String>, album: &str) -> BTreeMap<String, usize> {
-    let prefix = format!("{}/", storage::fold_rel(album));
-    let mut reasons = BTreeMap::new();
-    for (_, reason) in why.iter().filter(|(rel, _)| rel.starts_with(&prefix)) {
-        *reasons.entry(reason.clone()).or_default() += 1;
-    }
-    reasons
+/// The folders with a change that `files` picks, by name.
+fn folders_with<'a, T>(
+    diff: &'a sync::PlanDiff,
+    files: impl Fn(&'a AlbumChange) -> Vec<&'a T>,
+) -> Vec<(&'a str, Vec<&'a T>)> {
+    let mut folders: Vec<(&str, Vec<&T>)> = diff
+        .folders()
+        .map(|a| (a.name.as_str(), files(a)))
+        .filter(|(_, files)| !files.is_empty())
+        .collect();
+    folders.sort_by_key(|(name, _)| name.to_ascii_lowercase());
+    folders
 }
 
 /// The first rows, and how many more `what` there are.
@@ -407,24 +419,34 @@ fn added_groups(
     let (mut new_rows, mut new_n, mut new_b) = (Vec::new(), 0u32, 0u64);
     // playlist -> (tracks, albums, bytes)
     let mut pulled: BTreeMap<String, (u32, u32, u64)> = BTreeMap::new();
-    for album in &diff.added {
-        let reasons = reasons_in(why, &album.name);
-        if !reasons.is_empty() && reasons.keys().all(|r| r.contains("playlist “")) {
-            let n = reasons.len() as u64;
-            for (r, count) in &reasons {
-                let e = pulled.entry(r.clone()).or_default();
-                e.0 += (*count as u32).min(album.add_files);
-                e.1 += 1;
-                e.2 += album.add_bytes / n;
+    for (name, files) in folders_with(diff, |a| a.added.iter().collect()) {
+        let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
+        let mut playlist_only = true;
+        for file in &files {
+            let reason = why.get(&storage::fold_rel(&file.rel));
+            playlist_only &= reason.is_some_and(|r| r.contains("playlist “"));
+            if let Some(reason) = reason {
+                *reasons.entry(reason.clone()).or_default() += 1;
+            }
+        }
+        if playlist_only {
+            for r in reasons.keys() {
+                pulled.entry(r.clone()).or_default().1 += 1;
+            }
+            for file in files {
+                let e = pulled.entry(why[&storage::fold_rel(&file.rel)].clone());
+                let e = e.or_default();
+                e.0 += 1;
+                e.2 += file.bytes;
             }
             continue;
         }
-        new_n += album.add_files;
-        new_b += album.add_bytes;
+        new_n += files.len() as u32;
+        new_b += files.iter().map(|f| f.bytes).sum::<u64>();
         new_rows.push(PreviewRow {
             sign: "+",
-            name: album.name.clone(),
-            count: plural(album.add_files, "track"),
+            name: name.to_string(),
+            count: plural(files.len(), "track"),
             why: reason_label(&reasons, chosen),
         });
     }
@@ -466,18 +488,19 @@ fn added_groups(
     groups
 }
 
+/// New versions of songs already on the player.
 fn changed_group(diff: &sync::PlanDiff) -> Option<PreviewGroup> {
-    if diff.modified.is_empty() {
+    let folders = folders_with(diff, |a| a.replaced.iter().collect());
+    if folders.is_empty() {
         return None;
     }
-    let files: u32 = diff.modified.iter().map(|a| a.add_files).sum();
-    let rows: Vec<PreviewRow> = diff
-        .modified
+    let files: usize = folders.iter().map(|(_, files)| files.len()).sum();
+    let rows: Vec<PreviewRow> = folders
         .iter()
-        .map(|a| PreviewRow {
+        .map(|(name, files)| PreviewRow {
             sign: "~",
-            name: a.name.clone(),
-            count: plural(a.add_files.max(a.remove_files), "track"),
+            name: name.to_string(),
+            count: plural(files.len(), "track"),
             why: "changed in the library".into(),
         })
         .collect();
@@ -488,24 +511,31 @@ fn changed_group(diff: &sync::PlanDiff) -> Option<PreviewGroup> {
     })
 }
 
+/// The songs that come off, also those of a folder that keeps others: a row
+/// for each reason in a folder.
 fn removed_group(diff: &sync::PlanDiff, sel: &crate::selection::Selection) -> Option<PreviewGroup> {
-    if diff.removed.is_empty() {
+    let chosen = !sel.is_default();
+    let (mut n, mut b) = (0usize, 0u64);
+    let mut rows = Vec::new();
+    for (name, songs) in folders_with(diff, |a| a.removed.iter().filter(|f| f.music).collect()) {
+        n += songs.len();
+        b += songs.iter().map(|f| f.bytes).sum::<u64>();
+        let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
+        for song in songs {
+            *reasons
+                .entry(removal_reason(sel, song, chosen))
+                .or_default() += 1;
+        }
+        rows.extend(reasons.into_iter().map(|(why, songs)| PreviewRow {
+            sign: "−",
+            name: name.to_string(),
+            count: plural(songs, "track"),
+            why,
+        }));
+    }
+    if rows.is_empty() {
         return None;
     }
-    let chosen = !sel.is_default();
-    let (n, b) = diff.removed.iter().fold((0u32, 0u64), |(n, b), a| {
-        (n + a.remove_files, b + a.remove_bytes)
-    });
-    let rows: Vec<PreviewRow> = diff
-        .removed
-        .iter()
-        .map(|a| PreviewRow {
-            sign: "−",
-            name: a.name.clone(),
-            count: plural(a.remove_files, "track"),
-            why: removal_reason(sel, &a.name, chosen),
-        })
-        .collect();
     Some(PreviewGroup {
         title: format!(
             "{}  −{} · {}",
@@ -519,6 +549,38 @@ fn removed_group(diff: &sync::PlanDiff, sel: &crate::selection::Selection) -> Op
         ),
         color: RED,
         rows: first_rows(rows, "album"),
+    })
+}
+
+/// Files a sync clears out that are not songs. A Mac leaves a hidden `._` file
+/// beside each song it copies, so there can be as many as there are songs.
+fn leftover_group(diff: &sync::PlanDiff) -> Option<PreviewGroup> {
+    let (mut hidden, mut other) = (0usize, 0usize);
+    for file in diff.folders().flat_map(|a| &a.removed).filter(|f| !f.music) {
+        let name = file.rel.rsplit(['/', '\\']).next().unwrap_or(&file.rel);
+        *(if name.starts_with("._") {
+            &mut hidden
+        } else {
+            &mut other
+        }) += 1;
+    }
+    let rows: Vec<PreviewRow> = [
+        ("hidden files a Mac made (._…)", hidden),
+        ("cover art and other files", other),
+    ]
+    .into_iter()
+    .filter(|(_, n)| *n > 0)
+    .map(|(name, n)| PreviewRow {
+        sign: "−",
+        name: name.into(),
+        count: plural(n, "file"),
+        why: "not music".into(),
+    })
+    .collect();
+    (!rows.is_empty()).then(|| PreviewGroup {
+        title: format!("Left over  −{}", plural(hidden + other, "file")),
+        color: RED,
+        rows,
     })
 }
 
@@ -662,13 +724,24 @@ mod tests {
     #[test]
     fn preview_groups_changes_by_why() {
         use crate::selection::{Mode, Rule, Selection};
-        use crate::sync::{AlbumChange, PlanDiff};
+        use crate::sync::{NewFile, PlanDiff};
         let album = |name: &str, add: u32, rm: u32| AlbumChange {
             name: name.into(),
-            add_files: add,
-            remove_files: rm,
-            add_bytes: add as u64 * 1000,
-            remove_bytes: rm as u64 * 1000,
+            added: (1..=add)
+                .map(|i| NewFile {
+                    rel: format!("{name}/{i}.flac"),
+                    bytes: 1000,
+                })
+                .collect(),
+            removed: (1..=rm)
+                .map(|i| RemovedFile {
+                    rel: format!("{name}/{i}.flac"),
+                    bytes: 1000,
+                    music: true,
+                    in_library: true,
+                })
+                .collect(),
+            ..AlbumChange::default()
         };
         let diff = PlanDiff {
             added: vec![
@@ -683,7 +756,7 @@ mod tests {
             ..PlanDiff::default()
         };
         let mut why = std::collections::HashMap::new();
-        for i in 0..23 {
+        for i in 1..=23 {
             why.insert(
                 format!("boards of canada/geogaddi/{i}.flac"),
                 "artist Boards of Canada".to_string(),
@@ -739,7 +812,126 @@ mod tests {
             page.groups[3].rows[0].name.contains("album Gone/Away"),
             "a rule that chooses nothing is listed"
         );
-        assert_eq!((page.add, page.remove), (25, 41));
+        assert_eq!((page.add, page.modify, page.remove), (25, 0, 41));
+        assert_eq!(shown(&page), (25, 0, 41));
+    }
+
+    #[test]
+    fn a_folder_that_keeps_some_tracks_shows_the_ones_it_loses() {
+        use crate::selection::{Mode, Rule, Selection};
+        use crate::sync::{classify_plan_diff, CopyOp, DeviceScan, FileEntry, LibraryPlan};
+        let entry = |rel: &str| FileEntry {
+            rel_path: rel.into(),
+            size: 10,
+            ..FileEntry::default()
+        };
+        // Band keeps OK/1, gets OK/2 and a new version of OK/3, and loses the rest:
+        // OK/4 is chosen but did not fit
+        let chosen = ["Band/OK/1.mp3", "Band/OK/2.mp3", "Band/OK/3.mp3"];
+        let library = [
+            &chosen[..],
+            &["Band/OK/4.mp3", "Band/Out/1.mp3", "Band/Other/1.mp3"],
+        ]
+        .concat();
+        let plan = LibraryPlan {
+            source_files: HashMap::from([(
+                "Band".to_string(),
+                library.iter().map(|rel| entry(rel)).collect(),
+            )]),
+            extra_files: chosen.iter().map(|rel| entry(rel)).collect(),
+            why: chosen
+                .iter()
+                .map(|rel| (storage::fold_rel(rel), "album Band/OK".to_string()))
+                .collect(),
+            ..LibraryPlan::default()
+        };
+        let on_player = [
+            "Band/OK/1.mp3",
+            "Band/OK/3.mp3",
+            "Band/OK/4.mp3",
+            "Band/Out/1.mp3",
+            "Band/Other/1.mp3",
+            "Band/Deleted/1.mp3",
+            "Band/Deleted/2.mp3",
+        ];
+        let scan = DeviceScan {
+            files: on_player
+                .iter()
+                .map(|rel| (storage::fold_rel(rel), (5, 0.0)))
+                .collect(),
+            artist_files: HashMap::from([(
+                "Band".to_string(),
+                on_player.iter().map(|rel| rel.to_string()).collect(),
+            )]),
+            ..DeviceScan::default()
+        };
+        let mut stale: Vec<String> = on_player[2..].iter().map(|rel| rel.to_string()).collect();
+        stale.push("Band/OK/._1.mp3".into());
+        let job = |rel: &str, op| CopyJob {
+            rel_path: rel.into(),
+            transfer_bytes: 10,
+            op,
+            ..CopyJob::default()
+        };
+        let jobs = [
+            job("Band/OK/2.mp3", CopyOp::Add),
+            job("Band/OK/3.mp3", CopyOp::Replace),
+        ];
+        let sel = Selection {
+            mode: Mode::Chosen,
+            include: vec![Rule::Album {
+                album: "Band/OK".into(),
+            }],
+            exclude: vec![Rule::Album {
+                album: "Band/Out".into(),
+            }],
+            ..Selection::default()
+        };
+        let diff = classify_plan_diff(
+            Some(&plan),
+            Some(&scan),
+            "/w",
+            &jobs,
+            &stale,
+            &HashMap::new(),
+        );
+        let page = preview_from(&diff, &plan.why, &sel);
+
+        assert_eq!((page.add, page.modify, page.remove), (1, 1, 6));
+        assert_eq!(shown(&page), (1, 1, 6), "{:#?}", page.groups);
+        let rows = |title: &str| -> Vec<(&str, &str)> {
+            let group = page.groups.iter().find(|g| g.title.starts_with(title));
+            let rows = &group
+                .unwrap_or_else(|| panic!("{title}: {:#?}", page.groups))
+                .rows;
+            rows.iter()
+                .map(|r| (r.count.as_str(), r.why.as_str()))
+                .collect()
+        };
+        assert_eq!(rows("Newly chosen"), [("1 track", "album Band/OK")]);
+        assert_eq!(rows("Changed"), [("1 track", "changed in the library")]);
+        assert_eq!(
+            rows("No longer chosen"),
+            [
+                ("1 track", "excluded album"),
+                ("2 tracks", "no longer in the library"),
+                ("1 track", "not in any rule"),
+                ("1 track", "over the size limit"),
+            ]
+        );
+        assert_eq!(rows("Left over"), [("1 file", "not music")]);
+    }
+
+    /// The files the group titles say are added, modified and removed.
+    fn shown(page: &PreviewPage) -> (u32, u32, u32) {
+        let sum = |sign: char| {
+            let counts = page.groups.iter().filter_map(|g| {
+                let (_, rest) = g.title.split_once(&format!("  {sign}"))?;
+                rest.split(' ').next()?.parse::<u32>().ok()
+            });
+            counts.sum()
+        };
+        (sum('+'), sum('~'), sum('−'))
     }
 
     #[test]

@@ -49,8 +49,8 @@ pub(super) struct Target {
     /// The folder, and its volume.
     pub line: String,
     pub is_new: bool,
-    /// Files on the player now.
-    pub files: usize,
+    /// Songs on the player now.
+    pub songs: usize,
 }
 
 impl Target {
@@ -59,7 +59,7 @@ impl Target {
         Self {
             line: config.target_line(),
             is_new: config.target_is_new(),
-            files: scan.map_or(0, |s| s.files.len()),
+            songs: scan.map_or(0, |s| s.files.len()),
         }
     }
 }

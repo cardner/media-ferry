@@ -204,7 +204,7 @@ pub(super) fn shown_removals(report: &ScanReport) -> Arc<HashSet<String>> {
     )
 }
 
-/// Removing more than 10 % of the files on the player (and more than a few)
+/// Removing more than 10 % of the songs on the player (and more than a few)
 /// asks for a typed "yes": the share removed, in percent.
 pub(super) fn large_removal(removing: usize, held: usize) -> Option<usize> {
     (held > 0 && removing > 20 && removing * 10 > held).then(|| (removing * 100).div_ceil(held))
@@ -226,14 +226,14 @@ mod tests {
         ));
         app.screen = Screen::Preview;
         app.ask(
-            "Remove 412 of 3400 files (13% of the player's music)?",
+            "Remove 412 of 3400 songs (13% of the player's music)?",
             ConfirmAction::SyncLarge,
         );
         app.confirm.note = shrink_note(true);
         let body = render(&app, 120, 34);
         assert!(body.contains("MEDIA FERRY › PREVIEW"), "{body}");
         assert!(body.contains("Kept / not copied"), "{body}");
-        assert!(body.contains("Remove 412 of 3400 files"), "{body}");
+        assert!(body.contains("Remove 412 of 3400 songs"), "{body}");
         assert!(body.contains("iTunesDB"), "{body}");
         assert!(body.contains("Type yes to sync:"), "{body}");
     }

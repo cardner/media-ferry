@@ -2887,28 +2887,74 @@ fn partition_stale<'a>(
     (ready, deferred)
 }
 
+/// A file a sync puts on the player.
+#[derive(Clone, Debug, Default)]
+pub struct NewFile {
+    /// Its library path.
+    pub rel: String,
+    pub bytes: u64,
+}
+
+/// A file a sync takes off the player.
+#[derive(Clone, Debug, Default)]
+pub struct RemovedFile {
+    /// The library path it came from, or its path on the player.
+    pub rel: String,
+    /// Its size there; 0 for leftovers, whose size is not read.
+    pub bytes: u64,
+    /// Music, not a leftover such as cover art or a hidden `._` file.
+    pub music: bool,
+    /// The library still has it.
+    pub in_library: bool,
+}
+
+/// What a sync does in one top-level folder.
 #[derive(Clone, Debug, Default)]
 pub struct AlbumChange {
     pub name: String,
-    pub add_files: u32,
-    pub remove_files: u32,
-    pub add_bytes: u64,
-    pub remove_bytes: u64,
+    pub added: Vec<NewFile>,
+    /// Files that take the place of an older version on the player.
+    pub replaced: Vec<NewFile>,
+    /// Size on the player of the versions `replaced` takes the place of.
+    pub replaced_bytes: u64,
+    pub removed: Vec<RemovedFile>,
 }
 
 impl AlbumChange {
-    pub fn net_bytes(&self) -> i64 {
-        self.add_bytes as i64 - self.remove_bytes as i64
+    /// Files to copy: new ones and new versions.
+    pub fn add_files(&self) -> u32 {
+        (self.added.len() + self.replaced.len()) as u32
+    }
+
+    pub fn remove_files(&self) -> u32 {
+        self.removed.len() as u32
+    }
+
+    pub fn add_bytes(&self) -> u64 {
+        let files = self.added.iter().chain(&self.replaced);
+        files.map(|f| f.bytes).sum()
+    }
+
+    /// The old versions' bytes too, as they are freed.
+    pub fn remove_bytes(&self) -> u64 {
+        self.replaced_bytes + self.removed.iter().map(|f| f.bytes).sum::<u64>()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.replaced.is_empty() && self.removed.is_empty()
     }
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct PlanDiff {
+    /// Folders the player has no music from yet.
     pub added: Vec<AlbumChange>,
+    /// Folders the player has music from, before and after.
     pub modified: Vec<AlbumChange>,
+    /// Folders the player keeps no music from.
     pub removed: Vec<AlbumChange>,
-    /// Files already on the player, in chosen folders, that a sync leaves
-    /// as they are (neither replaced nor removed), and their size there.
+    /// Files already on the player that a sync leaves as they are (neither
+    /// replaced, renamed nor removed), and their size there.
     pub unchanged: usize,
     pub unchanged_bytes: u64,
     /// Files already on the player that are renamed into place (the library
@@ -2917,36 +2963,31 @@ pub struct PlanDiff {
 }
 
 impl PlanDiff {
+    /// Every folder a sync changes something in.
+    pub fn folders(&self) -> impl Iterator<Item = &AlbumChange> {
+        self.added.iter().chain(&self.modified).chain(&self.removed)
+    }
+
     pub fn add_files(&self) -> u32 {
-        self.added
-            .iter()
-            .chain(self.modified.iter())
-            .map(|a| a.add_files)
-            .sum()
+        self.folders().map(AlbumChange::add_files).sum()
     }
 
     pub fn remove_files(&self) -> u32 {
-        self.modified
-            .iter()
-            .chain(self.removed.iter())
-            .map(|a| a.remove_files)
-            .sum()
+        self.folders().map(AlbumChange::remove_files).sum()
+    }
+
+    /// The songs among `remove_files`: no hidden files or cover art.
+    pub fn remove_songs(&self) -> usize {
+        let files = self.folders().flat_map(|a| &a.removed);
+        files.filter(|f| f.music).count()
     }
 
     pub fn add_bytes(&self) -> u64 {
-        self.added
-            .iter()
-            .chain(self.modified.iter())
-            .map(|a| a.add_bytes)
-            .sum()
+        self.folders().map(AlbumChange::add_bytes).sum()
     }
 
     pub fn remove_bytes(&self) -> u64 {
-        self.modified
-            .iter()
-            .chain(self.removed.iter())
-            .map(|a| a.remove_bytes)
-            .sum()
+        self.folders().map(AlbumChange::remove_bytes).sum()
     }
 
     pub fn net_bytes(&self) -> i64 {
@@ -3066,8 +3107,6 @@ pub fn classify_plan_diff(
         .iter()
         .map(|(fold, (name, _))| (fold.clone(), name.clone()))
         .collect();
-    let stale_folder =
-        |rel: &str| album_folder(&library_rel(rel).unwrap_or_else(|| rel.to_string()));
 
     let mut work: HashMap<String, AlbumChange> = HashMap::new();
     let ensure = |map: &mut HashMap<String, AlbumChange>, fold: &str, fallback: &str| {
@@ -3093,132 +3132,85 @@ pub fn classify_plan_diff(
         let fold = storage::fold_rel(&folder);
         ensure(&mut work, &fold, &folder);
         let row = work.get_mut(&fold).unwrap();
-        row.add_files += 1;
-        match job.op {
-            CopyOp::Add => row.add_bytes += job.transfer_bytes,
-            CopyOp::Replace => {
-                row.add_bytes += job.transfer_bytes;
-                if let Some((old, _)) = dest_scan.lookup(&job.rel_path) {
-                    row.remove_bytes += old;
-                }
-            }
-            CopyOp::Adopt => row.add_bytes += job.transfer_bytes,
+        let file = NewFile {
+            rel: job.library_rel().to_string(),
+            bytes: job.transfer_bytes,
+        };
+        if job.op == CopyOp::Replace {
+            row.replaced.push(file);
+            row.replaced_bytes += dest_scan.lookup(&job.rel_path).map_or(0, |(old, _)| old);
+        } else {
+            row.added.push(file);
         }
     }
-    let stale: Vec<&String> = stale
-        .iter()
-        .filter(|r| !held.contains(&storage::fold_rel(r)))
-        .collect();
 
-    let removed_folds: HashSet<String> = dest_albums
-        .keys()
-        .filter(|k| !planned.contains_key(*k))
-        .cloned()
+    // exactly the files a sync removes: one in a folder no longer chosen stays
+    // when a playlist on the player names it, or when nothing is to be removed
+    let library: HashSet<String> = plan
+        .filter(|_| !stale.is_empty())
+        .map(|p| p.source_files.values().flatten())
+        .into_iter()
+        .flatten()
+        .map(|e| storage::fold_rel(&e.rel_path))
         .collect();
-
-    for rel in &stale {
-        let folder = stale_folder(rel);
-        let fold = storage::fold_rel(&folder);
-        if removed_folds.contains(&fold) {
+    let mut stale_folds: HashSet<String> = HashSet::new();
+    for rel in stale {
+        let key = storage::fold_rel(rel);
+        if held.contains(&key) || !stale_folds.insert(key) {
             continue;
         }
+        let name = library_rel(rel).unwrap_or_else(|| rel.clone());
+        let folder = album_folder(&name);
+        let fold = storage::fold_rel(&folder);
         ensure(&mut work, &fold, &folder);
-        let row = work.get_mut(&fold).unwrap();
-        row.remove_files += 1;
-        if let Some((sz, _)) = dest_scan.lookup(rel) {
-            row.remove_bytes += sz;
-        }
+        work.get_mut(&fold).unwrap().removed.push(RemovedFile {
+            bytes: dest_scan.lookup(rel).map_or(0, |(size, _)| size),
+            music: storage::is_audio(rel.rsplit(['/', '\\']).next().unwrap_or(rel)),
+            in_library: library.contains(&storage::fold_rel(&name)),
+            rel: name,
+        });
     }
 
-    let stale_folds: HashSet<String> = stale.iter().map(|r| storage::fold_rel(r)).collect();
     let mut diff = PlanDiff {
         moved,
         ..PlanDiff::default()
     };
-    for (fold, name) in &dest_albums {
-        if planned.contains_key(fold) {
-            continue;
-        }
-        let mut change = AlbumChange {
-            name: name.clone(),
-            ..AlbumChange::default()
-        };
-        let mut seen: HashSet<String> = HashSet::new();
-        if let Some((_, files)) = dest_files.get(fold) {
-            for rel in files {
-                let key = storage::fold_rel(rel);
-                // iPod: a file a device playlist still names stays
-                if held.contains(&key) || (!names.is_empty() && !stale_folds.contains(&key)) {
-                    continue;
-                }
-                if !seen.insert(key) {
-                    continue;
-                }
-                change.remove_files += 1;
-                if let Some((sz, _)) = dest_scan.lookup(rel) {
-                    change.remove_bytes += sz;
-                }
-            }
-        }
-        for rel in &stale {
-            let folder = stale_folder(rel);
-            if storage::fold_rel(&folder) != *fold {
-                continue;
-            }
-            let key = storage::fold_rel(rel);
-            if !seen.insert(key) {
-                continue;
-            }
-            change.remove_files += 1;
-            if let Some((sz, _)) = dest_scan.lookup(rel) {
-                change.remove_bytes += sz;
-            }
-        }
-        if change.remove_files > 0 || names.is_empty() {
-            diff.removed.push(change);
-        }
-    }
-
     // device files a sync writes over: not kept as they are
     let replaced: HashSet<String> = jobs
         .iter()
         .filter(|job| job.op == CopyOp::Replace)
         .map(|job| storage::fold_rel(&job.rel_path))
         .collect();
+    // folders with a file that stays
+    let mut keeping: HashSet<&String> = HashSet::new();
     for (fold, (_, files)) in &dest_files {
-        if !planned.contains_key(fold) {
-            continue;
-        }
         let mut seen: HashSet<String> = HashSet::new();
         for rel in files {
             let key = storage::fold_rel(rel);
-            if replaced.contains(&key) || stale_folds.contains(&key) || !seen.insert(key) {
+            if replaced.contains(&key)
+                || stale_folds.contains(&key)
+                || held.contains(&key)
+                || !seen.insert(key)
+            {
                 continue;
             }
+            keeping.insert(fold);
             diff.unchanged += 1;
             diff.unchanged_bytes += dest_scan.lookup(rel).map(|(sz, _)| sz).unwrap_or(0);
         }
     }
 
-    for (fold, name) in &planned {
-        let on_dest = dest_albums.contains_key(fold);
-        let change = work.remove(fold).unwrap_or_else(|| AlbumChange {
-            name: name.clone(),
-            ..AlbumChange::default()
-        });
-        if !on_dest {
-            diff.added.push(change);
+    for (fold, change) in work {
+        if change.is_empty() {
             continue;
         }
-        if change.add_files > 0 || change.remove_files > 0 {
-            diff.modified.push(change);
-        }
-    }
-
-    for (_, change) in work {
-        if change.add_files > 0 || change.remove_files > 0 {
-            diff.removed.push(change);
-        }
+        let stays = planned.contains_key(&fold) || keeping.contains(&fold);
+        let rows = match (stays, dest_albums.contains_key(&fold)) {
+            (true, true) => &mut diff.modified,
+            (true, false) => &mut diff.added,
+            (false, _) => &mut diff.removed,
+        };
+        rows.push(change);
     }
 
     sort_changes(&mut diff.added);
@@ -4433,7 +4425,7 @@ mod tests {
             job("Grew/B/1.mp3", CopyOp::Add),
             job("Grew/B/2.mp3", CopyOp::Add),
         ];
-        let stale = vec![sep(&["Grew", "A", "old.mp3"])];
+        let stale = vec![sep(&["Grew", "A", "old.mp3"]), sep(&["Gone", "C", "1.mp3"])];
 
         let diff = classify_plan_diff(
             Some(&plan),
@@ -4447,6 +4439,51 @@ mod tests {
         assert_eq!((diff.unchanged, diff.unchanged_bytes), (3, 19), "{diff:?}");
         assert_eq!(diff.modified.len(), 1, "{diff:?}");
         assert_eq!(diff.removed.len(), 1, "{diff:?}");
+    }
+
+    /// A player's music folder: `files` are (path, size).
+    fn scan_of(files: &[(&str, u64)]) -> DeviceScan {
+        let mut scan = DeviceScan::default();
+        for (rel, size) in files {
+            let rel = sep(&rel.split('/').collect::<Vec<_>>());
+            scan.files.insert(storage::fold_rel(&rel), (*size, 0.0));
+            scan.artist_files
+                .entry(album_folder(&rel))
+                .or_default()
+                .push(rel);
+        }
+        scan
+    }
+
+    #[test]
+    fn preview_counts_as_removed_only_what_a_sync_removes() {
+        // a playlist on the player still names Kept/A/1: the sweep leaves it
+        let scan = scan_of(&[
+            ("Kept/A/1.mp3", 7),
+            ("Kept/A/2.mp3", 7),
+            ("Gone/B/1.mp3", 9),
+        ]);
+        let stale = [sep(&["Kept", "A", "2.mp3"]), sep(&["Gone", "B", "1.mp3"])];
+        let plan = LibraryPlan::default();
+        let diff = |stale: &[String]| {
+            classify_plan_diff(Some(&plan), Some(&scan), "/w", &[], stale, &HashMap::new())
+        };
+        let some = diff(&stale);
+        assert_eq!(
+            (some.remove_files(), some.remove_bytes()),
+            (2, 16),
+            "{some:?}"
+        );
+        assert_eq!((some.unchanged, some.unchanged_bytes), (1, 7), "{some:?}");
+        let names = |rows: &[AlbumChange]| rows.iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            (names(&some.modified), names(&some.removed)),
+            (vec!["Kept".into()], vec!["Gone".into()])
+        );
+        // keep_existing: nothing is removed
+        let none = diff(&[]);
+        assert_eq!(none.remove_files(), 0, "{none:?}");
+        assert!(none.removed.is_empty(), "{none:?}");
     }
 
     #[test]
@@ -4505,7 +4542,7 @@ mod tests {
         let removed: Vec<(&str, u32)> = diff
             .removed
             .iter()
-            .map(|a| (a.name.as_str(), a.remove_files))
+            .map(|a| (a.name.as_str(), a.remove_files()))
             .collect();
         assert_eq!(
             removed,

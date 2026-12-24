@@ -12,7 +12,9 @@ use super::task::{ProgressUnit, TaskKind};
 use crate::credentials::Credentials;
 use crate::likes::{self, SinkPlan, SourceView, TrackMeta};
 use crate::selection::{Mode, Rule, Selection};
-use crate::sync::{AlbumChange, Changes, DeviceScan, FileEntry, LibraryPlan, PlanDiff};
+use crate::sync::{
+    AlbumChange, Changes, DeviceScan, FileEntry, LibraryPlan, NewFile, PlanDiff, RemovedFile,
+};
 use crate::ui::snapshot::{check, LARGE, SMALL};
 use crate::util::clock;
 use crate::walkman::DetectedDevice;
@@ -72,13 +74,24 @@ fn app() -> App {
     app
 }
 
-fn album(name: &str, add: u32, rm: u32) -> AlbumChange {
+fn album(name: &str, add: u32, change: u32, rm: u32) -> AlbumChange {
+    let new = |i| NewFile {
+        rel: format!("{name}/{i}.flac"),
+        bytes: 30 << 20,
+    };
     AlbumChange {
         name: name.into(),
-        add_files: add,
-        remove_files: rm,
-        add_bytes: u64::from(add) * (30 << 20),
-        remove_bytes: u64::from(rm) * (30 << 20),
+        added: (1..=add).map(new).collect(),
+        replaced: (1..=change).map(new).collect(),
+        removed: (1..=rm)
+            .map(|i| RemovedFile {
+                rel: format!("{name}/old {i}.flac"),
+                bytes: 30 << 20,
+                music: true,
+                in_library: true,
+            })
+            .collect(),
+        ..AlbumChange::default()
     }
 }
 
@@ -143,13 +156,13 @@ fn previewed() -> App {
     let changes = Changes {
         diff: PlanDiff {
             added: vec![
-                album("Aurora Vale/Night Ferry", 12, 0),
-                album("夜の港/波止場にて", 1, 0),
+                album("Aurora Vale/Night Ferry", 12, 0, 0),
+                album("夜の港/波止場にて", 1, 0, 0),
             ],
-            modified: vec![album("The Copper Quartet/Blue Hours", 1, 1)],
+            modified: vec![album("The Copper Quartet/Blue Hours", 0, 1, 1)],
             removed: vec![
-                album("Neon Orchard/Fruit Machine", 0, 30),
-                album("Static Gardens/Overgrown", 0, 11),
+                album("Neon Orchard/Fruit Machine", 0, 0, 30),
+                album("Static Gardens/Overgrown", 0, 0, 11),
             ],
             unchanged: 1799,
             unchanged_bytes: 1799 * (20 << 20),
@@ -257,7 +270,7 @@ fn screens_look_preview() {
     app.screen = Screen::Preview;
     both("preview", &app);
     app.ask(
-        "Remove 412 of 3400 files (13% of the player's music)?",
+        "Remove 412 of 3400 songs (13% of the player's music)?",
         ConfirmAction::SyncLarge,
     );
     app.confirm.note = shrink_note(true);

@@ -708,7 +708,7 @@ fn plan_diff_buckets_add_modify_remove_unchanged() {
         job(&new_rel, 3000, CopyOp::Add),
         job(&touch_rel, 1500, CopyOp::Replace),
     ];
-    let stale = vec![gone_rel];
+    let stale = vec![gone_rel, old_rel];
     let diff = sync::classify_plan_diff(
         Some(&plan),
         Some(&dest_scan),
@@ -720,20 +720,20 @@ fn plan_diff_buckets_add_modify_remove_unchanged() {
 
     assert_eq!(diff.added.len(), 1);
     assert_eq!(diff.added[0].name, "NewArtist");
-    assert_eq!(diff.added[0].add_files, 1);
-    assert_eq!(diff.added[0].add_bytes, 3000);
+    assert_eq!(diff.added[0].add_files(), 1);
+    assert_eq!(diff.added[0].add_bytes(), 3000);
 
     assert_eq!(diff.modified.len(), 1);
     assert_eq!(diff.modified[0].name, "TouchArtist");
-    assert_eq!(diff.modified[0].add_files, 1);
-    assert_eq!(diff.modified[0].remove_files, 1);
-    assert_eq!(diff.modified[0].add_bytes, 1500);
-    assert_eq!(diff.modified[0].remove_bytes, 3000);
+    assert_eq!(diff.modified[0].add_files(), 1);
+    assert_eq!(diff.modified[0].remove_files(), 1);
+    assert_eq!(diff.modified[0].add_bytes(), 1500);
+    assert_eq!(diff.modified[0].remove_bytes(), 3000);
 
     assert_eq!(diff.removed.len(), 1);
     assert_eq!(diff.removed[0].name, "OldArtist");
-    assert_eq!(diff.removed[0].remove_files, 1);
-    assert_eq!(diff.removed[0].remove_bytes, 9000);
+    assert_eq!(diff.removed[0].remove_files(), 1);
+    assert_eq!(diff.removed[0].remove_bytes(), 9000);
 
     assert_eq!(diff.unchanged, 1);
     assert_eq!(diff.unchanged_bytes, 5000);
