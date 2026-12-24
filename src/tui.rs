@@ -47,9 +47,12 @@ use crate::walkman::{self, DetectedDevice};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod drives;
+mod scanned;
+mod space;
 mod tiles;
 
 use drives::{DriveView, Drives, Places};
+use scanned::{music_held, podcast_note, podcast_player, PlayerNotes, Scanned, Target};
 use tiles::Tiles;
 
 const AMBER: Color = Color::Rgb(255, 176, 32);
@@ -149,21 +152,20 @@ struct App {
     task: Option<JoinHandle<TaskResult>>,
     scrobble_note: String,
     scrobble_pending: usize,
-    copy_jobs: usize,
     /// Bumped whenever `report` is replaced, so cached views of it go stale.
     report_gen: u64,
-    /// The dashboard's plan diff, computed once per report (and per the
-    /// config fields it reads), not on every frame.
-    diff_cache: Mutex<Option<(DiffKey, Arc<sync::PlanDiff>)>>,
+    /// What a sync by `report` would change. It comes with the report, and is
+    /// made anew only when a setting it depends on changed.
+    changes: Mutex<Option<(ChangesKey, Arc<sync::Changes>)>>,
     /// The player's drives as last read, for every screen to draw.
     drives: Drives,
     art: Mutex<ArtCache>,
 }
 
-/// What a cached `PlanDiff` was built from: the report, plus the config
-/// fields `build_copy_jobs` and `classify_plan_diff` read.
+/// What `App::changes` was made from: the report, plus the config fields
+/// `sync::Changes::of` reads.
 #[derive(Clone, PartialEq, Eq)]
-struct DiffKey {
+struct ChangesKey {
     report_gen: u64,
     places: Places,
     keep_existing: bool,
@@ -180,25 +182,15 @@ struct ArtCache {
 }
 
 enum TaskResult {
-    Scan {
-        config: AppConfig,
-        report: ScanReport,
-    },
+    /// Made with `TaskResult::scan`, and the previews in the same way.
+    Scan(Scanned, PlayerNotes),
     Logs {
         title: String,
         logs: Vec<String>,
         rescan: bool,
     },
-    SyncPreview {
-        logs: Vec<String>,
-        config: AppConfig,
-        report: ScanReport,
-    },
-    CleanupPreview {
-        logs: Vec<String>,
-        config: AppConfig,
-        report: ScanReport,
-    },
+    SyncPreview(Vec<String>, Scanned, Target),
+    CleanupPreview(Vec<String>, Scanned, Target),
     AudioMuse(audiomuse::PullResult),
     /// The Playlists screen, and which services it can pull from now.
     Playlists {
@@ -238,8 +230,8 @@ enum TaskResult {
     /// The active player was ejected: rescanned, then the Devices screen opens.
     Ejected {
         name: String,
-        config: AppConfig,
-        report: ScanReport,
+        scanned: Scanned,
+        notes: PlayerNotes,
         devices: Vec<DetectedDevice>,
     },
     /// A ListenBrainz token was checked against the server.
@@ -432,9 +424,8 @@ impl App {
             task: None,
             scrobble_note: "open Scrobbles (6) or rescan".into(),
             scrobble_pending: 0,
-            copy_jobs: 0,
             report_gen: 0,
-            diff_cache: Mutex::new(None),
+            changes: Mutex::new(None),
             drives: Drives::default(),
             art: Mutex::new(ArtCache::default()),
         }
@@ -499,63 +490,51 @@ impl App {
         self.prompt_cursor = cursor;
     }
 
-    fn begin(&mut self, title: &str) {
-        // an update has nothing to do with the player
-        let dest = match title {
-            UPDATING => String::new(),
-            _ => self.config.dest_drive(),
-        };
-        let (dest_total, dest_used) = self
-            .drives
-            .view()
-            .space(&dest)
-            .or_else(|| storage::disk_usage(&dest))
-            .map(|(total, free)| (total, total.saturating_sub(free)))
-            .unwrap_or((0, volume_used(self, &dest)));
-        let (add, remove) = match title {
-            "Syncing" => self
-                .report
-                .as_ref()
-                .map(|report| sync::dest_space_delta(&self.config, report))
-                .unwrap_or((0, 0)),
-            "Cleanup" => {
-                let (_, remove) = self
-                    .report
-                    .as_ref()
-                    .map(|report| sync::dest_space_delta(&self.config, report))
-                    .unwrap_or((0, 0));
-                (0, remove)
-            }
-            _ => (0, 0),
-        };
-        let dest_projected = if add == 0 && remove == 0 {
-            dest_used
-        } else {
-            dest_used.saturating_add(add).saturating_sub(remove)
-        };
-        let track_dest = matches!(
-            title,
-            "Syncing" | "Cleanup" | "Sync preview" | "Cleanup preview"
-        );
+    /// Shows the progress screen for a task. Gives the folder whose free space
+    /// it shows, if any.
+    fn begin(&mut self, title: &str) -> Option<String> {
         let now = Instant::now();
-        *self.progress.lock().unwrap() = Progress {
+        let mut progress = Progress {
             title: title.into(),
-            dest_total: if track_dest { dest_total } else { 0 },
-            dest_projected: if track_dest { dest_projected } else { 0 },
-            dest_freed: if matches!(title, "Syncing" | "Cleanup") {
-                remove
-            } else {
-                0
-            },
-            probe_used: if track_dest { dest_used } else { 0 },
-            probe_done: 0,
-            probe_at: if track_dest { Some(now) } else { None },
             started: Some(now),
             ..Progress::default()
         };
+        let mut shown = None;
+        if matches!(
+            title,
+            "Syncing" | "Cleanup" | "Sync preview" | "Cleanup preview"
+        ) {
+            let view = self.drives.view();
+            let (dest, space) = match view.connected {
+                Some(_) => (view.dest.clone(), view.space(&view.dest)),
+                // not read yet, as just after a scan
+                None => {
+                    let dest = self.config.dest_drive();
+                    let space = storage::disk_usage(&dest);
+                    (dest, space)
+                }
+            };
+            let (total, used) = match space {
+                Some((total, free)) => (total, total.saturating_sub(free)),
+                None => (0, volume_used(self, &dest)),
+            };
+            let (add, remove) = match (title, self.changes()) {
+                ("Syncing", Some(c)) => (c.add, c.remove),
+                ("Cleanup", Some(c)) => (0, c.remove),
+                _ => (0, 0),
+            };
+            progress.dest_total = total;
+            progress.dest_projected = used.saturating_add(add).saturating_sub(remove);
+            progress.dest_freed = remove;
+            progress.probe_used = used;
+            progress.probe_at = Some(now);
+            shown = (total > 0).then_some(dest);
+        }
+        *self.progress.lock().unwrap() = progress;
         self.remember_parent();
         self.screen = Screen::Loading;
         self.busy = true;
+        shown
     }
 
     fn spawn<F>(&mut self, title: &str, work: F)
@@ -567,12 +546,13 @@ impl App {
         }
         // whoever said no to the last task may say yes to this one
         secrets::forget_trouble();
-        self.begin(title);
+        let shown = self.begin(title);
         let progress = Arc::clone(&self.progress);
         crate::trace::mark(&format!("task.start {title}"));
         let player = self.drives.player();
         self.task = Some(thread::spawn(move || {
             let _player = drives::hold(&player);
+            let _space = shown.and_then(|dest| space::watch(&progress, dest));
             let _span = crate::trace::span("task");
             // Sleep suspends USB and drops a disk-mode player mid-copy.
             let _awake = crate::keepawake::KeepAwake::new();
@@ -595,17 +575,17 @@ impl App {
             self.screen = self.overlay_back();
         }
         match handle.join() {
-            Ok(TaskResult::Scan { config, report }) => {
-                self.apply_scan(config, report);
+            Ok(TaskResult::Scan(scanned, notes)) => {
+                self.apply_scan(scanned, notes);
                 self.scanned = true;
             }
             Ok(TaskResult::Ejected {
                 name,
-                config,
-                report,
+                scanned,
+                notes,
                 devices,
             }) => {
-                self.apply_scan(config, report);
+                self.apply_scan(scanned, notes);
                 self.config.detected = devices;
                 self.likes = None;
                 self.likes_plan = None;
@@ -630,21 +610,12 @@ impl App {
                     self.rescan();
                 }
             }
-            Ok(TaskResult::SyncPreview {
-                logs,
-                config,
-                report,
-            }) => {
-                let dest = config.dest_drive();
-                let held = report
-                    .device_scans
-                    .get(&dest)
-                    .map(|s| s.files.len())
-                    .unwrap_or(0);
-                let removing = report.stale_files.len();
-                let planned = report.plan.is_some();
-                self.confirmed = shown_removals(&report);
-                self.apply_dest_report(config, report);
+            Ok(TaskResult::SyncPreview(logs, scanned, target)) => {
+                let held = target.files;
+                let removing = scanned.report.stale_files.len();
+                let planned = scanned.report.plan.is_some();
+                self.confirmed = shown_removals(&scanned.report);
+                self.apply_dest_report(scanned);
                 self.show_notices();
                 self.show_text("Sync preview — nothing written yet", logs);
                 if !planned {
@@ -664,19 +635,16 @@ impl App {
                     }
                     None => self.ask("Run the real sync now?", ConfirmAction::Sync),
                 }
-                if self.config.target_is_new() {
-                    let first = format!("First sync to {}.", self.config.target_line());
+                if target.is_new {
+                    let first = format!("First sync to {}.", target.line);
                     self.confirm_note = format!("{first} {}", self.confirm_note);
                 }
             }
-            Ok(TaskResult::CleanupPreview {
-                logs,
-                config,
-                report,
-            }) => {
+            Ok(TaskResult::CleanupPreview(logs, scanned, target)) => {
+                let report = &scanned.report;
                 let blocked = report.plan.is_none().then(|| report.blocked.clone());
-                self.confirmed = shown_removals(&report);
-                self.apply_dest_report(config, report);
+                self.confirmed = shown_removals(report);
+                self.apply_dest_report(scanned);
                 if let Some(why) = blocked {
                     self.show_text("Cleanup preview", vec![why, "Nothing was changed.".into()]);
                     return;
@@ -686,7 +654,7 @@ impl App {
                     "Delete the stale files listed above?",
                     ConfirmAction::Cleanup,
                 );
-                self.confirm_note = format!("They are in {}.", self.config.target_line());
+                self.confirm_note = format!("They are in {}.", target.line);
             }
             Ok(TaskResult::AudioMuse(preview)) => {
                 if !preview.skipped.is_empty() {
@@ -949,12 +917,14 @@ impl App {
         self.do_index_library(false);
     }
 
-    fn apply_scan(&mut self, config: AppConfig, report: ScanReport) {
-        self.config = config;
-        self.set_report(Some(report));
-        self.refresh_podcast_note();
-        self.rebuild_preview();
-        self.refresh_scrobble_cache();
+    /// Takes in a scan. The task that made it asked the player all there is to
+    /// ask: in tests, asking here panics.
+    fn apply_scan(&mut self, scanned: Scanned, notes: PlayerNotes) {
+        #[cfg(test)]
+        let _drawing = storage::Drawing::start();
+        self.podcast_note = notes.podcasts;
+        self.apply_dest_report(scanned);
+        self.show_plays(&notes.plays);
         if !self.config.new_walkman.is_empty() {
             self.toast = format!("new Walkman: {}", self.config.new_walkman);
         }
@@ -969,8 +939,7 @@ impl App {
         }
     }
 
-    fn refresh_scrobble_cache(&mut self) {
-        let files = sync::list_scrobble_files(&self.config);
+    fn show_plays(&mut self, files: &[sync::ScrobbleFile]) {
         self.scrobble_pending = files.iter().map(|f| f.pending).sum();
         self.scrobble_note = if files.is_empty() {
             sync::missing_scrobble_message(&self.config).into()
@@ -990,7 +959,7 @@ impl App {
             let _ = config.refresh_drives();
             crate::podcast::sync::read_player(&config);
             let report = sync::build_scan_report(&config, sync::ScanOpts::CATALOG, p);
-            TaskResult::Scan { config, report }
+            TaskResult::scan(config, report)
         });
     }
 
@@ -1131,62 +1100,53 @@ impl App {
         });
     }
 
-    fn apply_dest_report(&mut self, config: AppConfig, report: ScanReport) {
-        self.config = config;
-        self.set_report(Some(report));
+    fn apply_dest_report(&mut self, scanned: Scanned) {
+        #[cfg(test)]
+        let _drawing = storage::Drawing::start();
+        self.config = scanned.config;
+        self.set_report(Some((scanned.report, scanned.changes)));
         self.rebuild_preview();
     }
 
-    /// Replace the scan report. Builds the copy jobs once, for both the job
-    /// count and the dashboard's plan diff, and drops anything cached from
-    /// the old report.
-    fn set_report(&mut self, report: Option<ScanReport>) {
+    /// Replaces the scan report and the changes made from it.
+    fn set_report(&mut self, found: Option<(ScanReport, sync::Changes)>) {
         self.report_gen = self.report_gen.wrapping_add(1);
-        let mut cache = None;
-        self.copy_jobs = 0;
-        if let Some(report) = &report {
-            if let Some(plan) = &report.plan {
-                let jobs = sync::build_copy_jobs(&self.config, plan, &report.device_scans);
-                self.copy_jobs = jobs.len();
-                let diff = sync::plan_diff_from_jobs(&self.config, report, &jobs);
-                cache = Some((self.diff_key(), Arc::new(diff)));
-            }
-        }
-        *self.diff_cache.lock().unwrap() = cache;
+        let (report, changes) = found.unzip();
+        *self.changes.lock().unwrap() = changes.map(|c| (self.changes_key(), Arc::new(c)));
         self.report = report;
     }
 
-    fn diff_key(&self) -> DiffKey {
-        DiffKey {
+    fn changes_key(&self) -> ChangesKey {
+        ChangesKey {
             report_gen: self.report_gen,
             places: Places::of(&self.config),
             keep_existing: self.config.keep_existing(),
         }
     }
 
-    /// The plan diff for the current report and config, rebuilt only when
-    /// either changed since it was last computed.
-    fn plan_diff(&self) -> Option<Arc<sync::PlanDiff>> {
+    /// What a sync by the current report would change, made anew only when a
+    /// setting it depends on is another than when it was made.
+    fn changes(&self) -> Option<Arc<sync::Changes>> {
         let report = self.report.as_ref()?;
-        let key = self.diff_key();
-        let mut cache = self.diff_cache.lock().unwrap();
-        if let Some((k, diff)) = cache.as_ref() {
+        let key = self.changes_key();
+        let mut cache = self.changes.lock().unwrap();
+        if let Some((k, changes)) = cache.as_ref() {
             if *k == key {
-                return Some(Arc::clone(diff));
+                return Some(Arc::clone(changes));
             }
         }
-        crate::trace::mark("tui.plan_diff_cache_miss");
-        let diff = Arc::new(sync::plan_diff(&self.config, report));
-        *cache = Some((key, Arc::clone(&diff)));
-        Some(diff)
+        crate::trace::mark("tui.changes_cache_miss");
+        let changes = Arc::new(sync::Changes::of(&self.config, report));
+        *cache = Some((key, Arc::clone(&changes)));
+        Some(changes)
     }
 
     fn preview_page(&self) -> Option<PreviewPage> {
         let report = self.report.as_ref()?;
-        let diff = self.plan_diff()?;
+        let changes = self.changes()?;
         let no_why = HashMap::new();
         let why = report.plan.as_ref().map(|p| &p.why).unwrap_or(&no_why);
-        let mut page = preview_from(&diff, why, &self.config.selection());
+        let mut page = preview_from(&changes.diff, why, &self.config.selection());
         page.groups
             .extend(self.podcast_note.as_ref().and_then(PodcastNote::group));
         Some(page)
@@ -1198,7 +1158,7 @@ impl App {
             return;
         }
         let mut config = self.config.clone();
-        let held = self.music_held();
+        let held = music_held(&self.config, self.report.as_ref());
         self.spawn("Sync preview", move |p| {
             let _ = config.refresh_drives();
             let podcasts = crate::podcast::sync::preview(&config, held, p);
@@ -1211,11 +1171,7 @@ impl App {
                     "iPod playlists (library, plus the services switched on under Settings ▸ Sync) are planned when the sync runs; tracks only new playlists add are not listed here.".into(),
                 );
             }
-            TaskResult::SyncPreview {
-                logs: preview.logs,
-                config,
-                report,
-            }
+            TaskResult::sync_preview(preview.logs, config, report)
         });
     }
 
@@ -1228,11 +1184,7 @@ impl App {
         self.spawn("Cleanup preview", move |p| {
             let report = dest_scan_report(&mut config, p);
             let preview = sync::cleanup_stale(&config, &report, true, p);
-            TaskResult::CleanupPreview {
-                logs: preview.logs,
-                config,
-                report,
-            }
+            TaskResult::cleanup_preview(preview.logs, config, report)
         });
     }
 
@@ -1290,23 +1242,6 @@ impl App {
     }
 
     /// Bytes of music on the player when last scanned.
-    fn music_held(&self) -> u64 {
-        self.report
-            .as_ref()
-            .and_then(|r| r.device_scans.get(&self.config.dest_drive()))
-            .map_or(0, |s| s.total_size())
-    }
-
-    fn podcast_player(&self) -> crate::podcast::screen::Player {
-        let report = self.report.as_ref();
-        let music = report
-            .and_then(|r| r.plan.as_ref())
-            .map_or(0, source_planned_bytes);
-        let budget = self.config.dest_budget_bytes(self.music_held());
-        let space = crate::podcast::sync::space(&self.config, budget);
-        crate::podcast::screen::Player::of(&self.config, space, music)
-    }
-
     fn open_podcasts(&mut self) {
         // its searches use the Podcast Index key, which may be in a store that
         // has not been opened yet; without it they use Apple's directory only
@@ -1322,7 +1257,8 @@ impl App {
             });
             return;
         }
-        match crate::podcast::screen::PodcastScreen::open(self.podcast_player()) {
+        let player = podcast_player(&self.config, self.report.as_ref());
+        match crate::podcast::screen::PodcastScreen::open(player) {
             Ok(screen) => {
                 self.toast.clear();
                 self.podcasts = Some(Box::new(screen));
@@ -1377,17 +1313,7 @@ impl App {
 
     /// Reads this player's podcasts again for the dashboard and the Preview.
     fn refresh_podcast_note(&mut self) {
-        use crate::podcast::{screen::PodcastScreen, store::Store};
-        self.podcast_note = None;
-        if !action_enabled(&self.config, "podcasts") {
-            return;
-        }
-        let followed = Store::load().is_ok_and(|s| !s.podcasts.is_empty());
-        if followed {
-            self.podcast_note = PodcastScreen::open(self.podcast_player())
-                .ok()
-                .map(|s| PodcastNote::of(&s));
-        }
+        self.podcast_note = podcast_note(&self.config, self.report.as_ref());
     }
 
     /// A new plan for a changed choice of music. Only the selection changed,
@@ -1399,7 +1325,7 @@ impl App {
         let config = self.config.clone();
         self.spawn("Updating plan", move |p| {
             let report = sync::build_scan_report(&config, sync::ScanOpts::CATALOG, p);
-            TaskResult::Scan { config, report }
+            TaskResult::scan(config, report)
         });
     }
 
@@ -1409,7 +1335,7 @@ impl App {
         let mut config = self.config.clone();
         self.spawn("Refreshing plan", move |p| {
             let report = dest_scan_report(&mut config, p);
-            TaskResult::Scan { config, report }
+            TaskResult::scan(config, report)
         });
     }
 
@@ -1596,7 +1522,7 @@ impl App {
                 self.likes_plan = None;
                 let progress = Arc::clone(&self.progress);
                 let confirmed = Arc::clone(&self.confirmed);
-                let held = self.music_held();
+                let held = music_held(&self.config, self.report.as_ref());
                 self.spawn("Syncing", move |p| {
                     // iPod playlists first (library, plus Navidrome / AudioMuse when
                     // switched on in Settings), so their tracks join the plan
@@ -1623,11 +1549,7 @@ impl App {
                         logs.extend(navidrome_logs);
                         logs.extend(podcast_logs);
                         logs.extend(sync::sync_library(&config, &report, true, p).logs);
-                        return TaskResult::SyncPreview {
-                            logs,
-                            config,
-                            report,
-                        };
+                        return TaskResult::sync_preview(logs, config, report);
                     }
                     if let Some(plan) = &report.plan {
                         let jobs = sync::build_copy_jobs(&config, plan, &report.device_scans);
@@ -1669,11 +1591,7 @@ impl App {
                     if !extra.is_empty() {
                         let mut logs = removals_changed(&extra);
                         logs.extend(sync::cleanup_stale(&config, &report, true, p).logs);
-                        return TaskResult::CleanupPreview {
-                            logs,
-                            config,
-                            report,
-                        };
+                        return TaskResult::cleanup_preview(logs, config, report);
                     }
                     let result = sync::cleanup_stale(&config, &report, false, p);
                     TaskResult::Logs {
@@ -1852,8 +1770,8 @@ impl App {
                                     sync::build_scan_report(&config, sync::ScanOpts::CATALOG, p);
                                 TaskResult::Ejected {
                                     name,
-                                    config,
-                                    report,
+                                    notes: PlayerNotes::read(&config, &report),
+                                    scanned: Scanned::new(config, report),
                                     devices,
                                 }
                             });
@@ -2618,7 +2536,7 @@ impl App {
                 p("Binding player...", 0, 0);
                 config.select_device(&device);
                 let report = sync::build_scan_report(&config, sync::ScanOpts::CATALOG, p);
-                TaskResult::Scan { config, report }
+                TaskResult::scan(config, report)
             });
         } else if let Some(key) = entry.key {
             if self.config.select_saved(&key) {
@@ -3812,13 +3730,13 @@ fn draw(frame: &mut Frame, app: &App) {
     if !devices {
         theme::paint(frame, area);
     }
+    // in tests, a screen that asks a drive panics
+    #[cfg(test)]
+    let _drawing = storage::Drawing::start();
     if app.busy || app.screen == Screen::Loading {
         draw_progress(frame, area, app);
         return;
     }
-    // in tests, a screen that asks a drive panics; the progress screen still does
-    #[cfg(test)]
-    let _drawing = storage::Drawing::start();
     match app.screen {
         Screen::Welcome => draw_welcome(frame, area, app),
         Screen::Dashboard => draw_dashboard(frame, area, app),
@@ -4047,44 +3965,6 @@ fn live_dest_used(p: &Progress) -> u64 {
     }
     let extra = p.done.saturating_sub(p.probe_done);
     base.saturating_add(extra).min(cap)
-}
-
-fn should_probe_dest(busy: bool, dest: &str) -> bool {
-    if dest.is_empty() {
-        return false;
-    }
-    !(busy && storage::is_remote(dest))
-}
-
-fn maybe_probe_dest(app: &App) {
-    let dest = app.drives.view().dest.clone();
-    if !should_probe_dest(app.busy, &dest) {
-        return;
-    }
-    let mut p = app.progress.lock().unwrap();
-    if p.dest_total == 0 {
-        return;
-    }
-    let now = Instant::now();
-    let since = p
-        .probe_at
-        .map(|t| now.duration_since(t))
-        .unwrap_or(Duration::MAX);
-    if since < Duration::from_millis(800) {
-        return;
-    }
-    let jumped = p.done.abs_diff(p.probe_done) >= 8 * 1024 * 1024;
-    if !jumped && since < Duration::from_secs(2) {
-        return;
-    }
-    let Some((total, free)) = storage::disk_usage(&dest) else {
-        return;
-    };
-    p.dest_total = total.max(1);
-    let used = total.saturating_sub(free);
-    p.probe_used = used;
-    p.probe_done = p.done;
-    p.probe_at = Some(now);
 }
 
 fn bar_color(fraction: f64) -> Color {
@@ -4672,9 +4552,10 @@ fn music_change_lines(app: &App) -> Vec<Line<'static>> {
             music_line(app),
         ];
     };
-    let Some(diff) = app.plan_diff() else {
+    let Some(changes) = app.changes() else {
         return Vec::new();
     };
+    let diff = &changes.diff;
     let additions = diff.added.len();
     let modified = diff.modified.len();
     let deletions = diff.removed.len();
@@ -6140,7 +6021,6 @@ impl Widget for ArtView<'_> {
 }
 
 fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
-    maybe_probe_dest(app);
     let p = app.progress.lock().unwrap().clone();
     let show_dest = p.dest_total > 0;
     let top_h = meter_stack_height(show_dest).min(area.height.saturating_sub(8));
@@ -6751,7 +6631,7 @@ pub fn run() -> Result<Next> {
         app.load_settings();
         if app.plan_shown && !app.busy {
             // built here when a setting it depends on changed, not in `draw`
-            let _ = app.plan_diff();
+            let _ = app.changes();
         }
         PLACEMENTS.with_borrow_mut(Vec::clear);
         COVERS.with_borrow_mut(Vec::clear);
@@ -6851,8 +6731,7 @@ mod dest_bar_tests {
     use super::{
         backspace_at, cap_text_rows, cinder_only, commit_eta, dest_bar_segments,
         displayed_eta_secs, eta_label, insert_at, live_dest_used, menu_item_style, meter_label,
-        prompt_line, prompt_shown, sample_rate, should_probe_dest, spinner_frame, Progress,
-        ProgressUnit,
+        prompt_line, prompt_shown, sample_rate, spinner_frame, Progress, ProgressUnit,
     };
     use ratatui::layout::Rect;
     use std::time::{Duration, Instant};
@@ -6985,15 +6864,6 @@ mod dest_bar_tests {
         assert!(dim.add_modifier.contains(ratatui::style::Modifier::DIM));
         let live = menu_item_style(true, true);
         assert!(live.add_modifier.contains(ratatui::style::Modifier::BOLD));
-    }
-
-    #[test]
-    fn remote_dest_is_not_probed_while_busy() {
-        assert!(should_probe_dest(false, "adb://serial/sdcard/Music"));
-        assert!(!should_probe_dest(true, "adb://serial/sdcard/Music"));
-        assert!(!should_probe_dest(true, "mtp://WALKMAN/SD/Music"));
-        assert!(should_probe_dest(true, r"E:\MUSIC"));
-        assert!(!should_probe_dest(false, ""));
     }
 
     #[test]
@@ -7368,28 +7238,37 @@ mod dest_bar_tests {
         assert!(body.contains("Type yes to sync:"), "{body}");
     }
 
+    /// What a task hands over for `report`, with these settings.
+    fn found(
+        config: &crate::sync::AppConfig,
+        report: crate::sync::ScanReport,
+    ) -> Option<(crate::sync::ScanReport, crate::sync::Changes)> {
+        let changes = crate::sync::Changes::of(config, &report);
+        Some((report, changes))
+    }
+
     #[test]
-    fn plan_diff_is_cached_per_report_and_config() {
+    fn changes_are_made_once_per_report_and_config() {
         use std::sync::Arc;
         let mut app = super::App::new();
-        assert!(app.plan_diff().is_none());
+        assert!(app.changes().is_none());
         let report = || crate::sync::ScanReport {
             plan: Some(crate::sync::LibraryPlan::default()),
             ..Default::default()
         };
-        app.set_report(Some(report()));
-        let a = app.plan_diff().unwrap();
-        // drawing again reuses it
-        assert!(Arc::ptr_eq(&a, &app.plan_diff().unwrap()));
-        // a new report rebuilds it
-        app.set_report(Some(report()));
-        let b = app.plan_diff().unwrap();
+        app.set_report(found(&app.config, report()));
+        let a = app.changes().unwrap();
+        // drawing again reuses them
+        assert!(Arc::ptr_eq(&a, &app.changes().unwrap()));
+        // a new report brings its own
+        app.set_report(found(&app.config, report()));
+        let b = app.changes().unwrap();
         assert!(!Arc::ptr_eq(&a, &b));
-        // so does a config change it depends on
+        // and a config change they depend on makes them anew
         app.config.settings.source_dir = "/elsewhere".into();
-        assert!(!Arc::ptr_eq(&b, &app.plan_diff().unwrap()));
+        assert!(!Arc::ptr_eq(&b, &app.changes().unwrap()));
         app.set_report(None);
-        assert!(app.plan_diff().is_none());
+        assert!(app.changes().is_none());
     }
 
     /// `draw` panics in tests when a screen asks a drive (`storage::Drawing`),
@@ -7412,10 +7291,11 @@ mod dest_bar_tests {
             app.config.set_sd_drive(&sd);
             app.config.detected = devices_app().config.detected;
             app.config.detected[1].internal = internal.clone();
-            app.set_report(Some(crate::sync::ScanReport {
+            let report = crate::sync::ScanReport {
                 plan: Some(crate::sync::LibraryPlan::default()),
                 ..Default::default()
-            }));
+            };
+            app.set_report(found(&app.config, report));
             app.plan_shown = true;
             app.preview = app.preview_page();
             let (held, budget) = crate::picker::Picker::inputs(&app.config, app.report.as_ref());
@@ -7449,7 +7329,65 @@ mod dest_bar_tests {
                 body.contains(" connected") && !body.contains("not connected"),
                 "{kind}: {body}"
             );
+            // the progress screen, with numbers that are due to be read again
+            app.begin("Syncing");
+            {
+                let mut p = app.progress.lock().unwrap();
+                assert!(p.dest_total > 0, "{kind}");
+                p.probe_at = Instant::now().checked_sub(Duration::from_secs(60));
+            }
+            let body = render(&app, 140, 45);
+            assert!(
+                body.contains(" dest ") && body.contains("Syncing"),
+                "{body}"
+            );
         }
+    }
+
+    /// A scan's task asks the player everything; `apply_scan` panics in tests
+    /// when anything asks it again on the thread that draws.
+    #[test]
+    fn a_finished_scan_asks_the_player_nothing_more() {
+        use super::{Screen, TaskResult};
+        let dir = tempfile::tempdir().unwrap();
+        let music = dir.path().join("WALKMAN/MUSIC");
+        std::fs::create_dir_all(&music).unwrap();
+        std::fs::write(
+            dir.path().join("WALKMAN/.scrobbler.log"),
+            "#AUDIOSCROBBLER/1.1\nA\tB\tC\t1\t200\tL\t1700000000\t\n",
+        )
+        .unwrap();
+        let finish = |app: &mut super::App, result: TaskResult| {
+            app.busy = true;
+            app.task = Some(std::thread::spawn(move || result));
+            while app.task.is_some() {
+                app.poll_task();
+            }
+        };
+        let report = || crate::sync::ScanReport {
+            plan: Some(Default::default()),
+            stale_files: vec!["A/Gone.flac".into()],
+            ..Default::default()
+        };
+        let mut app = settings_app("cinder");
+        app.config.set_internal_drive(&music.to_string_lossy());
+        app.screen = Screen::Dashboard;
+        let config = app.config.clone();
+        finish(&mut app, TaskResult::scan(config.clone(), report()));
+        assert!(app.scanned && app.toast.is_empty(), "{}", app.toast);
+        assert_eq!(app.scrobble_pending, 1, "{}", app.scrobble_note);
+        assert_eq!(app.changes().unwrap().diff.remove_files(), 1);
+
+        let logs = || vec!["Nothing written".to_string()];
+        let preview = TaskResult::sync_preview(logs(), config.clone(), report());
+        finish(&mut app, preview);
+        assert!(app.screen == Screen::Confirm);
+        let folder = music.to_string_lossy();
+        let first = format!("First sync to {folder}");
+        assert!(app.confirm_note.starts_with(&first), "{}", app.confirm_note);
+        let preview = TaskResult::cleanup_preview(logs(), config, report());
+        finish(&mut app, preview);
+        assert!(app.confirm_note.contains(&*folder), "{}", app.confirm_note);
     }
 
     /// Asking what a volume is starts `diskutil` on a Mac, which takes about
@@ -8343,17 +8281,10 @@ mod dest_bar_tests {
             ..Default::default()
         };
         let config = super::App::new().config;
+        let said = vec!["The library folder is not there".into()];
         for result in [
-            super::TaskResult::SyncPreview {
-                logs: vec!["The library folder is not there".into()],
-                config: config.clone(),
-                report: report(),
-            },
-            super::TaskResult::CleanupPreview {
-                logs: Vec::new(),
-                config: config.clone(),
-                report: report(),
-            },
+            super::TaskResult::sync_preview(said, config.clone(), report()),
+            super::TaskResult::cleanup_preview(Vec::new(), config.clone(), report()),
         ] {
             let app = poll(result);
             assert!(app.screen != super::Screen::Confirm);
@@ -8362,15 +8293,16 @@ mod dest_bar_tests {
         }
 
         // with a plan, what was shown is remembered for the real run
-        let app = poll(super::TaskResult::CleanupPreview {
-            logs: Vec::new(),
+        let report = crate::sync::ScanReport {
+            plan: Some(Default::default()),
+            stale_files: vec!["A/Gone.flac".into()],
+            ..Default::default()
+        };
+        let app = poll(super::TaskResult::cleanup_preview(
+            Vec::new(),
             config,
-            report: crate::sync::ScanReport {
-                plan: Some(Default::default()),
-                stale_files: vec!["A/Gone.flac".into()],
-                ..Default::default()
-            },
-        });
+            report,
+        ));
         assert!(app.screen == super::Screen::Confirm);
         assert!(app
             .confirmed

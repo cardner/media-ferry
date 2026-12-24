@@ -50,7 +50,9 @@ The first index is slow if every MP3 is hashed end to end, and the dashboard is 
 - Screens never ask a drive anything. A thread asks every 2 seconds, when another player is chosen and when a task ends, and `App` keeps the answer (`src/tui/drives.rs`): the folders, free space, label and serial, whether the player is there, an iPod's firmware. A screen draws the last answer.
 - That answer is for showing only. A sync asks the drives itself, just before it writes.
 - A task has the player to itself. The thread asks nothing while one runs, and a task waits for a question already on its way: a Zune can be open only once.
-- In tests, a screen that asks a drive panics (`storage::Drawing`). The progress screen is left out: it still reads free space.
+- While a task runs, a thread of its own reads the free space for the progress screen (`src/tui/space.rs`), and only of a drive: a player over adb or MTP, or a Zune, is left to the task.
+- A scan comes with all the screens show of it: the list of changes, the plays and the podcasts are read by the task that scanned (`src/tui/scanned.rs`).
+- In tests, a screen that asks a drive panics, and so does taking in a scan (`storage::Drawing`).
 
 ## Player id
 

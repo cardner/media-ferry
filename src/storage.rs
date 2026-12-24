@@ -322,25 +322,29 @@ thread_local! {
 
 /// Test seam. While it is kept, asking a drive on this thread panics.
 #[cfg(test)]
-pub(crate) struct Drawing;
+pub(crate) struct Drawing {
+    before: bool,
+}
 
 #[cfg(test)]
 impl Drawing {
     pub fn start() -> Self {
-        DRAWING.set(true);
-        Self
+        Self {
+            before: DRAWING.replace(true),
+        }
     }
 }
 
 #[cfg(test)]
 impl Drop for Drawing {
     fn drop(&mut self) {
-        DRAWING.set(false);
+        DRAWING.set(self.before);
     }
 }
 
 /// Called before a drive is asked anything, which can take seconds: not to be
-/// done while drawing (see `tui/drives.rs`). Checked in tests only.
+/// done while drawing (see `tui/drives.rs`), nor when a scan is taken in
+/// (`tui/scanned.rs`). Checked in tests only.
 #[track_caller]
 pub(crate) fn asks_a_drive(path: &str) {
     #[cfg(test)]
@@ -938,7 +942,9 @@ fn distrust_case_twins(dirs: &mut [(String, f64, String)]) {
     }
 }
 
+#[track_caller]
 pub fn read_text(path: &str) -> io::Result<String> {
+    asks_a_drive(path);
     match scheme(path) {
         Scheme::Fs => fs::read_to_string(path),
         Scheme::Adb => adb_read(path),
