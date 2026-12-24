@@ -297,7 +297,7 @@ fn run_on_zune(
 }
 
 /// Zune: the copy plan carried out over MTP (`zune::upload`).
-pub(super) fn sync_zune(
+pub(super) fn send_music(
     config: &AppConfig,
     report: &ScanReport,
     jobs: &[CopyJob],
@@ -305,6 +305,62 @@ pub(super) fn sync_zune(
 ) -> SyncResult {
     let work = zune_work(&config.dest_drive(), report, jobs);
     run_on_zune(config, &work, progress)
+}
+
+/// Zune: the playlists of the plan, and none that is no longer chosen.
+pub(super) fn write_zune_playlists(
+    config: &AppConfig,
+    plan: &LibraryPlan,
+    result: &mut SyncResult,
+) {
+    if let (Ok(on), Ok(mut cat)) = (config.checked_target(), Catalog::open(None)) {
+        let (playlists, all) = plan.zune_playlists();
+        crate::zune::playlists::sync(
+            &on,
+            &config.settings.zune_key_file,
+            &playlists,
+            all,
+            &mut cat,
+            result,
+        );
+    }
+}
+
+/// Zune: pictures for the artists on it, found online when that is switched on.
+pub(super) fn send_artist_pictures(
+    config: &AppConfig,
+    result: &mut SyncResult,
+    progress: ProgressFn,
+) {
+    let Ok(mut cat) = Catalog::open(None) else {
+        return;
+    };
+    let finder = config.settings.sync_steps.artist_pictures.then(|| {
+        let key = config.credentials.secret("fanart_key").unwrap_or_else(|e| {
+            result.log(format!("fanart.tv key: {e}; looking without it"));
+            String::new()
+        });
+        crate::zune::artist_find::Finder::new(&key)
+    });
+    let sent = config.checked_target().and_then(|on| {
+        crate::zune::artists::sync(
+            &on,
+            &config.settings.zune_key_file,
+            Path::new(&config.source_dir()),
+            finder.as_ref(),
+            &mut cat,
+            progress,
+        )
+    });
+    match sent {
+        Ok(report) => {
+            let lines = [report.download_summary(), report.summary()];
+            for line in lines.into_iter().flatten() {
+                result.log(line);
+            }
+        }
+        Err(e) => result.log(format!("Zune: artist pictures not sent: {e}")),
+    }
 }
 
 /// The copy plan as what to send, move and remove on the Zune at `dest`. A
