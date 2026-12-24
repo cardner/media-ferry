@@ -16,3 +16,12 @@ pub(super) fn render(app: &App, w: u16, h: u16) -> String {
     }
     body
 }
+
+/// Enough of an App for Settings, with nothing of this computer's in it.
+pub(super) fn settings_app(kind: &str) -> App {
+    let mut app = App::new();
+    app.config.settings = crate::walkman::SyncSettings::default();
+    app.config.credentials = Default::default();
+    app.config.set_device_kind(kind);
+    app
+}
