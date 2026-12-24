@@ -306,8 +306,8 @@ pub(super) fn zune_work(
 mod tests {
     use super::*;
     use crate::player::PlayerKind;
-    use crate::sync::build_library_plan;
     use crate::sync::jobs::build_copy_jobs;
+    use crate::sync::library_plan::build_library_plan;
     use crate::sync::tests::test_config;
 
     #[test]
