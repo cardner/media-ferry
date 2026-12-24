@@ -1,0 +1,48 @@
+  esc  ‹ Menu   MEDIA FERRY › PODCASTS   Blue Zune
+
+  +  Add a podcast    u  Check feeds   checked 8 min ago                s  Save
+┌ Podcasts ────────────────────────────────────────────────────────────────────┐
+│   ★   New episodes                                                      none │
+│                                                                              │
+│ ▸ [x] Copper & Reed                                                          │
+│       2 newest unplayed                                              +2.0 MB │
+│   [ ] 港のラジオ 🎙️ and a name that is far too long for its row              │
+│       could not find the server (are you online?)                            │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+ Chosen 3 episodes · 2 h 30 min · 3.0 MB   with music 43.0 MB of 100.0 MB
+ █████████████████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+
+────────────────────────────────────────────────────────────────────────────────
+  ⏎  episodes    space  on / off    n  how many    s  save    ?  keys
+
+styles, where not on ink
+ 0: 1 on cap, 2 amber bold on cap, 6 blank, 7 text, 16 amber bold, 28 sep, 30 text bold, 41 muted
+ 2: 1 on cap, 2 amber bold on cap, 4 blank, 5 muted, 21 on cap, 22 amber bold on cap, 24 blank, 25 muted, 39 faint, 71 on cap, 72 amber bold on cap, 74 blank, 75 text
+ 3: 0 amber, 2 muted, 11 amber
+ 4: 0 amber, 4 text, 74 faint, 79 amber
+ 5: 0 amber
+ 6: 0 amber, 2 amber bold on cursor, 8 text on cursor, 78 blank, 79 amber
+ 7: 0 amber, 2 on cursor, 8 muted on cursor, 71 green on cursor, 78 blank, 79 amber
+ 8: 0 amber, 4 faint bold, 8 muted, 79 amber
+ 9: 0 amber, 8 red, 79 amber
+10: 0 amber
+11: 0 amber
+12: 0 amber
+13: 0 amber
+14: 0 amber
+15: 0 amber
+16: 0 amber
+17: 0 amber
+18: 0 amber
+19: 1 text, 8 amber bold, 10 text, 34 text bold, 43 muted
+20: 1 yellow, 3 amber, 34 #30363d
+22: 0 rule
+23: 1 on cap, 2 amber bold on cap, 4 blank, 5 muted, 16 on cap, 17 amber bold on cap, 23 blank, 24 muted, 35 on cap, 36 amber bold on cap, 38 blank, 39 muted, 50 on cap, 51 amber bold on cap, 53 blank, 54 muted, 61 on cap, 62 amber bold on cap, 64 blank, 65 muted

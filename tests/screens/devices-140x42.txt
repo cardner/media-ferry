@@ -1,0 +1,74 @@
+ MEDIA FERRY                                                                        ● Night Walkman connected    listenbrainz not signed in
+┌ Players — 2 connected, 2 saved ──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│┌────────────────────────────────┐┌────────────────────────────────┐┌────────────────────────────────┐┌────────────────────────────────┐  │
+││                                ││                                ││                                ││                                │  │
+││                                ││                                ││                                ││                                │  │
+││                                ││                                ││                                ││                                │  │
+││                                ││                                ││                                ││                                │  │
+││                                ││                                ││                                ││                                │  │
+││                                ││                                ││                                ││                                │  │
+││                                ││                                ││                                ││                                │  │
+││                                ││                                ││                                ││                                │  │
+││                                ││                                ││                                ││                                │  │
+││                                ││                                ││                                ││                                │  │
+││                                ││                                ││                                ││                                │  │
+││                                ││                                ││                                ││                                │  │
+││                                ││                                ││                                ││                                │  │
+││                                ││                                ││                                ││                                │  │
+││                                ││                                ││                                ││                                │  │
+││                                ││                                ││                                ││                                │  │
+││                                ││                                ││                                ││                                │  │
+││                                ││                                ││                                ││                                │  │
+││                                ││                                ││                                ││                                │  │
+││                                ││                                ││                                ││                                │  │
+││                                ││                                ││                                ││                                │  │
+││Night Walkman ●                 ││A PLAYER WITH A VERY LONG NAME  ││Desk WM1A                       ││Old iPod                        │  │
+││NW-ZX300 · Cinder               ││iPod · Rockbox                  ││NW-WM1A · stock                 ││iPod · Rockbox                  │  │
+││/Volumes/WALKMAN + SD           ││/Volumes/IPOD                   ││not connected                   ││not connected                   │  │
+││██████░░ 14.00 GB free          ││████░░░░ 90.00 GB free          ││                                ││                                │  │
+││♪ whole library                 ││♪ whole library                 ││♪ chosen: 1 artist              ││♪ whole library                 │  │
+│└────────────────────────────────┘└────────────────────────────────┘└────────────────────────────────┘└────────────────────────────────┘  │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ ←→ move   ⏎ use this player   c copy its music here   r rescan   esc back   Copied
+
+styles, where not plain
+ 0: 1 amber bold, 84 green, 86 green bold, 100 green, 113 muted, 126 yellow
+ 2: 1 terminal-green, 35 amber, 69 terminal-darkgray, 139 plain
+ 3: 1 terminal-green, 10 art, 14 plain, 20 art, 24 plain, 34 terminal-green, 35 amber, 40 art, 64 plain, 68 amber, 69 terminal-darkgray, 74 art, 80 plain, 91 art, 97 plain, 102 terminal-darkgray, 108 art, 132 plain, 136 terminal-darkgray, 139 plain
+ 4: 1 terminal-green, 8 art, 26 plain, 34 terminal-green, 35 amber, 40 art, 64 plain, 68 amber, 69 terminal-darkgray, 72 art, 99 plain, 102 terminal-darkgray, 108 art, 132 plain, 136 terminal-darkgray, 139 plain
+ 5: 1 terminal-green, 8 art, 27 plain, 34 terminal-green, 35 amber, 40 art, 64 plain, 68 amber, 69 terminal-darkgray, 72 art, 99 plain, 102 terminal-darkgray, 108 art, 132 plain, 136 terminal-darkgray, 139 plain
+ 6: 1 terminal-green, 8 art, 26 plain, 34 terminal-green, 35 amber, 40 art, 64 plain, 68 amber, 69 terminal-darkgray, 72 art, 99 plain, 102 terminal-darkgray, 108 art, 132 plain, 136 terminal-darkgray, 139 plain
+ 7: 1 terminal-green, 8 art, 27 plain, 34 terminal-green, 35 amber, 40 art, 64 plain, 68 amber, 69 terminal-darkgray, 72 art, 99 plain, 102 terminal-darkgray, 108 art, 132 plain, 136 terminal-darkgray, 139 plain
+ 8: 1 terminal-green, 8 art, 27 plain, 34 terminal-green, 35 amber, 40 art, 64 plain, 68 amber, 69 terminal-darkgray, 72 art, 99 plain, 102 terminal-darkgray, 108 art, 132 plain, 136 terminal-darkgray, 139 plain
+ 9: 1 terminal-green, 8 art, 27 plain, 34 terminal-green, 35 amber, 40 art, 64 plain, 68 amber, 69 terminal-darkgray, 73 art, 98 plain, 102 terminal-darkgray, 108 art, 132 plain, 136 terminal-darkgray, 139 plain
+10: 1 terminal-green, 8 art, 27 plain, 34 terminal-green, 35 amber, 40 art, 64 plain, 68 amber, 69 terminal-darkgray, 73 art, 98 plain, 102 terminal-darkgray, 108 art, 132 plain, 136 terminal-darkgray, 139 plain
+11: 1 terminal-green, 8 art, 26 plain, 34 terminal-green, 35 amber, 40 art, 64 plain, 68 amber, 69 terminal-darkgray, 74 art, 97 plain, 102 terminal-darkgray, 108 art, 132 plain, 136 terminal-darkgray, 139 plain
+12: 1 terminal-green, 8 art, 27 plain, 34 terminal-green, 35 amber, 40 art, 64 plain, 68 amber, 69 terminal-darkgray, 73 art, 97 plain, 102 terminal-darkgray, 108 art, 132 plain, 136 terminal-darkgray, 139 plain
+13: 1 terminal-green, 8 art, 26 plain, 34 terminal-green, 35 amber, 40 art, 64 plain, 68 amber, 69 terminal-darkgray, 73 art, 97 plain, 102 terminal-darkgray, 108 art, 132 plain, 136 terminal-darkgray, 139 plain
+14: 1 terminal-green, 8 art, 27 plain, 34 terminal-green, 35 amber, 40 art, 64 plain, 68 amber, 69 terminal-darkgray, 73 art, 97 plain, 102 terminal-darkgray, 108 art, 132 plain, 136 terminal-darkgray, 139 plain
+15: 1 terminal-green, 8 art, 26 plain, 34 terminal-green, 35 amber, 40 art, 64 plain, 68 amber, 69 terminal-darkgray, 74 art, 97 plain, 102 terminal-darkgray, 108 art, 132 plain, 136 terminal-darkgray, 139 plain
+16: 1 terminal-green, 8 art, 27 plain, 34 terminal-green, 35 amber, 40 art, 64 plain, 68 amber, 69 terminal-darkgray, 74 art, 97 plain, 102 terminal-darkgray, 108 art, 132 plain, 136 terminal-darkgray, 139 plain
+17: 1 terminal-green, 8 art, 26 plain, 34 terminal-green, 35 amber, 40 art, 64 plain, 68 amber, 69 terminal-darkgray, 74 art, 97 plain, 102 terminal-darkgray, 108 art, 132 plain, 136 terminal-darkgray, 139 plain
+18: 1 terminal-green, 8 art, 27 plain, 34 terminal-green, 35 amber, 40 art, 64 plain, 68 amber, 69 terminal-darkgray, 74 art, 97 plain, 102 terminal-darkgray, 108 art, 132 plain, 136 terminal-darkgray, 139 plain
+19: 1 terminal-green, 8 art, 26 plain, 34 terminal-green, 35 amber, 40 art, 64 plain, 68 amber, 69 terminal-darkgray, 74 art, 97 plain, 102 terminal-darkgray, 108 art, 132 plain, 136 terminal-darkgray, 139 plain
+20: 1 terminal-green, 8 art, 26 plain, 34 terminal-green, 35 amber, 40 art, 64 plain, 68 amber, 69 terminal-darkgray, 74 art, 97 plain, 102 terminal-darkgray, 108 art, 132 plain, 136 terminal-darkgray, 139 plain
+21: 1 terminal-green, 8 art, 26 plain, 34 terminal-green, 35 amber, 40 art, 64 plain, 68 amber, 69 terminal-darkgray, 74 art, 97 plain, 102 terminal-darkgray, 108 art, 132 plain, 136 terminal-darkgray, 139 plain
+22: 1 terminal-green, 8 art, 26 plain, 34 terminal-green, 35 amber, 40 art, 64 plain, 68 amber, 69 terminal-darkgray, 74 art, 97 plain, 102 terminal-darkgray, 108 art, 132 plain, 136 terminal-darkgray, 139 plain
+23: 1 terminal-green, 35 amber, 69 terminal-darkgray, 139 plain
+24: 1 terminal-green, 2 terminal-green bold, 34 terminal-green, 35 amber, 36 plain bold, 68 amber, 69 terminal-darkgray, 70 plain bold, 102 terminal-darkgray, 104 plain bold, 136 terminal-darkgray, 139 plain
+25: 1 terminal-green, 2 amber, 34 terminal-green, 35 amber, 36 #a8c8e6, 68 amber, 69 terminal-darkgray, 139 plain
+26: 1 terminal-green, 2 terminal-gray, 34 terminal-green, 35 amber, 36 terminal-gray, 68 amber, 69 terminal-darkgray, 139 plain
+27: 1 terminal-green, 2 terminal-gray, 34 terminal-green, 35 amber, 36 terminal-gray, 68 amber, 69 terminal-darkgray, 139 plain
+28: 1 terminal-green, 2 terminal-darkgray, 34 terminal-green, 35 amber, 36 terminal-darkgray, 68 amber, 69 terminal-darkgray, 70 amber, 102 terminal-darkgray, 139 plain
+29: 1 terminal-green, 35 amber, 69 terminal-darkgray, 139 plain
+41: 77 amber

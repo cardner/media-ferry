@@ -74,6 +74,7 @@ All without live hardware or live servers:
 - the secret stores (`src/secrets.rs`): moves between the file, a keychain kept in memory and a stand-in for 1Password's `op` (`tests/fake_op.py`, needs `python3`), with refusals, hangs and lost items. Tests never touch the real ones;
 - `.env` setting account variables only;
 - ListenBrainz listen payloads and feedback parsing, and scrobble batching that keeps unsent rows;
+- how every screen looks, words and colours, at two window sizes (`src/ui/snapshot.rs`, saved in `tests/screens`). They are drawn with the clock stopped (`src/clock.rs`) and only on a Mac;
 - the Devices screen (plugged vs saved players, sprite and list layouts, rows and pages in `src/tui/tiles.rs`) and the sprites themselves.
 
 Set `SONY_SYNC_CREDENTIALS` to a scratch path when running tests so your real credentials file is never read.

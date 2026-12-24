@@ -1,0 +1,50 @@
+ MEDIA FERRY            ● Night Walkman connected    listenbrainz not signed in
+┌ Storage ─────────────────────────────┐┌ This sync ───────────────────────────┐
+│ Internal  █████████████░░░  50.00 GB ││ No changes yet                       │
+│ SD card   ███████████████░  123.00 G ││ Music     whole library   4 choose   │
+│ Source    0 B   0 albums             ││ Preview with  2  or choose music wit │
+│ Excluded  1 album(s)                 ││                                      │
+│ Library index never · Walkman index  ││                                      │
+│ SD leftover will be cleared          ││                                      │
+└───┌ Type ────────────────────────────────────────────────────────────────┐───┘
+┌ Me│ Music library folder                                                 │───┐
+│  S│ ┌──────────────────────────────────────────────────────────────────┐ │ · │
+│▸  │ │/Volumes/MEDIA/音楽/Library                                       │ │   │
+│   │ └──────────────────────────────────────────────────────────────────┘ │op │
+│   │  ⏎  save    esc  cancel    ←→  move    ^U  clear                     │───┘
+│   │                                                                      │───┐
+│   └──────────────────────────────────────────────────────────────────────┘   │
+│  Playlists                           ││                                      │
+│    3  Playlists (view and pull)      │└──────────────────────────────────────┘
+│  Likes & plays                       │┌ Scrobbles ───────────────────────────┐
+│    5  Likes                          ││ open Scrobbles (6) or rescan         │
+│    6  Upload scrobbles               ││  6  upload to ListenBrainz           │
+└──────────────────────────────────────┘└──────────────────────────────────────┘
+────────────────────────────────────────────────────────────────────────────────
+  ↑↓  move    ⏎  choose    1–9  or a letter: jump straight there    r  refresh p
+
+styles, where not on ink
+ 0: 1 amber bold, 24 green, 26 green bold, 40 green, 53 muted, 66 yellow
+ 1: 0 line, 2 muted, 10 line, 40 amber, 42 muted, 52 amber
+ 2: 0 line, 2 text, 12 amber, 30 text, 39 line, 40 amber, 42 muted, 79 amber
+ 3: 0 line, 2 text, 12 terminal-red, 30 text, 39 line, 40 amber, 42 text, 68 muted, 79 amber
+ 4: 0 line, 2 text, 12 text bold, 18 text, 39 line, 40 amber, 42 muted, 55 on cap, 56 amber bold on cap, 58 blank, 59 muted, 79 amber
+ 5: 0 line, 2 text, 12 muted, 39 line, 40 amber
+ 6: 0 line, 2 muted, 39 line, 40 amber
+ 7: 0 line, 2 yellow, 39 line, 40 amber
+ 8: 0 line, 4 amber on cap, 6 amber bold on cap, 11 amber on cap, 76 amber
+ 9: 0 line, 2 muted, 4 amber on cap, 6 muted on cap, 75 amber on cap, 76 line
+10: 0 line, 3 group, 4 amber on cap, 6 line, 74 on cap, 75 amber on cap, 76 blank, 77 text, 79 line
+11: 0 line, 1 terminal-black bold on amber, 4 amber on cap, 6 line, 7 text, 22 terminal-black bold on amber, 24 text, 73 line, 74 on cap, 75 amber on cap, 76 blank, 79 line
+12: 0 line, 4 amber on cap, 6 line, 74 on cap, 75 amber on cap, 76 muted, 79 line
+13: 0 line, 4 amber on cap, 7 amber bold on cap, 10 muted on cap, 18 amber bold on cap, 23 muted on cap, 33 amber bold on cap, 37 muted on cap, 45 amber bold on cap, 49 muted on cap, 75 amber on cap, 76 line
+14: 0 line, 4 amber on cap, 76 line
+15: 0 line, 4 amber on cap, 76 blank, 79 line
+16: 0 line, 3 group, 39 line
+17: 0 line, 5 text, 39 line
+18: 0 line, 3 group, 39 line, 42 muted, 52 line
+19: 0 line, 5 text, 39 line, 42 muted, 79 line
+20: 0 line, 5 text, 39 line, 42 on cap, 43 amber bold on cap, 45 blank, 46 muted, 79 line
+21: 0 line
+22: 0 rule
+23: 1 on cap, 2 amber bold on cap, 5 blank, 6 muted, 13 on cap, 14 amber bold on cap, 16 blank, 17 muted, 26 on cap, 27 amber bold on cap, 31 blank, 32 muted, 67 on cap, 68 amber bold on cap, 70 blank, 71 muted

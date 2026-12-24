@@ -1,0 +1,50 @@
+┌ Add a podcast ───────────────────────────────────────────────────────────────┐
+│  harbour                                                                     │
+│ Name, feed address or OPML file. Names go to Apple.                          │
+│                                                                              │
+│           The Harbour at Night                                               │
+│     HN    Dara Finch                                                         │
+│           Society & Culture · 120 episodes · newest 2 Dec                    │
+│                                                                              │
+│ ▸         港のラジオ                                                         │
+│     港    Dara Finch                                                         │
+│           Society & Culture · 120 episodes · newest 2 Dec                    │
+│                                                                              │
+│           Tide Tables                                                        │
+│     TT    Dara Finch                                                         │
+│           Society & Culture · 120 episodes · newest 2 Dec                    │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│  ←→  On Blue Zune:  ‹ 3 newest unplayed ›                                    │
+│                                                                              │
+│  ⏎  add    +  add, keep looking    tab  search again    esc  close           │
+└──────────────────────────────────────────────────────────────────────────────┘
+
+styles, where not on cap
+ 0: 0 amber, 2 amber bold, 16 amber
+ 1: 0 amber, 2 on ink, 3 muted on ink, 78 blank, 79 amber
+ 2: 0 amber, 2 faint, 79 amber
+ 3: 0 amber
+ 4: 0 amber, 4 on rule, 10 blank, 12 text, 79 amber
+ 5: 0 amber, 4 on rule, 6 muted bold on rule, 10 blank, 12 muted, 79 amber
+ 6: 0 amber, 4 on rule, 10 blank, 12 faint, 79 amber
+ 7: 0 amber
+ 8: 0 amber, 2 amber on cursor, 4 on rule, 10 on cursor, 12 text bold on cursor, 78 blank, 79 amber
+ 9: 0 amber, 2 on cursor, 4 on rule, 6 muted bold on rule, 10 on cursor, 12 muted on cursor, 78 blank, 79 amber
+10: 0 amber, 2 on cursor, 4 on rule, 10 on cursor, 12 faint on cursor, 78 blank, 79 amber
+11: 0 amber
+12: 0 amber, 4 on rule, 10 blank, 12 text, 79 amber
+13: 0 amber, 4 on rule, 6 muted bold on rule, 10 blank, 12 muted, 79 amber
+14: 0 amber, 4 on rule, 10 blank, 12 faint, 79 amber
+15: 0 amber
+16: 0 amber
+17: 0 amber
+18: 0 amber
+19: 0 amber
+20: 0 amber, 3 amber bold, 7 muted, 22 amber bold, 79 amber
+21: 0 amber
+22: 0 amber, 3 amber bold, 6 muted, 13 amber bold, 16 muted, 37 amber bold, 42 muted, 58 amber bold, 63 muted, 79 amber
+23: 0 amber

@@ -1,0 +1,86 @@
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ ⠧ Indexing library  →  Night Walkman  3s elapsed  estimating…                                                                            │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌library: Aurora Vale/Night Ferry──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│████                                                           3%  12 / 400                                                               │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ recent — q quit ───────────────────────────────────────────────┐┌────────────────────────────────────────────────────────────────────────┐
+│                                                                ││             ·   · ··                                             ·     │
+│                                                                ││                                                           ·         ·  │
+│                                                                ││         ·                       ·                                      │
+│                                                                ││         · ·             ·                                             ·│
+│                                                                ││   ·                                                                    │
+│                                                                ││                ··    ·                    ·  ·     ·                 · │
+│                                                                ││                       ·       ·                             ·          │
+│                                                                ││·                      ·                                       ·        │
+│                                                                ││                                                                     ·  │
+│                                                                ││  ·                                                · ·            · ·   │
+│                                                                ││         ·                     ·                ·                       │
+│                                                                ││·        ·                              ·                               │
+│                                                                ││       ·                                  ·                ·            │
+│                                                                ││          ·          ·      ·                                           │
+│                                                                ││    ·       ·                           ·                      ·        │
+│                                                                ││      · ·      ·                                            ·           │
+│                                                                ││         ··                  ·                    ·         ·           │
+│                                                                ││       ·                   ·   ·                   ·                    │
+│                                                                ││                   ·                                          ·         │
+│                                                                ││        ·               ·             ·                             ·   │
+│                                                                ││                                                       ·                │
+│                                                                ││                           ·                                      ··    │
+│                                                                ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                                                ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                                                ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                                                ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                                                ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                                                ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                                                ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                                                ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                                                ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                                                ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                                                ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                                                ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+└────────────────────────────────────────────────────────────────┘└────────────────────────────────────────────────────────────────────────┘
+
+styles, where not on ink
+ 0: 0 amber
+ 1: 0 amber, 2 amber bold, 4 text, 40 terminal-gray, 52 terminal-darkgray bold, 139 amber
+ 2: 0 amber
+ 3: 0 text
+ 4: 0 text, 1 amber on terminal-darkgray, 139 text
+ 5: 0 text
+ 6: 0 text, 66 terminal-darkgray
+ 7: 0 text, 66 terminal-darkgray, 80 sep, 133 text, 139 terminal-darkgray
+ 8: 0 text, 66 terminal-darkgray, 126 sep, 139 terminal-darkgray
+ 9: 0 text, 66 terminal-darkgray, 76 sep, 139 terminal-darkgray
+10: 0 text, 66 terminal-darkgray, 76 sep, 139 terminal-darkgray
+11: 0 text, 66 terminal-darkgray, 70 sep, 139 terminal-darkgray
+12: 0 text, 66 terminal-darkgray, 83 sep, 113 text, 119 sep, 139 terminal-darkgray
+13: 0 text, 66 terminal-darkgray, 90 text, 98 sep, 139 terminal-darkgray
+14: 0 text, 66 terminal-darkgray, 67 text, 90 sep, 139 terminal-darkgray
+15: 0 text, 66 terminal-darkgray, 136 sep, 139 terminal-darkgray
+16: 0 text, 66 terminal-darkgray, 69 sep, 139 terminal-darkgray
+17: 0 text, 66 terminal-darkgray, 76 sep, 139 terminal-darkgray
+18: 0 text, 66 terminal-darkgray, 67 sep, 139 terminal-darkgray
+19: 0 text, 66 terminal-darkgray, 74 sep, 126 text, 139 terminal-darkgray
+20: 0 text, 66 terminal-darkgray, 77 sep, 95 text, 139 terminal-darkgray
+21: 0 text, 66 terminal-darkgray, 71 sep, 139 terminal-darkgray
+22: 0 text, 66 terminal-darkgray, 73 sep, 82 text, 127 sep, 139 terminal-darkgray
+23: 0 text, 66 terminal-darkgray, 76 sep, 127 text, 139 terminal-darkgray
+24: 0 text, 66 terminal-darkgray, 74 sep, 139 terminal-darkgray
+25: 0 text, 66 terminal-darkgray, 86 sep, 139 terminal-darkgray
+26: 0 text, 66 terminal-darkgray, 75 sep, 139 terminal-darkgray
+27: 0 text, 66 terminal-darkgray, 122 text, 139 terminal-darkgray
+28: 0 text, 66 terminal-darkgray, 94 sep, 139 terminal-darkgray
+29: 0 text, 66 terminal-darkgray, 67 art, 139 terminal-darkgray
+30: 0 text, 66 terminal-darkgray, 67 art, 139 terminal-darkgray
+31: 0 text, 66 terminal-darkgray, 67 art, 139 terminal-darkgray
+32: 0 text, 66 terminal-darkgray, 67 art, 139 terminal-darkgray
+33: 0 text, 66 terminal-darkgray, 67 art, 139 terminal-darkgray
+34: 0 text, 66 terminal-darkgray, 67 art, 139 terminal-darkgray
+35: 0 text, 66 terminal-darkgray, 67 art, 139 terminal-darkgray
+36: 0 text, 66 terminal-darkgray, 67 art, 139 terminal-darkgray
+37: 0 text, 66 terminal-darkgray, 67 art, 139 terminal-darkgray
+38: 0 text, 66 terminal-darkgray, 67 art, 139 terminal-darkgray
+39: 0 text, 66 terminal-darkgray, 67 art, 139 terminal-darkgray
+40: 0 text, 66 terminal-darkgray, 67 art, 139 terminal-darkgray
+41: 0 text, 66 terminal-darkgray

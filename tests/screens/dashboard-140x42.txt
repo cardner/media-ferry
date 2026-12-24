@@ -1,0 +1,86 @@
+ ▀▀▀▀▄▀
+▀▀▀▀▀▀▀▀▀▀ MEDIA FERRY                                                                     ● Night Walkman connected    listenbrainz demo ✓
+┌ Storage ───────────────────────────────────────────────────────────┐┌ This sync ─────────────────────────────────────────────────────────┐
+│ Internal  █████████████░░░  50.00 GB / 64.00 GB  1840 files  dest  ││ Albums    +2 add   ~1 modify   −2 remove                           │
+│ SD card   ███████████████░  123.00 GB / 128.00 GB  unused          ││ Music     only chosen — 1 artist, 1 album; left out: 1 album   4 c │
+│ Source    212.00 GB   2 albums                                     ││ Podcasts  +1 add   −0 remove · 3 new                               │
+│ Excluded  1 album(s)                                               ││ Files     14 to copy · 42 to remove                                │
+│ Library index never (0/0 keys) · Walkman index never (0/0) connect ││ Size      11.72 GB of 49.44 GB · net −840.0 MB (+0 albums)         │
+│ SD leftover will be cleared                                        ││ Playlists 1 placed                                                 │
+└────────────────────────────────────────────────────────────────────┘└────────────────────────────────────────────────────────────────────┘
+┌ Menu ──────────────────────────────────────────────────────────────┐┌ This player ───────────────────────────────────────────────────────┐
+│  Sync                                                              ││ Device    Night Walkman · NW-ZX300 · Cinder                        │
+│    1  Sync library to the player                                   ││ Max       no limit   s settings                                    │
+│    2  Preview (added / modified / removed)                         ││ Players   3 saved   d choose · c copies music                      │
+│    4  Choose music for this player                                 │└────────────────────────────────────────────────────────────────────┘
+│▸   7  Podcasts for this player                                     │┌ Likes ─────────────────────────────────────────────────────────────┐
+│    r  Refresh the preview                                          ││ Merged    12 liked track(s)                                        │
+│  Playlists                                                         ││ ok device       9  +3 -1                                           │
+│    3  Playlists (view and pull)                                    ││ ok listenbrainz   12                                               │
+│  Likes & plays                                                     ││ -- musicbee     0                                                  │
+│    5  Likes                                                        ││ Playlist  2 track(s) on the Walkman                                │
+│    6  Upload scrobbles                                             │└────────────────────────────────────────────────────────────────────┘
+│  Player                                                            │┌ Scrobbles ─────────────────────────────────────────────────────────┐
+│    d  Choose player                                                ││ 42 plays to send                                                   │
+│    e  Eject the player                                             ││  6  upload to ListenBrainz                                         │
+│    w  Index the player                                             ││                                                                    │
+│    9  Clean up stale files                                         ││                                                                    │
+│    b  Rebuild the iPod database                                    ││                                                                    │
+│  Library                                                           ││                                                                    │
+│    i  Index library (changed folders)                              ││                                                                    │
+│    I  Re-index whole library                                       ││                                                                    │
+│  Setup                                                             ││                                                                    │
+│    s  Settings                                                     ││                                                                    │
+│    l  Accounts                                                     ││                                                                    │
+│    q  Quit                                                         ││                                                                    │
+│                                                                    ││                                                                    │
+│                                                                    ││                                                                    │
+│                                                                    ││                                                                    │
+│                                                                    ││                                                                    │
+└────────────────────────────────────────────────────────────────────┘└────────────────────────────────────────────────────────────────────┘
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑↓  move    ⏎  choose    1–9  or a letter: jump straight there    r  refresh preview    q  quit
+
+styles, where not on ink
+ 0: 1 art, 7 blank
+ 1: 0 art, 10 blank, 11 amber bold, 91 green, 93 green bold, 107 green, 120 muted
+ 2: 0 line, 2 muted, 10 line, 70 amber, 72 muted, 82 amber
+ 3: 0 line, 2 text, 12 amber, 30 text, 63 terminal-green bold, 69 line, 70 amber, 72 text, 82 green, 85 text, 91 yellow, 94 text, 103 red, 106 text, 139 amber
+ 4: 0 line, 2 text, 12 terminal-red, 30 text, 53 terminal-darkgray, 69 line, 70 amber, 72 text, 82 amber, 135 muted, 139 amber
+ 5: 0 line, 2 text, 12 text bold, 24 text, 69 line, 70 amber, 72 text, 82 green, 85 text, 91 red, 94 text, 101 green, 139 amber
+ 6: 0 line, 2 text, 12 muted, 69 line, 70 amber, 72 text, 82 green bold, 85 text, 95 red bold, 98 text, 139 amber
+ 7: 0 line, 2 muted, 69 line, 70 amber, 72 text, 82 muted, 139 amber
+ 8: 0 line, 2 yellow, 69 line, 70 amber, 72 text, 82 muted, 139 amber
+ 9: 0 line, 70 amber
+10: 0 line, 2 muted, 7 line, 72 muted, 84 line
+11: 0 line, 3 group, 69 line, 72 muted, 82 text, 139 line
+12: 0 line, 5 text, 69 line, 72 muted, 82 text, 93 muted, 139 line
+13: 0 line, 5 text, 69 line, 72 muted, 82 text, 92 muted, 139 line
+14: 0 line, 5 text, 69 line
+15: 0 line, 1 #585858 on #242424, 69 line, 72 muted, 78 line
+16: 0 line, 5 text, 69 line, 72 text, 139 line
+17: 0 line, 3 group, 69 line, 72 green, 75 text, 91 green, 94 red, 139 line
+18: 0 line, 5 text, 69 line, 72 green, 75 text, 139 line
+19: 0 line, 3 group, 69 line, 72 muted, 75 text, 139 line
+20: 0 line, 5 text, 69 line, 72 text, 139 line
+21: 0 line, 5 text, 69 line
+22: 0 line, 3 group, 69 line, 72 muted, 82 line
+23: 0 line, 5 text, 69 line, 72 green, 139 line
+24: 0 line, 5 text, 69 line, 72 on cap, 73 amber bold on cap, 75 blank, 76 muted, 139 line
+25: 0 line, 5 text, 69 line
+26: 0 line, 5 text, 69 line
+27: 0 line, 5 #585858, 69 line
+28: 0 line, 3 group, 69 line
+29: 0 line, 5 text, 69 line
+30: 0 line, 5 text, 69 line
+31: 0 line, 3 group, 69 line
+32: 0 line, 5 text, 69 line
+33: 0 line, 5 text, 69 line
+34: 0 line, 5 text, 69 line
+35: 0 line
+36: 0 line
+37: 0 line
+38: 0 line
+39: 0 line
+40: 0 rule
+41: 1 on cap, 2 amber bold on cap, 5 blank, 6 muted, 13 on cap, 14 amber bold on cap, 16 blank, 17 muted, 26 on cap, 27 amber bold on cap, 31 blank, 32 muted, 67 on cap, 68 amber bold on cap, 70 blank, 71 muted, 89 on cap, 90 amber bold on cap, 92 blank, 93 muted

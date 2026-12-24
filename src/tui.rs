@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use crossterm::cursor::{Hide, Show};
@@ -28,6 +28,7 @@ use crate::art::{self, ArtRaster};
 use crate::audiomuse;
 use crate::badge;
 use crate::catalog;
+use crate::clock;
 use crate::credentials::{Credentials, Moved};
 use crate::eject;
 use crate::ferry;
@@ -48,6 +49,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod drives;
 mod scanned;
+#[cfg(all(test, target_os = "macos"))]
+mod screen_tests;
 mod space;
 mod tiles;
 
@@ -2922,7 +2925,7 @@ fn spinner_frame(ms: u128) -> &'static str {
 }
 
 fn elapsed_ms(p: &Progress) -> u128 {
-    p.started.map(|t| t.elapsed().as_millis()).unwrap_or(0)
+    p.started.map(|t| clock::since(t).as_millis()).unwrap_or(0)
 }
 
 fn infer_unit(total: u64) -> ProgressUnit {
@@ -2938,10 +2941,7 @@ fn note(progress: &Arc<Mutex<Progress>>, msg: &str, done: u64, total: u64) {
     p.message = msg.to_string();
     if p.started.is_none() {
         p.started = Some(Instant::now());
-        p.run_seed = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
+        p.run_seed = clock::ms();
     }
     if !p.copy_plan.is_empty() {
         if let Some(rel) = rain::copy_rel(msg) {
@@ -3056,7 +3056,7 @@ fn commit_eta(p: &mut Progress) {
         return;
     };
     let ticked = match p.eta_at {
-        Some(at) => (prev - at.elapsed().as_secs_f64()).max(0.0),
+        Some(at) => (prev - clock::since(at).as_secs_f64()).max(0.0),
         None => prev,
     };
     if raw < ticked || (raw > ticked * 1.25 && raw - ticked > 15.0) {
@@ -3066,13 +3066,15 @@ fn commit_eta(p: &mut Progress) {
 }
 
 fn elapsed_secs(p: &Progress) -> f64 {
-    p.started.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0)
+    p.started
+        .map(|t| clock::since(t).as_secs_f64())
+        .unwrap_or(0.0)
 }
 
 fn displayed_eta_secs(p: &Progress) -> Option<f64> {
     let secs = p.eta_secs?;
     let at = p.eta_at?;
-    Some((secs - at.elapsed().as_secs_f64()).max(0.0))
+    Some((secs - clock::since(at).as_secs_f64()).max(0.0))
 }
 
 fn eta_label(p: &Progress) -> Option<(String, Color)> {
@@ -3876,7 +3878,7 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     let status = header(app);
     let with_badge = area.height >= badge::ROWS && area.width >= badge::WIDTH + 1 + 14;
     if with_badge {
-        frame.render_widget(badge::Badge { ms: clock_ms() }, area);
+        frame.render_widget(badge::Badge { ms: clock::ms() }, area);
         // The title sits level with the ferry's hull.
         row = Rect {
             x: area.x + badge::WIDTH,
@@ -3892,14 +3894,6 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     if room {
         frame.render_widget(Paragraph::new(status).alignment(Alignment::Right), row);
     }
-}
-
-/// Wall-clock milliseconds, for animations that just loop.
-fn clock_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 fn bar(fraction: f64, width: usize) -> String {
@@ -6233,7 +6227,7 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
             let landing = p.album_run.landing(&p.copy_plan, p.done);
             let since = cache
                 .changed_at
-                .map(|t| t.elapsed().as_millis() as u64)
+                .map(|t| clock::since(t).as_millis() as u64)
                 .unwrap_or(u64::MAX);
             let shown = cache
                 .raster
@@ -6265,7 +6259,7 @@ fn night_scene(p: &Progress) -> night::Scene {
         steps: p.steps,
         step_age: p
             .step_at
-            .map(|t| t.elapsed().as_millis() as u64)
+            .map(|t| clock::since(t).as_millis() as u64)
             .unwrap_or(u64::MAX),
         seed: rain::seed(&p.title) ^ p.run_seed,
     }
@@ -6283,10 +6277,7 @@ fn popup_area(area: Rect, width: u16, height: u16) -> Rect {
 }
 
 fn caret_on() -> bool {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| (d.as_millis() / 400) % 2 == 0)
-        .unwrap_or(true)
+    (clock::ms() / 400) % 2 == 0
 }
 
 fn draw_prompt(frame: &mut Frame, area: Rect, app: &App) {

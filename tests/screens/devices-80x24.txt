@@ -1,0 +1,32 @@
+ MEDIA FERRY            ● Night Walkman connected    listenbrainz not signed in
+┌ Players — 2 connected, 2 saved ──────────────────────────────────────────────┐
+│  ▮ Night Walkman ●  NW-ZX300 · Cinder                                        │
+│▸ ◉ A PLAYER WITH A VERY LONG NAME  iPod · Rockbox                            │
+│  ▮ Desk WM1A  NW-WM1A · stock                                                │
+│  ◉ Old iPod  iPod · Rockbox                                                  │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+ ←→↑↓ move   ⏎ use this player   c copy its music here   r rescan   esc back   C
+
+styles, where not plain
+ 0: 1 amber bold, 24 green, 26 green bold, 40 green, 53 muted, 66 yellow
+ 2: 3 amber, 5 plain, 22 terminal-darkgray, 79 plain
+ 3: 3 #a8c8e6, 5 terminal-cyan, 37 terminal-darkgray, 79 plain
+ 4: 3 terminal-darkgray, 5 plain, 16 terminal-darkgray, 79 plain
+ 5: 3 terminal-darkgray, 5 plain, 15 terminal-darkgray, 79 plain
+23: 79 amber

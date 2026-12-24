@@ -194,6 +194,20 @@ impl Drives {
         &self.view
     }
 
+    /// Shows drives that are not there: folder, total bytes and free bytes.
+    #[cfg(all(test, target_os = "macos"))]
+    pub fn pretend(&mut self, config: &AppConfig, connected: bool, space: &[(&str, u64, u64)]) {
+        self.asked = Asked::of(config);
+        self.view = DriveView {
+            connected: Some(connected),
+            space: space
+                .iter()
+                .map(|(path, total, free)| (path.to_string(), *total, *free))
+                .collect(),
+            ..DriveView::unread(&self.asked.places)
+        };
+    }
+
     /// For a task's thread, to hold (`hold`) for as long as the task runs.
     pub fn player(&self) -> Arc<Mutex<()>> {
         Arc::clone(&self.player)

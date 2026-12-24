@@ -1,0 +1,50 @@
+  es┌ Keys ────────────────────────────────────────────────────────────────┐
+    │  ↑ ↓  j k   move                                                     │
+  m │  PgUp PgDn Home End   jump                                           │ave
+┌───│  space   choose / unchoose (all marked rows, if any)                 │───┐
+│ 1 │  a  ctrl+a   mark every row in the list (again: none)                │   │
+│ / │  ⇧↑ ⇧↓  J K   mark rows one by one                                   │   │
+│   │  x   exclude (overrides a broader choice)                            │er │
+│▸ [│  esc   clear the marks, then back to the menu                        │+2 │
+│  [│  ⏎ → l   open the next level                                         │−1 │
+│  [│  ← ⌫ h   up one level                                                │   │
+│   │  tab ⇧tab  1–4   switch view                                         │   │
+│   │  /   filter (⏎ back to the list, esc clears)                         │   │
+│   │    genre: year: artist:   filter by tag: /genre:jazz year:195        │   │
+│   │  m   whole library ⇄ only chosen music                               │   │
+│   │  L   liked songs always on / off (♥ marks them)                      │   │
+│   │  p   pull Navidrome and AudioMuse playlists again                    │   │
+│   │  o   playlists from: all → library → AudioMuse → Navidrome           │   │
+│   │  i   mostly-missing playlists: hidden ⇄ shown dimmed                 │   │
+└───│  v   rules (d deletes one)                                           │───┘
+ Sel│  s   save                                                            │ove
+ ███│                                                                      │░░░
+ If │ ⏎ drills down: artist › albums › tracks, playlist › its tracks.      │
+────│ space only chooses — it never opens.   ? or esc closes               │────
+ spa└──────────────────────────────────────────────────────────────────────┘
+
+styles, where not on cap
+ 0: 0 on ink, 1 blank, 2 amber bold, 4 amber, 6 amber bold, 11 amber, 76 on ink
+ 1: 0 on ink, 4 amber, 7 amber bold, 18 text, 75 amber, 76 on ink
+ 2: 0 on ink, 1 blank, 2 amber bold, 4 amber, 7 amber bold, 28 text, 75 amber, 76 group on ink
+ 3: 0 line on ink, 4 amber, 7 amber bold, 15 text, 75 amber, 76 line on ink
+ 4: 0 line on ink, 1 on amber, 2 ink bold on amber, 4 amber, 7 amber bold, 19 text, 75 amber, 76 on ink, 79 line on ink
+ 5: 0 line on ink, 1 blank, 2 amber bold, 4 amber, 7 amber bold, 20 text, 75 amber, 76 on ink, 79 line on ink
+ 6: 0 line on ink, 4 amber, 7 amber bold, 11 text, 75 amber, 76 group on ink, 79 line on ink
+ 7: 0 line on ink, 1 amber bold on cursor, 3 yellow bold on cursor, 4 amber, 7 amber bold, 13 text, 75 amber, 76 green on cursor, 78 on ink, 79 line on ink
+ 8: 0 line on ink, 1 plain, 3 faint bold, 4 amber, 7 amber bold, 15 text, 75 amber, 76 red, 78 on ink, 79 line on ink
+ 9: 0 line on ink, 1 plain, 3 amber bold, 4 amber, 7 amber bold, 15 text, 75 amber, 76 plain, 79 line on ink
+10: 0 line on ink, 4 amber, 7 amber bold, 23 text, 75 amber, 76 on ink, 79 line on ink
+11: 0 line on ink, 4 amber, 7 amber bold, 11 text, 75 amber, 76 on ink, 79 line on ink
+12: 0 line on ink, 4 amber, 9 amber bold, 32 text, 75 amber, 76 on ink, 79 line on ink
+13: 0 line on ink, 4 amber, 7 amber bold, 11 text, 75 amber, 76 on ink, 79 line on ink
+14: 0 line on ink, 4 amber, 7 amber bold, 11 text, 75 amber, 76 on ink, 79 line on ink
+15: 0 line on ink, 4 amber, 7 amber bold, 11 text, 75 amber, 76 on ink, 79 line on ink
+16: 0 line on ink, 4 amber, 7 amber bold, 11 text, 75 amber, 76 on ink, 79 line on ink
+17: 0 line on ink, 4 amber, 7 amber bold, 11 text, 75 amber, 76 on ink, 79 line on ink
+18: 0 line on ink, 4 amber, 7 amber bold, 11 text, 75 amber, 76 line on ink
+19: 0 on ink, 1 text on ink, 4 amber, 7 amber bold, 11 text, 75 amber, 76 red on ink
+20: 0 on ink, 1 amber on ink, 4 amber, 76 #30363d on ink
+21: 0 on ink, 1 group on ink, 4 amber, 6 group, 75 amber, 76 on ink
+22: 0 rule on ink, 4 amber, 6 group, 75 amber, 76 rule on ink
+23: 1 amber bold, 4 amber, 76 on ink

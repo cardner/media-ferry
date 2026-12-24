@@ -1,0 +1,50 @@
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ ⠧ Scanning  →  Night Walkman  3s elapsed                                     │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Loading ─────────────────────────────────────────────────────────────────────┐
+│ ⠧  Detecting Walkman...  3s elapsed                                          │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ recent — q quit ───────────────────────────┐┌────────────────────────────────┐
+│                                            ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                            ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                            ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                            ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                            ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                            ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                            ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                            ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                            ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                            ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                            ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                            ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                            ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                            ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                            ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                            ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+└────────────────────────────────────────────┘└────────────────────────────────┘
+
+styles, where not on ink
+ 0: 0 amber
+ 1: 0 amber, 2 amber bold, 4 text, 32 terminal-gray, 79 amber
+ 2: 0 amber
+ 3: 0 amber
+ 4: 0 amber, 2 amber bold, 27 terminal-darkgray, 79 amber
+ 5: 0 amber
+ 6: 0 text, 46 terminal-darkgray
+ 7: 0 text, 46 terminal-darkgray, 47 art, 79 terminal-darkgray
+ 8: 0 text, 46 terminal-darkgray, 47 art, 79 terminal-darkgray
+ 9: 0 text, 46 terminal-darkgray, 47 art, 79 terminal-darkgray
+10: 0 text, 46 terminal-darkgray, 47 art, 79 terminal-darkgray
+11: 0 text, 46 terminal-darkgray, 47 art, 79 terminal-darkgray
+12: 0 text, 46 terminal-darkgray, 47 art, 79 terminal-darkgray
+13: 0 text, 46 terminal-darkgray, 47 art, 79 terminal-darkgray
+14: 0 text, 46 terminal-darkgray, 47 art, 79 terminal-darkgray
+15: 0 text, 46 terminal-darkgray, 47 art, 79 terminal-darkgray
+16: 0 text, 46 terminal-darkgray, 47 art, 79 terminal-darkgray
+17: 0 text, 46 terminal-darkgray, 47 art, 79 terminal-darkgray
+18: 0 text, 46 terminal-darkgray, 47 art, 79 terminal-darkgray
+19: 0 text, 46 terminal-darkgray, 47 art, 79 terminal-darkgray
+20: 0 text, 46 terminal-darkgray, 47 art, 79 terminal-darkgray
+21: 0 text, 46 terminal-darkgray, 47 art, 79 terminal-darkgray
+22: 0 text, 46 terminal-darkgray, 47 art, 79 terminal-darkgray
+23: 0 text, 46 terminal-darkgray

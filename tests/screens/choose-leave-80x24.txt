@@ -1,0 +1,49 @@
+  esc  ‹ Menu   MEDIA FERRY › CHOOSE MUSIC   Night Walkman
+
+  m  Music on this player  ▕ Whole library  Only chosen music ▏  nothin s  Save
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ 1 Artists │ 2 Albums │ 3 Tracks │ 4 Playlists │  tab ⇥  Library              │
+│ /  filter — type to narrow, ⏎ or ↓ back to the list, esc clears              │
+│      artist                                      tracks      size  on player │
+│▸ [~] Aurora Vale ›                                    3   71.0 MB         +2 │
+│  [ ] T┌ Leave with unsaved changes? ─────────────────────────────────┐  ● −1 │
+│  [x] 夜 Your choices for this player are not saved yet.              │       │
+│       │                                                              │       │
+│       │  s  Save and leave    y  Discard and leave    n  Keep        │       │
+│       │ editing                                                      │       │
+│       │                                                              │       │
+│       └──────────────────────────────────────────────────────────────┘       │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+ Selected 3 tracks · 99.0 MB of 200.0 MB b+99.0 MB to copy   −25.0 MB to remove
+ ███████████████████████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+ If space runs out: tracks › playlists › albums › artists keep priority
+────────────────────────────────────────────────────────────────────────────────
+ space  choose    x  exclude    ⏎  open    /  filter    s  save    ?  keys
+
+styles, where not on ink
+ 0: 1 on cap, 2 amber bold on cap, 6 blank, 7 text, 16 amber bold, 28 sep, 30 text bold, 45 muted
+ 2: 1 on cap, 2 amber bold on cap, 4 blank, 5 muted, 27 line, 29 text, 43 on amber, 44 ink bold on amber, 62 line, 65 group, 71 on cap, 72 amber bold on cap, 74 blank, 75 group
+ 3: 0 line
+ 4: 0 line, 1 on amber, 2 ink bold on amber, 12 line, 14 amber bold, 16 text bold, 23 line, 25 amber bold, 27 text bold, 34 line, 36 amber bold, 38 text bold, 48 line, 51 group, 58 muted, 79 line
+ 5: 0 line, 1 on cap, 2 amber bold on cap, 4 blank, 5 group, 79 line
+ 6: 0 line, 7 group, 79 line
+ 7: 0 line, 1 amber bold on cursor, 3 yellow bold on cursor, 7 plain on cursor, 56 group on cursor, 60 text on cursor, 76 green on cursor, 78 blank, 79 line
+ 8: 0 line, 1 plain, 3 faint bold, 7 plain, 8 amber on cap, 10 amber bold on cap, 38 amber on cap, 72 plain, 74 red, 78 blank, 79 line
+ 9: 0 line, 1 plain, 3 amber bold, 7 plain, 9 on cap, 10 group on cap, 71 amber on cap, 72 plain, 79 line
+10: 0 line, 8 amber on cap, 72 blank, 79 line
+11: 0 line, 8 amber on cap, 11 amber bold on cap, 14 text on cap, 32 amber bold on cap, 35 text on cap, 56 amber bold on cap, 59 text on cap, 71 amber on cap, 72 blank, 79 line
+12: 0 line, 8 amber on cap, 10 text on cap, 71 amber on cap, 72 blank, 79 line
+13: 0 line, 8 amber on cap, 72 blank, 79 line
+14: 0 line, 8 amber on cap, 72 blank, 79 line
+15: 0 line
+16: 0 line
+17: 0 line
+18: 0 line
+19: 1 text, 10 amber bold, 12 text, 21 text bold, 29 text, 42 green, 61 red
+20: 1 amber, 40 #30363d
+21: 1 group
+22: 0 rule
+23: 0 on cap, 1 amber bold on cap, 7 blank, 8 muted, 17 on cap, 18 amber bold on cap, 20 blank, 21 muted, 31 on cap, 32 amber bold on cap, 34 blank, 35 muted, 42 on cap, 43 amber bold on cap, 45 blank, 46 muted, 55 on cap, 56 amber bold on cap, 58 blank, 59 muted, 66 on cap, 67 amber bold on cap, 69 blank, 70 muted

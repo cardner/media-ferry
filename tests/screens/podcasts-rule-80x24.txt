@@ -1,0 +1,50 @@
+  esc  ‹ Menu   MEDIA FERRY › PODCASTS   Blue Zune
+
+  +  Add a podcast    u  Check feeds   checked 8 min ago                s  Save
+┌ ┌ Copper & Reed on Blue Zune ──────────────────────────────────────────────┐─┐
+│ │ (•) Newest unplayed        ‹ 2 ›   news and talk: always the latest      │ │
+│ │ ( ) Next unplayed            2     stories: in order, from the oldest    │ │
+│ │ ( ) All unplayed                   everything not played yet             │ │
+│ │ ( ) Only the ones I pick           nothing goes on by itself             │ │
+│ │ ( ) Not on this player             keep following it                     │ │
+│ │ ──────────────────────────────────────────────────────────────────────── │ │
+│ │ With this: 3 episodes · 2 h 30 min · 3.0 MB                              │ │
+│ │ + Episode 5                                               rule           │ │
+│ │ + 霧の夜に聞く話 — an evening by the harbour with frien…  rule           │ │
+│ │ ● Episode 3                                               half played    │ │
+│ │                                                                          │ │
+│ │                                                                          │ │
+│ │                                                                          │ │
+│ │                                                                          │ │
+└─│                                                                          │─┘
+ C│  ↑↓  rule    ←→  how many    ⏎  use this    esc  cancel                  │
+ █└──────────────────────────────────────────────────────────────────────────┘░
+
+────────────────────────────────────────────────────────────────────────────────
+  ⌫  podcasts    space  choose    m  mark played    s  save    ?  keys
+
+styles, where not on cap
+ 0: 0 on ink, 1 blank, 2 amber bold, 6 on ink, 7 text on ink, 16 amber bold on ink, 28 sep on ink, 30 text bold on ink, 41 muted on ink
+ 1: 0 on ink
+ 2: 0 on ink, 1 blank, 2 amber bold, 4 on ink, 5 muted on ink, 21 blank, 22 amber bold, 24 on ink, 25 muted on ink, 39 faint on ink, 71 blank, 72 amber bold, 74 on ink, 75 text on ink
+ 3: 0 amber on ink, 2 amber, 4 amber bold, 31 amber, 78 amber on ink
+ 4: 0 amber on ink, 2 amber, 4 amber on cursor, 8 text on cursor, 31 amber on cursor, 39 faint on cursor, 76 blank, 77 amber, 78 on ink, 79 amber on ink
+ 5: 0 amber on ink, 2 amber, 4 faint, 8 muted, 33 amber, 39 faint, 77 amber, 78 on ink, 79 amber on ink
+ 6: 0 amber on ink, 2 amber, 4 faint, 8 muted, 39 faint, 77 amber, 78 on ink, 79 amber on ink
+ 7: 0 amber on ink, 2 amber, 4 faint, 8 muted, 39 faint, 77 amber, 78 on ink, 79 amber on ink
+ 8: 0 amber on ink, 2 amber, 4 faint, 8 muted, 39 faint, 77 amber, 78 on ink, 79 amber on ink
+ 9: 0 amber on ink, 2 amber, 4 rule, 77 amber, 78 on ink, 79 amber on ink
+10: 0 amber on ink, 2 amber, 4 muted, 77 amber, 78 on ink, 79 amber on ink
+11: 0 amber on ink, 2 amber, 4 green bold, 6 text, 62 muted, 77 amber, 78 on ink, 79 amber on ink
+12: 0 amber on ink, 2 amber, 4 green bold, 6 text, 62 muted, 77 amber, 78 on ink, 79 amber on ink
+13: 0 amber on ink, 2 amber, 4 green bold, 6 text, 62 muted, 77 amber, 78 on ink, 79 amber on ink
+14: 0 amber on ink, 2 amber, 78 on ink, 79 amber on ink
+15: 0 amber on ink, 2 amber, 78 on ink, 79 amber on ink
+16: 0 amber on ink, 2 amber, 78 on ink, 79 amber on ink
+17: 0 amber on ink, 2 amber, 78 on ink, 79 amber on ink
+18: 0 amber on ink, 2 amber, 78 amber on ink
+19: 0 on ink, 1 text on ink, 2 amber, 5 amber bold, 9 muted, 17 amber bold, 21 muted, 33 amber bold, 36 muted, 48 amber bold, 53 muted, 77 amber, 78 on ink
+20: 0 on ink, 1 yellow on ink, 2 amber, 78 #30363d on ink
+21: 0 on ink
+22: 0 rule on ink
+23: 0 on ink, 1 blank, 2 amber bold, 4 on ink, 5 muted on ink, 16 blank, 17 amber bold, 23 on ink, 24 muted on ink, 33 blank, 34 amber bold, 36 on ink, 37 muted on ink, 51 blank, 52 amber bold, 54 on ink, 55 muted on ink, 62 blank, 63 amber bold, 65 on ink, 66 muted on ink

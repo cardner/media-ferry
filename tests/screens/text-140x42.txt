@@ -1,0 +1,85 @@
+  esc  ‹ Menu   MEDIA FERRY › SYNC   dry run                                        ● Night Walkman connected    listenbrainz not signed in
+
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Plan: 13 to copy, 41 to remove                                                                                                           │
+│                                                                                                                                          │
+│ + Aurora Vale/Night Ferry/01 Slipway.flac                                                                                                │
+│ ~ The Copper Quartet/Blue Hours/02 Lantern.flac                                                                                          │
+│ - Neon Orchard/Fruit Machine/03 Cherry.flac                                                                                              │
+│ + 夜の港/波止場にて/01 霧笛.flac                                                                                                         │
+│ A line too long for a small window, so that the rest of it has to go on another line below this one.                                     │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑↓  scroll    esc  back to the menu
+
+styles, where not on ink
+ 0: 1 on cap, 2 amber bold on cap, 6 blank, 7 text, 16 amber bold, 28 sep, 30 text bold, 37 muted, 84 green, 86 green bold, 100 green, 113 muted, 126 yellow
+ 2: 0 line
+ 3: 0 line, 2 text, 139 line
+ 4: 0 line
+ 5: 0 line, 2 green bold, 4 text, 139 line
+ 6: 0 line, 2 yellow bold, 4 text, 139 line
+ 7: 0 line, 2 red bold, 4 text, 139 line
+ 8: 0 line, 2 green bold, 4 text, 139 line
+ 9: 0 line, 2 text, 139 line
+10: 0 line
+11: 0 line
+12: 0 line
+13: 0 line
+14: 0 line
+15: 0 line
+16: 0 line
+17: 0 line
+18: 0 line
+19: 0 line
+20: 0 line
+21: 0 line
+22: 0 line
+23: 0 line
+24: 0 line
+25: 0 line
+26: 0 line
+27: 0 line
+28: 0 line
+29: 0 line
+30: 0 line
+31: 0 line
+32: 0 line
+33: 0 line
+34: 0 line
+35: 0 line
+36: 0 line
+37: 0 line
+38: 0 line
+39: 0 line
+40: 0 rule
+41: 1 on cap, 2 amber bold on cap, 5 blank, 6 muted, 15 on cap, 16 amber bold on cap, 20 blank, 21 muted

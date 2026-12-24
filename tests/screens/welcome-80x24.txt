@@ -1,0 +1,50 @@
+
+
+
+
+  ┌ Welcome to Media Ferry ──────────────────────────────────────────────────┐
+  │ Where is your music?                                                     │
+  │ The folder with a folder for each artist. Your music files are not       │
+  │ changed.                                                                 │
+  │                                                                          │
+  │   Use /Users/demo/Music                                                  │
+  │ ▸ Choose a folder…                                                       │
+  │   Type a folder, or drag it into this window                             │
+  │   Not now                                                                │
+  │                                                                          │
+  │ ↑↓ move   ⏎ choose   q quit                                              │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  └──────────────────────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+styles, where not on cap
+ 0: 0 on ink
+ 1: 0 on ink
+ 2: 0 on ink
+ 3: 0 on ink
+ 4: 0 on ink, 2 amber, 4 amber bold, 27 amber, 78 on ink
+ 5: 0 on ink, 2 amber, 4 text, 77 amber, 78 on ink
+ 6: 0 on ink, 2 amber, 4 muted, 77 amber, 78 on ink
+ 7: 0 on ink, 2 amber, 4 muted, 77 amber, 78 on ink
+ 8: 0 on ink, 2 amber, 78 on ink
+ 9: 0 on ink, 2 amber, 6 text, 77 amber, 78 on ink
+10: 0 on ink, 2 amber, 4 amber bold, 77 amber, 78 on ink
+11: 0 on ink, 2 amber, 6 text, 77 amber, 78 on ink
+12: 0 on ink, 2 amber, 6 text, 77 amber, 78 on ink
+13: 0 on ink, 2 amber, 78 on ink
+14: 0 on ink, 2 amber, 4 muted, 77 amber, 78 on ink
+15: 0 on ink, 2 amber, 78 on ink
+16: 0 on ink, 2 amber, 78 on ink
+17: 0 on ink, 2 amber, 78 on ink
+18: 0 on ink, 2 amber, 78 on ink
+19: 0 on ink
+20: 0 on ink
+21: 0 on ink
+22: 0 on ink
+23: 0 on ink

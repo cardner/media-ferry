@@ -2876,6 +2876,101 @@ mod tests {
         assert!(text.contains("won't fit"), "{text}");
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn screens_look_choose_music() {
+        use crate::ui::snapshot::{check, LARGE, SMALL};
+        let _clock = crate::clock::stop();
+        let named = |rel: &str, n: i32, title: &str, size: u64| FileRow {
+            size: size << 20,
+            ..row(rel, n, title)
+        };
+        let rows = vec![
+            named("Aurora Vale/Night Ferry/01.flac", 1, "Slipway", 31),
+            named("Aurora Vale/Night Ferry/02.flac", 2, "Lantern", 28),
+            named(
+                "Aurora Vale/A record with a very long name that goes on and on/01.flac",
+                1,
+                "One",
+                12,
+            ),
+            named("夜の港/波止場にて/01.flac", 1, "霧笛", 40),
+            named("The Copper Quartet/Blue Hours 🎷/01.flac", 1, "Dusk", 25),
+        ];
+        let lists = vec![
+            (
+                "Late.m3u8".to_string(),
+                vec!["Aurora Vale/Night Ferry/01.flac".to_string()],
+            ),
+            (
+                "霧の夜.m3u8".to_string(),
+                vec![
+                    "夜の港/波止場にて/01.flac".to_string(),
+                    "Aurora Vale/Night Ferry/02.flac".to_string(),
+                    "Gone/x.flac".to_string(),
+                ],
+            ),
+        ];
+        let tree = Tree::from_rows(rows, lists, &|rel| rel.contains("/Blue Hours"));
+        let selection = Selection {
+            include: vec![
+                Rule::Album {
+                    album: "Aurora Vale/Night Ferry".into(),
+                },
+                Rule::Artist {
+                    artist: "夜の港".into(),
+                },
+                Rule::Album {
+                    album: "Gone/Away".into(),
+                },
+            ],
+            exclude: vec![Rule::Album {
+                album: "The Copper Quartet/Blue Hours 🎷".into(),
+            }],
+            mode: Mode::Chosen,
+            likes: true,
+        };
+        let mut p = Picker::new(tree, selection, 200 << 20, "Night Walkman".into());
+        p.tree
+            .set_liked(&["Aurora Vale/Night Ferry/02.flac".to_string()]);
+        p.resolver = build_resolver(&p.tree);
+        p.resolve();
+        let both = |name: &str, p: &Picker| {
+            for size in [SMALL, LARGE] {
+                check(name, size, |f| {
+                    theme::paint(f, f.area());
+                    draw(f, f.area(), p);
+                });
+            }
+        };
+        both("choose-artists", &p);
+        for (overlay, name) in [
+            (Overlay::Help, "choose-help"),
+            (Overlay::Leave, "choose-leave"),
+            (Overlay::Rules, "choose-rules"),
+        ] {
+            p.overlay = overlay;
+            both(name, &p);
+        }
+        p.overlay = Overlay::None;
+        p.set_view(View::Albums);
+        p.filter = "a".into();
+        p.filtering = true;
+        both("choose-albums", &p);
+        p.filter.clear();
+        p.filtering = false;
+        p.set_view(View::Playlists);
+        both("choose-playlists", &p);
+        // everything, on a player that is too small, with rows marked
+        p.set_view(View::Artists);
+        press(&mut p, KeyCode::Down);
+        press(&mut p, KeyCode::Char(' '));
+        p.toggle_mode();
+        p.budget = 60 << 20;
+        p.mark_all();
+        both("choose-over-budget", &p);
+    }
+
     #[test]
     fn draws_without_panicking_in_small_and_large_terminals() {
         let mut p = picker(Mode::Chosen);

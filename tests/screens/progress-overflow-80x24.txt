@@ -1,0 +1,50 @@
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ ⠴ Syncing  →  Night Walkman  38s elapsed  9s left                            │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ dest  50.09 GB  →  64.00 GB after  /  64.00 GB  OVERFLOW─────────────────────┐
+│██████████████████████████████████████████████████████████████████████████████│
+└──────────────────────────────────────────────────────────────────────────────┘
+┌Copying playlists─────────────────────────────────────────────────────────────┐
+│██████████████████████61%  92.0 MB / 150.0 MB  4.9 MB/s                       │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ recent — q quit ─────────────────────────────────┐┌──────────────────────────┐
+│Plan: 13 to copy, 41 to remove                    ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│- Neon Orchard/Fruit Machine/03 Cherry.flac       ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│+ Aurora Vale/Night Ferry/01 Slipway.flac         ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│~ 夜の港/波止場にて/01 霧笛.flac                  ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                                  ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                                  ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                                  ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                                  ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                                  ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                                  ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                                  ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                                  ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+│                                                  ││▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀│
+└──────────────────────────────────────────────────┘└──────────────────────────┘
+
+styles, where not on ink
+ 0: 0 amber
+ 1: 0 amber, 2 amber bold, 4 text, 31 terminal-gray, 44 amber bold, 79 amber
+ 2: 0 amber
+ 3: 0 text, 8 terminal-green bold, 18 text, 21 terminal-red, 30 text, 40 terminal-darkgray, 50 terminal-red bold, 58 text
+ 4: 0 text, 1 terminal-green on terminal-green, 62 #307840 on #0c2412, 79 text
+ 5: 0 text
+ 6: 0 text
+ 7: 0 text, 1 amber on terminal-darkgray, 23 terminal-darkgray on amber, 49 amber on terminal-darkgray, 79 text
+ 8: 0 text
+ 9: 0 text, 52 terminal-darkgray
+10: 0 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
+11: 0 text, 1 red bold, 3 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
+12: 0 text, 1 green bold, 3 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
+13: 0 text, 1 yellow bold, 3 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
+14: 0 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
+15: 0 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
+16: 0 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
+17: 0 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
+18: 0 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
+19: 0 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
+20: 0 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
+21: 0 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
+22: 0 text, 52 terminal-darkgray, 53 art, 79 terminal-darkgray
+23: 0 text, 52 terminal-darkgray

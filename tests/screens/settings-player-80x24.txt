@@ -1,0 +1,49 @@
+  esc  ‹ Menu   MEDIA FERRY › SETTINGS   NW-ZX300 · Cinder
+
+  1 Library●   2 Player   3 Accounts   4 Sync   5 About    /  search
+┌ Player ──────────────────────────────────────────────────────────────────────┐
+│ This player                                                                  │
+│ ▸ Name                           Night Walkman                               │
+│   What Media Ferry calls this player.                              ⏎ change  │
+│   Other players                  Desk WM1A, Old iPod                         │
+│   Type                           Cinder Walkman                              │
+│                                                                              │
+│ Music                                                                        │
+│   Music on this player           whole library                               │
+│   Index the player               never                                       │
+│                                                                              │
+│ Storage                                                                      │
+│   Copy music to                  Automatic                                   │
+│   Limit, in GB                   what is free                                │
+│   SD card limit, in GB           what is free                                │
+│                                                                              │
+│ Connection                                                                   │
+│   Find the player                stays where you typed it                    │
+└──────────────────────────────────────────────────────────────────────────────┘
+────────────────────────────────────────────────────────────────────────────────
+  ↑↓  move    ←→  section    ⏎  change    /  search    esc  back   Saved
+
+styles, where not on ink
+ 0: 1 on cap, 2 amber bold on cap, 6 blank, 7 text, 16 amber bold, 28 sep, 30 text bold, 41 muted
+ 2: 2 amber, 14 on cursor, 15 amber bold on cursor, 24 blank, 26 muted, 58 on cap, 59 amber bold on cap, 61 blank, 62 muted
+ 3: 0 line, 2 muted, 9 line
+ 4: 0 line, 2 group bold, 79 line
+ 5: 0 line, 2 amber bold on cursor, 35 text on cursor, 78 blank, 79 line
+ 6: 0 line, 2 on cursor, 4 muted on cursor, 69 amber on cursor, 78 blank, 79 line
+ 7: 0 line, 4 muted, 35 text, 79 line
+ 8: 0 line, 4 muted, 35 text, 79 line
+ 9: 0 line
+10: 0 line, 2 group bold, 79 line
+11: 0 line, 4 muted, 35 text, 79 line
+12: 0 line, 4 muted, 35 text, 79 line
+13: 0 line
+14: 0 line, 2 group bold, 79 line
+15: 0 line, 4 muted, 35 text, 79 line
+16: 0 line, 4 muted, 35 text, 79 line
+17: 0 line, 4 muted, 35 text, 79 line
+18: 0 line
+19: 0 line, 2 group bold, 79 line
+20: 0 line, 4 muted, 35 text, 79 line
+21: 0 line
+22: 0 rule
+23: 1 on cap, 2 amber bold on cap, 5 blank, 6 muted, 13 on cap, 14 amber bold on cap, 17 blank, 18 muted, 28 on cap, 29 amber bold on cap, 31 blank, 32 muted, 41 on cap, 42 amber bold on cap, 44 blank, 45 muted, 54 on cap, 55 amber bold on cap, 59 blank, 60 muted, 67 yellow

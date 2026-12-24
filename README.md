@@ -409,6 +409,8 @@ cargo fmt --check
 
 No test needs hardware or calls a live server. Set `SONY_SYNC_CREDENTIALS` to a scratch path so your real credentials are never read. Scanning, file identity, player ids and test coverage are in [`docs/architecture.md`](docs/architecture.md).
 
+On a Mac the tests also compare every screen with its saved copy in [`tests/screens`](tests/screens). After a change that is meant to be seen, save them again with `SAVE_SCREENS=1 cargo test screens_look` and read the difference.
+
 Screenshots and animations are drawn from the real screens and widgets with a made-up demo library; `scripts/readme-shots.sh` (macOS) rebuilds them.
 
 ## Licence

@@ -553,3 +553,71 @@ fn the_add_box_says_who_is_searched_and_who_failed() {
         "{text}"
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn screens_look_podcasts() {
+    use crate::ui::snapshot::{check, LARGE, SMALL};
+    let _clock = crate::clock::stop();
+    let both = |name: &str, s: &PodcastScreen| {
+        for size in [SMALL, LARGE] {
+            check(name, size, |f| {
+                crate::theme::paint(f, f.area());
+                crate::podcast::draw::draw(f, f.area(), s, &mut Default::default());
+            });
+        }
+    };
+    let mut t = setup();
+    t.s.store.podcasts[1].title =
+        "港のラジオ 🎙️ and a name that is far too long for its row".into();
+    t.s.store.podcasts[1].error = "could not find the server (are you online?)".into();
+    both("podcasts", &t.s);
+    press(&mut t.s, "⏎");
+    t.s.episodes[1].title = "霧の夜に聞く話 — an evening by the harbour with friends".into();
+    both("podcasts-episodes", &t.s);
+    press(&mut t.s, "n");
+    both("podcasts-rule", &t.s);
+    press(&mut t.s, "␛x");
+    both("podcasts-unsaved", &t.s);
+    press(&mut t.s, "?");
+    both("podcasts-help", &t.s);
+    press(&mut t.s, "␛");
+    t.s.overlay = Overlay::Leave;
+    both("podcasts-leave", &t.s);
+    let id = t.s.store.podcasts[0].id.clone();
+    t.s.overlay = Overlay::Unfollow(id);
+    both("podcasts-unfollow", &t.s);
+    // nothing fits any more
+    t.s.overlay = Overlay::None;
+    t.s.player.budget = 41 << 20;
+    t.s.decide();
+    both("podcasts-no-room", &t.s);
+
+    t.s.overlay = Overlay::Add(AddBox {
+        input: "harbour".into(),
+        hits: ["The Harbour at Night", "港のラジオ", "Tide Tables"]
+            .into_iter()
+            .map(|title| Hit {
+                title: title.into(),
+                author: "Dara Finch".into(),
+                feed_url: format!("https://x.example/{title}"),
+                genre: "Society & Culture".into(),
+                episodes: 120,
+                latest: "2 Dec".into(),
+                ..Default::default()
+            })
+            .collect(),
+        in_list: true,
+        cursor: 1,
+        choice: 0,
+        waiting: None,
+        note: Ok(String::new()),
+    });
+    both("podcasts-add", &t.s);
+
+    t.s.overlay = Overlay::None;
+    t.s.store.podcasts.clear();
+    t.s.episodes.clear();
+    t.s.decided.clear();
+    both("podcasts-none", &t.s);
+}

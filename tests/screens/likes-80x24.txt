@@ -1,0 +1,49 @@
+  esc  ‹ Menu   MEDIA FERRY › LIKES   device ⇄ ListenBrainz ⇄ MusicBee
+
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ Sources                                                                      │
+│   ok device        9 liked  Night Walkman                                    │
+│   ok listenbrainz   12 liked  demo                                           │
+│   -- musicbee      0 liked  not set up                                       │
+│                                                                              │
+│ Merged list: 12 liked track(s)                                               │
+│   device     +3  -1                                                          │
+│       + Aurora Vale — Song 1                                                 │
+│       + Aurora Vale — Song 2                                                 │
+│       + Aurora Vale — Song 3                                                 │
+│       - Aurora Vale — Song 4                                                 │
+│   listenbrainz +0  -0                                                        │
+│   musicbee   skipped — not set up                                            │
+│   1 like is not in the library                                               │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+────────────────────────────────────────────────────────────────────────────────
+  a  apply    d  dry run    r  reload    c  conflict    esc  back to the menu
+
+styles, where not on ink
+ 0: 1 on cap, 2 amber bold on cap, 6 blank, 7 text, 16 amber bold, 28 sep, 30 text bold, 38 muted
+ 2: 0 line
+ 3: 0 line, 2 text, 79 line
+ 4: 0 line, 4 text, 79 line
+ 5: 0 line, 4 text, 79 line
+ 6: 0 line, 4 text, 79 line
+ 7: 0 line
+ 8: 0 line, 2 text, 79 line
+ 9: 0 line, 4 text, 79 line
+10: 0 line, 8 text, 79 line
+11: 0 line, 8 text, 79 line
+12: 0 line, 8 text, 79 line
+13: 0 line, 8 text, 79 line
+14: 0 line, 4 text, 79 line
+15: 0 line, 4 text, 79 line
+16: 0 line, 4 text, 79 line
+17: 0 line
+18: 0 line
+19: 0 line
+20: 0 line
+21: 0 line
+22: 0 rule
+23: 1 on cap, 2 amber bold on cap, 4 blank, 5 muted, 13 on cap, 14 amber bold on cap, 16 blank, 17 muted, 27 on cap, 28 amber bold on cap, 30 blank, 31 muted, 40 on cap, 41 amber bold on cap, 43 blank, 44 muted, 55 on cap, 56 amber bold on cap, 60 blank, 61 muted
