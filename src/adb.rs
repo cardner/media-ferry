@@ -163,8 +163,9 @@ fn fetch_managed_adb() -> Option<PathBuf> {
 
 pub fn fetch_platform_tools(dest: &Path) -> io::Result<()> {
     fs::create_dir_all(dest)?;
-    let resp = ureq::get(platform_tools_url())
-        .timeout(Duration::from_secs(120))
+    let resp = crate::util::http::agent(Duration::from_secs(120))
+        .build()
+        .get(platform_tools_url())
         .call()
         .map_err(|e| io::Error::other(e.to_string()))?;
     if resp.status() != 200 {

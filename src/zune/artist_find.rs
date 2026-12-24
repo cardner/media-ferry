@@ -6,7 +6,7 @@
 //! naming the sites asked, and is looked up again after [`AGAIN`], or once
 //! there is a key for a site not asked before.
 
-use crate::util::atomic;
+use crate::util::{atomic, http};
 use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -227,9 +227,7 @@ fn first_picture<'a>(
 
 fn get(url: &str, key: Option<&str>) -> Result<Option<Vec<u8>>, Failure> {
     let site = url.split('/').nth(2).unwrap_or_default();
-    let mut req = ureq::get(url)
-        .timeout(Duration::from_secs(20))
-        .set("User-Agent", crate::podcast::http::USER_AGENT);
+    let mut req = http::agent(Duration::from_secs(20)).build().get(url);
     if let Some(key) = key {
         req = req.set("api-key", key);
     }

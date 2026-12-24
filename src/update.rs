@@ -20,7 +20,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::util::clock;
+use crate::util::{clock, http};
 use crate::{paths, signature};
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
@@ -40,9 +40,6 @@ const MOST_BYTES: u64 = 300 << 20;
 const DAY: u64 = 24 * 60 * 60;
 /// What `install` says when it was asked to stop.
 pub const CANCELLED: &str = "cancelled";
-
-/// Names no person or computer.
-const USER_AGENT: &str = concat!("media-ferry/", env!("CARGO_PKG_VERSION"));
 
 /// The release file for this system; None where there is none.
 fn archive() -> Option<&'static str> {
@@ -111,11 +108,7 @@ impl Source {
     }
 
     fn agent(&self) -> ureq::AgentBuilder {
-        ureq::AgentBuilder::new()
-            .https_only(self.https_only)
-            .user_agent(USER_AGENT)
-            .timeout_connect(Duration::from_secs(15))
-            .timeout_read(Duration::from_secs(30))
+        http::agent(None).https_only(self.https_only)
     }
 }
 
@@ -762,7 +755,10 @@ mod tests {
         assert_eq!(wait(&mut updates), "Media Ferry 999.0.0 is ready");
         let asked = seen.lock().unwrap().join("");
         assert!(
-            asked.contains(&format!("user-agent: {USER_AGENT}\r\n")),
+            asked.contains(&format!(
+                "user-agent: {}\r\n",
+                http::USER_AGENT.to_lowercase()
+            )),
             "{asked}"
         );
 

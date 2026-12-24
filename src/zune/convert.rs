@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use crate::util::format;
+use crate::util::{format, http};
 
 /// What a file is converted to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,8 +299,9 @@ pub fn checksum_for(list: &str, name: &str) -> Option<String> {
 }
 
 fn get(url: &str, timeout: Duration) -> Result<ureq::Response, String> {
-    let resp = ureq::get(url)
-        .timeout(timeout)
+    let resp = http::agent(timeout)
+        .build()
+        .get(url)
         .call()
         .map_err(|e| format!("{url}: {e}"))?;
     if resp.status() != 200 {

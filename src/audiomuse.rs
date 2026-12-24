@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::storage;
 use crate::sync::AppConfig;
+use crate::util::http;
 use crate::walkman;
 
 pub const PLAYLIST_IMPORT: &str = "cinder_playlist_import.tsv";
@@ -16,7 +17,6 @@ const ENERGY_MIN: f64 = 0.01;
 const ENERGY_MAX: f64 = 0.15;
 const MOOD_FLOOR: f64 = 0.05;
 const PAGE_LIMIT: u32 = 500;
-const USER_AGENT: &str = "sony-sync/audiomuse (+walkman)";
 /// The longest one request may take, from connecting to the answer's end.
 const TIME_LIMIT: Duration = Duration::from_secs(60);
 
@@ -373,7 +373,7 @@ fn fetch(url: &str, token: &str) -> Result<String, String> {
 }
 
 fn fetch_within(limit: Duration, url: &str, token: &str) -> Result<String, String> {
-    let mut req = ureq::get(url).timeout(limit).set("User-Agent", USER_AGENT);
+    let mut req = http::agent(limit).build().get(url);
     if !token.is_empty() {
         req = req.set("Authorization", &format!("Bearer {token}"));
     }
