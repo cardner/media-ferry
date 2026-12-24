@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use super::confirmed::{self, Outcome};
+use super::jobs::dest_relative;
+use super::zune::zune_work;
 use super::*;
 use crate::catalog::ZuneObject;
 use crate::credentials::Credentials;
