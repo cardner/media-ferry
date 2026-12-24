@@ -12,9 +12,10 @@ use ratatui::Frame;
 
 use super::dashboard::player_kind_label;
 use super::drives::Places;
+use super::podcasts::PodcastNote;
 use super::scanned::music_held;
 use super::task::{dest_scan_report, TaskResult};
-use super::{App, PodcastNote, Screen};
+use super::{App, Screen};
 use crate::storage;
 use crate::sync;
 use crate::ui::text::{pad, pad_left};

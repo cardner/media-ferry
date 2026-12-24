@@ -5,7 +5,7 @@
 use super::*;
 use std::collections::{BTreeMap, HashMap};
 
-use super::preview::shrink_note;
+use super::preview::{shrink_note, PreviewRow};
 use super::task::ProgressUnit;
 use crate::credentials::Credentials;
 use crate::likes::{SinkPlan, SourceView, TrackMeta};
