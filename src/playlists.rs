@@ -40,7 +40,8 @@ use serde_json::Value;
 
 use crate::likes::LibraryIndex;
 use crate::storage;
-use crate::sync::AppConfig;
+use crate::sync::config::AppConfig;
+use crate::sync::plan::LibraryPlan;
 
 /// Which source wrote each `/Playlists` file (relative to the iPod root).
 pub const STATE: &str = ".walkman-sync/playlists.json";
@@ -48,6 +49,8 @@ pub const STATE: &str = ".walkman-sync/playlists.json";
 const OLD_NAVIDROME_STATE: &str = ".walkman-sync/navidrome.json";
 /// Names other parts of the app own on the iPod.
 const RESERVED: &[&str] = &["liked songs"];
+/// The files of the library's playlist folder that the likes sync manages.
+pub(crate) const MANAGED_PLAYLISTS: &[&str] = &["liked songs.m3u8", "liked songs.m3u"];
 /// Same playlist under another name: most tracks shared (one side may lack
 /// songs it could not find in the library).
 const SAME_TRACKS: f64 = 0.8;
@@ -906,6 +909,75 @@ pub fn hidden_notes((dupes, thin): (usize, usize), notes: &mut Vec<String>) {
 
 // ── sources ────────────────────────────────────────────────────
 
+/// Library playlists (`playlist_dir`), excluding the ones the likes sync manages.
+pub(crate) fn library_playlist_files(playlist_dir: &str) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = fs::read_dir(playlist_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            storage::is_playlist(&lower) && !MANAGED_PLAYLISTS.contains(&lower.as_str())
+        })
+        .map(|entry| entry.path())
+        .collect();
+    files.sort();
+    files
+}
+
+/// Map a playlist line onto a source-relative path without touching the network.
+/// Prefer paths that already look catalog-relative; otherwise strip the source prefix
+/// as a string. Never `canonicalize` (UNC round-trips hang planning).
+pub(crate) fn playlist_tracks(path: &Path, source_dir: &str) -> Vec<String> {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut tracks = Vec::new();
+    let src = PathBuf::from(source_dir);
+    let playlist_dir = path.parent().unwrap_or(&src);
+    for raw in text.lines() {
+        let line = raw.trim().trim_matches('"');
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let normalized = line.replace(['\\', '/'], std::path::MAIN_SEPARATOR_STR);
+        let candidate = PathBuf::from(&normalized);
+        if let Some(rel) = strip_source_prefix(&candidate, source_dir) {
+            tracks.push(rel);
+            continue;
+        }
+        if !candidate.is_absolute() {
+            if let Some(rel) = strip_source_prefix(&src.join(&candidate), source_dir) {
+                tracks.push(rel);
+                continue;
+            }
+            let joined = playlist_dir.join(&candidate);
+            if let Some(rel) = strip_source_prefix(&joined, source_dir) {
+                tracks.push(rel);
+                continue;
+            }
+        }
+        tracks.push(normalized);
+    }
+    tracks
+}
+
+fn strip_source_prefix(path: &Path, source_dir: &str) -> Option<String> {
+    let path = path.to_string_lossy();
+    let folded = storage::fold_path(&path);
+    let src = storage::fold_path(source_dir);
+    let src = src.trim_end_matches(['\\', '/']);
+    folded.strip_prefix(src)?;
+    // folding keeps every length: the rest as it was written, for its case
+    let rest = path.get(src.len()..)?;
+    let rest = rest.trim_start_matches(['\\', '/']);
+    if rest.is_empty() {
+        return None;
+    }
+    Some(rest.replace(['\\', '/'], std::path::MAIN_SEPARATOR_STR))
+}
+
 /// Library playlists (`playlist_dir`, Liked Songs excluded). None when the
 /// folder cannot be read or has none (a drive that is not mounted can leave an
 /// empty one), so their files on the iPod are kept.
@@ -917,7 +989,7 @@ pub fn library_source(
     if playlist_dir.is_empty() || !Path::new(playlist_dir).is_dir() {
         return None;
     }
-    let files = crate::sync::library_playlist_files(playlist_dir);
+    let files = library_playlist_files(playlist_dir);
     if files.is_empty() {
         return None;
     }
@@ -932,7 +1004,7 @@ pub fn library_source(
                 name,
                 ..SourcePlaylist::default()
             };
-            for rel in crate::sync::playlist_tracks(&path, source_dir) {
+            for rel in playlist_tracks(&path, source_dir) {
                 let found = index
                     .by_rel_path(&rel)
                     .map(|e| e.rel_path.clone())
@@ -1041,7 +1113,7 @@ pub fn ipod_target(config: &AppConfig) -> Option<(PathBuf, String)> {
     } else {
         config.internal_drive()
     };
-    crate::sync::ipod_layout(&dest)
+    crate::ipod::device::ipod_layout(&dest)
 }
 
 /// Sync library, before the plan is made: library playlists and (when set
@@ -1473,7 +1545,7 @@ pub fn stock_device(config: &AppConfig) -> Option<Device> {
 
 /// The library playlists as the sync planned them: only tracks being
 /// synced, as paths under the music folder.
-pub fn synced_library_source(plan: &crate::sync::LibraryPlan) -> Source {
+pub fn synced_library_source(plan: &LibraryPlan) -> Source {
     let playlists = plan
         .playlist
         .iter()
@@ -1491,7 +1563,7 @@ pub fn synced_library_source(plan: &crate::sync::LibraryPlan) -> Source {
 
 /// Sync on a stock Walkman, after the copy: the library playlists by the
 /// shared plan. AudioMuse's mixes are kept as they are.
-pub fn stock_sync_step(dev: &Device, plan: &crate::sync::LibraryPlan) -> Vec<String> {
+pub fn stock_sync_step(dev: &Device, plan: &LibraryPlan) -> Vec<String> {
     let mut sources = vec![synced_library_source(plan)];
     // Navidrome playlists chosen for this Walkman (from the cache): a source
     // read every sync, so one no longer chosen is removed
@@ -1619,6 +1691,52 @@ pub fn pull_ipod(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Pulled {
 
 #[cfg(test)]
 mod tests {
+    fn sep(parts: &[&str]) -> String {
+        parts.join(std::path::MAIN_SEPARATOR_STR)
+    }
+
+    #[test]
+    fn playlist_line_strips_source_prefix_without_canonicalize() {
+        let src = if cfg!(windows) {
+            r"\\server\Music"
+        } else {
+            "/Volumes/Music"
+        };
+        let abs = storage::join(src, &["Artist", "Album", "01.flac"]);
+        let rel = strip_source_prefix(Path::new(&abs), src).expect("prefix");
+        assert_eq!(
+            storage::fold_rel(&rel),
+            storage::fold_rel(&sep(&["Artist", "Album", "01.flac"]))
+        );
+        assert_eq!(
+            strip_source_prefix(Path::new(&sep(&["Artist", "Album", "01.flac"])), src),
+            None,
+            "relative catalog paths are not a source prefix"
+        );
+    }
+
+    #[test]
+    fn playlist_tracks_prefers_catalog_relative_and_string_strip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("Music");
+        let lists = tmp.path().join("Playlists");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&lists).unwrap();
+        let m3u = lists.join("mix.m3u8");
+        let src_s = src.to_string_lossy().into_owned();
+        let abs = storage::join(&src_s, &["Kept", "a.flac"]);
+        let body = format!(
+            "#EXTM3U\nKept{sep}a.flac\n{abs}\n# comment\n",
+            sep = std::path::MAIN_SEPARATOR
+        );
+        fs::write(&m3u, body).unwrap();
+        let tracks = playlist_tracks(&m3u, &src_s);
+        assert_eq!(tracks.len(), 2, "{tracks:?}");
+        let folded: Vec<String> = tracks.iter().map(|t| storage::fold_rel(t)).collect();
+        let want = storage::fold_rel(&sep(&["Kept", "a.flac"]));
+        assert!(folded.iter().all(|t| t == &want), "{folded:?}");
+    }
+
     #[test]
     fn sync_skips_duplicate_names_and_mostly_missing_playlists() {
         let pl = |name: &str, id: &str, found: usize, missing: usize| SourcePlaylist {

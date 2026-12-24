@@ -4,7 +4,10 @@
 //! (`detect_guid`) @ 477c54f (GPL-3.0), with the plist form of SysInfoExtended
 //! and a macOS USB-serial fallback added.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use crate::storage;
+use crate::walkman;
 
 pub const CONTROL_DIR: &str = "iPod_Control";
 pub const ITUNES_DIR: &str = "iPod_Control/iTunes";
@@ -12,6 +15,40 @@ pub const ITUNES_DIR: &str = "iPod_Control/iTunes";
 /// A volume root that holds an Apple iPod database folder.
 pub fn is_ipod_root(root: &Path) -> bool {
     root.join(CONTROL_DIR).is_dir()
+}
+
+/// iPod volume root and its music folder relative to it ("iPod_Control/Music"),
+/// in the on-disk spelling: the iTunesDB and the playlists store exact paths.
+pub fn ipod_layout(dest: &str) -> Option<(PathBuf, String)> {
+    if dest.is_empty() || storage::is_remote(dest) {
+        return None;
+    }
+    let root = PathBuf::from(walkman::volume_root(dest));
+    if !is_ipod_root(&root) {
+        return None;
+    }
+    let rel = Path::new(dest)
+        .strip_prefix(&root)
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|_| PathBuf::from("Music"));
+    let mut on_disk = root.clone();
+    let mut parts: Vec<String> = Vec::new();
+    for comp in rel.components() {
+        let name = comp.as_os_str().to_string_lossy().into_owned();
+        on_disk = walkman::child_named(&on_disk, &name).unwrap_or_else(|| on_disk.join(&name));
+        parts.push(
+            on_disk
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or(name),
+        );
+    }
+    let folder = if parts.is_empty() {
+        "Music".to_string()
+    } else {
+        parts.join("/")
+    };
+    Some((root, folder))
 }
 
 fn is_guid(v: &str) -> bool {

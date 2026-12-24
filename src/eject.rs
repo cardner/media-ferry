@@ -13,7 +13,7 @@
 //!   returns nothing, so success is judged by the drive going away.
 
 use crate::storage;
-use crate::sync::AppConfig;
+use crate::sync::config::AppConfig;
 use crate::util::ProgressFn;
 use crate::walkman;
 use std::process::Command;

@@ -22,7 +22,7 @@ use super::{keys, library};
 use crate::catalog::{self, Catalog, FileRow, ZuneObject};
 use crate::ipod::tags;
 use crate::storage;
-use crate::sync::SyncResult;
+use crate::sync::result::SyncResult;
 use crate::util::ProgressFn;
 
 /// One library file to put on the Zune.

@@ -155,11 +155,11 @@ impl App {
     }
 
     pub(super) fn do_scrobbles(&mut self) {
-        let files = sync::list_scrobble_files(&self.config);
+        let files = crate::likes::list_scrobble_files(&self.config);
         if files.is_empty() {
             self.show_text(
                 "Scrobbles",
-                vec![sync::missing_scrobble_message(&self.config).into()],
+                vec![crate::likes::missing_scrobble_message(&self.config).into()],
             );
             return;
         }

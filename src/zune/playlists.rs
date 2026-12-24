@@ -13,7 +13,7 @@ use super::device::{self, Session};
 use super::objects::{Link, Writer};
 use crate::catalog::Catalog;
 use crate::storage;
-use crate::sync::SyncResult;
+use crate::sync::result::SyncResult;
 
 /// A library playlist's name on the Zune: its file name without the extension.
 pub fn title(file_name: &str) -> String {

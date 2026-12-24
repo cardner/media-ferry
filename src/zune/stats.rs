@@ -23,7 +23,7 @@ use super::library::DeviceTrack;
 use super::objects::Link;
 use crate::catalog::Catalog;
 use crate::likes::ScrobbleEntry;
-use crate::sync::SyncResult;
+use crate::sync::result::SyncResult;
 use crate::util::clock;
 
 /// Use Count: plays, all told.

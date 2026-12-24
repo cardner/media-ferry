@@ -31,7 +31,7 @@ use super::store::{Podcast, Store};
 use super::{art, download, refresh, short_hash, Episode, OnPlayer};
 use crate::catalog::Catalog;
 use crate::ipod::{build, tagcache, Firmware};
-use crate::sync::AppConfig;
+use crate::sync::config::AppConfig;
 use crate::util::format::{civil, human_size};
 use crate::util::{atomic, clock, ProgressFn};
 
@@ -112,7 +112,7 @@ impl Job {
             key_file: config.settings.zune_key_file.clone(),
             ffmpeg: config.settings.zune_ffmpeg.clone(),
         });
-        let (root, music) = match crate::sync::ipod_layout(&config.dest_drive()) {
+        let (root, music) = match crate::ipod::device::ipod_layout(&config.dest_drive()) {
             _ if zune.is_some() => Default::default(),
             Some(layout) => layout,
             None => return Ok(None),

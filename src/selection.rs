@@ -24,7 +24,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::storage;
-use crate::sync::FileEntry;
+use crate::sync::plan::FileEntry;
 
 /// Whether music not named by a rule goes on the player.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

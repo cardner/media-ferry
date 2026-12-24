@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::credentials::Credentials;
 use crate::likes::{Entry, LibraryIndex};
-use crate::sync::AppConfig;
+use crate::sync::config::AppConfig;
 use crate::util::http;
 
 const CLIENT: &str = "media-ferry";

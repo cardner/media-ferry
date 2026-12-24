@@ -26,7 +26,7 @@ use crate::catalog::{self, Catalog, FileRow};
 use crate::playlists::{Hidden, Origin, RemoteCache};
 use crate::selection::{self, LibraryPlaylist, Mode, Rule, Selection};
 use crate::storage;
-use crate::sync::{self, AppConfig, FileEntry, ScanReport};
+use crate::sync::{AppConfig, FileEntry, ScanReport};
 use crate::ui::text::{pad, pad_left};
 use crate::ui::theme::{self, bold, fg, AMBER, FAINT, GREEN, GROUP, MUTED, RED, TEXT};
 use crate::ui::widgets::{self, hints, keycap, share, Check};
@@ -393,14 +393,14 @@ impl Tree {
             .collect();
         let dir = config.playlist_dir();
         let lists = if Path::new(&dir).is_dir() {
-            sync::library_playlist_files(&dir)
+            crate::playlists::library_playlist_files(&dir)
                 .into_iter()
                 .map(|f| {
                     let name = f
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    (name, sync::playlist_tracks(&f, &src))
+                    (name, crate::playlists::playlist_tracks(&f, &src))
                 })
                 .collect()
         } else {

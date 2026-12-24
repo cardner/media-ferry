@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::storage;
-use crate::sync::AppConfig;
+use crate::sync::config::AppConfig;
 use crate::util::http;
 use crate::walkman;
 
@@ -524,8 +524,8 @@ fn pull_stock(
     aim(config, result, &dest, "Walkman is not connected")?;
     result.stock = true;
     if config.is_ipod() {
-        let (root, folder) =
-            crate::sync::ipod_layout(&dest).ok_or("iPod not connected (no iPod_Control folder)")?;
+        let (root, folder) = crate::ipod::device::ipod_layout(&dest)
+            .ok_or("iPod not connected (no iPod_Control folder)")?;
         result.ipod = true;
         result.stock_dir = root
             .join(crate::ipod::PLAYLISTS)

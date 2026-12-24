@@ -233,10 +233,10 @@ impl App {
         }
     }
 
-    fn show_plays(&mut self, files: &[sync::ScrobbleFile]) {
+    fn show_plays(&mut self, files: &[crate::likes::ScrobbleFile]) {
         self.scrobble_pending = files.iter().map(|f| f.pending).sum();
         self.scrobble_note = if files.is_empty() {
-            sync::missing_scrobble_message(&self.config).into()
+            crate::likes::missing_scrobble_message(&self.config).into()
         } else {
             format!(
                 "{} · {} to upload",

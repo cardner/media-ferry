@@ -24,7 +24,7 @@ use super::search::{Directory, Found, Hit};
 use super::store::{Podcast, Store};
 use super::{http, opml, refresh, Episode};
 use crate::catalog::Catalog;
-use crate::sync::AppConfig;
+use crate::sync::config::AppConfig;
 use crate::util::clock;
 use crate::util::format::{self, plural};
 

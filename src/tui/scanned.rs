@@ -32,14 +32,14 @@ impl Scanned {
 /// What else the dashboard says of a player.
 pub(super) struct PlayerNotes {
     pub podcasts: Option<PodcastNote>,
-    pub plays: Vec<sync::ScrobbleFile>,
+    pub plays: Vec<crate::likes::ScrobbleFile>,
 }
 
 impl PlayerNotes {
     pub fn read(config: &AppConfig, report: &ScanReport) -> Self {
         Self {
             podcasts: podcast_note(config, Some(report)),
-            plays: sync::list_scrobble_files(config),
+            plays: crate::likes::list_scrobble_files(config),
         }
     }
 }

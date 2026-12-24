@@ -6,16 +6,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::catalog::{self, Catalog, FileRow, RefreshOpts};
+use crate::ipod::device::ipod_layout;
 use crate::manifest::Manifest;
+use crate::playlists::{library_playlist_files, playlist_tracks, MANAGED_PLAYLISTS};
 use crate::storage;
 use crate::target;
 use crate::util::{atomic, clock, format, ProgressFn};
 use crate::walkman;
 
-mod config;
+pub(crate) mod config;
 pub mod confirmed;
-mod plan;
-mod result;
+pub(crate) mod plan;
+pub(crate) mod result;
 #[cfg(test)]
 mod today_tests;
 
@@ -23,8 +25,6 @@ use config::fnv64;
 pub use config::AppConfig;
 pub use plan::{CopyJob, CopyOp, DeviceScan, FileEntry, LibraryPlan, RemotePlaylist, ScanReport};
 pub use result::{is_file_line, SyncResult};
-
-const MANAGED_PLAYLISTS: &[&str] = &["liked songs.m3u8", "liked songs.m3u"];
 
 /// On a Cinder or Android Walkman: the chosen Navidrome playlist files this
 /// app wrote, under the volume root, so one no longer chosen is removed.
@@ -1663,23 +1663,6 @@ fn playlist_stem(name: &str) -> String {
         .to_string()
 }
 
-/// Library playlists (`playlist_dir`), excluding the ones the likes sync manages.
-pub(crate) fn library_playlist_files(playlist_dir: &str) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = fs::read_dir(playlist_dir)
-        .ok()
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            storage::is_playlist(&lower) && !MANAGED_PLAYLISTS.contains(&lower.as_str())
-        })
-        .map(|entry| entry.path())
-        .collect();
-    files.sort();
-    files
-}
-
 /// iPod: the library tracks that playlists will reference on the device (the
 /// library playlists, `/Playlists`, and playlists in the music folder such as
 /// AudioMuse mixes) join the plan even when their folder was excluded or did
@@ -1825,40 +1808,6 @@ fn source_entry(src: &str, rel: &str) -> Option<FileEntry> {
         mtime,
         content_key: String::new(),
     })
-}
-
-/// iPod volume root and its music folder relative to it ("iPod_Control/Music"),
-/// in the on-disk spelling: the iTunesDB and the playlists store exact paths.
-pub fn ipod_layout(dest: &str) -> Option<(PathBuf, String)> {
-    if dest.is_empty() || storage::is_remote(dest) {
-        return None;
-    }
-    let root = PathBuf::from(walkman::volume_root(dest));
-    if !crate::ipod::device::is_ipod_root(&root) {
-        return None;
-    }
-    let rel = Path::new(dest)
-        .strip_prefix(&root)
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|_| PathBuf::from("Music"));
-    let mut on_disk = root.clone();
-    let mut parts: Vec<String> = Vec::new();
-    for comp in rel.components() {
-        let name = comp.as_os_str().to_string_lossy().into_owned();
-        on_disk = walkman::child_named(&on_disk, &name).unwrap_or_else(|| on_disk.join(&name));
-        parts.push(
-            on_disk
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or(name),
-        );
-    }
-    let folder = if parts.is_empty() {
-        "Music".to_string()
-    } else {
-        parts.join("/")
-    };
-    Some((root, folder))
 }
 
 /// [`ipod_layout`] of the active iPod, when it may be written to.
@@ -2111,58 +2060,6 @@ fn clean_ipod_apple_double(config: &AppConfig, result: &mut SyncResult) {
     if removed > 0 {
         result.log(format!("iPod: removed {removed} macOS ._ file(s)"));
     }
-}
-
-/// Map a playlist line onto a source-relative path without touching the network.
-/// Prefer paths that already look catalog-relative; otherwise strip the source prefix
-/// as a string. Never `canonicalize` (UNC round-trips hang planning).
-pub(crate) fn playlist_tracks(path: &Path, source_dir: &str) -> Vec<String> {
-    let Ok(text) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let mut tracks = Vec::new();
-    let src = PathBuf::from(source_dir);
-    let playlist_dir = path.parent().unwrap_or(&src);
-    for raw in text.lines() {
-        let line = raw.trim().trim_matches('"');
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let normalized = line.replace(['\\', '/'], std::path::MAIN_SEPARATOR_STR);
-        let candidate = PathBuf::from(&normalized);
-        if let Some(rel) = strip_source_prefix(&candidate, source_dir) {
-            tracks.push(rel);
-            continue;
-        }
-        if !candidate.is_absolute() {
-            if let Some(rel) = strip_source_prefix(&src.join(&candidate), source_dir) {
-                tracks.push(rel);
-                continue;
-            }
-            let joined = playlist_dir.join(&candidate);
-            if let Some(rel) = strip_source_prefix(&joined, source_dir) {
-                tracks.push(rel);
-                continue;
-            }
-        }
-        tracks.push(normalized);
-    }
-    tracks
-}
-
-fn strip_source_prefix(path: &Path, source_dir: &str) -> Option<String> {
-    let path = path.to_string_lossy();
-    let folded = storage::fold_path(&path);
-    let src = storage::fold_path(source_dir);
-    let src = src.trim_end_matches(['\\', '/']);
-    folded.strip_prefix(src)?;
-    // folding keeps every length: the rest as it was written, for its case
-    let rest = path.get(src.len()..)?;
-    let rest = rest.trim_start_matches(['\\', '/']);
-    if rest.is_empty() {
-        return None;
-    }
-    Some(rest.replace(['\\', '/'], std::path::MAIN_SEPARATOR_STR))
 }
 
 pub fn build_copy_jobs(
@@ -3737,56 +3634,6 @@ fn refresh_dest_usage(config: &AppConfig) {
     let _ = storage::refresh_disk_usage(&dest);
 }
 
-#[derive(Clone, Debug)]
-pub struct ScrobbleFile {
-    pub path: String,
-    pub pending: usize,
-}
-
-pub fn missing_scrobble_message(config: &AppConfig) -> &'static str {
-    if config.is_zune() {
-        "No Zune plays waiting. A sync reads the Zune's play counts and queues new plays here."
-    } else if config.is_ipod() {
-        "No .scrobbler.log on the iPod. In RepriseOS install the Playback Log extension (Settings > Playback Log > Format: Scrobbler); in Rockbox turn on Settings > Playback Settings > Last.fm Log."
-    } else if config.is_stock() {
-        "Stock firmware does not record plays. A .scrobbler.log at the internal volume root is uploaded."
-    } else {
-        "No scrobble log on the Walkman."
-    }
-}
-
-pub fn list_scrobble_files(config: &AppConfig) -> Vec<ScrobbleFile> {
-    let _span = crate::trace::span("sync.list_scrobble_files");
-    let mut files = Vec::new();
-    // a Zune's plays wait on this computer (`zune::stats`)
-    if let Some(serial) = crate::zune::device::serial_of(&config.internal_drive()) {
-        let path = crate::zune::stats::log_path(serial)
-            .to_string_lossy()
-            .into_owned();
-        if let Ok(text) = storage::read_text(&path) {
-            let pending = crate::likes::count_uploadable_scrobbles(&text);
-            files.push(ScrobbleFile { path, pending });
-        }
-        return files;
-    }
-    for root in [config.internal_drive(), config.sd_drive()] {
-        if root.is_empty() {
-            continue;
-        }
-        let vol = walkman::volume_root(&root);
-        for name in [".scrobbler.log", "scrobble.logs"] {
-            let path = storage::join(&vol, &[name]);
-            if storage::exists(&path) {
-                let pending = storage::read_text(&path)
-                    .map(|t| crate::likes::count_uploadable_scrobbles(&t))
-                    .unwrap_or(0);
-                files.push(ScrobbleFile { path, pending });
-            }
-        }
-    }
-    files
-}
-
 pub fn file_row_to_entry(row: FileRow) -> FileEntry {
     FileEntry {
         rel_path: row.rel,
@@ -3800,6 +3647,7 @@ pub fn file_row_to_entry(row: FileRow) -> FileEntry {
 mod tests {
     use super::*;
     use crate::credentials::Credentials;
+    use crate::likes::{list_scrobble_files, missing_scrobble_message};
 
     fn sep(parts: &[&str]) -> String {
         parts.join(std::path::MAIN_SEPARATOR_STR)
@@ -4535,48 +4383,6 @@ mod tests {
             fs::read(dest.join("Keep").join("new.flac")).unwrap(),
             b"added!"
         );
-    }
-
-    #[test]
-    fn playlist_line_strips_source_prefix_without_canonicalize() {
-        let src = if cfg!(windows) {
-            r"\\server\Music"
-        } else {
-            "/Volumes/Music"
-        };
-        let abs = storage::join(src, &["Artist", "Album", "01.flac"]);
-        let rel = strip_source_prefix(Path::new(&abs), src).expect("prefix");
-        assert_eq!(
-            storage::fold_rel(&rel),
-            storage::fold_rel(&sep(&["Artist", "Album", "01.flac"]))
-        );
-        assert_eq!(
-            strip_source_prefix(Path::new(&sep(&["Artist", "Album", "01.flac"])), src),
-            None,
-            "relative catalog paths are not a source prefix"
-        );
-    }
-
-    #[test]
-    fn playlist_tracks_prefers_catalog_relative_and_string_strip() {
-        let tmp = tempfile::tempdir().unwrap();
-        let src = tmp.path().join("Music");
-        let lists = tmp.path().join("Playlists");
-        fs::create_dir_all(&src).unwrap();
-        fs::create_dir_all(&lists).unwrap();
-        let m3u = lists.join("mix.m3u8");
-        let src_s = src.to_string_lossy().into_owned();
-        let abs = storage::join(&src_s, &["Kept", "a.flac"]);
-        let body = format!(
-            "#EXTM3U\nKept{sep}a.flac\n{abs}\n# comment\n",
-            sep = std::path::MAIN_SEPARATOR
-        );
-        fs::write(&m3u, body).unwrap();
-        let tracks = playlist_tracks(&m3u, &src_s);
-        assert_eq!(tracks.len(), 2, "{tracks:?}");
-        let folded: Vec<String> = tracks.iter().map(|t| storage::fold_rel(t)).collect();
-        let want = storage::fold_rel(&sep(&["Kept", "a.flac"]));
-        assert!(folded.iter().all(|t| t == &want), "{folded:?}");
     }
 
     pub(super) fn test_config(dest: &str, kind: &str) -> AppConfig {

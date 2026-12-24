@@ -15,6 +15,8 @@ use crate::keys as audio_keys;
 use crate::listenbrainz::{self, LbError, Listen, ListenBrainz};
 use crate::paths;
 use crate::storage;
+use crate::sync::config::AppConfig;
+use crate::sync::result::SyncResult;
 use crate::util::clock;
 use crate::walkman::{self, KIND_ANDROID, KIND_IPOD, KIND_STOCK, KIND_ZUNE};
 
@@ -2414,15 +2416,65 @@ pub fn submit_scrobbles(
     (sent, None)
 }
 
-pub fn upload_scrobbles(config: &crate::sync::AppConfig, dry_run: bool) -> crate::sync::SyncResult {
-    let mut result = crate::sync::SyncResult::default();
+#[derive(Clone, Debug)]
+pub struct ScrobbleFile {
+    pub path: String,
+    pub pending: usize,
+}
+
+pub fn missing_scrobble_message(config: &AppConfig) -> &'static str {
+    if config.is_zune() {
+        "No Zune plays waiting. A sync reads the Zune's play counts and queues new plays here."
+    } else if config.is_ipod() {
+        "No .scrobbler.log on the iPod. In RepriseOS install the Playback Log extension (Settings > Playback Log > Format: Scrobbler); in Rockbox turn on Settings > Playback Settings > Last.fm Log."
+    } else if config.is_stock() {
+        "Stock firmware does not record plays. A .scrobbler.log at the internal volume root is uploaded."
+    } else {
+        "No scrobble log on the Walkman."
+    }
+}
+
+pub fn list_scrobble_files(config: &AppConfig) -> Vec<ScrobbleFile> {
+    let _span = crate::trace::span("sync.list_scrobble_files");
+    let mut files = Vec::new();
+    // a Zune's plays wait on this computer (`zune::stats`)
+    if let Some(serial) = crate::zune::device::serial_of(&config.internal_drive()) {
+        let path = crate::zune::stats::log_path(serial)
+            .to_string_lossy()
+            .into_owned();
+        if let Ok(text) = storage::read_text(&path) {
+            let pending = count_uploadable_scrobbles(&text);
+            files.push(ScrobbleFile { path, pending });
+        }
+        return files;
+    }
+    for root in [config.internal_drive(), config.sd_drive()] {
+        if root.is_empty() {
+            continue;
+        }
+        let vol = walkman::volume_root(&root);
+        for name in [".scrobbler.log", "scrobble.logs"] {
+            let path = storage::join(&vol, &[name]);
+            if storage::exists(&path) {
+                let pending = storage::read_text(&path)
+                    .map(|t| count_uploadable_scrobbles(&t))
+                    .unwrap_or(0);
+                files.push(ScrobbleFile { path, pending });
+            }
+        }
+    }
+    files
+}
+
+pub fn upload_scrobbles(config: &AppConfig, dry_run: bool) -> SyncResult {
+    let mut result = SyncResult::default();
     let Some(mut lb) = ListenBrainz::new(&config.credentials) else {
         result.log("ListenBrainz token is not set — add it in Settings.");
         return result;
     };
-    let files = crate::sync::list_scrobble_files(config);
+    let files = list_scrobble_files(config);
     if files.is_empty() {
-        result.log(crate::sync::missing_scrobble_message(config));
+        result.log(missing_scrobble_message(config));
         return result;
     }
     for file in files {
