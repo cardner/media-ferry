@@ -651,9 +651,90 @@ pub struct DirWalk {
     /// Folded rel of each audio file that was listed but could not be read
     /// (on SMB, a name ending in a dot). It keeps its catalog row, if any.
     pub unreadable: Vec<String>,
+    /// Folders this computer cannot tell apart. They are not read, and what
+    /// is under them is the catalog's.
+    pub twins: Vec<CaseTwins>,
     /// Folders listed, and folders taken as unchanged without a listing.
     pub listed: usize,
     pub not_listed: usize,
+}
+
+/// Folders side by side whose names differ only in case, on a share that
+/// tells them apart and a computer that does not: a Mac opens the same one of
+/// them by every name, and which one that is changes from minute to minute.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CaseTwins {
+    /// Path under the library of each, sorted.
+    pub names: Vec<String>,
+}
+
+impl CaseTwins {
+    /// Whether this folded path is one of the folders or in one.
+    pub fn holds(&self, folded: &str) -> bool {
+        self.names.iter().any(|name| {
+            folded
+                .strip_prefix(fold_rel(name).as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+    }
+}
+
+impl std::fmt::Display for CaseTwins {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.names.join(" / "))
+    }
+}
+
+/// Whether two names lead to one folder. When that cannot be found out they
+/// are taken to: such a folder keeps its songs in the catalog, while one read
+/// wrongly would lose them.
+#[cfg(unix)]
+fn one_folder(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |path| fs::metadata(path).map(|m| (m.dev(), m.ino()));
+    match (id(a), id(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => true,
+    }
+}
+
+/// Windows gives no id without opening the folder.
+#[cfg(not(unix))]
+fn one_folder(_: &Path, _: &Path) -> bool {
+    true
+}
+
+/// (path, folded rel, rel, modified time; below 0: not read yet)
+type SubDir = (PathBuf, String, String, f64);
+
+/// Take the folders that cannot be told apart out of a folder's subfolders.
+fn take_case_twins(subdirs: &mut Vec<SubDir>) -> Vec<CaseTwins> {
+    let mut by_name: std::collections::HashMap<String, Vec<&SubDir>> =
+        std::collections::HashMap::new();
+    for dir in subdirs.iter() {
+        // capitals outside ASCII too, which `fold_rel` keeps apart
+        by_name.entry(dir.1.to_lowercase()).or_default().push(dir);
+    }
+    let mut twins: Vec<CaseTwins> = by_name
+        .into_values()
+        .filter(|same| {
+            let mut rest = same.as_slice();
+            std::iter::from_fn(|| {
+                let (first, others) = rest.split_first()?;
+                rest = others;
+                Some(others.iter().any(|d| one_folder(&first.0, &d.0)))
+            })
+            .any(|same| same)
+        })
+        .map(|same| {
+            let mut names: Vec<String> = same.iter().map(|d| display_rel(&d.2)).collect();
+            names.sort();
+            CaseTwins { names }
+        })
+        .collect();
+    twins.sort_by(|a, b| a.names.cmp(&b.names));
+    subdirs.retain(|d| !twins.iter().any(|t| t.holds(&d.1)));
+    twins
 }
 
 /// List a folder whole, or not at all: an error part way through would drop
@@ -727,8 +808,7 @@ pub fn walk_source_dirs(
                 .push((folded.clone(), prev.rel.clone()));
         }
     }
-    // (path, folded rel, rel, modified time; below 0: not read yet)
-    let mut level = vec![(
+    let mut level: Vec<SubDir> = vec![(
         root_path.to_path_buf(),
         String::new(),
         String::new(),
@@ -741,7 +821,7 @@ pub fn walk_source_dirs(
     };
     // A share refuses some listings while busy that it answers when asked
     // alone: those folders get one more pass, one at a time, at the end.
-    let mut retry: Vec<(PathBuf, String, String, f64)> = Vec::new();
+    let mut retry: Vec<SubDir> = Vec::new();
     let mut last_pass = false;
     loop {
         if level.is_empty() {
@@ -769,7 +849,8 @@ pub fn walk_source_dirs(
             same: bool,
             listed: bool,
             files: Vec<(String, u64, f64)>,
-            subdirs: Vec<(PathBuf, String, String, f64)>,
+            subdirs: Vec<SubDir>,
+            twins: Vec<CaseTwins>,
             unreadable: Vec<String>,
             failed: bool,
             /// Written by a sync: none of it is the library's.
@@ -810,6 +891,7 @@ pub fn walk_source_dirs(
                         listed: false,
                         files: Vec::new(),
                         subdirs: Vec::new(),
+                        twins: Vec::new(),
                         unreadable: Vec::new(),
                         failed: false,
                         copy,
@@ -850,6 +932,11 @@ pub fn walk_source_dirs(
                             continue;
                         };
                         let name = item.file_name().to_string_lossy().into_owned();
+                        let child_rel = if visit.rel.is_empty() {
+                            name.clone()
+                        } else {
+                            format!("{}/{name}", visit.rel)
+                        };
                         if ft.is_dir() {
                             if is_ignored_dir(&name) {
                                 continue;
@@ -859,19 +946,9 @@ pub fn walk_source_dirs(
                             } else {
                                 format!("{}/{}", visit.folded, fold_rel(&name))
                             };
-                            let child_rel = if visit.rel.is_empty() {
-                                name
-                            } else {
-                                format!("{}/{name}", visit.rel)
-                            };
                             visit.subdirs.push((item.path(), child, child_rel, -1.0));
                         } else if ft.is_file() && !same {
-                            let full = item.path();
-                            let rel = full
-                                .strip_prefix(root_path)
-                                .unwrap_or(&full)
-                                .to_string_lossy()
-                                .into_owned();
+                            let rel = child_rel;
                             if !keep_walk_entry(&rel, false, FileKeep::Audio) {
                                 continue;
                             }
@@ -885,6 +962,9 @@ pub fn walk_source_dirs(
                             }
                         }
                     }
+                    #[cfg(test)]
+                    stand_in::add_names(&mut visit.subdirs, &visit.path);
+                    visit.twins = take_case_twins(&mut visit.subdirs);
                     visit
                 })
                 .collect()
@@ -911,16 +991,108 @@ pub fn walk_source_dirs(
                 out.unchanged.push(v.folded.clone());
             }
             // every folder is saved, so the list stays complete; one too new
-            // to trust (or with no time) is saved with none and read again
-            let settled = !v.copy && v.mtime > 0.0 && started - v.mtime > DIR_SETTLE_SECS;
+            // to trust (or with no time) is saved with none and read again, as
+            // is one that holds twins, to see when they are gone
+            for name in v.twins.iter().flat_map(|t| &t.names) {
+                out.dirs.push((fold_rel(name), 0.0, name.clone()));
+            }
+            let settled = !v.copy
+                && v.twins.is_empty()
+                && v.mtime > 0.0
+                && started - v.mtime > DIR_SETTLE_SECS;
             out.dirs
                 .push((v.folded, if settled { v.mtime } else { 0.0 }, v.rel));
             out.files.extend(v.files);
+            out.twins.extend(v.twins);
             level.extend(v.subdirs);
         }
     }
     distrust_case_twins(&mut out.dirs);
     out
+}
+
+/// A share as a Mac sees it, without one: a folder at the top of a library
+/// has a second name, which leads to the same folder.
+#[cfg(test)]
+pub(crate) mod stand_in {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// (library root, the name added, the folder it leads to)
+    static NAMES: Mutex<Vec<(PathBuf, String, PathBuf)>> = Mutex::new(Vec::new());
+
+    pub fn second_name(root: &Path, name: &str, leads_to: &Path) {
+        let row = (root.to_path_buf(), name.into(), leads_to.to_path_buf());
+        NAMES.lock().unwrap().push(row);
+    }
+
+    pub(super) fn add_names(subdirs: &mut Vec<SubDir>, dir: &Path) {
+        for (root, name, leads_to) in NAMES.lock().unwrap().iter() {
+            if root == dir {
+                subdirs.push((leads_to.clone(), fold_rel(name), name.clone(), -1.0));
+            }
+        }
+    }
+
+    /// A library with `Other/Album/1.flac` and, on the server, two folders
+    /// `Mae` and `mae`: `one` has `Morning/1.flac` and `2.flac`, `two` has
+    /// `Evening/1.flac`. Both names lead to the one that is shown.
+    pub struct TwinShare(tempfile::TempDir);
+
+    impl TwinShare {
+        pub fn new() -> Self {
+            let share = Self(tempfile::tempdir().unwrap());
+            for song in [
+                "one/Morning/1.flac",
+                "one/Morning/2.flac",
+                "two/Evening/1.flac",
+                "Music/Other/Album/1.flac",
+            ] {
+                let song = share.path(song);
+                fs::create_dir_all(song.parent().unwrap()).unwrap();
+                fs::write(song, [0u8; 10]).unwrap();
+            }
+            share.show("one");
+            share.two_names();
+            share
+        }
+
+        pub fn path(&self, rel: &str) -> PathBuf {
+            self.0.path().join(rel)
+        }
+
+        /// The library folder.
+        pub fn root(&self) -> String {
+            self.path("Music").to_string_lossy().into_owned()
+        }
+
+        /// Both names now lead to this one of the server's folders.
+        pub fn show(&self, server: &str) {
+            let seen = self.path("Music/Mae");
+            for away in ["one", "two"].map(|s| self.path(s)) {
+                if !away.exists() && seen.exists() {
+                    fs::rename(&seen, away).unwrap();
+                }
+            }
+            fs::rename(self.path(server), &seen).unwrap();
+        }
+
+        pub fn two_names(&self) {
+            second_name(&self.path("Music"), "mae", &self.path("Music/Mae"));
+        }
+
+        /// The server has only the folder that is shown.
+        pub fn one_name(&self) {
+            let root = self.path("Music");
+            NAMES.lock().unwrap().retain(|(r, _, _)| *r != root);
+        }
+    }
+
+    impl Drop for TwinShare {
+        fn drop(&mut self) {
+            self.one_name();
+        }
+    }
 }
 
 /// On a case-sensitive share "CAKE" and "Cake" are two folders with one
