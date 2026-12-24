@@ -25,7 +25,7 @@ use super::store::{Podcast, Store};
 use super::{http, now, opml, refresh, Episode};
 use crate::catalog::Catalog;
 use crate::sync::AppConfig;
-use crate::ui::text::plural;
+use crate::util::format::{self, plural};
 
 const MAX_COUNT: u32 = 50;
 
@@ -1206,7 +1206,7 @@ impl PodcastScreen {
                 "following {title}: {} · {} · {}",
                 plural(n, "episode"),
                 super::draw::hours(secs),
-                crate::walkman::human_size(bytes)
+                format::human_size(bytes)
             )
         };
         if keep {

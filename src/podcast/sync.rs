@@ -33,7 +33,7 @@ use crate::catalog::Catalog;
 use crate::ipod::{build, tagcache, Firmware};
 use crate::sync::AppConfig;
 use crate::util::atomic;
-use crate::walkman::human_size;
+use crate::util::format::human_size;
 
 mod zune;
 
@@ -798,7 +798,7 @@ fn cover_dir(downloads: &Path, image: &str) -> PathBuf {
 }
 
 fn count(n: usize) -> String {
-    crate::ui::text::plural(n, "episode")
+    crate::util::format::plural(n, "episode")
 }
 
 fn fold(path: &str) -> String {

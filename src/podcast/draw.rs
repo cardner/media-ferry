@@ -16,10 +16,10 @@ use super::screen::{AddBox, Overlay, Pane, PodcastScreen, Row, RuleBox, CHOICES}
 use super::store::Podcast;
 use super::{now, Episode};
 use crate::termimg::Placement;
-use crate::ui::text::{cut, noun, pad, pad_left, plural, tail, wrap};
+use crate::ui::text::{cut, pad, pad_left, tail, wrap};
 use crate::ui::theme::{self, bold, fg, AMBER, FAINT, GREEN, MUTED, RED, TEXT, YELLOW};
 use crate::ui::widgets::{self, popup, popup_keys, share, Check};
-use crate::walkman::human_size;
+use crate::util::format::{human_size, noun, plural};
 
 /// Narrower than this, one pane at a time.
 pub const TWO_PANES: u16 = 100;

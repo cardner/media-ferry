@@ -1903,7 +1903,7 @@ mod tests {
             "Fnn leftovers stay untouched: {unwanted:?}"
         );
     }
-    use crate::walkman;
+    use crate::util::format;
 
     #[test]
     fn parse_mtp_listing_splits_internal_and_sd() {
@@ -1975,7 +1975,7 @@ Filesystem     512-blocks      Used Available Capacity Mounted on
         let (total, free) = parse_df_p(internal).unwrap();
         assert_eq!(total, 53_521_575_936);
         assert_eq!(free, 45_753_921_536);
-        assert_eq!(walkman::human_size(total), "49.85 GB");
+        assert_eq!(format::human_size(total), "49.85 GB");
 
         let sd = "\
 Filesystem     512-blocks      Used Available Capacity Mounted on
@@ -1983,7 +1983,7 @@ Filesystem     512-blocks      Used Available Capacity Mounted on
 ";
         let (total, _) = parse_df_p(sd).unwrap();
         assert_eq!(total, 1_025_289_224_192);
-        assert_eq!(walkman::human_size(total), "954.88 GB");
+        assert_eq!(format::human_size(total), "954.88 GB");
     }
 
     #[test]

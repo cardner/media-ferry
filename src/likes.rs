@@ -1583,7 +1583,7 @@ pub fn gather(
             view.additive_only = true;
             view.note = "import still pending on the device".into();
         } else {
-            view.note = crate::ui::text::plural(vols.len(), "volume");
+            view.note = crate::util::format::plural(vols.len(), "volume");
         }
     } else if !vols.is_empty() && config.is_stock() {
         let view = views.get_mut("device").unwrap();

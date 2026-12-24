@@ -27,10 +27,10 @@ use crate::playlists::{Hidden, Origin, RemoteCache};
 use crate::selection::{self, LibraryPlaylist, Mode, Rule, Selection};
 use crate::storage;
 use crate::sync::{self, AppConfig, FileEntry, ScanReport};
-use crate::ui::text::{noun, pad, pad_left, plural};
+use crate::ui::text::{pad, pad_left};
 use crate::ui::theme::{self, bold, fg, AMBER, FAINT, GREEN, GROUP, MUTED, RED, TEXT};
 use crate::ui::widgets::{self, hints, keycap, share, Check};
-use crate::walkman::human_size;
+use crate::util::format::{human_size, noun, plural};
 
 // ---------------------------------------------------------------- library tree
 
@@ -2667,7 +2667,7 @@ mod tests {
     #[test]
     fn screens_look_choose_music() {
         use crate::ui::snapshot::{check, LARGE, SMALL};
-        let _clock = crate::clock::stop();
+        let _clock = crate::util::clock::stop();
         let named = |rel: &str, n: i32, title: &str, size: u64| FileRow {
             size: size << 20,
             ..row(rel, n, title)

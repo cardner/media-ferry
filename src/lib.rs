@@ -6,7 +6,6 @@ pub mod audiomuse;
 pub mod badge;
 pub mod catalog;
 pub mod channel;
-mod clock;
 pub mod copy;
 pub mod credentials;
 pub mod eject;

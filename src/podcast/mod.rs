@@ -187,7 +187,7 @@ pub(crate) fn decode_entities(text: &str) -> String {
 }
 
 pub(crate) fn now() -> i64 {
-    (crate::clock::ms() / 1000) as i64
+    (crate::util::clock::ms() / 1000) as i64
 }
 
 #[cfg(test)]

@@ -558,7 +558,7 @@ fn the_add_box_says_who_is_searched_and_who_failed() {
 #[test]
 fn screens_look_podcasts() {
     use crate::ui::snapshot::{check, LARGE, SMALL};
-    let _clock = crate::clock::stop();
+    let _clock = crate::util::clock::stop();
     let both = |name: &str, s: &PodcastScreen| {
         for size in [SMALL, LARGE] {
             check(name, size, |f| {

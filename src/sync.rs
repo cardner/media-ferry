@@ -9,7 +9,7 @@ use crate::credentials::Credentials;
 use crate::manifest::Manifest;
 use crate::storage;
 use crate::target::{self, Guard};
-use crate::util::atomic;
+use crate::util::{atomic, format};
 use crate::walkman::{self, DetectedDevice, SyncSettings};
 
 const MANAGED_PLAYLISTS: &[&str] = &["liked songs.m3u8", "liked songs.m3u"];
@@ -1723,7 +1723,7 @@ pub fn build_library_plan(
     let lossless = config.zune_lossless();
     result.log(format!(
         "Destination: {dest_label} ({dest_drive}), budget {}",
-        walkman::human_size(budget)
+        format::human_size(budget)
     ));
     let mut used = 0u64;
     let mut plan = LibraryPlan {
@@ -1814,7 +1814,7 @@ pub fn build_library_plan(
             result.artists_skipped += 1;
             result.log(format!(
                 "Skipping {folder}: {} exceeds remaining {dest_label} capacity.",
-                walkman::human_size(size)
+                format::human_size(size)
             ));
             continue;
         }
@@ -1827,7 +1827,7 @@ pub fn build_library_plan(
         }
         result.log(format!(
             "{folder} -> {dest_label} ({})",
-            walkman::human_size(size)
+            format::human_size(size)
         ));
         if let Some(files) = source_files.get(&folder) {
             for e in files {
@@ -2088,8 +2088,8 @@ fn add_album_sample(
     result.log(format!(
         "Sample: {picked} of {} albums, {} of {} (seed {seed})",
         albums.len(),
-        walkman::human_size(bytes),
-        walkman::human_size(total)
+        format::human_size(bytes),
+        format::human_size(total)
     ));
 }
 
@@ -2178,7 +2178,7 @@ fn add_selection(
     result.log(format!(
         "Music on this player: {} — {files} file(s), {}",
         sel.summary(),
-        walkman::human_size(bytes)
+        format::human_size(bytes)
     ));
     for (rule, n) in &resolved.counts {
         if *n > 0 {
