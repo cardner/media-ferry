@@ -72,7 +72,7 @@ The first index is slow if every MP3 is hashed end to end, and the dashboard is 
 
 `src/util` holds what any part of the app may use. It knows nothing about players or music:
 
-- `atomic`: writes a file whole or not at all: beside the old one, flushed to the disk, then put in its place. Some writers keep their own way: the credentials (`private_file`: only the user may read them), the RockWheel cover inbox (its firmware deletes `.tmp` files), and copies of music (`copy.rs`: large, with progress);
+- `atomic`: writes a file whole or not at all: beside the old one, flushed to the disk (on a network share, to the server), then put in its place. Some writers keep their own way: the credentials (`private_file`: only the user may read them), the RockWheel cover inbox (its firmware deletes `.tmp` files), and copies of music (`copy.rs`: large, with progress);
 - `clock`: now, a file's date, the calendar. `format`: sizes, rates, times and "5 min ago";
 - `http`: every web request starts from `http::agent`, which sets the app's name and the time limits. Podcast addresses go through `podcast::http`, which also decides where a key may be sent.
 
