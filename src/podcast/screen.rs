@@ -22,10 +22,11 @@ use super::art::Covers;
 use super::rules::{self, Action, Decision, PodcastSelection, Rule, ShowRule, Why};
 use super::search::{Directory, Found, Hit};
 use super::store::{Podcast, Store};
-use super::{http, now, opml, refresh, Episode};
+use super::{http, opml, refresh, Episode};
 use crate::catalog::Catalog;
 use crate::sync::AppConfig;
-use crate::ui::text::plural;
+use crate::util::clock;
+use crate::util::format::{self, plural};
 
 const MAX_COUNT: u32 = 50;
 
@@ -566,7 +567,7 @@ impl PodcastScreen {
         // it is open
         if let Some(id) = self.podcast().map(|p| p.id.clone()) {
             if let Some(p) = self.store.get_mut(&id) {
-                p.opened = now();
+                p.opened = clock::secs();
             }
             self.save_store();
         }
@@ -1116,7 +1117,7 @@ impl PodcastScreen {
             }
             // a back catalogue read for the first time is not news
             let first = mine.checked == 0 && p.checked != 0;
-            let opened = if first { now() } else { mine.opened };
+            let opened = if first { clock::secs() } else { mine.opened };
             if mine.image != p.image {
                 old_covers.push(mine.image.clone());
             }
@@ -1186,7 +1187,7 @@ impl PodcastScreen {
         };
         let (id, title) = (p.id.clone(), p.title.clone());
         self.store.podcasts.push(Podcast {
-            opened: now(),
+            opened: clock::secs(),
             ..*p
         });
         self.sort();
@@ -1206,7 +1207,7 @@ impl PodcastScreen {
                 "following {title}: {} · {} · {}",
                 plural(n, "episode"),
                 super::draw::hours(secs),
-                crate::walkman::human_size(bytes)
+                format::human_size(bytes)
             )
         };
         if keep {

@@ -242,19 +242,8 @@ impl Db {
         }
         fs::copy(&self.idx_path, backup)
             .with_context(|| format!("backup to {}", backup.display()))?;
-        let tmp = self.idx_path.with_extension("media-ferry-new");
-        let write = || -> std::io::Result<()> {
-            use std::io::Write;
-            let mut f = fs::File::create(&tmp)?;
-            f.write_all(&self.bytes)?;
-            f.sync_all()?;
-            fs::rename(&tmp, &self.idx_path)
-        };
-        if let Err(e) = write() {
-            let _ = fs::remove_file(&tmp);
-            return Err(e).with_context(|| format!("writing {}", self.idx_path.display()));
-        }
-        Ok(())
+        crate::util::atomic::write(&self.idx_path, &self.bytes)
+            .with_context(|| format!("writing {}", self.idx_path.display()))
     }
 }
 

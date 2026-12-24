@@ -14,12 +14,13 @@ use super::art::{initials, Size};
 use super::rules::{Action, Decision, Rule, Why};
 use super::screen::{AddBox, Overlay, Pane, PodcastScreen, Row, RuleBox, CHOICES};
 use super::store::Podcast;
-use super::{now, Episode};
+use super::Episode;
 use crate::termimg::Placement;
-use crate::ui::text::{cut, noun, pad, pad_left, plural, tail, wrap};
+use crate::ui::text::{cut, pad, pad_left, tail, wrap};
 use crate::ui::theme::{self, bold, fg, AMBER, FAINT, GREEN, MUTED, RED, TEXT, YELLOW};
 use crate::ui::widgets::{self, popup, popup_keys, share, Check};
-use crate::walkman::human_size;
+use crate::util::clock;
+use crate::util::format::{ago, civil, human_size, minutes, noun, plural};
 
 /// Narrower than this, one pane at a time.
 pub const TWO_PANES: u16 = 100;
@@ -37,16 +38,6 @@ pub fn hours(secs: u64) -> String {
     }
 }
 
-/// `24:10`, `1:02:03`.
-fn clock(ms: u64) -> String {
-    let s = ms / 1000;
-    if s >= 3600 {
-        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-    } else {
-        format!("{}:{:02}", s / 60, s % 60)
-    }
-}
-
 /// `18 Dec`, or `Dec 2024` in another year; empty when not known.
 fn day(at: i64, today: i64) -> String {
     const MONTHS: [&str; 12] = [
@@ -61,28 +52,6 @@ fn day(at: i64, today: i64) -> String {
         format!("{d} {month}")
     } else {
         format!("{month} {y}")
-    }
-}
-
-/// Year, month and day (Howard Hinnant's `civil_from_days`).
-pub(super) fn civil(at: i64) -> (i64, i64, i64) {
-    let z = at.div_euclid(86_400) + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    (y, m, doy - (153 * mp + 2) / 5 + 1)
-}
-
-fn ago(at: i64, now: i64) -> String {
-    match (now - at).max(0) {
-        s if s < 90 => "just now".into(),
-        s if s < 90 * 60 => format!("{} min ago", (s + 30) / 60),
-        s if s < 36 * 3600 => format!("{} h ago", (s + 1800) / 3600),
-        s => format!("{} days ago", (s + 43_200) / 86_400),
     }
 }
 
@@ -258,7 +227,7 @@ fn draw_actions(frame: &mut Frame, area: Rect, s: &PodcastScreen) {
                 let last = s.store.podcasts.iter().map(|p| p.checked).max();
                 match last.unwrap_or(0) {
                     0 => "never checked".into(),
-                    at => format!("checked {}", ago(at, now())),
+                    at => format!("checked {}", ago(at)),
                 }
             }
         };
@@ -660,7 +629,7 @@ fn draw_episodes(frame: &mut Frame, area: Rect, s: &PodcastScreen, covers: &mut 
     let cursor = s.episode.min(listed.len() - 1);
     let height = inner.height as usize;
     let off = scroll(s, Pane::Episodes, cursor, height);
-    let today = now();
+    let today = clock::secs();
     let mut lines = Vec::new();
     for (n, &i) in listed.iter().enumerate().skip(off).take(height) {
         let e = &s.episodes[i];
@@ -724,7 +693,7 @@ fn played(s: &PodcastScreen, e: &Episode) -> (String, Color) {
     if e.played {
         ("played".into(), FAINT)
     } else if e.half_played() {
-        (format!("at {}", clock(e.position_ms)), YELLOW)
+        (format!("at {}", minutes(e.position_ms / 1000)), YELLOW)
     } else if s.is_fresh(e) {
         ("new".into(), GREEN)
     } else {
@@ -758,7 +727,7 @@ fn on_player(d: Option<&Decision>, base: Style, w: usize) -> Vec<Span<'static>> 
 
 fn draw_details(frame: &mut Frame, area: Rect, s: &PodcastScreen, e: &Episode) {
     let w = area.width as usize;
-    let mut facts = vec![day(e.published, now()), hours(e.length_s.into())];
+    let mut facts = vec![day(e.published, clock::secs()), hours(e.length_s.into())];
     if e.size > 0 || e.file_size > 0 {
         facts.push(human_size(e.bytes()));
     }
@@ -776,7 +745,7 @@ fn draw_details(frame: &mut Frame, area: Rect, s: &PodcastScreen, e: &Episode) {
     ];
     if e.half_played() {
         let total = u64::from(e.length_s) * 1000;
-        let label = format!("stopped at {} ", clock(e.position_ms));
+        let label = format!("stopped at {} ", minutes(e.position_ms / 1000));
         let bar = w.saturating_sub(label.width());
         let done = match total {
             0 => 0,
@@ -1229,15 +1198,8 @@ mod tests {
             (hours(0), hours(20), hours(3600)),
             (String::new(), "1 min".into(), "1 h".into())
         );
-        assert_eq!(
-            (clock(1_450_000), clock(3_723_000)),
-            ("24:10".into(), "1:02:03".into())
-        );
         let nov3 = 1_793_685_600;
         assert_eq!(day(nov3, nov3), "3 Nov");
         assert_eq!(day(nov3, nov3 + 90 * 86_400), "Nov 2026");
-        assert_eq!(civil(1_709_164_800), (2024, 2, 29));
-        assert_eq!(ago(1000, 1000 + 480), "8 min ago");
-        assert_eq!(ago(2000, 1000), "just now");
     }
 }

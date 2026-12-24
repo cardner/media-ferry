@@ -12,6 +12,7 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::tags::TagInfo;
+use crate::util::clock;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS tracks (
@@ -122,16 +123,8 @@ impl Cache {
 
     fn save(&self) -> Result<()> {
         let bytes = std::fs::read(&self.local)?;
-        let tmp = self.device.with_extension("sqlite-new");
-        // synced through the handle that wrote it: Windows refuses a read-only one
-        std::fs::File::create(&tmp)
-            .and_then(|mut f| {
-                std::io::Write::write_all(&mut f, &bytes)?;
-                f.sync_all()
-            })
-            .and_then(|_| std::fs::rename(&tmp, &self.device))
-            .with_context(|| format!("saving the iPod cache to {}", self.device.display()))?;
-        Ok(())
+        crate::util::atomic::write(&self.device, &bytes)
+            .with_context(|| format!("saving the iPod cache to {}", self.device.display()))
     }
 
     /// The open connection, for other tables kept in the same file (artwork).
@@ -263,7 +256,7 @@ fn local_copy_path() -> PathBuf {
     std::env::temp_dir().join(format!(
         "media-ferry-ipod-{}-{}-{}.sqlite",
         std::process::id(),
-        now(),
+        clock::secs(),
         N.fetch_add(1, Ordering::Relaxed)
     ))
 }
@@ -271,13 +264,6 @@ fn local_copy_path() -> PathBuf {
 fn remove_local(local: &Path) {
     let _ = std::fs::remove_file(local);
     let _ = std::fs::remove_file(local.with_extension("sqlite-journal"));
-}
-
-pub fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

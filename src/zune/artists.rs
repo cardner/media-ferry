@@ -15,6 +15,7 @@ use super::artist_find::Finder;
 use super::artist_net::{Net, Pictures};
 use super::device::{self, parse_prop_list, AnyValue, Model, Session, ZuneError};
 use crate::catalog::{Catalog, FileRow};
+use crate::util::ProgressFn;
 use squirt_mtp::container::op;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -372,7 +373,7 @@ pub fn sync(
     library: &Path,
     finder: Option<&Finder>,
     cat: &mut Catalog,
-    progress: &mut dyn FnMut(&str, u64, u64),
+    progress: ProgressFn,
 ) -> Result<Report, String> {
     let mut report = Report::default();
     let (Some(serial), Some(Model::Hd)) = (device::serial_of(root), device::model(root)) else {
@@ -547,7 +548,7 @@ fn serve_round(
     offered: &[(Source, String)],
     waiting: usize,
     sent: &mut Vec<String>,
-    progress: &mut dyn FnMut(&str, u64, u64),
+    progress: ProgressFn,
 ) -> Result<(), ZuneError> {
     if !session.wants_to_look_up()? {
         return Ok(());

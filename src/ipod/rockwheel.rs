@@ -175,7 +175,7 @@ fn repoint_playlists(
     let abs_prefix = format!("/{}/", from.to_ascii_lowercase());
     let mut changed = 0;
     if let Some(dir) = crate::walkman::child_named(root, super::PLAYLISTS) {
-        for file in playlist_files(&dir) {
+        for file in storage::playlist_files(&dir) {
             let rewrite = |entry: &str| {
                 let lower = entry.to_ascii_lowercase();
                 let inner = lower
@@ -190,7 +190,7 @@ fn repoint_playlists(
             }
         }
     }
-    for file in playlist_files(old_music) {
+    for file in storage::playlist_files(old_music) {
         let Some(name) = file.file_name() else {
             continue;
         };
@@ -214,7 +214,7 @@ fn repoint_playlists(
 /// stale copy (likes wrote the new one before the move): remove it.
 fn drop_dead_playlists(old_music: &Path, new_music: &Path) -> usize {
     let mut removed = 0;
-    for file in playlist_files(old_music) {
+    for file in storage::playlist_files(old_music) {
         let Some(name) = file.file_name() else {
             continue;
         };
@@ -275,21 +275,6 @@ fn remove_empty_short_dirs(root: &Path, old_music: &Path) -> usize {
     removed
 }
 
-fn playlist_files(dir: &Path) -> Vec<std::path::PathBuf> {
-    let mut files: Vec<_> = fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            !name.starts_with('.') && storage::is_playlist(name) && p.is_file()
-        })
-        .collect();
-    files.sort();
-    files
-}
-
 /// Rewrite each entry line of `src` through `map` into `dst` (atomically).
 /// Returns true when a line changed and the file was written.
 fn rewrite_file(src: &Path, dst: &Path, map: &dyn Fn(&str) -> Option<String>) -> bool {
@@ -319,19 +304,7 @@ fn rewrite_file(src: &Path, dst: &Path, map: &dyn Fn(&str) -> Option<String>) ->
             }
         })
         .collect();
-    if !dirty {
-        return false;
-    }
-    let tmp = dst.with_extension("media-ferry-new");
-    if fs::write(&tmp, lines.join("\n"))
-        .and_then(|_| fs::rename(&tmp, dst))
-        .is_ok()
-    {
-        true
-    } else {
-        let _ = fs::remove_file(&tmp);
-        false
-    }
+    dirty && crate::util::atomic::write(dst, lines.join("\n").as_bytes()).is_ok()
 }
 
 fn remove_sidecar(file: &Path) {

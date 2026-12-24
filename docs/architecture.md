@@ -61,6 +61,18 @@ The first index is slow if every MP3 is hashed end to end, and the dashboard is 
 - `.sony-sync-serial` is written only when missing, and only with that 8-hex id, so an existing `sync.json` device is not replaced.
 - `adb-` and `mtp-` ids are left as they are.
 
+## Shared small pieces
+
+`src/util` holds what any part of the app may use. It knows nothing about players or music:
+
+- `atomic`: writes a file whole or not at all: beside the old one, flushed to the disk, then put in its place. Some writers keep their own way: the credentials (`private_file`: only the user may read them), the RockWheel cover inbox (its firmware deletes `.tmp` files), and copies of music (`copy.rs`: large, with progress);
+- `clock`: now, a file's date, the calendar. `format`: sizes, rates, times and "5 min ago";
+- `http`: every web request starts from `http::agent`, which sets the app's name and the time limits. Podcast addresses go through `podcast::http`, which also decides where a key may be sent.
+
+`src/id3.rs` reads the frames of an MP3's tag for the content keys (`keys.rs`) and the cover art (`art.rs`).
+
+Several modules fold names before they compare them, each by its own rule (`target::caseless_path`, `storage::fold_rel`, `ipod::tag_key`, `zune::library::letters_and_digits`). They are not duplicates: the rule decides which files count as the same.
+
 ## What screens are made of
 
 Every screen is drawn from the same pieces, in `src/ui`, which knows nothing about players or music:
@@ -82,7 +94,7 @@ All without live hardware or live servers:
 - the secret stores (`src/secrets.rs`): moves between the file, a keychain kept in memory and a stand-in for 1Password's `op` (`tests/fake_op.py`, needs `python3`), with refusals, hangs and lost items. Tests never touch the real ones;
 - `.env` setting account variables only;
 - ListenBrainz listen payloads and feedback parsing, and scrobble batching that keeps unsent rows;
-- how every screen looks, words and colours, at two window sizes (`src/ui/snapshot.rs`, saved in `tests/screens`). They are drawn with the clock stopped (`src/clock.rs`) and only on a Mac;
+- how every screen looks, words and colours, at two window sizes (`src/ui/snapshot.rs`, saved in `tests/screens`). They are drawn with the clock stopped (`src/util/clock.rs`) and only on a Mac;
 - the Devices screen (plugged vs saved players, sprite and list layouts, rows and pages in `src/tui/tiles.rs`) and the sprites themselves.
 
 Set `SONY_SYNC_CREDENTIALS` to a scratch path when running tests so your real credentials file is never read.

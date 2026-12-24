@@ -2,8 +2,6 @@
 //! A Japanese character takes two columns and an emoji of several characters
 //! two in all, so nothing here counts characters.
 
-use std::fmt::Display;
-
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// As much of the start of `s` as fits in `w` columns.
@@ -100,21 +98,6 @@ pub fn wrap(text: &str, w: usize) -> Vec<String> {
     lines
 }
 
-/// `1 track`, `3 tracks`; `1 match`, `3 matches`.
-pub fn plural<N: Copy + Display + PartialEq + From<u8>>(n: N, one: &str) -> String {
-    format!("{n} {}", noun(n, one))
-}
-
-/// The word alone, for a number with a style of its own.
-pub fn noun<N: PartialEq + From<u8>>(n: N, one: &str) -> String {
-    let end = match one {
-        _ if n == N::from(1) => "",
-        _ if one.ends_with("ch") => "es",
-        _ => "s",
-    };
-    format!("{one}{end}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,12 +165,5 @@ mod tests {
                 assert_eq!(kept(&lines.concat()), kept(s), "nothing is lost");
             }
         }
-    }
-
-    #[test]
-    fn counts_as_people_do() {
-        assert_eq!(plural(1u32, "track"), "1 track");
-        assert_eq!(plural(0usize, "track"), "0 tracks");
-        assert_eq!(plural(2u64, "match"), "2 matches");
     }
 }

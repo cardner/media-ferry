@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 
 use super::artwork::{embedded_image, folder_image, ARTWORK_DIR};
+use crate::util::{clock, ProgressFn};
 
 /// format id -> (width, height, row pixels). What iTunes writes for music on a
 /// Classic: 1061 (lists; 55×55 in 56-pixel rows), 1055 (Now Playing) and 1060
@@ -529,14 +530,6 @@ fn dir_of(p: &str) -> &str {
     p.rsplit_once('/').map(|(d, _)| d).unwrap_or("")
 }
 
-fn mtime_secs(md: &fs::Metadata) -> i64 {
-    md.modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
 fn source_bytes(root: &Path, src: &str) -> Option<Vec<u8>> {
     let (kind, rel) = src.split_once(':')?;
     let full = root.join(rel);
@@ -569,7 +562,7 @@ pub fn build(
     tracks: &[ArtTrack],
     db: &Connection,
     write: bool,
-    progress: &mut dyn FnMut(&str, u64, u64),
+    progress: ProgressFn,
 ) -> Result<ArtResult> {
     let mut res = ArtResult::default();
     let cache = ArtCache::new(db)?;
@@ -657,7 +650,7 @@ pub fn build(
             res.without_art.push(dir.to_string());
             continue;
         };
-        let (size, mtime) = (md.len(), mtime_secs(&md));
+        let (size, mtime) = (md.len(), clock::modified(&md).as_secs() as i64);
         let cached = cache
             .source(dir)
             .filter(|c| c.source == src && super::unchanged_stat(c.size, c.mtime, size, mtime));
@@ -873,13 +866,7 @@ pub fn write_artwork_db(root: &Path, data: &[u8]) -> std::io::Result<()> {
     if path.is_file() {
         fs::copy(&path, dir.join("ArtworkDB.prev"))?;
     }
-    let tmp = dir.join("ArtworkDB.walkman-sync-new");
-    {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(data)?;
-        f.sync_all()?;
-    }
-    fs::rename(&tmp, &path)
+    crate::util::atomic::write(&path, data)
 }
 
 #[cfg(test)]

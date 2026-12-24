@@ -11,8 +11,8 @@ use serde_json::{json, Value};
 
 use crate::credentials::Credentials;
 use crate::likes::{track_key, TrackMeta};
+use crate::util::http;
 
-const USER_AGENT: &str = concat!("media-ferry/", env!("CARGO_PKG_VERSION"));
 const MIN_INTERVAL: f64 = 0.1;
 const FEEDBACK_PAGE: usize = 1000;
 /// `MAX_ITEMS_PER_GET` for stats and listens.
@@ -138,15 +138,13 @@ impl ListenBrainz {
         let mut last_err = LbError("ListenBrainz request failed".into());
         for attempt in 0..5u32 {
             self.throttle();
+            let agent = http::agent(Duration::from_secs(30)).build();
             let mut req = if body.is_some() {
-                ureq::post(&url)
+                agent.post(&url)
             } else {
-                ureq::get(&url)
+                agent.get(&url)
             };
-            req = req
-                .set("User-Agent", USER_AGENT)
-                .set("Authorization", &format!("Token {}", self.token))
-                .timeout(Duration::from_secs(30));
+            req = req.set("Authorization", &format!("Token {}", self.token));
             for (k, v) in query {
                 req = req.query(k, v);
             }

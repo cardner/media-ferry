@@ -24,6 +24,7 @@ use super::objects::Link;
 use crate::catalog::Catalog;
 use crate::likes::ScrobbleEntry;
 use crate::sync::SyncResult;
+use crate::util::clock;
 
 /// Use Count: plays, all told.
 pub const USE_COUNT: u16 = 0xDC91;
@@ -97,13 +98,6 @@ pub fn new_plays(
     out
 }
 
-fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
 /// Queues the plays since the last sync and records today's counts.
 pub fn record_plays(
     session: &mut Session,
@@ -119,7 +113,7 @@ pub fn record_plays(
         }
     };
     let seen = cat.zune_plays(serial);
-    let entries = new_plays(&tracks, seen.as_ref(), now());
+    let entries = new_plays(&tracks, seen.as_ref(), clock::secs());
     let path = log_path(serial);
     if let Err(e) = crate::ipod::scrobble::append(&path, LOG_HEADER, &entries) {
         // keep the old counts, so these plays are found again next time

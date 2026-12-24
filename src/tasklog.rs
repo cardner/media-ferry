@@ -5,7 +5,9 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::util::clock;
+use crate::util::format::civil;
 
 pub const KEEP: usize = 30;
 
@@ -15,18 +17,8 @@ pub fn dir() -> PathBuf {
 
 /// `YYYY-MM-DD HHMMSS` (UTC) for a Unix time.
 pub fn stamp(secs: u64) -> String {
-    let days = (secs / 86_400) as i64;
+    let (y, m, d) = civil(secs as i64);
     let rem = secs % 86_400;
-    // days since 1970-01-01 to a civil date (H. Hinnant's algorithm)
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
     format!(
         "{y:04}-{m:02}-{d:02} {:02}{:02}{:02}",
         rem / 3600,
@@ -90,10 +82,7 @@ pub fn save_in(dir: &Path, title: &str, lines: &[String], now: u64) -> io::Resul
 
 /// Saves a finished task's log in [`dir`].
 pub fn save(title: &str, lines: &[String]) -> io::Result<PathBuf> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let now = clock::now().as_secs();
     save_in(&dir(), title, lines, now)
 }
 

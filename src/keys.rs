@@ -4,6 +4,8 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+use crate::id3::{self, Frames};
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tags {
     pub artist: String,
@@ -315,9 +317,9 @@ fn set_field(tags: &mut Tags, name: &str, value: &str) {
 
 fn mp3_enrich(file: &mut File) -> Option<Enrichment> {
     let mut tags = Tags::default();
-    let start = id3v2_len(file)?;
+    let start = id3::len(file)?;
     if start > 0 {
-        parse_id3(file, start, &mut tags);
+        parse_id3(file, &mut tags);
     }
     let total = file.seek(SeekFrom::End(0)).ok()?;
     let mut end = total;
@@ -415,67 +417,12 @@ fn xing_or_length(
     (frames, bytes)
 }
 
-fn id3v2_len(file: &mut File) -> Option<u64> {
-    file.seek(SeekFrom::Start(0)).ok()?;
-    let mut head = [0u8; 10];
-    file.read_exact(&mut head).ok()?;
-    if &head[0..3] != b"ID3" {
-        file.seek(SeekFrom::Start(0)).ok()?;
-        return Some(0);
-    }
-    Some(10 + syncsafe(&head[6..10]) as u64)
-}
-
-fn parse_id3(file: &mut File, tag_len: u64, tags: &mut Tags) {
-    if tag_len < 10 {
+fn parse_id3(file: &mut File, tags: &mut Tags) {
+    let Some(mut frames) = Frames::read(file, usize::MAX) else {
         return;
-    }
-    if file.seek(SeekFrom::Start(0)).is_err() {
-        return;
-    }
-    let mut head = [0u8; 10];
-    if file.read_exact(&mut head).is_err() {
-        return;
-    }
-    let major = head[3];
-    let flags = head[5];
-    let size = syncsafe(&head[6..10]) as usize;
-    let mut body = vec![0u8; size];
-    if file.read_exact(&mut body).is_err() {
-        return;
-    }
-    let mut offset = 0usize;
-    if flags & 0x40 != 0 && body.len() >= 4 {
-        offset = if major == 4 {
-            syncsafe(&body[0..4]) as usize
-        } else {
-            4 + u32::from_be_bytes(body[0..4].try_into().unwrap_or([0; 4])) as usize
-        };
-    }
-    let (id_len, size_len) = if major == 2 { (3, 3) } else { (4, 4) };
-    while offset + id_len + size_len <= body.len() {
-        let frame_id = match std::str::from_utf8(&body[offset..offset + id_len]) {
-            Ok(s) => s.to_string(),
-            Err(_) => break,
-        };
-        if frame_id.as_bytes().iter().all(|&b| b == 0) {
-            break;
-        }
-        let raw = &body[offset + id_len..offset + id_len + size_len];
-        let frame_size = if major == 4 {
-            syncsafe(raw) as usize
-        } else if size_len == 3 {
-            ((raw[0] as usize) << 16) | ((raw[1] as usize) << 8) | raw[2] as usize
-        } else {
-            u32::from_be_bytes(raw.try_into().unwrap_or([0; 4])) as usize
-        };
-        offset += id_len + size_len + if major == 2 { 0 } else { 2 };
-        if offset + frame_size > body.len() || frame_size == 0 {
-            break;
-        }
-        let payload = &body[offset..offset + frame_size];
-        offset += frame_size;
-        let field = match frame_id.as_str() {
+    };
+    while let Some((name, payload)) = frames.next_frame() {
+        let field = match name {
             "TPE1" | "TP1" => "artist",
             "TIT2" | "TT2" => "title",
             "TALB" | "TAL" => "album",
@@ -540,16 +487,6 @@ fn decode_utf16(bytes: &[u8], bom: bool) -> String {
         })
         .collect();
     String::from_utf16_lossy(&units)
-}
-
-fn syncsafe(bytes: &[u8]) -> u32 {
-    if bytes.len() < 4 {
-        return 0;
-    }
-    ((bytes[0] as u32 & 0x7f) << 21)
-        | ((bytes[1] as u32 & 0x7f) << 14)
-        | ((bytes[2] as u32 & 0x7f) << 7)
-        | (bytes[3] as u32 & 0x7f)
 }
 
 fn remaining(file: &mut File, offset: u64) -> Option<u64> {
@@ -890,7 +827,7 @@ fn aac_key(file: &mut File) -> Option<String> {
     if n >= 8 && &magic[4..8] == b"ftyp" {
         return mp4_key(file);
     }
-    let start = id3v2_len(file)?;
+    let start = id3::len(file)?;
     let total = file.seek(SeekFrom::End(0)).ok()?;
     let length = total.saturating_sub(start);
     if length < 7 {

@@ -4,8 +4,6 @@
 
 use std::time::Duration;
 
-/// Names no person or computer.
-pub const USER_AGENT: &str = concat!("MediaFerry/", env!("CARGO_PKG_VERSION"));
 const MAX_REDIRECTS: usize = 10;
 
 /// `https://example.com/…`: enough to recognise, without the parts that can
@@ -72,15 +70,7 @@ fn describe(err: &ureq::Transport) -> String {
 /// (30 s with nothing arriving) ends it, as an episode can take long.
 /// 304 and 416 come back as responses; other failures as a message.
 pub fn get(url: &str, headers: &[(&str, &str)], total: Option<Duration>) -> Result<Got, String> {
-    let mut agent = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout_connect(Duration::from_secs(15))
-        .timeout_read(Duration::from_secs(30))
-        .timeout_write(Duration::from_secs(30));
-    if let Some(total) = total {
-        agent = agent.timeout(total);
-    }
-    let agent = agent.build();
+    let agent = crate::util::http::agent(total).redirects(0).build();
     let mut at = url::Url::parse(url).map_err(|_| "that is not a web address")?;
     let origin = at.origin();
     let mut permanent = true;
@@ -89,10 +79,7 @@ pub fn get(url: &str, headers: &[(&str, &str)], total: Option<Duration>) -> Resu
         if !matches!(at.scheme(), "http" | "https") {
             return Err("it leads to something that is not a web address".into());
         }
-        let mut req = agent
-            .get(at.as_str())
-            .set("User-Agent", USER_AGENT)
-            .set("Accept-Encoding", "identity");
+        let mut req = agent.get(at.as_str()).set("Accept-Encoding", "identity");
         for (k, v) in headers {
             // a key is for the server it was meant for, not where that leads
             if at.origin() == origin || !k.contains("Auth") {

@@ -14,6 +14,7 @@
 
 use crate::storage;
 use crate::sync::AppConfig;
+use crate::util::ProgressFn;
 use crate::walkman;
 use std::process::Command;
 
@@ -83,7 +84,7 @@ pub struct EjectResult {
 }
 
 /// Eject every volume. Runs external tools; call from a background task.
-pub fn eject_volumes(volumes: &[Volume], progress: &mut dyn FnMut(&str, u64, u64)) -> EjectResult {
+pub fn eject_volumes(volumes: &[Volume], progress: ProgressFn) -> EjectResult {
     let total = volumes.len() as u64;
     let mut logs = Vec::new();
     let mut ok = true;
@@ -318,11 +319,7 @@ fn whole_disk(device: &str) -> String {
         .unwrap_or_else(|| device.to_string())
 }
 
-fn eject_linux(
-    volumes: &[Volume],
-    progress: &mut dyn FnMut(&str, u64, u64),
-    logs: &mut Vec<String>,
-) -> bool {
+fn eject_linux(volumes: &[Volume], progress: ProgressFn, logs: &mut Vec<String>) -> bool {
     let table = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
     let mounts = parse_proc_mounts(&table);
     let total = volumes.len() as u64;

@@ -13,7 +13,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 struct Sink {
     file: Mutex<Option<File>>,
@@ -52,10 +52,7 @@ pub fn enabled() -> bool {
 
 fn write(name: &str, ms: Option<f64>, rows: Option<u64>) {
     let Some(sink) = sink() else { return };
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
+    let now = crate::util::clock::ms();
     let thread = std::thread::current();
     let thread = thread.name().unwrap_or("worker");
     let ms = ms.map(|m| format!("{m:.2}")).unwrap_or_else(|| "-".into());

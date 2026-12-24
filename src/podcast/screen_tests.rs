@@ -26,7 +26,7 @@ fn setup() -> Setup {
         .follow("https://tide.example/rss", "The Tide")
         .unwrap();
     for p in &mut store.podcasts {
-        p.checked = now() - 480;
+        p.checked = clock::secs() - 480;
         p.author = "Dara Finch".into();
     }
     let path = dir.path().join("c.sqlite");
@@ -39,7 +39,7 @@ fn setup() -> Setup {
                 url: format!("https://x.example/{n}.mp3"),
                 title: format!("Episode {n}"),
                 description: "An evening in the old customs house. ".repeat(12),
-                published: now() - (6 - n) * DAY,
+                published: clock::secs() - (6 - n) * DAY,
                 length_s: 3000,
                 size: 1 << 20,
             })
@@ -371,7 +371,7 @@ fn new_episodes_gather_until_their_podcast_is_opened() {
         guid: "g6".into(),
         url: "https://x.example/6.mp3".into(),
         title: "Episode 6".into(),
-        published: now(),
+        published: clock::secs(),
         length_s: 60,
         ..Default::default()
     }];
@@ -379,11 +379,11 @@ fn new_episodes_gather_until_their_podcast_is_opened() {
         guid: format!("g{n}"),
         url: format!("https://x.example/{n}.mp3"),
         title: format!("Episode {n}"),
-        published: now() - (6 - n) * DAY,
+        published: clock::secs() - (6 - n) * DAY,
         ..Default::default()
     }));
     t.s.catalog
-        .merge_podcast_episodes(&id, &items, now() + 5)
+        .merge_podcast_episodes(&id, &items, clock::secs() + 5)
         .unwrap();
     t.s.reload();
     assert_eq!(t.s.new_in(&id), 1);
@@ -558,7 +558,7 @@ fn the_add_box_says_who_is_searched_and_who_failed() {
 #[test]
 fn screens_look_podcasts() {
     use crate::ui::snapshot::{check, LARGE, SMALL};
-    let _clock = crate::clock::stop();
+    let _clock = crate::util::clock::stop();
     let both = |name: &str, s: &PodcastScreen| {
         for size in [SMALL, LARGE] {
             check(name, size, |f| {

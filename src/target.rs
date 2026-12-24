@@ -206,11 +206,11 @@ fn same(a: &Path, b: &Path) -> bool {
     }
     match (file_id(a), file_id(b)) {
         (Some(a), Some(b)) => a == b,
-        _ => cfg!(any(windows, target_os = "macos")) && fold(a) == fold(b),
+        _ => cfg!(any(windows, target_os = "macos")) && caseless_path(a) == caseless_path(b),
     }
 }
 
-fn fold(path: &Path) -> String {
+fn caseless_path(path: &Path) -> String {
     let name: String = path.to_string_lossy().nfc().collect();
     name.to_lowercase()
 }
@@ -233,7 +233,7 @@ fn same_volume(a: &Path, b: &Path) -> bool {
     match (file_id(a), file_id(b)) {
         (Some(a), Some(b)) => a.0 == b.0,
         _ => {
-            let drive = |p: &Path| p.components().next().map(|c| fold(Path::new(&c)));
+            let drive = |p: &Path| p.components().next().map(|c| caseless_path(Path::new(&c)));
             drive(a) == drive(b)
         }
     }

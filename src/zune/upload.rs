@@ -23,6 +23,7 @@ use crate::catalog::{self, Catalog, FileRow, ZuneObject};
 use crate::ipod::tags;
 use crate::storage;
 use crate::sync::SyncResult;
+use crate::util::ProgressFn;
 
 /// One library file to put on the Zune.
 #[derive(Debug, Clone, Default)]
@@ -248,7 +249,7 @@ pub fn run(
     lossless: bool,
     cat: &mut Catalog,
     work: &Work,
-    progress: &mut dyn FnMut(&str, u64, u64),
+    progress: ProgressFn,
 ) -> SyncResult {
     let mut result = SyncResult::default();
     let Some(serial) = device::serial_of(root).map(str::to_string) else {
@@ -318,7 +319,7 @@ fn converter_for(
     lossless: bool,
     cat: &Catalog,
     result: &mut SyncResult,
-    progress: &mut dyn FnMut(&str, u64, u64),
+    progress: ProgressFn,
 ) -> Option<Converter> {
     let any = work
         .uploads
@@ -380,7 +381,7 @@ pub fn apply<L: super::objects::Link>(
     converter: Option<&Converter>,
     cat: &mut Catalog,
     result: &mut SyncResult,
-    progress: &mut dyn FnMut(&str, u64, u64),
+    progress: ProgressFn,
 ) {
     let handle_of = |table: &HashMap<u32, ZuneObject>, rel: &str| {
         let key = storage::fold_rel(rel);

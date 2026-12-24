@@ -13,7 +13,7 @@ use super::theme::{
     bold, chosen, fg, AMBER, AMBER_SOFT, CAP, FAINT, GROUP, INK, LINE, LOGO, MUTED, RED, RULE, SEP,
     TEXT, YELLOW,
 };
-use crate::clock;
+use crate::util::clock;
 
 // ---------------------------------------------------------------- keys
 

@@ -28,7 +28,6 @@ use crate::art::{self, ArtRaster};
 use crate::audiomuse;
 use crate::badge;
 use crate::catalog;
-use crate::clock;
 use crate::credentials::{Credentials, Moved};
 use crate::eject;
 use crate::ferry;
@@ -42,12 +41,14 @@ use crate::settings;
 use crate::sprites;
 use crate::storage;
 use crate::sync::{self, AppConfig, ScanReport};
-use crate::ui::text::{cut, cut_start, pad, pad_left, plural};
+use crate::ui::text::{cut, cut_start, pad, pad_left};
 use crate::ui::theme::{
     self, bold, fg, terminal, AMBER, FAINT, GREEN, GROUP, LINE, MUTED, RED, TEXT, YELLOW,
 };
 use crate::ui::widgets::{self, keycap, share, Form};
 use crate::update;
+use crate::util::format::{self, plural};
+use crate::util::{clock, ProgressFn};
 use crate::walkman::{self, DetectedDevice};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -534,7 +535,7 @@ impl App {
 
     fn spawn<F>(&mut self, title: &str, work: F)
     where
-        F: FnOnce(&mut dyn FnMut(&str, u64, u64)) -> TaskResult + Send + 'static,
+        F: FnOnce(ProgressFn) -> TaskResult + Send + 'static,
     {
         if self.busy {
             return;
@@ -2300,7 +2301,7 @@ impl App {
         let question = format!(
             "Install Media Ferry {}? It is a download of {}.",
             new.version,
-            walkman::human_size(new.size)
+            format::human_size(new.size)
         );
         self.ask(&question, ConfirmAction::InstallUpdate);
         let keychain = self.config.credentials.place.store == Store::Keychain;
@@ -3055,13 +3056,13 @@ fn eta_label(p: &Progress) -> Option<(String, Color)> {
     let Some(secs) = displayed_eta_secs(p) else {
         return Some(("estimating…".into(), FAINT));
     };
-    Some((walkman::human_eta_display(secs), AMBER))
+    Some((format::human_eta_display(secs), AMBER))
 }
 
 fn rate_label(p: &Progress) -> Option<String> {
     let rate = blended_rate(p).filter(|b| *b > 0.0)?;
     match p.unit {
-        ProgressUnit::Bytes if rate > 512.0 => Some(walkman::human_rate(rate)),
+        ProgressUnit::Bytes if rate > 512.0 => Some(format::human_rate(rate)),
         ProgressUnit::Count if rate >= 10.0 => Some(format!("{rate:.0}/s")),
         ProgressUnit::Count if rate >= 0.05 => Some(format!("{rate:.1}/s")),
         _ => None,
@@ -3076,8 +3077,8 @@ fn meter_label(p: &Progress) -> String {
     let amounts = match p.unit {
         ProgressUnit::Bytes => format!(
             "{} / {}",
-            walkman::human_size(p.done),
-            walkman::human_size(p.total)
+            format::human_size(p.done),
+            format::human_size(p.total)
         ),
         ProgressUnit::Count => format!("{} / {}", p.done, p.total),
     };
@@ -3104,10 +3105,7 @@ fn tagged_line(raw: &str) -> Line<'static> {
     ])
 }
 
-fn dest_scan_report(
-    config: &mut AppConfig,
-    progress: &mut dyn FnMut(&str, u64, u64),
-) -> ScanReport {
+fn dest_scan_report(config: &mut AppConfig, progress: ProgressFn) -> ScanReport {
     progress("Detecting Walkman...", 0, 0);
     let _ = config.refresh_drives();
     sync::build_scan_report(config, sync::ScanOpts::BEFORE_SYNC, progress)
@@ -3222,7 +3220,7 @@ fn version_value(app: &App) -> String {
         _ if updates.checking() => "checking…".into(),
         _ if updates.checked_at() == 0 => "not checked yet".into(),
         _ => {
-            let when = catalog::format_age(updates.checked_at() as f64);
+            let when = format::ago_short(updates.checked_at() as f64);
             format!("up to date · checked {when}")
         }
     };
@@ -3311,7 +3309,7 @@ fn indexed(app: &App, kind: &str) -> Option<(u64, f64)> {
 
 fn index_value(app: &App, kind: &str) -> String {
     match indexed(app, kind) {
-        Some((songs, at)) => format!("{} tracks, {}", grouped(songs), catalog::format_age(at)),
+        Some((songs, at)) => format!("{} tracks, {}", grouped(songs), format::ago_short(at)),
         None => "never".into(),
     }
 }
@@ -3616,7 +3614,7 @@ fn settings_value(app: &App, kind: &str) -> String {
         }
         "version" => version_value(app),
         "update_install" => app.updates.available().map_or(String::new(), |new| {
-            format!("{} · {}", new.version, walkman::human_size(new.size))
+            format!("{} · {}", new.version, format::human_size(new.size))
         }),
         "update_restart" => app.updates.replaced.clone().unwrap_or_default(),
         "update_notes" => app
@@ -3626,7 +3624,7 @@ fn settings_value(app: &App, kind: &str) -> String {
         "update_now" if app.updates.checking() => "checking…".into(),
         "update_now" => match app.updates.checked_at() {
             0 => "never".into(),
-            at => format!("last {}", catalog::format_age(at as f64)),
+            at => format!("last {}", format::ago_short(at as f64)),
         },
         "update_check" => if app.config.settings.update_check {
             "on"
@@ -3936,13 +3934,13 @@ fn storage_line<'a>(
         if used == 0 {
             "  —".to_string()
         } else {
-            format!("  {}", walkman::human_size(used))
+            format!("  {}", format::human_size(used))
         }
     } else {
         format!(
             "  {} / {}",
-            walkman::human_size(used),
-            walkman::human_size(total)
+            format::human_size(used),
+            format::human_size(total)
         )
     };
     if let Some(n) = files {
@@ -4085,7 +4083,7 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
         },
         Line::from(vec![
             Span::raw("Source    "),
-            Span::styled(walkman::human_size(source_bytes), bold(TEXT)),
+            Span::styled(format::human_size(source_bytes), bold(TEXT)),
             Span::raw(format!("   {}", plural(albums, "album"))),
         ]),
         Line::from(vec![
@@ -4295,7 +4293,7 @@ impl PodcastNote {
             rows.push(PreviewRow {
                 sign,
                 name: format!("{} · {}", e.title, s.title_of(&e.show)),
-                count: walkman::human_size(d.bytes),
+                count: format::human_size(d.bytes),
                 why: d.why.text().into(),
             });
         }
@@ -4351,7 +4349,7 @@ impl PodcastNote {
                 if self.synced { "" } else { " (not synced yet)" },
                 self.add.len(),
                 self.remove.len(),
-                walkman::human_size(self.add_bytes)
+                format::human_size(self.add_bytes)
             ),
             color: AMBER,
             rows,
@@ -4436,7 +4434,7 @@ fn music_change_lines(app: &App) -> Vec<Line<'static>> {
     let net = format!(
         "net {}{} ({}{})",
         if net_size >= 0 { "+" } else { "−" },
-        walkman::human_size(net_size.unsigned_abs()),
+        format::human_size(net_size.unsigned_abs()),
         if net >= 0 { "+" } else { "" },
         plural(net, "album")
     );
@@ -4457,11 +4455,11 @@ fn music_change_lines(app: &App) -> Vec<Line<'static>> {
             if budget > 0 {
                 format!(
                     "{} of {} · {net}",
-                    walkman::human_size(planned),
-                    walkman::human_size(budget)
+                    format::human_size(planned),
+                    format::human_size(budget)
                 )
             } else {
-                format!("{} · {net}", walkman::human_size(planned))
+                format!("{} · {net}", format::human_size(planned))
             },
             fg(MUTED),
         ),
@@ -4474,7 +4472,7 @@ fn music_change_lines(app: &App) -> Vec<Line<'static>> {
         lines.push(Line::from(Span::styled(
             format!(
                 "OVERFLOW short {}",
-                walkman::human_size(planned.saturating_sub(budget))
+                format::human_size(planned.saturating_sub(budget))
             ),
             bold(RED),
         )));
@@ -4731,7 +4729,7 @@ fn preview_from(
                 "{}  +{} · {}",
                 if chosen { "Newly chosen" } else { "Added" },
                 plural(new_n, "track"),
-                walkman::human_size(new_b)
+                format::human_size(new_b)
             ),
             color: AMBER,
             rows: new_rows,
@@ -4756,7 +4754,7 @@ fn preview_from(
             title: format!(
                 "Pulled in by playlists  +{} · {}",
                 plural(n, "track"),
-                walkman::human_size(b)
+                format::human_size(b)
             ),
             color: AMBER,
             rows,
@@ -4807,7 +4805,7 @@ fn preview_from(
                     "Removed"
                 },
                 plural(n, "track"),
-                walkman::human_size(b)
+                format::human_size(b)
             ),
             color: RED,
             rows,
@@ -4833,7 +4831,7 @@ fn preview_from(
         name: format!(
             "{} already on the player stay as they are ({})",
             plural(diff.unchanged, "file"),
-            walkman::human_size(diff.unchanged_bytes)
+            format::human_size(diff.unchanged_bytes)
         ),
         count: String::new(),
         why: String::new(),
@@ -5335,7 +5333,7 @@ fn device_card_lines(entry: &DeviceEntry, width: usize) -> Vec<Line<'static>> {
             if d.total > 0 {
                 let used = share(d.total.saturating_sub(d.free), d.total);
                 space = widgets::bar(&[(used, dim)], 8, dim);
-                let free = format!(" {} free", walkman::human_size(d.free));
+                let free = format!(" {} free", format::human_size(d.free));
                 space.push(Span::styled(free, fg(dim)));
             }
             (mount, space)
@@ -5790,7 +5788,7 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         }),
     ];
     title_spans.push(Span::styled(
-        format!("{} elapsed", walkman::human_elapsed(elapsed_secs(&p))),
+        format!("{} elapsed", format::human_elapsed(elapsed_secs(&p))),
         fg(MUTED),
     ));
     if let Some((text, color)) = &eta {
@@ -5809,18 +5807,18 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         let overflow = p.dest_projected > p.dest_total;
         let mut title = vec![
             Span::raw(" dest  "),
-            Span::styled(walkman::human_size(current), bold(GREEN)),
+            Span::styled(format::human_size(current), bold(GREEN)),
         ];
         if p.dest_projected != current {
             title.push(Span::raw("  →  "));
             title.push(Span::styled(
-                walkman::human_size(p.dest_projected.min(p.dest_total)),
+                format::human_size(p.dest_projected.min(p.dest_total)),
                 fg(if overflow { RED } else { theme::COMING }),
             ));
             title.push(Span::raw(" after"));
         }
         title.push(Span::raw("  /  "));
-        title.push(Span::styled(walkman::human_size(p.dest_total), fg(FAINT)));
+        title.push(Span::styled(format::human_size(p.dest_total), fg(FAINT)));
         if overflow {
             title.push(Span::styled("  OVERFLOW", bold(RED)));
         }
@@ -5849,7 +5847,7 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         let loader = Line::from(vec![
             Span::styled(format!(" {spin}  {msg}  "), bold(AMBER)),
             Span::styled(
-                format!("{} elapsed", walkman::human_elapsed(elapsed_secs(&p))),
+                format!("{} elapsed", format::human_elapsed(elapsed_secs(&p))),
                 fg(FAINT),
             ),
         ]);

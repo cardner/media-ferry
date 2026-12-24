@@ -13,10 +13,10 @@ use serde_json::Value;
 use crate::credentials::Credentials;
 use crate::likes::{Entry, LibraryIndex};
 use crate::sync::AppConfig;
+use crate::util::http;
 
 const CLIENT: &str = "media-ferry";
 const API_VERSION: &str = "1.16.1";
-const USER_AGENT: &str = "media-ferry/navidrome";
 const MAX_TRACKS: usize = 5000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -65,10 +65,7 @@ fn encode(value: &str) -> String {
 }
 
 fn new_salt() -> String {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let nanos = crate::util::clock::now().as_nanos();
     let digest = md5::compute(format!("{nanos}:{}", std::process::id()));
     format!("{digest:x}")[..12].to_string()
 }
@@ -142,12 +139,9 @@ fn response(body: &str) -> Result<Value, ApiError> {
 }
 
 fn get(url: &str) -> Result<Value, ApiError> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(60))
-        .build();
-    let body = agent
+    let body = http::agent(Duration::from_secs(60))
+        .build()
         .get(url)
-        .set("User-Agent", USER_AGENT)
         .call()
         .map_err(|e| match e {
             ureq::Error::Status(code, _) => api_error(true, format!("HTTP {code}")),

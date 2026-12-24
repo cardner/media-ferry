@@ -17,6 +17,8 @@ use lofty::mp4::{Mp4Codec, Mp4File};
 use lofty::tag::{Accessor, ItemKey, Tag};
 use serde::{Deserialize, Serialize};
 
+use crate::id3::syncsafe;
+
 /// The iPod's sub-type: which firmware lists its music, and so where the
 /// music goes and whether an iTunesDB is written.
 ///
@@ -325,7 +327,6 @@ pub fn release_time(path: &Path) -> Option<i64> {
     let mut f = File::open(path).ok()?;
     let mut head = [0u8; 10];
     f.read_exact(&mut head).ok()?;
-    let syncsafe = |b: &[u8]| b.iter().fold(0u32, |n, b| n << 7 | u32::from(b & 0x7F));
     // not one whose frames are scrambled or that has an extended header
     if &head[..3] != b"ID3" || !(3..=4).contains(&head[3]) || head[5] & 0xC0 != 0 {
         return None;

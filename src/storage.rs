@@ -6,10 +6,11 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use unicode_normalization::UnicodeNormalization;
 
+use crate::util::clock;
 use crate::walkman;
 
 pub const AUDIO_EXT: &[&str] = &[
@@ -64,6 +65,22 @@ pub fn is_playlist(name: &str) -> bool {
     }
     let lower = name.to_ascii_lowercase();
     PLAYLIST_EXT.iter().any(|e| lower.ends_with(e))
+}
+
+/// The playlists right inside `dir`, by name; none when it cannot be read.
+pub fn playlist_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            !name.starts_with('.') && is_playlist(name) && p.is_file()
+        })
+        .collect();
+    files.sort();
+    files
 }
 
 pub fn is_ignored_dir(name: &str) -> bool {
@@ -244,6 +261,8 @@ pub fn norm(path: &str) -> String {
     }
 }
 
+/// Comparison key for a path on this computer: Windows ignores case and the
+/// kind of slash.
 pub fn fold_path(path: &str) -> String {
     let p = PathBuf::from(path);
     #[cfg(windows)]
@@ -605,12 +624,7 @@ fn walk_fs(root: &str, dest: bool, keep: FileKeep) -> Vec<(String, u64, f64)> {
                 let Ok(meta) = item.metadata() else {
                     continue;
                 };
-                let mtime = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs_f64())
-                    .unwrap_or(0.0);
+                let mtime = clock::modified(&meta).as_secs_f64();
                 entries.push((rel, meta.len(), mtime));
             }
         }
@@ -660,14 +674,6 @@ fn list_dir(path: &Path) -> Option<Vec<fs::DirEntry>> {
     None
 }
 
-fn mtime_secs(meta: &fs::Metadata) -> f64 {
-    meta.modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0)
-}
-
 /// Seconds a folder's time must be older than the walk to be saved. FAT and
 /// SMB keep times to 2 s, so a file added just after the folder was read
 /// could leave the time unchanged.
@@ -705,10 +711,7 @@ pub fn walk_source_dirs(
     if !root_meta.is_dir() {
         return out;
     }
-    let started = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0);
+    let started = clock::now().as_secs_f64();
     // saved subfolders of each saved folder: (folded rel, rel)
     let mut children: std::collections::HashMap<&str, Vec<(String, String)>> =
         std::collections::HashMap::new();
@@ -729,7 +732,7 @@ pub fn walk_source_dirs(
         root_path.to_path_buf(),
         String::new(),
         String::new(),
-        mtime_secs(&root_meta),
+        clock::modified(&root_meta).as_secs_f64(),
     )];
     // A share answers a few requests at once; more only queue on the server.
     let threads = if is_network_fs(root) { 8 } else { 0 };
@@ -780,7 +783,9 @@ pub fn walk_source_dirs(
                     // each folder reads its own time, in parallel, rather than
                     // its parent reading every child's one after another
                     let mtime = if mtime < 0.0 {
-                        fs::metadata(&path).map(|m| mtime_secs(&m)).unwrap_or(0.0)
+                        fs::metadata(&path)
+                            .map(|m| clock::modified(&m).as_secs_f64())
+                            .unwrap_or(0.0)
                     } else {
                         mtime
                     };
@@ -871,7 +876,11 @@ pub fn walk_source_dirs(
                                 continue;
                             }
                             match item.metadata() {
-                                Ok(meta) => visit.files.push((rel, meta.len(), mtime_secs(&meta))),
+                                Ok(meta) => visit.files.push((
+                                    rel,
+                                    meta.len(),
+                                    clock::modified(&meta).as_secs_f64(),
+                                )),
                                 Err(_) => visit.unreadable.push(fold_rel(&rel)),
                             }
                         }
@@ -994,17 +1003,8 @@ pub fn local_file(path: &str) -> Option<PathBuf> {
 }
 
 pub fn now_mtime(path: &str) -> f64 {
-    fs::metadata(path)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs_f64())
-        .unwrap_or_else(|| {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0)
-        })
+    let at = fs::metadata(path).map_or_else(|_| clock::now(), |m| clock::modified(&m));
+    at.as_secs_f64()
 }
 
 fn adb_bin() -> String {
@@ -1428,10 +1428,7 @@ impl Drop for TempPath {
 
 #[cfg(windows)]
 fn powershell_file(script: &str) -> Option<String> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let nanos = clock::now().as_nanos();
     let path = std::env::temp_dir().join(format!(
         "media-ferry-mtp-{}-{nanos}.ps1",
         std::process::id()
@@ -1903,7 +1900,7 @@ mod tests {
             "Fnn leftovers stay untouched: {unwanted:?}"
         );
     }
-    use crate::walkman;
+    use crate::util::format;
 
     #[test]
     fn parse_mtp_listing_splits_internal_and_sd() {
@@ -1975,7 +1972,7 @@ Filesystem     512-blocks      Used Available Capacity Mounted on
         let (total, free) = parse_df_p(internal).unwrap();
         assert_eq!(total, 53_521_575_936);
         assert_eq!(free, 45_753_921_536);
-        assert_eq!(walkman::human_size(total), "49.85 GB");
+        assert_eq!(format::human_size(total), "49.85 GB");
 
         let sd = "\
 Filesystem     512-blocks      Used Available Capacity Mounted on
@@ -1983,7 +1980,7 @@ Filesystem     512-blocks      Used Available Capacity Mounted on
 ";
         let (total, _) = parse_df_p(sd).unwrap();
         assert_eq!(total, 1_025_289_224_192);
-        assert_eq!(walkman::human_size(total), "954.88 GB");
+        assert_eq!(format::human_size(total), "954.88 GB");
     }
 
     #[test]

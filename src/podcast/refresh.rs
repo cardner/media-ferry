@@ -4,9 +4,10 @@ use std::collections::VecDeque;
 use std::sync::{mpsc, Mutex};
 
 use super::feed::{self, Fetched};
+use super::http;
 use super::store::{Podcast, Store};
-use super::{http, now};
 use crate::catalog::Catalog;
+use crate::util::clock;
 
 const AT_ONCE: usize = 4;
 
@@ -84,7 +85,7 @@ fn apply(
             etag,
             last_modified,
             moved_to,
-        }) => match catalog.merge_podcast_episodes(id, &feed.episodes, now()) {
+        }) => match catalog.merge_podcast_episodes(id, &feed.episodes, clock::secs()) {
             Err(e) => Err(format!("could not save its episodes: {e}")),
             Ok(new) => {
                 let moved_to = moved_to
@@ -109,7 +110,7 @@ fn apply(
     if let Some(p) = store.get_mut(id) {
         match &result {
             Ok(_) => {
-                p.checked = now();
+                p.checked = clock::secs();
                 p.error.clear();
             }
             Err(e) => p.error = e.clone(),

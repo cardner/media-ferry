@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{http, now, short_hash};
+use super::{http, short_hash};
+use crate::util::clock;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Podcast {
@@ -118,7 +119,7 @@ impl Store {
             },
             url,
             // its back catalogue is not news
-            opened: now(),
+            opened: clock::secs(),
             ..Default::default()
         });
         Ok((id, true))

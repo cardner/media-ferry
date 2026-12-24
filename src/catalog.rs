@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
@@ -11,6 +11,7 @@ use crate::manifest;
 use crate::paths;
 use crate::podcast::{Episode, OnPlayer};
 use crate::storage;
+use crate::util::clock;
 use crate::walkman;
 
 /// A progress callback: message, done, total.
@@ -625,7 +626,7 @@ impl Catalog {
             }
             return stats;
         }
-        let stamp = now();
+        let stamp = clock::now().as_secs_f64();
         // A fast walk only for a local library: device folders are skipped by
         // the catalog already, and adb/mtp have no folder times to trust.
         let fast_walk = !dest && !storage::is_remote(root);
@@ -1147,7 +1148,7 @@ impl Catalog {
                 mtime,
                 content_key,
                 suffix,
-                now()
+                clock::now().as_secs_f64()
             ],
         );
     }
@@ -1161,7 +1162,7 @@ impl Catalog {
         rows: &[FileRow],
     ) -> rusqlite::Result<()> {
         let volume_id = self.ensure_volume(kind, root)?;
-        let stamp = now();
+        let stamp = clock::now().as_secs_f64();
         let tx = self.db.transaction()?;
         tx.execute("DELETE FROM files WHERE volume_id = ?", params![volume_id])?;
         {
@@ -1844,29 +1845,6 @@ fn row_volume(row: &rusqlite::Row<'_>) -> rusqlite::Result<VolumeInfo> {
     })
 }
 
-fn now() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0)
-}
-
-pub fn format_age(scanned_at: f64) -> String {
-    if scanned_at == 0.0 {
-        return "never".into();
-    }
-    let elapsed = now() - scanned_at;
-    if elapsed < 60.0 {
-        "just now".into()
-    } else if elapsed < 3600.0 {
-        format!("{}m ago", (elapsed / 60.0) as i64)
-    } else if elapsed < 86400.0 {
-        format!("{}h ago", (elapsed / 3600.0) as i64)
-    } else {
-        format!("{}d ago", (elapsed / 86400.0) as i64)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2326,7 +2304,7 @@ mod tests {
             .write(true)
             .open(&audio)
             .unwrap()
-            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000))
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_800_000_000))
             .unwrap();
         let stats = cat.refresh_source(&src_s, RefreshOpts::default(), None);
         assert_eq!(stats.unchanged, 1, "{stats:?}");

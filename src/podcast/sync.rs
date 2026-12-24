@@ -25,14 +25,15 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use super::draw::{civil, hours};
+use super::draw::hours;
 use super::rules::{self, Action, Plan, PodcastSelection};
 use super::store::{Podcast, Store};
-use super::{art, download, now, refresh, short_hash, Episode, OnPlayer};
+use super::{art, download, refresh, short_hash, Episode, OnPlayer};
 use crate::catalog::Catalog;
 use crate::ipod::{build, tagcache, Firmware};
 use crate::sync::AppConfig;
-use crate::walkman::human_size;
+use crate::util::format::{civil, human_size};
+use crate::util::{atomic, clock, ProgressFn};
 
 mod zune;
 
@@ -44,8 +45,6 @@ const COVER_SIDE: u32 = 600;
 const FRESH_S: i64 = 30 * 60;
 /// Left free on the iPod for its own files.
 const KEEP_FREE: u64 = 64 << 20;
-
-pub type Progress<'a> = &'a mut dyn FnMut(&str, u64, u64);
 
 /// Whether a root-relative path on an iPod is a podcast's.
 pub fn is_podcast_path(path: &str) -> bool {
@@ -340,7 +339,7 @@ impl Job {
                 db.entries
                     .into_iter()
                     .filter(|e| is_podcast_path(&e.path))
-                    .map(|e| (fold(&e.path), (e.playcount, u64::from(e.position_ms))))
+                    .map(|e| (caseless(&e.path), (e.playcount, u64::from(e.position_ms))))
                     .collect()
             })
         };
@@ -388,7 +387,7 @@ impl Job {
                 Err(_) => {}
                 Ok(_) => {
                     // no entry: copied since the iPod last built its database
-                    if let Some(&(plays, place)) = places.get(&fold(&o.object)) {
+                    if let Some(&(plays, place)) = places.get(&caseless(&o.object)) {
                         // RockWheel counts a play each time one is left, so
                         // plays only mean "played" when no place is kept. A
                         // rebuilt database counts from 0 again. RepriseOS
@@ -420,8 +419,8 @@ impl Job {
     }
 
     /// Checks the feeds of the podcasts on this player.
-    fn check(&mut self, logs: &mut Vec<String>, progress: Progress) {
-        let old = now() - FRESH_S;
+    fn check(&mut self, logs: &mut Vec<String>, progress: ProgressFn) {
+        let old = clock::secs() - FRESH_S;
         let ids: Vec<String> = self
             .store
             .podcasts
@@ -449,7 +448,7 @@ impl Job {
         }
     }
 
-    fn download(&self, space: Option<u64>, logs: &mut Vec<String>, progress: Progress) -> usize {
+    fn download(&self, space: Option<u64>, logs: &mut Vec<String>, progress: ProgressFn) -> usize {
         let episodes = self.episodes();
         let plan = self.plan(&episodes, space);
         let todo: Vec<&Episode> = wanted(&plan, &episodes, Action::Add)
@@ -530,7 +529,7 @@ impl Job {
         &self,
         space: Option<u64>,
         logs: &mut Vec<String>,
-        progress: Progress,
+        progress: ProgressFn,
     ) -> (usize, usize) {
         if let Some(zune) = &self.zune {
             return self.copy_zune(zune, space, logs, progress);
@@ -603,10 +602,7 @@ impl Job {
                 continue;
             }
             if let Some(bytes) = art::jpeg(&podcast.image, COVER_SIDE) {
-                let partial = dir.join("cover.partial");
-                let _ = fs::create_dir_all(&dir)
-                    .and_then(|()| fs::write(&partial, bytes))
-                    .and_then(|()| fs::rename(&partial, &cover));
+                let _ = fs::create_dir_all(&dir).and_then(|()| atomic::write(&cover, &bytes));
             }
         }
     }
@@ -657,7 +653,7 @@ impl Job {
         e: &Episode,
         from: &Path,
         label: &str,
-        progress: Progress,
+        progress: ProgressFn,
     ) -> Result<String, String> {
         // tagged beside the download, so that stays as it came
         let ext = from
@@ -685,7 +681,7 @@ impl Job {
         source: &Path,
         ext: &str,
         label: &str,
-        progress: Progress,
+        progress: ProgressFn,
     ) -> Result<String, String> {
         let io = |e: std::io::Error| e.to_string();
         let size = fs::metadata(source).map_err(io)?.len();
@@ -800,10 +796,10 @@ fn cover_dir(downloads: &Path, image: &str) -> PathBuf {
 }
 
 fn count(n: usize) -> String {
-    crate::ui::text::plural(n, "episode")
+    crate::util::format::plural(n, "episode")
 }
 
-fn fold(path: &str) -> String {
+fn caseless(path: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
     path.nfc().collect::<String>().to_lowercase()
 }
@@ -1069,7 +1065,7 @@ pub fn read_player(config: &AppConfig) -> Vec<String> {
 
 /// Before the sync preview: reads the player, checks feeds, and says what a
 /// sync would do. `held` is the bytes of music on the player.
-pub fn preview(config: &AppConfig, held: u64, progress: Progress) -> Vec<String> {
+pub fn preview(config: &AppConfig, held: u64, progress: ProgressFn) -> Vec<String> {
     with_job(config, |job, logs| {
         job.read(logs);
         job.check(logs, progress);
@@ -1079,7 +1075,12 @@ pub fn preview(config: &AppConfig, held: u64, progress: Progress) -> Vec<String>
 
 /// First in a sync, before the music is planned: reads the player, checks
 /// feeds and downloads. Gives how many failed.
-pub fn prepare(config: &AppConfig, held: u64, logs: &mut Vec<String>, progress: Progress) -> usize {
+pub fn prepare(
+    config: &AppConfig,
+    held: u64,
+    logs: &mut Vec<String>,
+    progress: ProgressFn,
+) -> usize {
     let mut failed = 0;
     logs.extend(with_job(config, |job, logs| {
         job.read(logs);
@@ -1097,7 +1098,7 @@ pub fn remove(config: &AppConfig, room: Room) -> Vec<String> {
 }
 
 /// Copies the new episodes, after the music's removals have made room.
-pub fn copy(config: &AppConfig, room: Room, progress: Progress) -> Vec<String> {
+pub fn copy(config: &AppConfig, room: Room, progress: ProgressFn) -> Vec<String> {
     with_job(config, |job, logs| {
         let (copied, failed) = job.copy(room.0, logs, progress);
         if copied + failed > 0 {

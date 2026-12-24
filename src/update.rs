@@ -14,12 +14,13 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::util::{clock, http, ProgressFn};
 use crate::{paths, signature};
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
@@ -39,9 +40,6 @@ const MOST_BYTES: u64 = 300 << 20;
 const DAY: u64 = 24 * 60 * 60;
 /// What `install` says when it was asked to stop.
 pub const CANCELLED: &str = "cancelled";
-
-/// Names no person or computer.
-const USER_AGENT: &str = concat!("media-ferry/", env!("CARGO_PKG_VERSION"));
 
 /// The release file for this system; None where there is none.
 fn archive() -> Option<&'static str> {
@@ -110,11 +108,7 @@ impl Source {
     }
 
     fn agent(&self) -> ureq::AgentBuilder {
-        ureq::AgentBuilder::new()
-            .https_only(self.https_only)
-            .user_agent(USER_AGENT)
-            .timeout_connect(Duration::from_secs(15))
-            .timeout_read(Duration::from_secs(30))
+        http::agent(None).https_only(self.https_only)
     }
 }
 
@@ -272,12 +266,6 @@ fn saved_path() -> PathBuf {
     paths::data_root().join(".sony-sync").join("update.json")
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
 fn is_installed() -> bool {
     let real = |p: &Path| fs::canonicalize(p).ok();
     let exe = std::env::current_exe().ok();
@@ -301,7 +289,7 @@ impl Updates {
     #[cfg(test)]
     pub fn knowing(version: &str, size: u64) -> Updates {
         let mut updates = Updates::default();
-        updates.saved.checked_at = now();
+        updates.saved.checked_at = clock::now().as_secs();
         updates.saved.release = Some(Release {
             version: version.into(),
             size,
@@ -330,7 +318,7 @@ impl Updates {
     pub fn is_due(&self) -> bool {
         let off =
             std::env::var("MEDIA_FERRY_NO_UPDATE_CHECK").is_ok_and(|v| !v.is_empty() && v != "0");
-        self.installed && !off && self.is_old(now())
+        self.installed && !off && self.is_old(clock::now().as_secs())
     }
 
     fn is_old(&self, now: u64) -> bool {
@@ -364,7 +352,7 @@ impl Updates {
         let said = match answer {
             Ok(release) => {
                 self.saved = Saved {
-                    checked_at: now(),
+                    checked_at: clock::now().as_secs(),
                     release,
                 };
                 if let Ok(bytes) = serde_json::to_vec(&self.saved) {
@@ -415,12 +403,16 @@ pub fn install(
     release: &Release,
     program: &Path,
     cancel: &AtomicBool,
-    progress: &mut dyn FnMut(&str, u64, u64),
+    progress: ProgressFn,
 ) -> Result<(), String> {
     let file = archive().ok_or("there are no releases for this system")?;
     numbers(&release.version).ok_or("that is not a version")?;
     // beside the program, so that moving the new one into place is one step
-    let work = Work(program.join(format!("{WORK}{}-{}", std::process::id(), now())));
+    let work = Work(program.join(format!(
+        "{WORK}{}-{}",
+        std::process::id(),
+        clock::now().as_secs()
+    )));
     fs::create_dir(&work.0)
         .map_err(|e| format!("could not write to {}: {e}", program.display()))?;
 
@@ -763,7 +755,10 @@ mod tests {
         assert_eq!(wait(&mut updates), "Media Ferry 999.0.0 is ready");
         let asked = seen.lock().unwrap().join("");
         assert!(
-            asked.contains(&format!("user-agent: {USER_AGENT}\r\n")),
+            asked.contains(&format!(
+                "user-agent: {}\r\n",
+                http::USER_AGENT.to_lowercase()
+            )),
             "{asked}"
         );
 

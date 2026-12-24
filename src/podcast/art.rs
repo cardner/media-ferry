@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime};
 use image::{imageops, DynamicImage, ImageOutputFormat, RgbImage};
 
 use super::{http, short_hash};
+use crate::util::atomic;
 
 /// How fine the pixel art is. The players are about 2; 4 breaks up lettering
 /// and at 6 the squares can't be seen.
@@ -219,10 +220,7 @@ fn save(file: &Path, image: &RgbImage) {
     let (Some(bytes), Some(dir)) = (png(image), file.parent()) else {
         return;
     };
-    let tmp = file.with_extension("tmp");
-    if std::fs::create_dir_all(dir).is_ok() && std::fs::write(&tmp, bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, file);
-    }
+    let _ = std::fs::create_dir_all(dir).and_then(|()| atomic::write(file, &bytes));
 }
 
 enum State {

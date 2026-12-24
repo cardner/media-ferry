@@ -10,6 +10,7 @@ use serde_json::Value;
 use sha1::{Digest, Sha1};
 
 use super::http;
+use crate::util::clock;
 
 const APPLE: &str = "https://itunes.apple.com/search";
 const INDEX: &str = "https://api.podcastindex.org/api/1.0/search/byterm";
@@ -187,7 +188,7 @@ impl Index {
         let url =
             url::Url::parse_with_params(&self.base, [("q", words), ("max", &max.to_string())])
                 .map_err(|e| e.to_string())?;
-        let date = super::now().to_string();
+        let date = clock::secs().to_string();
         let proof = Sha1::digest(format!("{}{}{date}", self.key, self.secret));
         let proof = format!("{proof:x}");
         let headers = [
@@ -253,7 +254,7 @@ fn read_index(json: &Value) -> Vec<Hit> {
                     .iter()
                     .find_map(|k| f[*k].as_i64().filter(|t| *t > 0))
                     .map(|t| {
-                        let (y, m, d) = super::draw::civil(t);
+                        let (y, m, d) = crate::util::format::civil(t);
                         format!("{y}-{m:02}-{d:02}")
                     })
                     .unwrap_or_default(),

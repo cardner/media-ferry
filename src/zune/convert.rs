@@ -25,6 +25,8 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
+use crate::util::{format, http};
+
 /// What a file is converted to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preset {
@@ -297,8 +299,9 @@ pub fn checksum_for(list: &str, name: &str) -> Option<String> {
 }
 
 fn get(url: &str, timeout: Duration) -> Result<ureq::Response, String> {
-    let resp = ureq::get(url)
-        .timeout(timeout)
+    let resp = http::agent(timeout)
+        .build()
+        .get(url)
         .call()
         .map_err(|e| format!("{url}: {e}"))?;
     if resp.status() != 200 {
@@ -484,8 +487,8 @@ pub fn room(dir: &Path) -> Result<(), String> {
     match crate::storage::disk_usage(&dir.to_string_lossy()) {
         Some((_, free)) if free < MIN_FREE => Err(format!(
             "only {} free on this computer's disk (converting stops below {})",
-            crate::walkman::human_size(free),
-            crate::walkman::human_size(MIN_FREE)
+            format::human_size(free),
+            format::human_size(MIN_FREE)
         )),
         _ => Ok(()),
     }
