@@ -5863,7 +5863,7 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         let gauge_title = if p.message.is_empty() {
             Line::from("")
         } else {
-            tagged_line(&doing(&p))
+            tagged_line(&doing(&p)).style(fg(TEXT))
         };
         frame.render_widget(
             Gauge::default()
@@ -5912,7 +5912,7 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         let block = widgets::border(LINE);
         // Album art while files go by; night music for anything else.
         let block = if path.is_some() {
-            block.title(Span::styled(" art ", fg(MUTED)))
+            block.title(" art ")
         } else {
             block
         };

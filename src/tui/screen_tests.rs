@@ -274,6 +274,11 @@ fn screens_look_settings() {
     ] {
         loaded.values.insert(id, value.into());
     }
+    // whatever is plugged in, and whichever files are in the home folder
+    loaded.facts.old_credentials = false;
+    loaded.status[0].text = "folder not connected".into();
+    loaded.status[0].amber = true;
+    loaded.status[1].text = "Night Walkman, unplugged".into();
     loaded.status[4].text = "version 0.0.0".into();
     both("settings", &app);
     app.toast = "Saved".into();

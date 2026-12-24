@@ -27,7 +27,7 @@ styles, where not on ink
  0: 0 amber
  1: 0 amber, 2 amber bold, 4 text, 32 muted, 79 amber
  2: 0 amber
- 3: 0 amber
+ 3: 0 amber, 2 muted, 10 amber
  4: 0 amber, 2 amber bold, 27 faint, 79 amber
  5: 0 amber
  6: 0 line, 2 muted, 18 line

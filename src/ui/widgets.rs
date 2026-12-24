@@ -117,11 +117,13 @@ pub fn rule(w: u16) -> Line<'static> {
     Line::from(Span::styled("─".repeat(usize::from(w)), fg(RULE)))
 }
 
-/// A thin border and nothing else, for what fills it to the edge.
+/// A thin border and nothing else, for what fills it to the edge. A title in
+/// it is muted, or it would be drawn in the colour of the line.
 pub fn border(color: Color) -> Block<'static> {
     Block::default()
         .borders(Borders::ALL)
         .border_style(fg(color))
+        .title_style(fg(MUTED))
 }
 
 /// A panel: a thin border (gray, or `accent` for the one that needs the
@@ -130,7 +132,7 @@ pub fn panel(title: &str, accent: Color) -> Block<'static> {
     let block = border(accent).padding(Padding::horizontal(1));
     match title {
         "" => block,
-        _ => block.title(Span::styled(format!(" {title} "), fg(MUTED))),
+        _ => block.title(format!(" {title} ")),
     }
 }
 
@@ -401,6 +403,16 @@ mod tests {
         assert_eq!(two(f64::NAN, -1.0), (0, 0));
         assert_eq!(text(&bar(&[(1.0, RED)], 0, RULE)), "");
         assert_eq!((share(1, 4), share(5, 0)), (0.25, 0.0));
+    }
+
+    #[test]
+    fn a_title_does_not_take_the_colour_of_its_border() {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 3)).unwrap();
+        let block = border(LINE).title("dest");
+        terminal.draw(|f| f.render_widget(block, f.area())).unwrap();
+        let cells = terminal.backend().buffer();
+        assert_eq!((cells[(1, 0)].fg, cells[(9, 0)].fg), (MUTED, LINE));
     }
 
     #[test]

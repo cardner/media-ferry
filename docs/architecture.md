@@ -61,6 +61,14 @@ The first index is slow if every MP3 is hashed end to end, and the dashboard is 
 - `.sony-sync-serial` is written only when missing, and only with that 8-hex id, so an existing `sync.json` device is not replaced.
 - `adb-` and `mtp-` ids are left as they are.
 
+## What screens are made of
+
+Every screen is drawn from the same pieces, in `src/ui`, which knows nothing about players or music:
+
+- `text.rs` cuts, pads and wraps words by the columns they take, so Japanese titles and emoji stay in line. No screen counts characters itself.
+- `theme.rs` names every colour. Only the artwork (`sprites`, `ferry`, `night`, `rain`, `badge`) mixes its own. The Devices screen keeps the terminal's own background and colours on purpose.
+- `widgets.rs` has the page layout, keycaps and key rows, panels, popups, the field to type in, bars and check boxes.
+
 ## What the tests cover
 
 All without live hardware or live servers:
