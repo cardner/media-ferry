@@ -927,7 +927,7 @@ fn config_volumes(config: &LikesConfig) -> Vec<DeviceVolume> {
 /// Why this volume may not be written to. It counts as unplugged then:
 /// nothing is read from it either, so no like is lost.
 fn refusal(config: &LikesConfig, volume: &DeviceVolume) -> Option<String> {
-    let guard = crate::target::Guard {
+    let guard = crate::storage::target::Guard {
         library: vec![config.source_dir.clone(), config.playlist_dir.clone()],
         allow_same_volume: config.allow_same_volume,
     };

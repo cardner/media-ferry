@@ -9,8 +9,8 @@ use crate::catalog::{self, Catalog, FileRow, RefreshOpts};
 use crate::ipod::device::ipod_layout;
 use crate::manifest::Manifest;
 use crate::playlists::{library_playlist_files, playlist_tracks, MANAGED_PLAYLISTS};
+use crate::storage::target;
 use crate::storage::{self, volume};
-use crate::target;
 use crate::util::{atomic, clock, format, ProgressFn};
 use crate::walkman;
 

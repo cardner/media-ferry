@@ -1394,7 +1394,7 @@ pub fn marked_volumes(volumes: &[VolumeCandidate]) -> usize {
 /// the sync says why it will not write there.
 pub fn without_refused(
     mut volumes: Vec<VolumeCandidate>,
-    guard: &crate::target::Guard,
+    guard: &crate::storage::target::Guard,
 ) -> Vec<VolumeCandidate> {
     volumes
         .retain(|v| is_walkman(v) || guard.refusal(&resolve_music_path(&v.root, false)).is_none());
@@ -2173,7 +2173,7 @@ mod kind_tests {
         let backup = plain_volume(&at("Backup"), "Backup", 4 << 40, DRIVE_FIXED);
         let library = plain_volume(&at("Library"), "Library", 2 << 40, DRIVE_REMOVABLE);
         storage::set_network_prefix_for_test(Some(share.root.clone()));
-        let guard = crate::target::Guard {
+        let guard = crate::storage::target::Guard {
             library: vec![library.root.clone()],
             allow_same_volume: true, // all of it is in one temporary folder
         };

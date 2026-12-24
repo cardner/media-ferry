@@ -34,7 +34,6 @@ pub mod signature;
 pub mod sprites;
 pub mod storage;
 pub mod sync;
-pub mod target;
 pub mod tasklog;
 pub mod termimg;
 pub mod trace;

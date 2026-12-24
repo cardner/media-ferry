@@ -75,7 +75,7 @@ pub struct PullResult {
     pub selection: crate::selection::Selection,
     /// The player's music folder, and what it is checked against at the write.
     pub target: String,
-    pub guard: crate::target::Guard,
+    pub guard: crate::storage::target::Guard,
 }
 
 impl PullResult {

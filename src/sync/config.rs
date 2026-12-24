@@ -3,8 +3,8 @@
 use crate::credentials::Credentials;
 use crate::manifest::Manifest;
 use crate::player::PlayerKind;
+use crate::storage::target::Guard;
 use crate::storage::{self, volume};
-use crate::target::Guard;
 use crate::walkman::{self, DetectedDevice, SyncSettings};
 
 #[derive(Clone, Debug)]

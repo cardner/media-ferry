@@ -12,6 +12,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::util::clock;
 
+pub mod target;
 pub mod volume;
 
 pub const AUDIO_EXT: &[&str] = &[
