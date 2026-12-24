@@ -47,8 +47,8 @@ use crate::ui::theme::{
 };
 use crate::ui::widgets::{self, keycap, share, Form};
 use crate::update;
-use crate::util::clock;
 use crate::util::format::{self, plural};
+use crate::util::{clock, ProgressFn};
 use crate::walkman::{self, DetectedDevice};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -535,7 +535,7 @@ impl App {
 
     fn spawn<F>(&mut self, title: &str, work: F)
     where
-        F: FnOnce(&mut dyn FnMut(&str, u64, u64)) -> TaskResult + Send + 'static,
+        F: FnOnce(ProgressFn) -> TaskResult + Send + 'static,
     {
         if self.busy {
             return;
@@ -3105,10 +3105,7 @@ fn tagged_line(raw: &str) -> Line<'static> {
     ])
 }
 
-fn dest_scan_report(
-    config: &mut AppConfig,
-    progress: &mut dyn FnMut(&str, u64, u64),
-) -> ScanReport {
+fn dest_scan_report(config: &mut AppConfig, progress: ProgressFn) -> ScanReport {
     progress("Detecting Walkman...", 0, 0);
     let _ = config.refresh_drives();
     sync::build_scan_report(config, sync::ScanOpts::BEFORE_SYNC, progress)

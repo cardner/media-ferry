@@ -11,6 +11,7 @@ use std::fs;
 use std::path::Path;
 
 use super::*;
+use crate::util::ProgressFn;
 use crate::zune::device::{self, Session};
 use crate::zune::objects::{Episode as ZuneEpisode, Link, Show, Writer};
 use crate::zune::podcasts::{list, OnZune};
@@ -64,8 +65,8 @@ fn find<'a>(there: &'a [OnZune], object: &str) -> Option<&'a OnZune> {
 fn same(z: &OnZune, podcast: &str, e: &Episode) -> bool {
     (!z.url.is_empty() && z.url == e.url)
         || (!z.show.is_empty()
-            && fold(&z.show) == fold(podcast)
-            && fold(&z.title) == fold(&e.title))
+            && caseless(&z.show) == caseless(podcast)
+            && caseless(&z.title) == caseless(&e.title))
 }
 
 fn published(at: i64) -> String {
@@ -222,7 +223,7 @@ impl Job {
         zune: &ZunePlayer,
         space: Option<u64>,
         logs: &mut Vec<String>,
-        progress: Progress,
+        progress: ProgressFn,
     ) -> (usize, usize) {
         let episodes = self.episodes();
         let plan = self.plan(&episodes, space);
@@ -263,7 +264,7 @@ impl Job {
         ffmpeg: &str,
         mut free: Option<u64>,
         logs: &mut Vec<String>,
-        progress: Progress,
+        progress: ProgressFn,
     ) -> (usize, usize) {
         let there = match list(link) {
             Ok(there) => there,

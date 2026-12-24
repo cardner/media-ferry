@@ -166,7 +166,7 @@ pub(crate) fn classic_tracks() -> Vec<DeviceTrack> {
 }
 
 /// A tag folded for matching: Unicode NFKC, lowercase, letters and digits only.
-fn fold(s: &str) -> String {
+fn letters_and_digits(s: &str) -> String {
     s.nfkc()
         .flat_map(char::to_lowercase)
         .filter(|c| c.is_alphanumeric())
@@ -281,19 +281,28 @@ pub fn match_tracks(
             continue;
         }
         by_album_title
-            .entry((fold(&row.album), fold(&row.title)))
+            .entry((
+                letters_and_digits(&row.album),
+                letters_and_digits(&row.title),
+            ))
             .or_default()
             .push(row);
     }
 
     for t in unknown {
         let candidates = by_album_title
-            .get(&(fold(&t.album), fold(&t.title)))
+            .get(&(letters_and_digits(&t.album), letters_and_digits(&t.title)))
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        let artists = [fold(&t.artist), fold(&t.album_artist)];
+        let artists = [
+            letters_and_digits(&t.artist),
+            letters_and_digits(&t.album_artist),
+        ];
         let same_artist = |row: &FileRow| {
-            let lib = [fold(&row.artist), fold(&row.album_artist)];
+            let lib = [
+                letters_and_digits(&row.artist),
+                letters_and_digits(&row.album_artist),
+            ];
             artists.iter().any(|a| !a.is_empty() && lib.contains(a))
         };
         let same_track = |row: &FileRow| {

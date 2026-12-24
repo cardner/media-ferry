@@ -352,20 +352,6 @@ struct Candidate {
     missing: Vec<String>,
 }
 
-fn playlist_files(dir: &Path) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = entries
-        .flatten()
-        .filter(|e| e.path().is_file())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| !n.starts_with('.') && storage::is_playlist(n))
-        .collect();
-    names.sort();
-    names
-}
-
 fn read_tracks(path: &Path) -> HashSet<String> {
     let raw = fs::read(path).unwrap_or_default();
     String::from_utf8_lossy(&raw)
@@ -416,8 +402,11 @@ pub fn plan_device_with(
     let mut owned_files: Vec<String> = Vec::new();
     for base in &dev.scan {
         let base = base.as_str();
-        for name in playlist_files(&root.join(base)) {
-            let tracks = read_tracks(&root.join(base).join(&name));
+        for file in storage::playlist_files(&root.join(base)) {
+            let Some(name) = file.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            let tracks = read_tracks(&file);
             let key = name_key(&name);
             match owner(&name).filter(|_| base == dev.dir) {
                 Some(origin) => {

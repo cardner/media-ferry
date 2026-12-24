@@ -541,10 +541,6 @@ pub struct Entry {
     pub track_no: i32,
 }
 
-fn rel_key(rel: &str) -> String {
-    storage::fold_rel(rel)
-}
-
 /// What a shared [`LibraryIndex`] was built from.
 #[derive(Clone, Debug, PartialEq)]
 struct IndexKey {
@@ -729,7 +725,9 @@ impl LibraryIndex {
                     .or_insert(idx);
             }
         }
-        self.by_rel.entry(rel_key(&entry.rel_path)).or_insert(idx);
+        self.by_rel
+            .entry(storage::fold_rel(&entry.rel_path))
+            .or_insert(idx);
         self.entries.push(entry);
     }
 
@@ -749,7 +747,7 @@ impl LibraryIndex {
 
     pub fn by_rel_path(&self, rel: &str) -> Option<&Entry> {
         self.by_rel
-            .get(&rel_key(rel))
+            .get(&storage::fold_rel(rel))
             .and_then(|&i| self.entries.get(i))
     }
 

@@ -20,7 +20,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::util::{clock, http};
+use crate::util::{clock, http, ProgressFn};
 use crate::{paths, signature};
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
@@ -403,7 +403,7 @@ pub fn install(
     release: &Release,
     program: &Path,
     cancel: &AtomicBool,
-    progress: &mut dyn FnMut(&str, u64, u64),
+    progress: ProgressFn,
 ) -> Result<(), String> {
     let file = archive().ok_or("there are no releases for this system")?;
     numbers(&release.version).ok_or("that is not a version")?;

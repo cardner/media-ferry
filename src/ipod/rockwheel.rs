@@ -175,7 +175,7 @@ fn repoint_playlists(
     let abs_prefix = format!("/{}/", from.to_ascii_lowercase());
     let mut changed = 0;
     if let Some(dir) = crate::walkman::child_named(root, super::PLAYLISTS) {
-        for file in playlist_files(&dir) {
+        for file in storage::playlist_files(&dir) {
             let rewrite = |entry: &str| {
                 let lower = entry.to_ascii_lowercase();
                 let inner = lower
@@ -190,7 +190,7 @@ fn repoint_playlists(
             }
         }
     }
-    for file in playlist_files(old_music) {
+    for file in storage::playlist_files(old_music) {
         let Some(name) = file.file_name() else {
             continue;
         };
@@ -214,7 +214,7 @@ fn repoint_playlists(
 /// stale copy (likes wrote the new one before the move): remove it.
 fn drop_dead_playlists(old_music: &Path, new_music: &Path) -> usize {
     let mut removed = 0;
-    for file in playlist_files(old_music) {
+    for file in storage::playlist_files(old_music) {
         let Some(name) = file.file_name() else {
             continue;
         };
@@ -273,21 +273,6 @@ fn remove_empty_short_dirs(root: &Path, old_music: &Path) -> usize {
         }
     }
     removed
-}
-
-fn playlist_files(dir: &Path) -> Vec<std::path::PathBuf> {
-    let mut files: Vec<_> = fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            !name.starts_with('.') && storage::is_playlist(name) && p.is_file()
-        })
-        .collect();
-    files.sort();
-    files
 }
 
 /// Rewrite each entry line of `src` through `map` into `dst` (atomically).

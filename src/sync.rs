@@ -9,7 +9,7 @@ use crate::credentials::Credentials;
 use crate::manifest::Manifest;
 use crate::storage;
 use crate::target::{self, Guard};
-use crate::util::{atomic, clock, format};
+use crate::util::{atomic, clock, format, ProgressFn};
 use crate::walkman::{self, DetectedDevice, SyncSettings};
 
 const MANAGED_PLAYLISTS: &[&str] = &["liked songs.m3u8", "liked songs.m3u"];
@@ -803,11 +803,7 @@ pub fn unconfirmed_removals(report: &ScanReport, confirmed: &HashSet<String>) ->
 
 /// Re-index the library. `full` reads every file; otherwise files are read only
 /// in folders whose modified time changed since the last walk.
-pub fn index_library(
-    config: &AppConfig,
-    full: bool,
-    progress: &mut dyn FnMut(&str, u64, u64),
-) -> SyncResult {
+pub fn index_library(config: &AppConfig, full: bool, progress: ProgressFn) -> SyncResult {
     let mut result = SyncResult::default();
     let src = config.source_dir();
     if let Some(why) = library_problem(config) {
@@ -846,7 +842,7 @@ pub fn index_library(
     result
 }
 
-pub fn index_walkman(config: &AppConfig, progress: &mut dyn FnMut(&str, u64, u64)) -> SyncResult {
+pub fn index_walkman(config: &AppConfig, progress: ProgressFn) -> SyncResult {
     let mut result = SyncResult::default();
     let mut cat = Catalog::open(None).expect("catalog");
     if config.is_zune() {
@@ -927,7 +923,7 @@ fn scan_zune(
     config: &AppConfig,
     walk: bool,
     result: &mut SyncResult,
-    progress: &mut dyn FnMut(&str, u64, u64),
+    progress: ProgressFn,
 ) -> bool {
     let root = config.internal_drive();
     if !storage::isdir(&root) {
@@ -945,7 +941,7 @@ fn index_zune(
     cat: &mut Catalog,
     root: &str,
     result: &mut SyncResult,
-    progress: &mut dyn FnMut(&str, u64, u64),
+    progress: ProgressFn,
 ) -> bool {
     let _span = crate::trace::span("sync.index_zune");
     progress("Indexing the Zune...", 0, 0);
@@ -972,11 +968,7 @@ fn detect_zunes() -> Vec<DetectedDevice> {
         .collect()
 }
 
-pub fn build_scan_report(
-    config: &AppConfig,
-    opts: ScanOpts,
-    progress: &mut dyn FnMut(&str, u64, u64),
-) -> ScanReport {
+pub fn build_scan_report(config: &AppConfig, opts: ScanOpts, progress: ProgressFn) -> ScanReport {
     let _span = crate::trace::span("sync.build_scan_report");
     let dest_walk = opts.dest;
     let mut report = ScanReport::default();
@@ -1360,7 +1352,7 @@ fn collect_stale_files(
     scan: &DeviceScan,
     app_owned: &dyn Fn(&str) -> bool,
     stale: &mut Vec<String>,
-    progress: &mut dyn FnMut(&str, u64, u64),
+    progress: ProgressFn,
 ) {
     let desired_fold: HashSet<String> = plan
         .desired_files
@@ -1456,9 +1448,6 @@ pub fn catalog_index_line(
         "Library index {lib_age} ({lib_cov} keys) · Walkman index {wm_age} ({wm_cov}) {plugged}{stale}"
     )
 }
-
-/// A progress callback: message, done, total.
-pub type ProgressFn<'a> = &'a mut dyn FnMut(&str, u64, u64);
 
 /// Zune: what a library file is converted to before it goes on, or None when
 /// it goes as it is. An `.m4a` whose codec no Preview has read yet counts as
@@ -2442,27 +2431,11 @@ fn ipod_entry_rel(line: &str, folder: &str, base: &str) -> Option<String> {
     None
 }
 
-fn ipod_playlist_files(dir: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = fs::read_dir(dir)
-        .ok()
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            !name.starts_with('.') && storage::is_playlist(name) && p.is_file()
-        })
-        .collect();
-    files.sort();
-    files
-}
-
 /// Tracks the playlists already on an iPod reference, relative to its music folder.
 fn device_playlist_refs(root: &Path, folder: &str, skip: &dyn Fn(&Path) -> bool) -> Vec<String> {
     let mut refs = Vec::new();
     for base in [crate::ipod::PLAYLISTS, folder] {
-        for file in ipod_playlist_files(&root.join(base)) {
+        for file in storage::playlist_files(&root.join(base)) {
             if skip(&file) {
                 continue;
             }
@@ -2485,7 +2458,7 @@ pub fn fix_ipod_playlist_paths(root: &Path, folder: &str) -> usize {
     let mut changed = 0;
     for base in [crate::ipod::PLAYLISTS, folder] {
         let absolute = base == crate::ipod::PLAYLISTS;
-        for file in ipod_playlist_files(&root.join(base)) {
+        for file in storage::playlist_files(&root.join(base)) {
             let Ok(text) = fs::read_to_string(&file) else {
                 continue;
             };
@@ -3157,11 +3130,7 @@ fn dest_space_delta(dest: &str, report: &ScanReport, jobs: &[CopyJob]) -> (u64, 
     (add, remove)
 }
 
-pub fn execute_copies(
-    config: &AppConfig,
-    jobs: &[CopyJob],
-    progress: &mut dyn FnMut(&str, u64, u64),
-) -> SyncResult {
+pub fn execute_copies(config: &AppConfig, jobs: &[CopyJob], progress: ProgressFn) -> SyncResult {
     let mut ordered = jobs.to_vec();
     sort_copy_jobs(&mut ordered);
     execute_copies_ordered(config, &ordered, progress)
@@ -3170,7 +3139,7 @@ pub fn execute_copies(
 fn execute_copies_ordered(
     config: &AppConfig,
     jobs: &[CopyJob],
-    progress: &mut dyn FnMut(&str, u64, u64),
+    progress: ProgressFn,
 ) -> SyncResult {
     let mut result = SyncResult::default();
     let dest = config.dest_drive();
@@ -3473,7 +3442,7 @@ pub fn cleanup_stale(
     config: &AppConfig,
     report: &ScanReport,
     dry_run: bool,
-    progress: &mut dyn FnMut(&str, u64, u64),
+    progress: ProgressFn,
 ) -> SyncResult {
     let _span = crate::trace::span("sync.cleanup_stale");
     if config.is_zune() {
@@ -3491,7 +3460,7 @@ fn cleanup_zune(
     config: &AppConfig,
     stale: &[String],
     dry_run: bool,
-    progress: &mut dyn FnMut(&str, u64, u64),
+    progress: ProgressFn,
 ) -> SyncResult {
     if dry_run || stale.is_empty() {
         let mut r = SyncResult::default();
@@ -3532,7 +3501,7 @@ fn cleanup_stale_files(
     stale: &[String],
     dry_run: bool,
     log_missing: bool,
-    progress: &mut dyn FnMut(&str, u64, u64),
+    progress: ProgressFn,
 ) -> SyncResult {
     let mut result = SyncResult::default();
     if let (Some(why), false) = (config.target_refusal(), dry_run) {
@@ -3586,7 +3555,7 @@ pub fn sync_library(
     config: &AppConfig,
     report: &ScanReport,
     dry_run: bool,
-    progress: &mut dyn FnMut(&str, u64, u64),
+    progress: ProgressFn,
 ) -> SyncResult {
     sync_library_with(config, report, dry_run, &mut |_| {}, progress)
 }
@@ -3618,7 +3587,7 @@ pub fn sync_library_with(
     report: &ScanReport,
     dry_run: bool,
     before_ipod_db: &mut dyn FnMut(&mut SyncResult),
-    progress: &mut dyn FnMut(&str, u64, u64),
+    progress: ProgressFn,
 ) -> SyncResult {
     let _span = crate::trace::span("sync.sync_library");
     let Some(plan) = &report.plan else {
@@ -3836,7 +3805,7 @@ fn sync_zune(
     config: &AppConfig,
     report: &ScanReport,
     jobs: &[CopyJob],
-    progress: &mut dyn FnMut(&str, u64, u64),
+    progress: ProgressFn,
 ) -> SyncResult {
     use crate::zune::upload::{Upload, Work};
     let dest = config.dest_drive();
@@ -3896,7 +3865,7 @@ fn write_rockwheel_covers(
     config: &AppConfig,
     jobs: &[CopyJob],
     result: &mut SyncResult,
-    progress: &mut dyn FnMut(&str, u64, u64),
+    progress: ProgressFn,
 ) {
     let Some((root, _)) = writable_ipod(config) else {
         return;
@@ -3983,7 +3952,7 @@ pub fn write_ipod_database(
     config: &AppConfig,
     result: &mut SyncResult,
     removed: &[String],
-    progress: &mut dyn FnMut(&str, u64, u64),
+    progress: ProgressFn,
 ) {
     let dest = config.dest_drive();
     if dest.is_empty() || storage::is_remote(&dest) {
@@ -4094,10 +4063,7 @@ pub fn write_ipod_database(
 /// iPod: copy the library tracks that playlists on the iPod reference but the
 /// iPod lacks (after AudioMuse or likes wrote a playlist), then rebuild the
 /// iTunesDB. Nothing is removed.
-pub fn sync_playlist_tracks(
-    config: &AppConfig,
-    progress: &mut dyn FnMut(&str, u64, u64),
-) -> SyncResult {
+pub fn sync_playlist_tracks(config: &AppConfig, progress: ProgressFn) -> SyncResult {
     let mut result = SyncResult::default();
     if !config.is_ipod() || !config.dest_is_connected() {
         return result;
@@ -4171,10 +4137,7 @@ fn listenbrainz_plays_source(config: &AppConfig) -> Option<crate::ipod::remote::
 
 /// Menu "rebuild iTunesDB": rewrite the iPod's database from the music already
 /// on it, without copying anything from the library.
-pub fn rebuild_ipod_database(
-    config: &AppConfig,
-    progress: &mut dyn FnMut(&str, u64, u64),
-) -> SyncResult {
+pub fn rebuild_ipod_database(config: &AppConfig, progress: ProgressFn) -> SyncResult {
     let mut result = SyncResult::default();
     if !config.is_ipod() {
         result.failed += 1;

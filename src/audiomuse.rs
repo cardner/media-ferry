@@ -17,6 +17,7 @@ const ENERGY_MIN: f64 = 0.01;
 const ENERGY_MAX: f64 = 0.15;
 const MOOD_FLOOR: f64 = 0.05;
 const PAGE_LIMIT: u32 = 500;
+const LAST_PAGE: u32 = 40;
 /// The longest one request may take, from connecting to the answer's end.
 const TIME_LIMIT: Duration = Duration::from_secs(60);
 
@@ -396,13 +397,21 @@ fn token(config: &AppConfig) -> Result<String, String> {
     token.map_err(|e| format!("AudioMuse token: {e}"))
 }
 
+/// The server's address and token.
+fn server(config: &AppConfig) -> Result<(String, String), String> {
+    let base = normalize_base(&config.credentials.audiomuse_url);
+    Ok((base, token(config)?))
+}
+
+fn mixes(base: &str, token: &str) -> Result<Vec<Playlist>, String> {
+    playlists_from_json(&fetch(&format!("{base}/api/playlists"), token)?)
+}
+
 /// AudioMuse's mixes alone (no scores), for the iPod's playlist plan.
 pub fn fetch_mixes(config: &AppConfig) -> Result<Vec<Playlist>, String> {
-    let base = normalize_base(&config.credentials.audiomuse_url);
-    let body = token(config)
-        .and_then(|token| fetch(&format!("{base}/api/playlists"), &token))
-        .map_err(|e| format!("AudioMuse: {e}"))?;
-    playlists_from_json(&body).map_err(|e| format!("AudioMuse: {e}"))
+    server(config)
+        .and_then(|(base, token)| mixes(&base, &token))
+        .map_err(|e| format!("AudioMuse: {e}"))
 }
 
 pub fn android_blocks_audiomuse(config: &AppConfig) -> bool {
@@ -419,103 +428,104 @@ pub fn prepare(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> PullResult
         result.skipped = "AudioMuse not configured".into();
         return result;
     }
-    if config.is_stock() || config.is_ipod() {
-        return prepare_stock(config, progress);
-    }
-    let dest = config.internal_drive();
-    if dest.is_empty() || !storage::isdir(&dest) {
-        result.error = "Walkman internal volume is not connected".into();
-        return result;
-    }
-    if let Some(why) = config.refusal_for(&dest) {
-        result.error = why;
-        return result;
-    }
-    result.target.clone_from(&dest);
-    result.guard = config.guard();
-    let root = walkman::volume_root(&dest);
-    result.playlist_path = storage::join(&root, &[PLAYLIST_IMPORT]);
-    result.score_path = storage::join(&root, &[SCORE_IMPORT]);
-    let base = normalize_base(&config.credentials.audiomuse_url);
-    let token = match token(config) {
-        Ok(token) => token,
-        Err(err) => {
-            result.error = err;
-            return result;
-        }
+    let pulled = if config.is_stock() || config.is_ipod() {
+        pull_stock(config, &mut result, progress)
+    } else {
+        pull(config, &mut result, progress)
     };
-    progress("Fetching AudioMuse playlists...");
-    match fetch(&format!("{base}/api/playlists"), &token) {
-        Ok(body) => match playlists_from_json(&body) {
-            Ok(mixes) => {
-                result.log(format!("{} mix(es)", mixes.len()));
-                result.mixes = mixes;
-            }
-            Err(err) => result.error = err,
-        },
-        Err(err) => result.error = err,
+    if let Err(why) = pulled {
+        result.error = why;
     }
-    if !result.error.is_empty() {
-        return result;
-    }
-    progress("Fetching AudioMuse scores...");
-    let mut page = 1u32;
-    loop {
-        match fetch(
-            &format!("{base}/api/sync?include_embeddings=false&page={page}&limit={PAGE_LIMIT}"),
-            &token,
-        ) {
-            Ok(body) => match scores_from_json(&body) {
-                Ok((rows, more)) => {
-                    result.scores.extend(rows);
-                    if !more {
-                        break;
-                    }
-                    page += 1;
-                }
-                Err(err) => {
-                    result.error = err;
-                    break;
-                }
-            },
-            Err(err) => {
-                result.error = err;
-                break;
-            }
-        }
-        if page > 40 {
-            break;
-        }
-    }
-    result.playlist_body = render_playlists(&result.mixes);
-    result.score_body = render_scores(&result.scores);
-    result.log(format!("{} score(s)", result.scores.len()));
     result
 }
 
-fn prepare_stock(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> PullResult {
-    let mut result = PullResult::default();
+/// What will be written goes to `dest`; an error when it is not there
+/// (`missing`) or may not be written to.
+fn aim(
+    config: &AppConfig,
+    result: &mut PullResult,
+    dest: &str,
+    missing: &str,
+) -> Result<(), String> {
+    if dest.is_empty() || !storage::isdir(dest) {
+        return Err(missing.into());
+    }
+    if let Some(why) = config.refusal_for(dest) {
+        return Err(why);
+    }
+    result.target = dest.to_string();
+    result.guard = config.guard();
+    Ok(())
+}
+
+/// Reads the mixes. Returns the server, for what else is wanted from it.
+fn pull_mixes(
+    config: &AppConfig,
+    result: &mut PullResult,
+    progress: &mut dyn FnMut(&str),
+) -> Result<(String, String), String> {
+    let (base, token) = server(config)?;
+    progress("Fetching AudioMuse playlists...");
+    result.mixes = mixes(&base, &token)?;
+    result.log(format!("{} mix(es)", result.mixes.len()));
+    Ok((base, token))
+}
+
+/// Cinder: the mixes and scores, as the two files its app imports.
+fn pull(
+    config: &AppConfig,
+    result: &mut PullResult,
+    progress: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let dest = config.internal_drive();
+    aim(
+        config,
+        result,
+        &dest,
+        "Walkman internal volume is not connected",
+    )?;
+    let root = walkman::volume_root(&dest);
+    result.playlist_path = storage::join(&root, &[PLAYLIST_IMPORT]);
+    result.score_path = storage::join(&root, &[SCORE_IMPORT]);
+    let (base, token) = pull_mixes(config, result, progress)?;
+    progress("Fetching AudioMuse scores...");
+    let scores = pull_scores(&base, &token, &mut result.scores);
+    result.playlist_body = render_playlists(&result.mixes);
+    result.score_body = render_scores(&result.scores);
+    result.log(format!("{} score(s)", result.scores.len()));
+    scores
+}
+
+/// Adds every page to `scores`; those read before a failure stay.
+fn pull_scores(base: &str, token: &str, scores: &mut Vec<Score>) -> Result<(), String> {
+    for page in 1..=LAST_PAGE {
+        let url =
+            format!("{base}/api/sync?include_embeddings=false&page={page}&limit={PAGE_LIMIT}");
+        let (rows, more) = scores_from_json(&fetch(&url, token)?)?;
+        scores.extend(rows);
+        if !more {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Stock Walkman and iPod: the mixes, planned with the other playlists.
+fn pull_stock(
+    config: &AppConfig,
+    result: &mut PullResult,
+    progress: &mut dyn FnMut(&str),
+) -> Result<(), String> {
     let dest = if config.dest_is_connected() {
         config.dest_drive()
     } else {
         config.internal_drive()
     };
-    if dest.is_empty() || !storage::isdir(&dest) {
-        result.error = "Walkman is not connected".into();
-        return result;
-    }
-    if let Some(why) = config.refusal_for(&dest) {
-        result.error = why;
-        return result;
-    }
-    result.target.clone_from(&dest);
-    result.guard = config.guard();
+    aim(config, result, &dest, "Walkman is not connected")?;
     result.stock = true;
     if config.is_ipod() {
-        let Some((root, folder)) = crate::sync::ipod_layout(&dest) else {
-            result.error = "iPod not connected (no iPod_Control folder)".into();
-            return result;
-        };
+        let (root, folder) =
+            crate::sync::ipod_layout(&dest).ok_or("iPod not connected (no iPod_Control folder)")?;
         result.ipod = true;
         result.stock_dir = root
             .join(crate::ipod::PLAYLISTS)
@@ -530,45 +540,23 @@ fn prepare_stock(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> PullResu
     }
     result.source_dir = config.source_dir();
     result.selection = config.selection();
-    let base = normalize_base(&config.credentials.audiomuse_url);
-    let token = match token(config) {
-        Ok(token) => token,
-        Err(err) => {
-            result.error = err;
-            return result;
-        }
-    };
-    progress("Fetching AudioMuse playlists...");
-    match fetch(&format!("{base}/api/playlists"), &token) {
-        Ok(body) => match playlists_from_json(&body) {
-            Ok(mixes) => {
-                result.log(format!("{} mix(es)", mixes.len()));
-                result.mixes = mixes;
-            }
-            Err(err) => result.error = err,
-        },
-        Err(err) => result.error = err,
+    pull_mixes(config, result, progress)?;
+    // preview the shared plan: the mixes with the player's other playlists
+    let index = crate::likes::LibraryIndex::from_catalog(&result.source_dir);
+    if !index.entries.is_empty() {
+        let mut notes = Vec::new();
+        crate::playlists::remember(
+            config,
+            &[crate::playlists::audiomuse_source(&result.mixes, &index)],
+            &mut notes,
+        );
+        result.logs.extend(notes);
+        let plan = ipod_plan(result, &index);
+        result.logs.extend(crate::playlists::summary(&plan.0));
+        result.logs.extend(plan.1);
     }
-    if result.error.is_empty() {
-        // preview the shared plan: the mixes with the player's other playlists
-        let index = crate::likes::LibraryIndex::from_catalog(&result.source_dir);
-        if !index.entries.is_empty() {
-            let mut notes = Vec::new();
-            crate::playlists::remember(
-                config,
-                &[crate::playlists::audiomuse_source(&result.mixes, &index)],
-                &mut notes,
-            );
-            result.logs.extend(notes);
-            let plan = ipod_plan(&result, &index);
-            result.logs.extend(crate::playlists::summary(&plan.0));
-            result.logs.extend(plan.1);
-        }
-    }
-    if result.error.is_empty() {
-        result.log("Channels scores were not written");
-    }
-    result
+    result.log("Channels scores were not written");
+    Ok(())
 }
 
 /// The player's playlists with these mixes. iPod: AudioMuse and library
@@ -780,6 +768,91 @@ mod tests {
         let (url, _request) = server(vec![refused], Duration::ZERO);
         let said = asked(Duration::from_secs(10), url).unwrap_err();
         assert!(said.contains("401"), "{said}");
+    }
+
+    /// A player of this kind in `dest`, and an AudioMuse with one mix and
+    /// three pages of scores, of which the server fails to give `broken`.
+    fn player(kind: &str, dest: &std::path::Path, broken: &'static str) -> AppConfig {
+        let (url, _) = crate::podcast::testserver::serve(move |path, _| {
+            use crate::podcast::testserver::response;
+            let page = path.split("page=").nth(1).and_then(|p| p.chars().next());
+            let body = match page {
+                _ if !broken.is_empty() && path.contains(broken) => {
+                    return response("500 Oops", &[], b"")
+                }
+                None => r#"{"Calm":[{"title":"Song","author":"Band"}]}"#.to_string(),
+                Some(n) => format!(
+                    r#"{{"tracks":[{{"artist":"Band","title":"Song {n}","tempo":120,"energy":0.1}}],"has_more":{}}}"#,
+                    n < '3'
+                ),
+            };
+            response("200 OK", &[], body.as_bytes())
+        });
+        let mut config = AppConfig {
+            settings: walkman::SyncSettings::default(),
+            credentials: Default::default(),
+            new_walkman: String::new(),
+            detected: Vec::new(),
+        };
+        config.settings.active_device = "p".into();
+        let profile = walkman::DeviceProfile {
+            allow_same_volume: true,
+            internal_drive: dest.to_string_lossy().into_owned(),
+            dest: "internal".into(),
+            device_kind: kind.into(),
+            ..Default::default()
+        };
+        config.settings.devices.insert("p".into(), profile);
+        config.credentials.audiomuse_url = url;
+        config
+    }
+
+    #[test]
+    fn a_pull_reads_what_the_player_can_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let music = dir.path().join("MUSIC");
+        let pull = |kind: &str, broken| prepare(&player(kind, &music, broken), &mut |_| {});
+        let kinds = [
+            walkman::KIND_CINDER,
+            walkman::KIND_STOCK,
+            walkman::KIND_IPOD,
+        ];
+        for kind in kinds {
+            let got = pull(kind, "");
+            assert!(got.error.ends_with("is not connected"), "{}", got.error);
+            assert!(got.target.is_empty() && got.mixes.is_empty());
+        }
+        std::fs::create_dir(&music).unwrap();
+
+        let got = pull(walkman::KIND_CINDER, "");
+        assert_eq!((got.error.as_str(), got.stock), ("", false));
+        assert_eq!(got.logs, ["1 mix(es)", "3 score(s)"]);
+        assert!(got.playlist_body.contains("Calm") && got.score_body.contains("Song 3"));
+
+        let got = pull(walkman::KIND_CINDER, "page=3");
+        assert!(got.error.contains("500"), "{}", got.error);
+        assert_eq!(got.logs, ["1 mix(es)", "2 score(s)"]);
+
+        let got = pull(walkman::KIND_STOCK, "page=");
+        assert_eq!((got.error.as_str(), got.stock, got.ipod), ("", true, false));
+        assert_eq!(got.logs, ["1 mix(es)", "Channels scores were not written"]);
+
+        let got = pull(walkman::KIND_IPOD, "");
+        assert!(
+            got.error.contains("no iPod_Control folder"),
+            "{}",
+            got.error
+        );
+        for kind in &kinds[..2] {
+            let got = pull(kind, "playlists");
+            assert!(got.error.contains("500") && got.logs.is_empty());
+
+            let mut config = player(kind, &music, "");
+            config.settings.source_dir = dir.path().to_string_lossy().into_owned();
+            let got = prepare(&config, &mut |_| {});
+            assert!(got.error.starts_with("Will not write to"), "{}", got.error);
+            assert!(got.target.is_empty() && got.mixes.is_empty());
+        }
     }
 
     #[test]

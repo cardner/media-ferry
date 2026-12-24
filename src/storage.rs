@@ -67,6 +67,22 @@ pub fn is_playlist(name: &str) -> bool {
     PLAYLIST_EXT.iter().any(|e| lower.ends_with(e))
 }
 
+/// The playlists right inside `dir`, by name; none when it cannot be read.
+pub fn playlist_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            !name.starts_with('.') && is_playlist(name) && p.is_file()
+        })
+        .collect();
+    files.sort();
+    files
+}
+
 pub fn is_ignored_dir(name: &str) -> bool {
     IGNORED_DIRS.contains(&name.to_ascii_lowercase().as_str())
 }
@@ -245,6 +261,8 @@ pub fn norm(path: &str) -> String {
     }
 }
 
+/// Comparison key for a path on this computer: Windows ignores case and the
+/// kind of slash.
 pub fn fold_path(path: &str) -> String {
     let p = PathBuf::from(path);
     #[cfg(windows)]

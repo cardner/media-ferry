@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 
 use super::artwork::{embedded_image, folder_image, ARTWORK_DIR};
-use crate::util::clock;
+use crate::util::{clock, ProgressFn};
 
 /// format id -> (width, height, row pixels). What iTunes writes for music on a
 /// Classic: 1061 (lists; 55×55 in 56-pixel rows), 1055 (Now Playing) and 1060
@@ -562,7 +562,7 @@ pub fn build(
     tracks: &[ArtTrack],
     db: &Connection,
     write: bool,
-    progress: &mut dyn FnMut(&str, u64, u64),
+    progress: ProgressFn,
 ) -> Result<ArtResult> {
     let mut res = ArtResult::default();
     let cache = ArtCache::new(db)?;

@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 
 use unicode_normalization::UnicodeNormalization;
 
-use crate::util::{atomic, clock};
+use crate::util::{atomic, clock, ProgressFn};
 use build::{apply_tracks, track_from_tags, Rng, Track};
 use cache::{Cache, ContentKey, Row};
 use chunk::ITunesDb;
@@ -288,7 +288,7 @@ pub fn relocate(root: &Path, pairs: Vec<(String, String)>) -> Vec<(String, Strin
 
 /// Loose key for spotting the same song stored twice under different names.
 fn same_song_key(tg: &tags::TagInfo) -> Option<String> {
-    let fold = |s: &str| {
+    let letters = |s: &str| {
         s.chars()
             .filter(|c| c.is_alphanumeric())
             .flat_map(char::to_lowercase)
@@ -299,7 +299,7 @@ fn same_song_key(tg: &tags::TagInfo) -> Option<String> {
     } else {
         &tg.album_artist
     };
-    let (a, b, t) = (fold(artist), fold(&tg.album), fold(&tg.title));
+    let (a, b, t) = (letters(artist), letters(&tg.album), letters(&tg.title));
     (!t.is_empty() && !b.is_empty()).then(|| format!("{a}\u{1}{b}\u{1}{t}"))
 }
 
@@ -394,7 +394,7 @@ pub fn fits(rel: &str) -> bool {
     p.len() <= PATH_MAX_UTF8 && p.encode_utf16().count() <= PATH_MAX_UTF16
 }
 
-fn fold(text: &str) -> String {
+fn tag_key(text: &str) -> String {
     text.nfkc()
         .collect::<String>()
         .to_lowercase()
@@ -431,19 +431,19 @@ pub fn unify_spellings(tracks: &mut [Track]) -> usize {
         tracks
             .iter()
             .flat_map(|t| [t.artist.clone(), t.album_artist.clone()])
-            .map(|v| (fold(&v), v))
+            .map(|v| (tag_key(&v), v))
             .collect(),
     );
     let genres = canonical(
         tracks
             .iter()
-            .map(|t| (fold(&t.genre), t.genre.clone()))
+            .map(|t| (tag_key(&t.genre), t.genre.clone()))
             .collect(),
     );
     let composers = canonical(
         tracks
             .iter()
-            .map(|t| (fold(&t.composer), t.composer.clone()))
+            .map(|t| (tag_key(&t.composer), t.composer.clone()))
             .collect(),
     );
     let mut changed = vec![false; tracks.len()];
@@ -451,7 +451,9 @@ pub fn unify_spellings(tracks: &mut [Track]) -> usize {
         if v.is_empty() {
             String::new()
         } else {
-            map.get(&fold(v)).cloned().unwrap_or_else(|| v.to_string())
+            map.get(&tag_key(v))
+                .cloned()
+                .unwrap_or_else(|| v.to_string())
         }
     };
     for (i, t) in tracks.iter_mut().enumerate() {
@@ -479,7 +481,7 @@ pub fn unify_spellings(tracks: &mut [Track]) -> usize {
         } else {
             &t.album_artist
         };
-        (fold(who), fold(&t.album))
+        (tag_key(who), tag_key(&t.album))
     };
     let albums = canonical(
         tracks
@@ -541,7 +543,7 @@ pub fn artists_by_album_artist(tracks: &mut [Track]) -> usize {
         let head: String = artist.chars().take(n).collect();
         let rest: String = artist.chars().skip(n).collect();
         let prefixed =
-            fold(&head) == fold(album_artist) && !rest.starts_with(char::is_alphanumeric);
+            tag_key(&head) == tag_key(album_artist) && !rest.starts_with(char::is_alphanumeric);
         let credit = if prefixed {
             let caps = joiner
                 .captures(&rest)
@@ -865,7 +867,7 @@ pub fn refusal(root: &Path, guid: Option<String>) -> Option<String> {
 }
 
 /// Index the music on a mounted iPod and write its iTunesDB.
-pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, u64)) -> Outcome {
+pub fn sync_db(root: &Path, opts: &Options, progress: ProgressFn) -> Outcome {
     let mut out = Outcome::default();
     let t0 = std::time::Instant::now();
     let itunes = root.join(device::ITUNES_DIR);
@@ -1514,6 +1516,21 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
 pub(crate) mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn the_same_song_is_told_by_letters_alone() {
+        let song = |artist: &str, title: &str| tags::TagInfo {
+            artist: artist.into(),
+            album: "Live!".into(),
+            title: title.into(),
+            ..Default::default()
+        };
+        let key = same_song_key(&song("AC/DC", "T.N.T."));
+        assert!(key.is_some());
+        assert_eq!(key, same_song_key(&song("ac dc", "TNT")));
+        assert_ne!(key, same_song_key(&song("AC/DC", "TNT 2")));
+        assert_eq!(same_song_key(&song("AC/DC", "...")), None);
+    }
 
     #[test]
     fn fat_mtime_tolerance() {
