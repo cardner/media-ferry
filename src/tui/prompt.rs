@@ -5,8 +5,9 @@ use ratatui::layout::Rect;
 use ratatui::Frame;
 
 use super::accounts::is_reference;
+use super::settings_screen::limit;
 use super::task::TaskResult;
-use super::{limit, App, Screen};
+use super::{App, Screen};
 use crate::storage;
 use crate::ui::theme::{AMBER, MUTED};
 use crate::ui::widgets::Form;

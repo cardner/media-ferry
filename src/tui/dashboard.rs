@@ -827,8 +827,9 @@ fn menu_item_style(selected: bool, enabled: bool) -> Style {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::draw;
+    use crate::tui::settings_screen::{sync_step_on, sync_step_value, toggle_sync_step};
     use crate::tui::testing::{render, settings_app};
-    use crate::tui::{draw, sync_step_on, sync_step_value, toggle_sync_step};
 
     #[test]
     fn ipod_db_action_only_for_ipods() {
