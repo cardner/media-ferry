@@ -4,7 +4,8 @@
 //! read files on the player, which can take seconds. So the task that scanned
 //! does it, and the screens are only handed the result.
 
-use super::{action_enabled, source_planned_bytes, PodcastNote, TaskResult};
+use super::task::TaskResult;
+use super::{action_enabled, source_planned_bytes, PodcastNote};
 use crate::podcast::screen::{Player, PodcastScreen};
 use crate::podcast::store::Store;
 use crate::sync::{self, AppConfig, ScanReport};

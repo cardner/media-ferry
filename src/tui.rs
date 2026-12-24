@@ -1,10 +1,11 @@
 //! Ratatui dashboard — port of the Python front-end.
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::stdout;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -47,20 +48,26 @@ use crate::ui::theme::{
 };
 use crate::ui::widgets::{self, keycap, share, Form};
 use crate::update;
+use crate::util::clock;
 use crate::util::format::{self, plural};
-use crate::util::{clock, ProgressFn};
 use crate::walkman::{self, DetectedDevice};
-use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod drives;
+#[cfg(test)]
+mod readme_shots;
 mod scanned;
 #[cfg(all(test, target_os = "macos"))]
 mod screen_tests;
 mod space;
+mod task;
 mod tiles;
 
 use drives::{DriveView, Drives, Places};
-use scanned::{music_held, podcast_note, podcast_player, PlayerNotes, Scanned, Target};
+use scanned::{music_held, podcast_note, podcast_player, PlayerNotes, Scanned};
+use task::{
+    dest_scan_report, elapsed_ms, elapsed_secs, eta_label, meter_label, spinner_frame, Progress,
+    ProgressUnit, TaskResult,
+};
 use tiles::Tiles;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -177,92 +184,6 @@ struct ArtCache {
     seed: u64,
 }
 
-enum TaskResult {
-    /// Made with `TaskResult::scan`, and the previews in the same way.
-    Scan(Scanned, PlayerNotes),
-    Logs {
-        title: String,
-        logs: Vec<String>,
-        rescan: bool,
-    },
-    SyncPreview(Vec<String>, Scanned, Target),
-    CleanupPreview(Vec<String>, Scanned, Target),
-    AudioMuse(audiomuse::PullResult),
-    /// The Playlists screen, and which services it can pull from now.
-    Playlists {
-        title: String,
-        rows: Vec<String>,
-        sources: Vec<&'static str>,
-    },
-    /// A fresh iPod pull, to preview before writing.
-    PlaylistsPulled(crate::playlists::Pulled),
-    /// The Choose music screen, loaded.
-    Picker(Box<crate::picker::Picker>),
-    /// Navidrome and AudioMuse read again for the Choose music screen.
-    PickerPlaylists {
-        notes: Vec<String>,
-        cache: crate::playlists::RemoteCache,
-    },
-    LikesReady {
-        session: likes::Session,
-        plan: likes::Plan,
-    },
-    LikesLogs {
-        session: likes::Session,
-        plan: likes::Plan,
-        title: String,
-        logs: Vec<String>,
-    },
-    /// Players found by the Devices screen.
-    Devices(Vec<DetectedDevice>),
-    /// Players were looked for (see `look_then`): whether the one in use is
-    /// another or in another place now, and what comes next.
-    Looked {
-        config: AppConfig,
-        drives: DriveView,
-        changed: bool,
-        then: fn(&mut App, bool),
-    },
-    /// The active player was ejected: rescanned, then the Devices screen opens.
-    Ejected {
-        name: String,
-        scanned: Scanned,
-        notes: PlayerNotes,
-        devices: Vec<DetectedDevice>,
-    },
-    /// A ListenBrainz token was checked against the server.
-    TokenChecked {
-        token: String,
-        result: Result<String, String>,
-    },
-    /// A Navidrome API key was checked against the server.
-    NavidromeKeyChecked {
-        key: String,
-        result: Result<String, navidrome::KeyProblem>,
-    },
-    /// A saved Podcast Index key and secret were tried (see `check_index`).
-    PodcastIndexChecked(Result<(bool, String), String>),
-    /// A Zune was opened and its MTPZ handshake tried (Settings ▸ Player ▸ Test the connection).
-    ZuneChecked(Result<String, String>),
-    /// The store with the Podcast Index key was opened, or why not.
-    PodcastsReady(Option<String>),
-    /// Accounts saved in another store, and what to say then.
-    AccountsSaved(Result<Credentials, String>, String),
-    /// The secrets were moved to this store.
-    SecretsMoved(Store, Result<Moved, String>),
-    /// This version was put in place of the running one, or why not.
-    Updated(String, Result<(), String>),
-    /// The old copy in 1Password was archived.
-    OldCopyArchived(Result<(), String>),
-    /// Songs counted in a new library folder, and whether that was all of them.
-    LibraryCounted(usize, bool),
-    /// The first-run screen's picker closed: the folder, or `None` if cancelled.
-    FolderPicked(Result<Option<String>, String>),
-    /// The folder chosen there, looked into: how many songs, and whether that
-    /// was all of them, or why it won't do.
-    FirstFolder(String, Result<(usize, bool), String>),
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ConfirmAction {
     None,
@@ -289,47 +210,6 @@ enum ConfirmAction {
     ArchiveOldCopy,
     /// Copy another player's chosen music (`copy_from`) to the active one.
     CopySelection,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum ProgressUnit {
-    #[default]
-    Count,
-    Bytes,
-}
-
-#[derive(Default, Clone)]
-struct Progress {
-    title: String,
-    message: String,
-    lines: Vec<String>,
-    done: u64,
-    total: u64,
-    unit: ProgressUnit,
-    started: Option<Instant>,
-    last_at: Option<Instant>,
-    last_bytes: u64,
-    bps: Option<f64>,
-    ticks: u32,
-    eta_secs: Option<f64>,
-    eta_at: Option<Instant>,
-    dest_total: u64,
-    dest_projected: u64,
-    dest_freed: u64,
-    probe_used: u64,
-    probe_done: u64,
-    probe_at: Option<Instant>,
-    /// Covers of the albums being liked, for the likes ferry.
-    covers: Arc<Vec<ferry::Cover>>,
-    /// What the sync will copy, for the art panel's track rain.
-    copy_plan: Arc<rain::CopyPlan>,
-    /// Where the copy loop is within each album.
-    album_run: rain::AlbumRun,
-    /// Log lines so far, and when the last one came, for the night music.
-    steps: u64,
-    step_at: Option<Instant>,
-    /// Picks the night music's notes, fresh for each task.
-    run_seed: u64,
 }
 
 /// The dashboard menu, grouped by task: (key, label, action, group). Services
@@ -486,329 +366,6 @@ impl App {
         self.prompt_cursor = cursor;
     }
 
-    /// Shows the progress screen for a task. Gives the folder whose free space
-    /// it shows, if any.
-    fn begin(&mut self, title: &str) -> Option<String> {
-        let now = Instant::now();
-        let mut progress = Progress {
-            title: title.into(),
-            started: Some(now),
-            ..Progress::default()
-        };
-        let mut shown = None;
-        if matches!(
-            title,
-            "Syncing" | "Cleanup" | "Sync preview" | "Cleanup preview"
-        ) {
-            let view = self.drives.view();
-            let (dest, space) = match view.connected {
-                Some(_) => (view.dest.clone(), view.space(&view.dest)),
-                // not read yet, as just after a scan
-                None => {
-                    let dest = self.config.dest_drive();
-                    let space = storage::disk_usage(&dest);
-                    (dest, space)
-                }
-            };
-            let (total, used) = match space {
-                Some((total, free)) => (total, total.saturating_sub(free)),
-                None => (0, volume_used(self, &dest)),
-            };
-            let (add, remove) = match (title, self.changes()) {
-                ("Syncing", Some(c)) => (c.add, c.remove),
-                ("Cleanup", Some(c)) => (0, c.remove),
-                _ => (0, 0),
-            };
-            progress.dest_total = total;
-            progress.dest_projected = used.saturating_add(add).saturating_sub(remove);
-            progress.dest_freed = remove;
-            progress.probe_used = used;
-            progress.probe_at = Some(now);
-            shown = (total > 0).then_some(dest);
-        }
-        *self.progress.lock().unwrap() = progress;
-        self.remember_parent();
-        self.screen = Screen::Loading;
-        self.busy = true;
-        shown
-    }
-
-    fn spawn<F>(&mut self, title: &str, work: F)
-    where
-        F: FnOnce(ProgressFn) -> TaskResult + Send + 'static,
-    {
-        if self.busy {
-            return;
-        }
-        // whoever said no to the last task may say yes to this one
-        secrets::forget_trouble();
-        let shown = self.begin(title);
-        let progress = Arc::clone(&self.progress);
-        crate::trace::mark(&format!("task.start {title}"));
-        let player = self.drives.player();
-        self.task = Some(thread::spawn(move || {
-            let _player = drives::hold(&player);
-            let _space = shown.and_then(|dest| space::watch(&progress, dest));
-            let _span = crate::trace::span("task");
-            // Sleep suspends USB and drops a disk-mode player mid-copy.
-            let _awake = crate::keepawake::KeepAwake::new();
-            let mut cb = |msg: &str, done: u64, total: u64| note(&progress, msg, done, total);
-            work(&mut cb)
-        }));
-    }
-
-    fn poll_task(&mut self) {
-        let Some(handle) = self.task.take() else {
-            return;
-        };
-        if !handle.is_finished() {
-            self.task = Some(handle);
-            return;
-        }
-        self.busy = false;
-        self.page.loaded = None;
-        if self.screen == Screen::Loading {
-            self.screen = self.overlay_back();
-        }
-        match handle.join() {
-            Ok(TaskResult::Scan(scanned, notes)) => {
-                self.apply_scan(scanned, notes);
-                self.scanned = true;
-            }
-            Ok(TaskResult::Ejected {
-                name,
-                scanned,
-                notes,
-                devices,
-            }) => {
-                self.apply_scan(scanned, notes);
-                self.config.detected = devices;
-                self.likes = None;
-                self.likes_plan = None;
-                self.devices_idx = 0;
-                self.screen = Screen::Devices;
-                self.toast = format!("{name} ejected — safe to unplug; choose a player");
-            }
-            Ok(TaskResult::Logs {
-                title,
-                mut logs,
-                rescan,
-            }) => {
-                // kept on disk, so the log can be read after this screen closes
-                match crate::tasklog::save(&title, &logs) {
-                    Ok(path) => {
-                        logs.push(format!("Log saved: {}", crate::zune::keys::shown(&path)))
-                    }
-                    Err(e) => logs.push(format!("Log not saved: {e}")),
-                }
-                self.show_text(&title, logs);
-                if rescan {
-                    self.rescan();
-                }
-            }
-            Ok(TaskResult::SyncPreview(logs, scanned, target)) => {
-                let held = target.files;
-                let removing = scanned.report.stale_files.len();
-                let planned = scanned.report.plan.is_some();
-                self.confirmed = shown_removals(&scanned.report);
-                self.apply_dest_report(scanned);
-                self.show_notices();
-                self.show_text("Sync preview — nothing written yet", logs);
-                if !planned {
-                    return;
-                }
-                match large_removal(removing, held) {
-                    Some(pct) => {
-                        // the shrink confirm sits over the preview by reason
-                        self.do_plan();
-                        self.ask(
-                            &format!(
-                                "Remove {removing} of {held} files ({pct}% of the player's music)?"
-                            ),
-                            ConfirmAction::SyncLarge,
-                        );
-                        self.confirm_note = shrink_note(self.config.is_ipod());
-                    }
-                    None => self.ask("Run the real sync now?", ConfirmAction::Sync),
-                }
-                if target.is_new {
-                    let first = format!("First sync to {}.", target.line);
-                    self.confirm_note = format!("{first} {}", self.confirm_note);
-                }
-            }
-            Ok(TaskResult::CleanupPreview(logs, scanned, target)) => {
-                let report = &scanned.report;
-                let blocked = report.plan.is_none().then(|| report.blocked.clone());
-                self.confirmed = shown_removals(report);
-                self.apply_dest_report(scanned);
-                if let Some(why) = blocked {
-                    self.show_text("Cleanup preview", vec![why, "Nothing was changed.".into()]);
-                    return;
-                }
-                self.show_text("Cleanup preview", logs);
-                self.ask(
-                    "Delete the stale files listed above?",
-                    ConfirmAction::Cleanup,
-                );
-                self.confirm_note = format!("They are in {}.", target.line);
-            }
-            Ok(TaskResult::AudioMuse(preview)) => {
-                if !preview.skipped.is_empty() {
-                    self.toast = preview.skipped;
-                } else if !preview.error.is_empty() {
-                    self.show_text("AudioMuse failed", audiomuse::preview_rows(&preview));
-                } else {
-                    self.show_text(
-                        "AudioMuse preview — nothing written yet",
-                        audiomuse::preview_rows(&preview),
-                    );
-                    let question = if preview.ipod {
-                        "Write these playlists to the iPod and copy their missing tracks?"
-                    } else {
-                        "Write mixes and scores to the Walkman?"
-                    };
-                    self.ask(question, ConfirmAction::AudioMuse);
-                }
-            }
-            Ok(TaskResult::Playlists {
-                title,
-                rows,
-                sources,
-            }) => {
-                self.show_text(&title, rows);
-                if !sources.is_empty() {
-                    let question = if self.config.is_ipod() {
-                        format!(
-                            "Pull {} now and preview the iPod's playlists?",
-                            sources.join(" and ")
-                        )
-                    } else {
-                        format!("Pull {} now?", sources.join(" and "))
-                    };
-                    self.ask(&question, ConfirmAction::PullPlaylists);
-                }
-            }
-            Ok(TaskResult::PlaylistsPulled(pulled)) => {
-                if !pulled.error.is_empty() {
-                    self.show_text("Playlists", vec![pulled.error]);
-                } else {
-                    self.show_text("Playlists preview — nothing written yet", pulled.rows);
-                    self.pending_playlists = Some(pulled.plan);
-                    self.ask(
-                        "Write these playlists to the iPod and copy their missing tracks?",
-                        ConfirmAction::ApplyPlaylists,
-                    );
-                }
-            }
-            Ok(TaskResult::Picker(picker)) => {
-                self.picker = Some(*picker);
-                self.screen = Screen::Picker;
-            }
-            Ok(TaskResult::PickerPlaylists { notes, cache }) => {
-                if let Some(picker) = self.picker.as_mut() {
-                    picker.set_remote(&cache);
-                    self.screen = Screen::Picker;
-                }
-                self.toast = notes.join(" · ");
-            }
-            Ok(TaskResult::LikesReady { session, plan }) => {
-                self.likes = Some(session);
-                self.likes_plan = Some(plan);
-                self.likes_idx = 0;
-                self.screen = Screen::Likes;
-            }
-            Ok(TaskResult::LikesLogs {
-                session,
-                plan,
-                title,
-                logs,
-            }) => {
-                self.likes = Some(session);
-                self.likes_plan = Some(plan);
-                self.show_text(&title, logs);
-            }
-            Ok(TaskResult::Devices(found)) => {
-                self.config.detected = found;
-                let count = device_entries(&self.config, self.drives.view()).len();
-                self.devices_idx = self.devices_idx.min(count.saturating_sub(1));
-                self.screen = Screen::Devices;
-            }
-            Ok(TaskResult::Looked {
-                config,
-                drives,
-                changed,
-                then,
-            }) => {
-                self.config = config;
-                self.drives.know(&self.config, drives);
-                then(self, changed);
-            }
-            Ok(TaskResult::TokenChecked { token, result }) => {
-                self.screen = Screen::Settings;
-                self.finish_token_check(token, result);
-            }
-            Ok(TaskResult::NavidromeKeyChecked { key, result }) => {
-                self.screen = Screen::Settings;
-                self.finish_navidrome_key(key, result);
-            }
-            Ok(TaskResult::PodcastIndexChecked(result)) => {
-                self.toast = match result {
-                    Ok((true, _)) => "Podcast Index: the key and secret work".into(),
-                    Ok((false, why)) => format!("saved, not verified: {why}"),
-                    Err(why) => why,
-                };
-                self.screen = Screen::Settings;
-            }
-            Ok(TaskResult::ZuneChecked(result)) => {
-                self.toast = match result {
-                    Ok(summary) => summary,
-                    Err(why) => format!("Zune: {why}"),
-                };
-                self.screen = Screen::Settings;
-            }
-            Ok(TaskResult::PodcastsReady(trouble)) => {
-                self.open_podcasts();
-                if let (Some(why), Some(screen)) = (trouble, self.podcasts.as_mut()) {
-                    screen.note = Err(format!("searching Apple only: {why}"));
-                }
-            }
-            Ok(TaskResult::AccountsSaved(result, done)) => {
-                self.screen = Screen::Settings;
-                self.finish_accounts(result, done);
-            }
-            Ok(TaskResult::SecretsMoved(to, result)) => {
-                self.screen = Screen::Settings;
-                self.finish_move(to, result);
-            }
-            Ok(TaskResult::Updated(version, result)) => {
-                self.screen = Screen::Settings;
-                self.finish_update(version, result);
-            }
-            Ok(TaskResult::OldCopyArchived(result)) => {
-                self.screen = Screen::Settings;
-                self.toast = match result {
-                    Ok(()) => "the item is in 1Password's archive".into(),
-                    Err(why) => format!("the item is still in 1Password: {why}"),
-                };
-            }
-            Ok(TaskResult::LibraryCounted(songs, all)) => {
-                self.toast = match (songs, all) {
-                    (0, true) => "saved, but there are no songs in that folder".into(),
-                    (n, true) => format!("saved: {} found", plural(n, "song")),
-                    (n, false) => format!("saved: more than {} found", plural(n, "song")),
-                };
-                self.screen = Screen::Settings;
-            }
-            Ok(TaskResult::FolderPicked(picked)) => match picked {
-                Ok(Some(folder)) => self.try_first_folder(&folder),
-                Ok(None) => {}
-                Err(why) => self.toast = why,
-            },
-            Ok(TaskResult::FirstFolder(folder, found)) => self.finish_first_folder(folder, found),
-            Err(_) => self.toast = "background task failed".into(),
-        }
-    }
-
     /// At launch: asks for the library folder if there is none, else scans.
     fn start(&mut self) {
         let settings = &self.config.settings;
@@ -917,7 +474,7 @@ impl App {
     /// ask: in tests, asking here panics.
     fn apply_scan(&mut self, scanned: Scanned, notes: PlayerNotes) {
         #[cfg(test)]
-        let _drawing = storage::Drawing::start();
+        let _drawing = crate::storage::Drawing::start();
         self.podcast_note = notes.podcasts;
         self.apply_dest_report(scanned);
         self.show_plays(&notes.plays);
@@ -1098,7 +655,7 @@ impl App {
 
     fn apply_dest_report(&mut self, scanned: Scanned) {
         #[cfg(test)]
-        let _drawing = storage::Drawing::start();
+        let _drawing = crate::storage::Drawing::start();
         self.config = scanned.config;
         self.set_report(Some((scanned.report, scanned.changes)));
         self.rebuild_preview();
@@ -2884,211 +2441,6 @@ fn prompt_seed(app: &App, kind: &str) -> String {
     }
 }
 
-fn spinner_frame(ms: u128) -> &'static str {
-    const FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-    FRAMES[(ms / 80) as usize % FRAMES.len()]
-}
-
-fn elapsed_ms(p: &Progress) -> u128 {
-    p.started.map(|t| clock::since(t).as_millis()).unwrap_or(0)
-}
-
-fn infer_unit(total: u64) -> ProgressUnit {
-    if total >= 1024 * 1024 {
-        ProgressUnit::Bytes
-    } else {
-        ProgressUnit::Count
-    }
-}
-
-fn note(progress: &Arc<Mutex<Progress>>, msg: &str, done: u64, total: u64) {
-    let mut p = progress.lock().unwrap();
-    p.message = msg.to_string();
-    if p.started.is_none() {
-        p.started = Some(Instant::now());
-        p.run_seed = clock::ms();
-    }
-    if !p.copy_plan.is_empty() {
-        if let Some(rel) = rain::copy_rel(msg) {
-            p.album_run.tick(rel, done);
-        }
-    }
-    if total > 0 {
-        if p.total != total {
-            p.bps = None;
-            p.ticks = 0;
-            p.last_at = None;
-            p.last_bytes = done;
-            p.eta_secs = None;
-            p.eta_at = None;
-            p.unit = infer_unit(total);
-        }
-        p.done = done;
-        p.total = total;
-        sample_rate(&mut p, done);
-    }
-    if p.lines.last().map(|s| s.as_str()) != Some(msg) {
-        p.lines.push(msg.to_string());
-        p.steps += 1;
-        p.step_at = Some(Instant::now());
-        if p.lines.len() > 200 {
-            let extra = p.lines.len() - 200;
-            p.lines.drain(..extra);
-        }
-    }
-}
-
-fn sample_rate(p: &mut Progress, done: u64) {
-    let now = Instant::now();
-    if p.last_at.is_none() {
-        p.last_at = Some(now);
-        p.last_bytes = done;
-        return;
-    }
-    let Some(last_at) = p.last_at else {
-        return;
-    };
-    let dt = now.duration_since(last_at).as_secs_f64();
-    let db = done.saturating_sub(p.last_bytes) as f64;
-    if db <= 0.0 {
-        return;
-    }
-    let tiny = match p.unit {
-        ProgressUnit::Bytes => db < 64.0 * 1024.0,
-        ProgressUnit::Count => false,
-    };
-    if dt >= 2.0 && tiny {
-        p.last_at = Some(now);
-        p.last_bytes = done;
-        return;
-    }
-    if dt < 0.5 {
-        commit_eta(p);
-        return;
-    }
-    let inst = db / dt;
-    if p.unit == ProgressUnit::Bytes {
-        const MAX_BPS: f64 = 200.0 * 1024.0 * 1024.0;
-        if inst >= MAX_BPS {
-            p.last_at = Some(now);
-            p.last_bytes = done;
-            return;
-        }
-    }
-    p.last_at = Some(now);
-    p.last_bytes = done;
-    p.bps = Some(match p.bps {
-        Some(prev) => prev * 0.95 + inst * 0.05,
-        None => inst,
-    });
-    p.ticks = p.ticks.saturating_add(1);
-    commit_eta(p);
-}
-
-fn blended_rate(p: &Progress) -> Option<f64> {
-    let ema = p.bps?;
-    let elapsed = elapsed_secs(p);
-    if elapsed >= 2.0 && p.done > 0 {
-        let overall = p.done as f64 / elapsed;
-        Some(ema * 0.6 + overall * 0.4)
-    } else {
-        Some(ema)
-    }
-}
-
-fn min_rate(p: &Progress) -> f64 {
-    match p.unit {
-        ProgressUnit::Bytes => 512.0,
-        ProgressUnit::Count => 0.05,
-    }
-}
-
-fn commit_eta(p: &mut Progress) {
-    if p.total == 0 || p.done >= p.total {
-        return;
-    }
-    let Some(rate) = blended_rate(p).filter(|b| *b > min_rate(p)) else {
-        return;
-    };
-    let raw = p.total.saturating_sub(p.done) as f64 / rate;
-    if !raw.is_finite() || raw < 0.0 {
-        return;
-    }
-    let now = Instant::now();
-    let Some(prev) = p.eta_secs else {
-        p.eta_secs = Some(raw);
-        p.eta_at = Some(now);
-        return;
-    };
-    let ticked = match p.eta_at {
-        Some(at) => (prev - clock::since(at).as_secs_f64()).max(0.0),
-        None => prev,
-    };
-    if raw < ticked || (raw > ticked * 1.25 && raw - ticked > 15.0) {
-        p.eta_secs = Some(raw);
-        p.eta_at = Some(now);
-    }
-}
-
-fn elapsed_secs(p: &Progress) -> f64 {
-    p.started
-        .map(|t| clock::since(t).as_secs_f64())
-        .unwrap_or(0.0)
-}
-
-fn displayed_eta_secs(p: &Progress) -> Option<f64> {
-    let secs = p.eta_secs?;
-    let at = p.eta_at?;
-    Some((secs - clock::since(at).as_secs_f64()).max(0.0))
-}
-
-fn eta_label(p: &Progress) -> Option<(String, Color)> {
-    if p.total == 0 {
-        return None;
-    }
-    if p.done >= p.total {
-        return Some(("finishing".into(), FAINT));
-    }
-    let elapsed = elapsed_secs(p);
-    if p.ticks < 1 || elapsed < 0.4 {
-        return Some(("estimating…".into(), FAINT));
-    }
-    let Some(secs) = displayed_eta_secs(p) else {
-        return Some(("estimating…".into(), FAINT));
-    };
-    Some((format::human_eta_display(secs), AMBER))
-}
-
-fn rate_label(p: &Progress) -> Option<String> {
-    let rate = blended_rate(p).filter(|b| *b > 0.0)?;
-    match p.unit {
-        ProgressUnit::Bytes if rate > 512.0 => Some(format::human_rate(rate)),
-        ProgressUnit::Count if rate >= 10.0 => Some(format!("{rate:.0}/s")),
-        ProgressUnit::Count if rate >= 0.05 => Some(format!("{rate:.1}/s")),
-        _ => None,
-    }
-}
-
-fn meter_label(p: &Progress) -> String {
-    if p.total == 0 {
-        return "working…".into();
-    }
-    let ratio = (p.done as f64 / p.total as f64).clamp(0.0, 1.0);
-    let amounts = match p.unit {
-        ProgressUnit::Bytes => format!(
-            "{} / {}",
-            format::human_size(p.done),
-            format::human_size(p.total)
-        ),
-        ProgressUnit::Count => format!("{} / {}", p.done, p.total),
-    };
-    let mut parts = vec![format!("{:.0}%", ratio * 100.0), amounts];
-    if let Some(rate) = rate_label(p) {
-        parts.push(rate);
-    }
-    parts.join("  ")
-}
-
 fn tagged_line(raw: &str) -> Line<'static> {
     let (mark, rest, color) = if let Some(rest) = raw.strip_prefix("+ ") {
         ("+", rest, GREEN)
@@ -3103,12 +2455,6 @@ fn tagged_line(raw: &str) -> Line<'static> {
         Span::styled(format!("{mark} "), bold(color)),
         Span::raw(rest.to_string()),
     ])
-}
-
-fn dest_scan_report(config: &mut AppConfig, progress: ProgressFn) -> ScanReport {
-    progress("Detecting Walkman...", 0, 0);
-    let _ = config.refresh_drives();
-    sync::build_scan_report(config, sync::ScanOpts::BEFORE_SYNC, progress)
 }
 
 /// What is saved for a row that is picked from a list (`settings::choices`).
@@ -3693,7 +3039,7 @@ fn draw(frame: &mut Frame, app: &App) {
     }
     // in tests, a screen that asks a drive panics
     #[cfg(test)]
-    let _drawing = storage::Drawing::start();
+    let _drawing = crate::storage::Drawing::start();
     if app.busy || app.screen == Screen::Loading {
         draw_progress(frame, area, app);
         return;
@@ -5586,6 +4932,7 @@ fn doing(p: &Progress) -> String {
 }
 
 const ART_MIN_LOGS: u16 = 42;
+
 const ART_MIN_SIDE: u16 = 16;
 
 /// Square art panel on the right of `body`. Terminal cells are ~1:2 and each
@@ -6269,19 +5616,13 @@ fn show_pictures(
 }
 
 #[cfg(test)]
-mod dest_bar_tests {
-    use super::{
-        backspace_at, cap_text_rows, cinder_only, commit_eta, displayed_eta_secs, eta_label,
-        insert_at, live_dest_used, menu_item_style, meter_label, sample_rate, spinner_frame,
-        Progress, ProgressUnit,
-    };
-    use ratatui::layout::Rect;
-    use std::time::{Duration, Instant};
+mod tests {
+    use super::*;
+    use crate::tui::task::note;
 
     #[test]
     fn ipod_db_action_only_for_ipods() {
-        use super::{action_enabled, walkman, ACTIONS};
-        let mut config = super::AppConfig {
+        let mut config = AppConfig {
             settings: walkman::SyncSettings::default(),
             credentials: Default::default(),
             new_walkman: String::new(),
@@ -6331,12 +5672,12 @@ mod dest_bar_tests {
             "Navidrome is iPod-only"
         );
         // Sync's switches: likes and Navidrome on, AudioMuse off; each flips
-        assert!(super::sync_step_on(&config, "step_likes"));
-        assert!(super::sync_step_on(&config, "step_navidrome"));
-        assert!(!super::sync_step_on(&config, "step_audiomuse"));
-        assert_eq!(super::sync_step_value(&config, "step_navidrome"), "on");
+        assert!(sync_step_on(&config, "step_likes"));
+        assert!(sync_step_on(&config, "step_navidrome"));
+        assert!(!sync_step_on(&config, "step_audiomuse"));
+        assert_eq!(sync_step_value(&config, "step_navidrome"), "on");
         config.credentials.navidrome_api_key.clear();
-        let idle = super::sync_step_value(&config, "step_navidrome");
+        let idle = sync_step_value(&config, "step_navidrome");
         assert_eq!(idle, "on, but Navidrome is not set up");
         for kind in [
             "step_likes",
@@ -6344,9 +5685,9 @@ mod dest_bar_tests {
             "step_audiomuse",
             "step_lb_plays",
         ] {
-            let was = super::sync_step_on(&config, kind);
-            assert_eq!(super::toggle_sync_step(&mut config, kind), !was, "{kind}");
-            assert_eq!(super::sync_step_on(&config, kind), !was, "{kind}");
+            let was = sync_step_on(&config, kind);
+            assert_eq!(toggle_sync_step(&mut config, kind), !was, "{kind}");
+            assert_eq!(sync_step_on(&config, kind), !was, "{kind}");
         }
         assert!(
             !config
@@ -6416,51 +5757,6 @@ mod dest_bar_tests {
         assert!(capped.last().unwrap().contains("more"));
     }
 
-    fn progress_at(elapsed: Duration, done: u64, total: u64, unit: ProgressUnit) -> Progress {
-        let bps = if unit == ProgressUnit::Bytes {
-            10.0 * 1024.0 * 1024.0
-        } else {
-            50.0
-        };
-        let remaining = total.saturating_sub(done) as f64 / bps;
-        Progress {
-            done,
-            total,
-            unit,
-            started: Instant::now().checked_sub(elapsed),
-            bps: Some(bps),
-            ticks: 4,
-            eta_secs: Some(remaining),
-            eta_at: Some(Instant::now()),
-            ..Progress::default()
-        }
-    }
-
-    #[test]
-    fn meter_shows_percent_and_counts_without_times() {
-        let p = progress_at(Duration::from_secs(90), 120, 300, ProgressUnit::Count);
-        let label = meter_label(&p);
-        assert!(label.contains("40%"), "{label}");
-        assert!(label.contains("120 / 300"), "{label}");
-        assert!(!label.contains("elapsed"), "{label}");
-        assert!(!label.contains("left"), "{label}");
-    }
-
-    #[test]
-    fn meter_shows_sizes_for_byte_copies() {
-        let p = progress_at(
-            Duration::from_secs(12),
-            50 * 1024 * 1024,
-            100 * 1024 * 1024,
-            ProgressUnit::Bytes,
-        );
-        let label = meter_label(&p);
-        assert!(label.contains("50%"), "{label}");
-        assert!(label.contains("MB"), "{label}");
-        assert!(!label.contains("elapsed"), "{label}");
-        assert!(!label.contains("left"), "{label}");
-    }
-
     #[test]
     fn art_panel_hidden_on_narrow_frame() {
         let area = Rect {
@@ -6469,7 +5765,7 @@ mod dest_bar_tests {
             width: 50,
             height: 24,
         };
-        assert!(super::art_panel_rect(area).is_none());
+        assert!(art_panel_rect(area).is_none());
     }
 
     #[test]
@@ -6480,7 +5776,7 @@ mod dest_bar_tests {
             width: 120,
             height: 21,
         };
-        let art = super::art_panel_rect(body).expect("wide remaining area shows art");
+        let art = art_panel_rect(body).expect("wide remaining area shows art");
         assert_eq!(art.height, 21);
         assert_eq!(art.width, 40, "outer square is 2*height - 2");
         assert_eq!(art.x + art.width, 120);
@@ -6498,71 +5794,10 @@ mod dest_bar_tests {
             width: 80,
             height: 30,
         };
-        let art = super::art_panel_rect(body).expect("still room for a square");
-        assert!(art.width + super::ART_MIN_LOGS <= body.width);
+        let art = art_panel_rect(body).expect("still room for a square");
+        assert!(art.width + ART_MIN_LOGS <= body.width);
         assert_eq!(art.height, (art.width + 2) / 2);
         assert!(art.height < body.height);
-    }
-
-    #[test]
-    fn meter_shows_working_before_totals_arrive() {
-        let p = Progress {
-            started: Instant::now().checked_sub(Duration::from_secs(8)),
-            ..Progress::default()
-        };
-        let label = meter_label(&p);
-        assert_eq!(label, "working…");
-    }
-
-    #[test]
-    fn stall_does_not_collapse_bps() {
-        let mut p = Progress {
-            done: 8 * 1024 * 1024,
-            total: 80 * 1024 * 1024,
-            unit: ProgressUnit::Bytes,
-            started: Instant::now().checked_sub(Duration::from_secs(5)),
-            last_at: Instant::now().checked_sub(Duration::from_secs(1)),
-            last_bytes: 8 * 1024 * 1024,
-            bps: Some(10.0 * 1024.0 * 1024.0),
-            ticks: 4,
-            ..Progress::default()
-        };
-        let before = p.bps;
-        sample_rate(&mut p, 8 * 1024 * 1024);
-        assert_eq!(p.bps, before);
-    }
-
-    #[test]
-    fn eta_ticks_down_without_new_samples() {
-        let mut p = progress_at(Duration::from_secs(12), 50, 150, ProgressUnit::Count);
-        p.eta_secs = Some(50.0);
-        p.eta_at = Some(Instant::now());
-        let start = displayed_eta_secs(&p).unwrap();
-        p.eta_at = Instant::now().checked_sub(Duration::from_secs(3));
-        let later = displayed_eta_secs(&p).unwrap();
-        assert!(later < start, "later={later} start={start}");
-        let (label, _) = eta_label(&p).expect("eta");
-        assert!(label.contains("left"), "{label}");
-        assert_ne!(label, "50s left");
-    }
-
-    #[test]
-    fn small_slowdown_does_not_raise_eta() {
-        let mut p = Progress {
-            done: 50 * 1024 * 1024,
-            total: 150 * 1024 * 1024,
-            unit: ProgressUnit::Bytes,
-            started: Instant::now().checked_sub(Duration::from_secs(10)),
-            bps: Some(10.0 * 1024.0 * 1024.0),
-            ticks: 4,
-            eta_secs: Some(10.0),
-            eta_at: Some(Instant::now()),
-            ..Progress::default()
-        };
-        p.bps = Some(8.0 * 1024.0 * 1024.0);
-        commit_eta(&mut p);
-        let shown = displayed_eta_secs(&p).unwrap();
-        assert!(shown <= 10.5, "small dip raised ETA to {shown}");
     }
 
     #[test]
@@ -6576,18 +5811,18 @@ mod dest_bar_tests {
     #[test]
     fn a_first_run_asks_for_the_music_folder() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-        let press = |app: &mut super::App, code| {
+        let press = |app: &mut App, code| {
             app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
         };
-        let mut app = super::App::new();
+        let mut app = App::new();
         app.config.settings = crate::walkman::SyncSettings::default();
         app.start();
-        assert!(app.screen == super::Screen::Welcome && !app.busy);
+        assert!(app.screen == Screen::Welcome && !app.busy);
         app.usual_folder = Some("/Users/a/Music".into());
         for (w, h) in [(140, 45), (80, 24), (40, 12)] {
             let backend = ratatui::backend::TestBackend::new(w, h);
             let mut terminal = ratatui::Terminal::new(backend).unwrap();
-            terminal.draw(|f| super::draw(f, &app)).unwrap();
+            terminal.draw(|f| draw(f, &app)).unwrap();
             let text: String = terminal
                 .backend()
                 .buffer()
@@ -6603,41 +5838,35 @@ mod dest_bar_tests {
         for c in "/no such/".chars() {
             press(&mut app, KeyCode::Char(c));
         }
-        assert!(app.screen == super::Screen::Prompt);
+        assert!(app.screen == Screen::Prompt);
         assert_eq!(app.prompt_buf, "/no such/");
         // one that won't do leaves the question up, with nothing saved
         press(&mut app, KeyCode::Enter);
-        assert!(app.screen == super::Screen::Welcome && !app.toast.is_empty());
+        assert!(app.screen == Screen::Welcome && !app.toast.is_empty());
         app.finish_first_folder("/x".into(), Err("no songs".into()));
-        assert!(app.screen == super::Screen::Welcome && app.toast == "no songs");
+        assert!(app.screen == Screen::Welcome && app.toast == "no songs");
         assert!(app.config.source_dir().is_empty());
 
         // with a library, or a file that can't be read, it isn't asked
         app.config.settings.problem = "sync.json is damaged".into();
-        app.screen = super::Screen::Dashboard;
+        app.screen = Screen::Dashboard;
         app.busy = true; // so no scan starts
         app.start();
-        assert!(app.screen == super::Screen::Dashboard);
-    }
-
-    #[test]
-    fn spinner_frames_advance() {
-        assert_ne!(spinner_frame(0), spinner_frame(80));
-        assert_eq!(spinner_frame(0), spinner_frame(800));
+        assert!(app.screen == Screen::Dashboard);
     }
 
     #[test]
     fn prompt_screen_shows_what_was_typed() {
-        let mut app = super::App::new();
-        app.screen = super::Screen::Prompt;
-        app.overlay_parent = super::Screen::Settings;
+        let mut app = App::new();
+        app.screen = Screen::Prompt;
+        app.overlay_parent = Screen::Settings;
         app.prompt_label = "Source library".into();
         app.prompt_kind = "source_dir".into();
         app.prompt_buf = "D:\\Music\\Library".into();
         app.prompt_cursor = app.prompt_buf.chars().count();
         let backend = ratatui::backend::TestBackend::new(80, 24);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
-        terminal.draw(|f| super::draw(f, &app)).unwrap();
+        terminal.draw(|f| draw(f, &app)).unwrap();
         let buf = terminal.backend().buffer();
         let mut body = String::new();
         for y in 0..buf.area.height {
@@ -6703,7 +5932,7 @@ mod dest_bar_tests {
             }],
             ..Selection::default()
         };
-        let page = super::preview_from(&diff, &why, &sel);
+        let page = preview_from(&diff, &why, &sel);
         let titles: Vec<&str> = page.groups.iter().map(|g| g.title.as_str()).collect();
         assert!(
             titles[0].starts_with("Newly chosen  +23 tracks"),
@@ -6735,18 +5964,18 @@ mod dest_bar_tests {
 
     #[test]
     fn shrink_confirm_is_drawn_over_the_preview() {
-        let mut app = super::App::new();
-        app.preview = Some(super::preview_from(
+        let mut app = App::new();
+        app.preview = Some(preview_from(
             &crate::sync::PlanDiff::default(),
             &Default::default(),
             &Default::default(),
         ));
-        app.screen = super::Screen::Preview;
+        app.screen = Screen::Preview;
         app.ask(
             "Remove 412 of 3400 files (13% of the player's music)?",
-            super::ConfirmAction::SyncLarge,
+            ConfirmAction::SyncLarge,
         );
-        app.confirm_note = super::shrink_note(true);
+        app.confirm_note = shrink_note(true);
         let body = render(&app, 120, 34);
         assert!(body.contains("MEDIA FERRY › PREVIEW"), "{body}");
         assert!(body.contains("Kept / not copied"), "{body}");
@@ -6767,7 +5996,7 @@ mod dest_bar_tests {
     #[test]
     fn changes_are_made_once_per_report_and_config() {
         use std::sync::Arc;
-        let mut app = super::App::new();
+        let mut app = App::new();
         assert!(app.changes().is_none());
         let report = || crate::sync::ScanReport {
             plan: Some(crate::sync::LibraryPlan::default()),
@@ -6792,7 +6021,6 @@ mod dest_bar_tests {
     /// so this only has to give each screen something to show.
     #[test]
     fn no_screen_asks_a_drive() {
-        use super::Screen;
         let dir = tempfile::tempdir().unwrap();
         let folder = |name: &str| {
             let path = dir.path().join(name);
@@ -6865,7 +6093,6 @@ mod dest_bar_tests {
     /// when anything asks it again on the thread that draws.
     #[test]
     fn a_finished_scan_asks_the_player_nothing_more() {
-        use super::{Screen, TaskResult};
         let dir = tempfile::tempdir().unwrap();
         let music = dir.path().join("WALKMAN/MUSIC");
         std::fs::create_dir_all(&music).unwrap();
@@ -6874,7 +6101,7 @@ mod dest_bar_tests {
             "#AUDIOSCROBBLER/1.1\nA\tB\tC\t1\t200\tL\t1700000000\t\n",
         )
         .unwrap();
-        let finish = |app: &mut super::App, result: TaskResult| {
+        let finish = |app: &mut App, result: TaskResult| {
             app.busy = true;
             app.task = Some(std::thread::spawn(move || result));
             while app.task.is_some() {
@@ -6911,9 +6138,8 @@ mod dest_bar_tests {
     /// 90 ms for each: a task does that, never the thread that draws.
     #[test]
     fn no_key_asks_what_a_volume_is() {
-        use super::{ConfirmAction, Screen};
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-        let press = |app: &mut super::App, code| {
+        let press = |app: &mut App, code| {
             app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
             while app.task.is_some() {
                 app.poll_task();
@@ -6976,9 +6202,9 @@ mod dest_bar_tests {
 
     #[test]
     fn this_sync_waits_for_a_preview_or_a_music_change() {
-        let mut app = super::App::new();
-        let text = |app: &super::App| {
-            super::sync_change_lines(app)
+        let mut app = App::new();
+        let text = |app: &App| {
+            sync_change_lines(app)
                 .iter()
                 .map(|l| {
                     l.spans
@@ -6995,10 +6221,10 @@ mod dest_bar_tests {
         assert!(!text(&app).contains("No changes yet"), "{}", text(&app));
     }
 
-    fn render(app: &super::App, w: u16, h: u16) -> String {
+    fn render(app: &App, w: u16, h: u16) -> String {
         let backend = ratatui::backend::TestBackend::new(w, h);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
-        terminal.draw(|f| super::draw(f, app)).unwrap();
+        terminal.draw(|f| draw(f, app)).unwrap();
         let buf = terminal.backend().buffer();
         let mut body = String::new();
         for y in 0..buf.area.height {
@@ -7012,7 +6238,7 @@ mod dest_bar_tests {
 
     #[test]
     fn settings_show_credentials_masked() {
-        let mut app = super::App::new();
+        let mut app = App::new();
         app.config.credentials = crate::credentials::Credentials {
             listenbrainz_token: "abcd1234-secret".into(),
             listenbrainz_user: "walkfan".into(),
@@ -7022,11 +6248,11 @@ mod dest_bar_tests {
             podcastindex_secret: "pisecret-tail".into(),
             ..Default::default()
         };
-        app.screen = super::Screen::Settings;
+        app.screen = Screen::Settings;
         for kind in ["pi_key", "pi_secret"] {
-            assert!(super::is_secret_prompt(kind));
-            assert_eq!(super::prompt_seed(&app, kind), "");
-            assert_eq!(super::settings_value(&app, kind), "saved");
+            assert!(is_secret_prompt(kind));
+            assert_eq!(prompt_seed(&app, kind), "");
+            assert_eq!(settings_value(&app, kind), "saved");
         }
         app.page.go_to("lb_token");
         app.load_settings();
@@ -7046,7 +6272,7 @@ mod dest_bar_tests {
         // accents once crashed it, and a short password must not show either
         for secret in ["abcé", "pässwörd", "x"] {
             app.config.credentials.navidrome_password = secret.into();
-            assert_eq!(super::settings_value(&app, "nd_password"), "saved");
+            assert_eq!(settings_value(&app, "nd_password"), "saved");
         }
 
         // a long result is not cut off beside the keys
@@ -7057,8 +6283,8 @@ mod dest_bar_tests {
         }
         app.toast.clear();
 
-        app.screen = super::Screen::Prompt;
-        app.overlay_parent = super::Screen::Settings;
+        app.screen = Screen::Prompt;
+        app.overlay_parent = Screen::Settings;
         app.prompt_label = "ListenBrainz token (- clears)".into();
         app.prompt_kind = "lb_token".into();
         app.prompt_buf = "pasted-token".into();
@@ -7070,7 +6296,7 @@ mod dest_bar_tests {
 
     #[test]
     fn ipod_shows_no_sd_card_and_rebuild_item() {
-        let mut app = super::App::new();
+        let mut app = App::new();
         let profile = app.config.settings.active_profile_mut();
         profile.device_kind = crate::walkman::KIND_IPOD.into();
         profile.sd_drive = "/Volumes/OTHER/Music".into();
@@ -7089,9 +6315,9 @@ mod dest_bar_tests {
         assert!(!body.contains("/Volumes/OTHER"), "{body}");
     }
 
-    fn devices_app() -> super::App {
+    fn devices_app() -> App {
         use crate::walkman::{DetectedDevice, DeviceProfile, KIND_CINDER, KIND_IPOD, KIND_STOCK};
-        let mut app = super::App::new();
+        let mut app = App::new();
         let settings = &mut app.config.settings;
         settings.devices.clear();
         settings.devices.insert(
@@ -7137,7 +6363,7 @@ mod dest_bar_tests {
                 ..DetectedDevice::default()
             },
         ];
-        app.screen = super::Screen::Devices;
+        app.screen = Screen::Devices;
         app
     }
 
@@ -7160,7 +6386,7 @@ mod dest_bar_tests {
             .get_mut("cccc0003")
             .unwrap()
             .selection = chosen.clone();
-        let entries = super::device_entries(&app.config, app.drives.view());
+        let entries = device_entries(&app.config, app.drives.view());
         let wm1a = entries.iter().position(|e| e.name == "WM1A").unwrap();
         assert_eq!(
             entries[wm1a].music, "chosen: 1 artist",
@@ -7171,14 +6397,14 @@ mod dest_bar_tests {
         app.devices_idx = entries.iter().position(|e| e.active).unwrap();
         app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
         assert!(
-            app.screen == super::Screen::Devices && app.toast.contains("another player"),
+            app.screen == Screen::Devices && app.toast.contains("another player"),
             "{}",
             app.toast
         );
         // on another player, it asks first
         app.devices_idx = wm1a;
         app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
-        assert!(app.screen == super::Screen::Confirm);
+        assert!(app.screen == Screen::Confirm);
         assert!(
             app.confirm_q.contains("WM1A (chosen: 1 artist)")
                 && app.confirm_q.contains("Black Walkman"),
@@ -7188,7 +6414,7 @@ mod dest_bar_tests {
         assert_eq!(app.copy_from.as_deref(), Some("cccc0003"));
         // the copy itself (the app then saves sync.json, which a test must not)
         assert_eq!(
-            super::copy_selection_from(&mut app.config, "cccc0003").as_deref(),
+            copy_selection_from(&mut app.config, "cccc0003").as_deref(),
             Some("chosen: 1 artist")
         );
         assert_eq!(
@@ -7200,7 +6426,7 @@ mod dest_bar_tests {
     #[test]
     fn devices_screen_lists_plugged_then_saved_players() {
         let app = devices_app();
-        let entries = super::device_entries(&app.config, app.drives.view());
+        let entries = device_entries(&app.config, app.drives.view());
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["Black Walkman", "IPOD", "WM1A"]);
         assert!(entries[0].active && entries[0].device.is_some());
@@ -7223,7 +6449,7 @@ mod dest_bar_tests {
         assert!(!body.contains('▀') && !body.contains('▄'), "{body}");
         let backend = ratatui::backend::TestBackend::new(90, 30);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
-        terminal.draw(|f| super::draw(f, &app)).unwrap();
+        terminal.draw(|f| draw(f, &app)).unwrap();
         let painted = terminal
             .backend()
             .buffer()
@@ -7240,7 +6466,7 @@ mod dest_bar_tests {
     }
 
     /// `devices_app` with this many players: three as there, the rest saved.
-    fn many_players(n: usize) -> super::App {
+    fn many_players(n: usize) -> App {
         let mut app = devices_app();
         let saved = app.config.settings.devices["cccc0003"].clone();
         for i in 4..=n {
@@ -7255,7 +6481,7 @@ mod dest_bar_tests {
 
     #[test]
     fn more_than_four_players_wrap_and_more_than_eight_turn_a_page() {
-        let window = |app: &super::App| {
+        let window = |app: &App| {
             let (w, h) = crate::launch::WINDOW_SIZE;
             render(app, w, h)
         };
@@ -7276,14 +6502,14 @@ mod dest_bar_tests {
         assert!(first.contains(" page 1/2 "), "{first}");
         assert!(first.contains("pgup/pgdn page"), "{first}");
         assert!(!first.contains("Player 11"), "{first}");
-        app.handle_devices(super::KeyCode::PageDown);
+        app.handle_devices(KeyCode::PageDown);
         assert_eq!(app.devices_idx, 8);
         let second = window(&app);
         assert!(second.contains('◄') && !second.contains('►'), "{second}");
         assert!(second.contains(" page 2/2 "), "{second}");
         assert!(second.contains("Player 11"), "{second}");
         // back by row, onto the page before
-        app.handle_devices(super::KeyCode::Up);
+        app.handle_devices(KeyCode::Up);
         assert_eq!(app.devices_idx, 4);
 
         // too small for tiles: the list turns its pages too
@@ -7302,7 +6528,7 @@ mod dest_bar_tests {
         // The window size the app asks for.
         let backend = ratatui::backend::TestBackend::new(140, 45);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
-        terminal.draw(|f| super::draw(f, &app)).unwrap();
+        terminal.draw(|f| draw(f, &app)).unwrap();
         let buf = terminal.backend().buffer();
         let inner = ratatui::layout::Rect {
             x: 1,
@@ -7310,7 +6536,7 @@ mod dest_bar_tests {
             width: 138,
             height: 41,
         };
-        let tiles = super::Tiles::fit(inner, 3, false).unwrap();
+        let tiles = Tiles::fit(inner, 3, false).unwrap();
         let px = tiles.sprite;
         assert_eq!(px, crate::sprites::ART_HEIGHT, "room for the large art");
         let (card_w, card_x) = (tiles.width, tiles.place(inner, 2).x);
@@ -7344,10 +6570,10 @@ mod dest_bar_tests {
     fn picture_terminals_get_the_pngs() {
         use crate::walkman::{KIND_ANDROID, KIND_IPOD, KIND_STOCK};
         let mut app = devices_app();
-        super::IMAGE_PROTOCOL.set(Some(crate::termimg::Protocol::Kitty));
-        super::PLACEMENTS.with_borrow_mut(Vec::clear);
+        IMAGE_PROTOCOL.set(Some(crate::termimg::Protocol::Kitty));
+        PLACEMENTS.with_borrow_mut(Vec::clear);
         let body = render(&app, 120, 40);
-        let placed = super::PLACEMENTS.take();
+        let placed = PLACEMENTS.take();
         let kinds: Vec<(&str, bool)> = placed.iter().map(|(_, k, c)| (k.as_str(), *c)).collect();
         // The Cinder NW-ZX300 gets the ZX picture.
         assert_eq!(
@@ -7372,14 +6598,11 @@ mod dest_bar_tests {
             "no text sprites: {body}"
         );
 
-        app.overlay_parent = super::Screen::Devices;
-        app.screen = super::Screen::Confirm;
+        app.overlay_parent = Screen::Devices;
+        app.screen = Screen::Confirm;
         let _ = render(&app, 120, 40);
-        assert!(
-            super::PLACEMENTS.take().is_empty(),
-            "no pictures under a dialog"
-        );
-        super::IMAGE_PROTOCOL.set(None);
+        assert!(PLACEMENTS.take().is_empty(), "no pictures under a dialog");
+        IMAGE_PROTOCOL.set(None);
     }
 
     /// A plugged-in iPod shows as an iPod even if its saved profile was
@@ -7392,7 +6615,7 @@ mod dest_bar_tests {
         profile.device_kind = KIND_ANDROID.into();
         app.config.detected[0].kind = KIND_IPOD.into();
         app.config.detected[0].evident_kind = KIND_IPOD.into();
-        let entries = super::device_entries(&app.config, app.drives.view());
+        let entries = device_entries(&app.config, app.drives.view());
         assert_eq!(entries[0].kind, KIND_IPOD);
         // With no marker to prove a kind, the profile's kind still wins.
         app.config.detected[0] = DetectedDevice {
@@ -7401,15 +6624,15 @@ mod dest_bar_tests {
             ..app.config.detected[0].clone()
         };
         assert_eq!(
-            super::device_entries(&app.config, app.drives.view())[0].kind,
+            device_entries(&app.config, app.drives.view())[0].kind,
             KIND_ANDROID
         );
     }
 
     #[test]
     fn loading_screen_shows_spinner_and_title() {
-        let mut app = super::App::new();
-        app.screen = super::Screen::Loading;
+        let mut app = App::new();
+        app.screen = Screen::Loading;
         app.busy = true;
         {
             let mut p = app.progress.lock().unwrap();
@@ -7419,7 +6642,7 @@ mod dest_bar_tests {
         }
         let backend = ratatui::backend::TestBackend::new(80, 24);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
-        terminal.draw(|f| super::draw(f, &app)).unwrap();
+        terminal.draw(|f| draw(f, &app)).unwrap();
         let buf = terminal.backend().buffer();
         let mut body = String::new();
         for y in 0..buf.area.height {
@@ -7433,8 +6656,8 @@ mod dest_bar_tests {
     }
 
     fn indexing_screen(width: u16) -> String {
-        let mut app = super::App::new();
-        app.screen = super::Screen::Loading;
+        let mut app = App::new();
+        app.screen = Screen::Loading;
         app.busy = true;
         {
             let mut p = app.progress.lock().unwrap();
@@ -7446,7 +6669,7 @@ mod dest_bar_tests {
         }
         let backend = ratatui::backend::TestBackend::new(width, 30);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
-        terminal.draw(|f| super::draw(f, &app)).unwrap();
+        terminal.draw(|f| draw(f, &app)).unwrap();
         let buf = terminal.backend().buffer();
         let mut body = String::new();
         for y in 0..buf.area.height {
@@ -7470,7 +6693,6 @@ mod dest_bar_tests {
 
     #[test]
     fn copy_progress_moves_the_track_rain() {
-        use super::{note, rain};
         use std::sync::{Arc, Mutex};
         let progress = Arc::new(Mutex::new(Progress::default()));
         progress.lock().unwrap().copy_plan = Arc::new(rain::CopyPlan::from_files([
@@ -7488,8 +6710,8 @@ mod dest_bar_tests {
 
     #[test]
     fn applying_likes_shows_the_ferry_with_covers() {
-        let mut app = super::App::new();
-        app.screen = super::Screen::Loading;
+        let mut app = App::new();
+        app.screen = Screen::Loading;
         app.busy = true;
         let cover = [(250, 1, 2); crate::ferry::COVER * crate::ferry::COVER];
         {
@@ -7499,10 +6721,10 @@ mod dest_bar_tests {
             p.started = Some(Instant::now());
             p.covers = std::sync::Arc::new(vec![cover]);
         }
-        assert!(super::is_likes(&app.progress.lock().unwrap()));
+        assert!(is_likes(&app.progress.lock().unwrap()));
         let backend = ratatui::backend::TestBackend::new(120, 30);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
-        terminal.draw(|f| super::draw(f, &app)).unwrap();
+        terminal.draw(|f| draw(f, &app)).unwrap();
         let buf = terminal.backend().buffer();
         let blocks = buf.content().iter().filter(|c| c.symbol() == "▀").count();
         assert!(blocks > 48 * 10, "{blocks}");
@@ -7515,14 +6737,14 @@ mod dest_bar_tests {
 
     #[test]
     fn other_tasks_show_night_music_not_no_artwork() {
-        let mut app = super::App::new();
-        app.screen = super::Screen::Loading;
+        let mut app = App::new();
+        app.screen = Screen::Loading;
         app.busy = true;
-        super::note(&app.progress, "Removing stale files", 3, 10);
+        note(&app.progress, "Removing stale files", 3, 10);
         app.progress.lock().unwrap().title = "Cleanup".into();
         let backend = ratatui::backend::TestBackend::new(120, 30);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
-        terminal.draw(|f| super::draw(f, &app)).unwrap();
+        terminal.draw(|f| draw(f, &app)).unwrap();
         let buf = terminal.backend().buffer();
         let blocks = buf.content().iter().filter(|c| c.symbol() == "▀").count();
         assert!(blocks > 20 * 10, "{blocks}");
@@ -7536,10 +6758,10 @@ mod dest_bar_tests {
     #[test]
     fn a_tall_dashboard_has_the_ferry_beside_the_title() {
         let shot = |h: u16| {
-            let app = super::App::new();
+            let app = App::new();
             let backend = ratatui::backend::TestBackend::new(120, h);
             let mut terminal = ratatui::Terminal::new(backend).unwrap();
-            terminal.draw(|f| super::draw(f, &app)).unwrap();
+            terminal.draw(|f| draw(f, &app)).unwrap();
             let buf = terminal.backend().buffer().clone();
             let row = |y: u16| {
                 (0..120)
@@ -7559,18 +6781,18 @@ mod dest_bar_tests {
     #[test]
     fn ferry_panel_fits_beside_the_logs() {
         let body = ratatui::layout::Rect::new(0, 0, 120, 20);
-        let r = super::ferry_panel_rect(body).unwrap();
+        let r = ferry_panel_rect(body).unwrap();
         assert_eq!(r.height, body.height);
         assert_eq!(r.right(), body.right());
-        assert!(body.width - r.width >= super::ART_MIN_LOGS);
+        assert!(body.width - r.width >= ART_MIN_LOGS);
         assert_eq!(r.width, crate::ferry::MAX_WIDTH + 2);
-        assert!(super::ferry_panel_rect(ratatui::layout::Rect::new(0, 0, 70, 20)).is_none());
-        assert!(super::ferry_panel_rect(ratatui::layout::Rect::new(0, 0, 120, 13)).is_none());
+        assert!(ferry_panel_rect(ratatui::layout::Rect::new(0, 0, 70, 20)).is_none());
+        assert!(ferry_panel_rect(ratatui::layout::Rect::new(0, 0, 120, 13)).is_none());
     }
 
     /// Enough of an App for Settings, with nothing of this computer's in it.
-    fn settings_app(kind: &str) -> super::App {
-        let mut app = super::App::new();
+    fn settings_app(kind: &str) -> App {
+        let mut app = App::new();
         app.config.settings = crate::walkman::SyncSettings::default();
         app.config.credentials = Default::default();
         app.config.set_device_kind(kind);
@@ -7580,20 +6802,20 @@ mod dest_bar_tests {
     #[test]
     fn settings_open_where_they_were_left() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-        let press = |app: &mut super::App, code| {
+        let press = |app: &mut App, code| {
             app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
         };
         let mut app = settings_app("cinder");
-        app.screen = super::Screen::Dashboard;
+        app.screen = Screen::Dashboard;
         // l goes to the ListenBrainz token, and asks for it without showing it
         press(&mut app, KeyCode::Char('l'));
         press(&mut app, KeyCode::Enter);
-        assert!(app.screen == super::Screen::Prompt && app.prompt_kind == "lb_token");
+        assert!(app.screen == Screen::Prompt && app.prompt_kind == "lb_token");
         assert!(app.prompt_label.contains("ListenBrainz") && app.prompt_label.contains("- clears"));
         press(&mut app, KeyCode::Esc);
         press(&mut app, KeyCode::Char('4'));
         press(&mut app, KeyCode::Esc);
-        assert!(app.screen == super::Screen::Dashboard);
+        assert!(app.screen == Screen::Dashboard);
         press(&mut app, KeyCode::Char('s'));
         assert_eq!(app.page.section(), crate::settings::Section::Sync);
         // the list of player types starts at this one; esc changes nothing
@@ -7608,18 +6830,18 @@ mod dest_bar_tests {
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Enter);
-        assert!(app.screen == super::Screen::Confirm && !app.busy);
-        assert!(app.confirm_action == super::ConfirmAction::MoveSecrets);
+        assert!(app.screen == Screen::Confirm && !app.busy);
+        assert!(app.confirm_action == ConfirmAction::MoveSecrets);
         press(&mut app, KeyCode::Char('n'));
         press(&mut app, KeyCode::Enter);
-        assert!(app.screen == super::Screen::Settings && !app.busy);
+        assert!(app.screen == Screen::Settings && !app.busy);
     }
 
     #[test]
     fn every_setting_has_a_value_and_a_list_has_what_is_saved() {
         for kind in ["cinder", "android-walkman", "stock", "ipod", "zune"] {
             let app = settings_app(kind);
-            let loaded = super::loaded_settings(&app);
+            let loaded = loaded_settings(&app);
             for row in crate::settings::ROWS
                 .iter()
                 .filter(|r| r.applies(&loaded.facts))
@@ -7627,32 +6849,28 @@ mod dest_bar_tests {
                 let bare = ["index_library_full", "zune_check"].contains(&row.id);
                 assert_eq!(loaded.values[row.id].is_empty(), bare, "{kind} {}", row.id);
                 let list = crate::settings::choices(row.id);
-                let saved = super::saved_choice(&app.config, row.id);
+                let saved = saved_choice(&app.config, row.id);
                 let there = list.iter().any(|(value, ..)| *value == saved);
                 assert!(there || list.is_empty(), "{kind} {} {saved}", row.id);
             }
         }
         let mut app = settings_app("cinder");
-        assert!(super::library_status(&app).amber, "no folder");
-        assert!(!super::accounts_status(&app).amber);
+        assert!(library_status(&app).amber, "no folder");
+        assert!(!accounts_status(&app).amber);
         app.token_refused = true;
-        assert!(super::accounts_status(&app).amber);
+        assert!(accounts_status(&app).amber);
+        assert_eq!(accounts_status(&settings_app("ipod")).text, "none set up");
+        assert_eq!(grouped(4210), "4,210");
         assert_eq!(
-            super::accounts_status(&settings_app("ipod")).text,
-            "none set up"
-        );
-        assert_eq!(super::grouped(4210), "4,210");
-        assert_eq!(
-            (super::grouped(999), super::grouped(1234567)),
+            (grouped(999), grouped(1234567)),
             ("999".into(), "1,234,567".into())
         );
     }
 
     #[test]
     fn an_update_is_offered_installed_and_restarted_only_on_a_yes() {
-        use super::{ConfirmAction, Screen};
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-        let press = |app: &mut super::App, code| {
+        let press = |app: &mut App, code| {
             app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
         };
         let mut app = settings_app("cinder");
@@ -7690,7 +6908,7 @@ mod dest_bar_tests {
         assert!(!app.busy && app.toast == "cancelled");
 
         // esc stops the download, not the app
-        app.begin(super::UPDATING);
+        app.begin(UPDATING);
         press(&mut app, KeyCode::Esc);
         assert!(!app.should_quit);
         assert!(app
@@ -7701,7 +6919,7 @@ mod dest_bar_tests {
         app.screen = Screen::Settings;
         app.finish_update("999.0.0".into(), Err("the download is damaged".into()));
         assert_eq!(app.toast, "not updated: the download is damaged");
-        assert!(super::update_line(&app).unwrap().0.contains("is ready"));
+        assert!(update_line(&app).unwrap().0.contains("is ready"));
 
         app.finish_update("999.0.0".into(), Ok(()));
         assert!(app.confirm_action == ConfirmAction::Restart);
@@ -7718,9 +6936,9 @@ mod dest_bar_tests {
     #[test]
     fn settings_say_where_secrets_are() {
         use crate::secrets::Store;
-        let mut app = super::App::new();
+        let mut app = App::new();
         app.config.credentials = Default::default();
-        let value = |app: &super::App, kind| super::settings_value(app, kind);
+        let value = |app: &App, kind| settings_value(app, kind);
         assert!(value(&app, "secret_store").contains("only by you"));
         assert_eq!(value(&app, "lb_token"), "(empty)");
         let place = &mut app.config.credentials.place;
@@ -7730,12 +6948,9 @@ mod dest_bar_tests {
             .insert("listenbrainz_token".into(), "op://Private/LB/token".into());
         assert_eq!(value(&app, "lb_token"), "from op://Private/LB/token");
         assert!(value(&app, "secret_store").contains("1Password"));
-        assert_eq!(
-            super::saved_choice(&app.config, "secret_store"),
-            "1password"
-        );
+        assert_eq!(saved_choice(&app.config, "secret_store"), "1password");
 
-        let parse = |s: &str| super::parse_store(s);
+        let parse = |s: &str| parse_store(s);
         let none = String::new;
         assert_eq!(parse(" File "), Some((Store::File, none(), none())));
         assert_eq!(parse("keychain"), Some((Store::Keychain, none(), none())));
@@ -7761,11 +6976,11 @@ mod dest_bar_tests {
     fn the_old_copy_is_asked_about_and_failures_say_so() {
         use crate::credentials::Moved;
         use crate::secrets::{Place, Store};
-        let mut app = super::App::new();
-        app.screen = super::Screen::Settings;
+        let mut app = App::new();
+        app.screen = Screen::Settings;
         app.finish_move(Store::Keychain, Err("1Password was not unlocked".into()));
         assert_eq!(app.toast, "nothing was moved: 1Password was not unlocked");
-        assert!(app.screen == super::Screen::Settings);
+        assert!(app.screen == Screen::Settings);
         let left = Place {
             store: Store::OnePassword,
             item: "i".into(),
@@ -7779,14 +6994,14 @@ mod dest_bar_tests {
                 note: String::new(),
             }),
         );
-        assert!(app.screen == super::Screen::Confirm);
+        assert!(app.screen == Screen::Confirm);
         assert!(render(&app, 120, 34).contains("Archive the Media Ferry item"));
     }
 
     #[test]
     fn nothing_is_offered_without_a_library() {
-        let poll = |result: super::TaskResult| {
-            let mut app = super::App::new();
+        let poll = |result: TaskResult| {
+            let mut app = App::new();
             app.task = Some(std::thread::spawn(move || result));
             while app.task.is_some() {
                 app.poll_task();
@@ -7797,14 +7012,14 @@ mod dest_bar_tests {
             blocked: "The library folder is not there".into(),
             ..Default::default()
         };
-        let config = super::App::new().config;
+        let config = App::new().config;
         let said = vec!["The library folder is not there".into()];
         for result in [
-            super::TaskResult::sync_preview(said, config.clone(), report()),
-            super::TaskResult::cleanup_preview(Vec::new(), config.clone(), report()),
+            TaskResult::sync_preview(said, config.clone(), report()),
+            TaskResult::cleanup_preview(Vec::new(), config.clone(), report()),
         ] {
             let app = poll(result);
-            assert!(app.screen != super::Screen::Confirm);
+            assert!(app.screen != Screen::Confirm);
             let body = render(&app, 120, 34);
             assert!(body.contains("The library folder is not there"), "{body}");
         }
@@ -7815,12 +7030,8 @@ mod dest_bar_tests {
             stale_files: vec!["A/Gone.flac".into()],
             ..Default::default()
         };
-        let app = poll(super::TaskResult::cleanup_preview(
-            Vec::new(),
-            config,
-            report,
-        ));
-        assert!(app.screen == super::Screen::Confirm);
+        let app = poll(TaskResult::cleanup_preview(Vec::new(), config, report));
+        assert!(app.screen == Screen::Confirm);
         assert!(app
             .confirmed
             .contains(&crate::storage::fold_rel("A/Gone.flac")));
@@ -7829,25 +7040,25 @@ mod dest_bar_tests {
     #[test]
     fn large_removals_need_a_typed_yes() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-        assert_eq!(super::large_removal(10, 50), None, "a few files never ask");
-        assert_eq!(super::large_removal(30, 1000), None, "3 % is not large");
-        assert_eq!(super::large_removal(120, 1000), Some(12));
-        let mut app = super::App::new();
-        app.ask("This removes …", super::ConfirmAction::SyncLarge);
+        assert_eq!(large_removal(10, 50), None, "a few files never ask");
+        assert_eq!(large_removal(30, 1000), None, "3 % is not large");
+        assert_eq!(large_removal(120, 1000), Some(12));
+        let mut app = App::new();
+        app.ask("This removes …", ConfirmAction::SyncLarge);
         app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
         assert!(
-            app.screen == super::Screen::Confirm && !app.busy,
+            app.screen == Screen::Confirm && !app.busy,
             "a lone y does not start the sync"
         );
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        assert!(app.screen == super::Screen::Confirm, "y is not yes");
+        assert!(app.screen == Screen::Confirm, "y is not yes");
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert!(app.screen != super::Screen::Confirm);
+        assert!(app.screen != Screen::Confirm);
     }
 
     #[test]
     fn menu_offers_choose_music_on_key_4() {
-        assert!(super::ACTIONS
+        assert!(ACTIONS
             .iter()
             .any(|(k, _, a, g)| *k == "4" && *a == "choose" && *g == "Sync"));
         assert!(crate::settings::ROWS.iter().any(|r| r.id == "selection"));
@@ -7855,25 +7066,25 @@ mod dest_bar_tests {
 
     #[test]
     fn podcasts_are_on_key_7_for_players_that_take_them() {
-        assert!(super::ACTIONS
+        assert!(ACTIONS
             .iter()
             .any(|(k, _, a, g)| *k == "7" && *a == "podcasts" && *g == "Sync"));
-        let mut config = super::App::new().config;
+        let mut config = App::new().config;
         for (kind, on) in [("ipod", true), ("zune", true), ("cinder", false)] {
             config.set_device_kind(kind);
-            assert_eq!(super::action_enabled(&config, "podcasts"), on, "{kind}");
+            assert_eq!(action_enabled(&config, "podcasts"), on, "{kind}");
         }
     }
 
     #[test]
     fn dashboard_and_preview_name_the_podcasts() {
-        let row = |sign, i: usize| super::PreviewRow {
+        let row = |sign, i: usize| PreviewRow {
             sign,
             name: format!("Episode {i} · The Tide"),
             count: "1.0 MB".into(),
             why: "rule".into(),
         };
-        let mut note = super::PodcastNote {
+        let mut note = PodcastNote {
             followed: 2,
             on: 1,
             fresh: 3,
@@ -7884,10 +7095,10 @@ mod dest_bar_tests {
             synced: false,
         };
         let group = note.group().unwrap();
-        assert_eq!(group.rows.len(), super::PREVIEW_ROWS + 1);
+        assert_eq!(group.rows.len(), PREVIEW_ROWS + 1);
         assert_eq!(group.rows.iter().filter(|r| r.sign == "−").count(), 2);
         assert_eq!(group.rows.last().unwrap().name, "6 more episodes");
-        let mut app = super::App::new();
+        let mut app = App::new();
         note.add.truncate(1);
         assert_eq!(note.group().unwrap().rows.len(), 3);
         app.podcast_note = Some(note);
@@ -7903,14 +7114,6 @@ mod dest_bar_tests {
         app.podcast_note.as_mut().unwrap().remove.clear();
         assert!(app.podcast_note.as_ref().unwrap().group().is_none());
     }
-}
-
-#[cfg(test)]
-mod readme_shots;
-
-#[cfg(test)]
-mod zune_tests {
-    use super::zune_action;
 
     #[test]
     fn a_zune_offers_only_what_this_build_can_do() {

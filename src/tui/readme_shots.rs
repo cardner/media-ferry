@@ -7,7 +7,8 @@
 //! Ignored by `cargo test`; the script runs it with `SONY_SYNC_ROOT`,
 //! `SONY_SYNC_CATALOG`, `SONY_SYNC_CREDENTIALS` and `README_SHOTS_OUT` set.
 
-use super::{App, ProgressUnit, Screen};
+use super::task::ProgressUnit;
+use super::{App, Screen};
 use crate::walkman::{DetectedDevice, KIND_IPOD, KIND_STOCK};
 use ratatui::backend::TestBackend;
 use ratatui::style::{Color, Modifier};
@@ -200,19 +201,19 @@ fn readme_shots() {
     app.progress.lock().unwrap().copy_plan =
         std::sync::Arc::new(crate::rain::CopyPlan::from_files(files));
     let file = format!("+ {album}/03 Feedback Flowers.mp3");
-    super::note(
+    super::task::note(
         &app.progress,
         &format!("+ {album}/01 Weeds.mp3"),
         67 << 20,
         150 << 20,
     );
-    super::note(
+    super::task::note(
         &app.progress,
         &format!("+ {album}/02 Bloom.mp3"),
         77 << 20,
         150 << 20,
     );
-    super::note(&app.progress, &file, 87 << 20, 150 << 20);
+    super::task::note(&app.progress, &file, 87 << 20, 150 << 20);
     {
         let mut p = app.progress.lock().unwrap();
         p.message = file.clone();
