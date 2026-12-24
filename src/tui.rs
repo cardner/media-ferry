@@ -641,6 +641,53 @@ mod tests {
         assert!(app.confirm.note.contains(&*folder), "{}", app.confirm.note);
     }
 
+    /// Hidden files and cover art go too, but they are no songs: counted, they
+    /// could make "3186 of 2570", or ask for a typed yes over nothing.
+    #[test]
+    fn the_large_removal_question_counts_songs() {
+        let dir = tempfile::tempdir().unwrap();
+        let music = dir.path().join("WALKMAN/MUSIC");
+        std::fs::create_dir_all(&music).unwrap();
+        let mut app = settings_app("cinder");
+        app.config.set_internal_drive(&music.to_string_lossy());
+        let songs: Vec<String> = (0..40).map(|i| format!("A/{i}.flac")).collect();
+        let hidden = (0..40).map(|i| format!("A/._{i}.flac"));
+        let mut preview = |going: usize| {
+            let scan = crate::sync::DeviceScan {
+                files: songs
+                    .iter()
+                    .map(|s| (crate::storage::fold_rel(s), (1, 0.0)))
+                    .collect(),
+                artist_files: [("A".to_string(), songs.clone())].into(),
+                ..Default::default()
+            };
+            let report = crate::sync::ScanReport {
+                plan: Some(Default::default()),
+                device_scans: [(app.config.dest_drive(), scan)].into(),
+                stale_files: songs[..going]
+                    .iter()
+                    .cloned()
+                    .chain(hidden.clone())
+                    .collect(),
+                ..Default::default()
+            };
+            let result = TaskResult::sync_preview(Vec::new(), app.config.clone(), report);
+            app.busy = true;
+            app.task = Some(std::thread::spawn(move || result));
+            while app.task.is_some() {
+                app.poll_task();
+            }
+            // the yes still covers every file that goes
+            assert_eq!(app.confirm.removals.len(), going + 40);
+            app.confirm.question.clone()
+        };
+        assert_eq!(
+            preview(30),
+            "Remove 30 of 40 songs (75% of the player's music)?"
+        );
+        assert_eq!(preview(0), "Run the real sync now?");
+    }
+
     /// Asking what a volume is starts `diskutil` on a Mac, which takes about
     /// 90 ms for each: a task does that, never the thread that draws.
     #[test]

@@ -104,7 +104,7 @@ A sync shows player space before and after, transfer progress, recent files, and
 
 <img src="assets/screens/syncing.png" width="840" alt="A sync under way: player space before and after, transfer progress, recent files, and the album cover filling in">
 
-A sync that would remove more than 10 % of the files on the player asks you to type `yes`.
+A sync that would remove more than 10 % of the songs on the player asks you to type `yes`.
 
 ## While it works
 

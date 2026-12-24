@@ -270,7 +270,7 @@ fn screens_look_preview() {
     app.screen = Screen::Preview;
     both("preview", &app);
     app.ask(
-        "Remove 412 of 3400 files (13% of the player's music)?",
+        "Remove 412 of 3400 songs (13% of the player's music)?",
         ConfirmAction::SyncLarge,
     );
     app.confirm.note = shrink_note(true);

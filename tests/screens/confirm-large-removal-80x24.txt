@@ -4,7 +4,7 @@
 │ + Aurora Vale/Night Ferry              12 tracks   artist Aurora Vale        │
 └──────────────────────────────────────────────────────────────────────────────┘
 ┌ Pulled in by playlists  +1 track · 30.0 MB ──────────────────────────────────┐
-│ + ┌ Remove 412 of 3400 files (13% of the player's music)? ───────────────┐   │
+│ + ┌ Remove 412 of 3400 songs (13% of the player's music)? ───────────────┐   │
 └───│ Your choice for this player drops more than 10% of what's on it. The │───┘
 ┌ Ch│ files and their iTunesDB entries are removed from the iPod; your     │───┐
 │ ~ │ library is not touched, and ListenBrainz keeps your play counts.     │   │

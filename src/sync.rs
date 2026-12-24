@@ -2976,6 +2976,12 @@ impl PlanDiff {
         self.folders().map(AlbumChange::remove_files).sum()
     }
 
+    /// The songs among `remove_files`: no hidden files or cover art.
+    pub fn remove_songs(&self) -> usize {
+        let files = self.folders().flat_map(|a| &a.removed);
+        files.filter(|f| f.music).count()
+    }
+
     pub fn add_bytes(&self) -> u64 {
         self.folders().map(AlbumChange::add_bytes).sum()
     }

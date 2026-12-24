@@ -173,8 +173,8 @@ impl App {
         scanned: Scanned,
         target: Target,
     ) {
-        let held = target.files;
-        let removing = scanned.report.stale_files.len();
+        let held = target.songs;
+        let removing = scanned.changes.diff.remove_songs();
         let planned = scanned.report.plan.is_some();
         self.confirm.removals = shown_removals(&scanned.report);
         self.apply_dest_report(scanned);
@@ -188,7 +188,7 @@ impl App {
                 // the shrink confirm sits over the preview by reason
                 self.do_plan();
                 self.ask(
-                    &format!("Remove {removing} of {held} files ({pct}% of the player's music)?"),
+                    &format!("Remove {removing} of {held} songs ({pct}% of the player's music)?"),
                     ConfirmAction::SyncLarge,
                 );
                 self.confirm.note = shrink_note(self.config.is_ipod());

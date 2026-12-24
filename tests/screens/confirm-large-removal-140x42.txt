@@ -13,7 +13,7 @@
 │ − Neon Orchard/Fruit Machine                                      30 tracks   excluded album                                             │
 │ − Static Gardens/Overgrown                                        11 tracks   not in any rule                                            │
 │ − The Copper Quartet/Blue Hours                                     1 track   not in any rule                                            │
-└───────────────────┌ Remove 412 of 3400 files (13% of the player's music)? ───────────────────────────────────────────┐───────────────────┘
+└───────────────────┌ Remove 412 of 3400 songs (13% of the player's music)? ───────────────────────────────────────────┐───────────────────┘
 ┌ Kept / not copied │ Your choice for this player drops more than 10% of what's on it. The files and their iTunesDB    │───────────────────┐
 │ · rule chooses not│ entries are removed from the iPod; your library is not touched, and ListenBrainz keeps your play │                   │
 │ · 1799 files alrea│ counts.                                                                                          │                   │
