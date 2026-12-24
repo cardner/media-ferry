@@ -2,6 +2,15 @@
 
 use super::{draw, App};
 
+/// What a task hands over for `report`, with these settings.
+pub(super) fn found(
+    config: &crate::sync::AppConfig,
+    report: crate::sync::ScanReport,
+) -> Option<(crate::sync::ScanReport, crate::sync::Changes)> {
+    let changes = crate::sync::Changes::of(config, &report);
+    Some((report, changes))
+}
+
 pub(super) fn render(app: &App, w: u16, h: u16) -> String {
     let backend = ratatui::backend::TestBackend::new(w, h);
     let mut terminal = ratatui::Terminal::new(backend).unwrap();

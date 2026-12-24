@@ -447,8 +447,8 @@ pub(super) fn large_removal(removing: usize, held: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::preview::{preview_from, shrink_note};
     use crate::tui::testing::render;
-    use crate::tui::{preview_from, shrink_note};
 
     #[test]
     fn shrink_confirm_is_drawn_over_the_preview() {

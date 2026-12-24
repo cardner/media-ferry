@@ -1,6 +1,6 @@
 //! Ratatui dashboard — port of the Python front-end.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::HashSet;
 use std::io::stdout;
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -33,9 +33,8 @@ use crate::navidrome;
 use crate::secrets::{self, Place, Store};
 use crate::settings;
 use crate::sprites;
-use crate::storage;
 use crate::sync::{self, AppConfig, ScanReport};
-use crate::ui::text::{cut, cut_start, pad, pad_left};
+use crate::ui::text::{cut, cut_start};
 use crate::ui::theme::{self, bold, fg, terminal, AMBER, GREEN, LINE, MUTED, RED, YELLOW};
 use crate::ui::widgets::{self, share};
 use crate::update;
@@ -46,6 +45,7 @@ mod confirm;
 mod dashboard;
 mod drives;
 mod pictures;
+mod preview;
 mod progress;
 mod prompt;
 #[cfg(test)]
@@ -63,14 +63,15 @@ mod welcome;
 
 use confirm::{draw_confirm, ConfirmAction};
 use dashboard::{draw_dashboard, draw_header, header, player_kind_label};
-use drives::{DriveView, Drives, Places};
+use drives::{DriveView, Drives};
 use pictures::{
     image_id, measure_cells, show_pictures, CELL_ASPECT, COVERS, IMAGE_PROTOCOL, PLACEMENTS,
 };
+use preview::{draw_preview, ChangesKey, PreviewGroup, PreviewPage, PreviewRow, PREVIEW_ROWS};
 use progress::{draw_progress, is_updating, liked_covers, tagged_line, ArtCache, UPDATING};
 use prompt::{credential_field, draw_prompt, CLEAR};
-use scanned::{music_held, podcast_note, podcast_player, PlayerNotes, Scanned};
-use task::{dest_scan_report, Progress, TaskResult};
+use scanned::{podcast_note, podcast_player, PlayerNotes, Scanned};
+use task::{Progress, TaskResult};
 use text::draw_text;
 use tiles::Tiles;
 use welcome::draw_welcome;
@@ -168,15 +169,6 @@ struct App {
     /// The player's drives as last read, for every screen to draw.
     drives: Drives,
     art: Mutex<ArtCache>,
-}
-
-/// What `App::changes` was made from: the report, plus the config fields
-/// `sync::Changes::of` reads.
-#[derive(Clone, PartialEq, Eq)]
-struct ChangesKey {
-    report_gen: u64,
-    places: Places,
-    keep_existing: bool,
 }
 
 impl App {
@@ -414,78 +406,6 @@ impl App {
         self.report = report;
     }
 
-    fn changes_key(&self) -> ChangesKey {
-        ChangesKey {
-            report_gen: self.report_gen,
-            places: Places::of(&self.config),
-            keep_existing: self.config.keep_existing(),
-        }
-    }
-
-    /// What a sync by the current report would change, made anew only when a
-    /// setting it depends on is another than when it was made.
-    fn changes(&self) -> Option<Arc<sync::Changes>> {
-        let report = self.report.as_ref()?;
-        let key = self.changes_key();
-        let mut cache = self.changes.lock().unwrap();
-        if let Some((k, changes)) = cache.as_ref() {
-            if *k == key {
-                return Some(Arc::clone(changes));
-            }
-        }
-        crate::trace::mark("tui.changes_cache_miss");
-        let changes = Arc::new(sync::Changes::of(&self.config, report));
-        *cache = Some((key, Arc::clone(&changes)));
-        Some(changes)
-    }
-
-    fn preview_page(&self) -> Option<PreviewPage> {
-        let report = self.report.as_ref()?;
-        let changes = self.changes()?;
-        let no_why = HashMap::new();
-        let why = report.plan.as_ref().map(|p| &p.why).unwrap_or(&no_why);
-        let mut page = preview_from(&changes.diff, why, &self.config.selection());
-        page.groups
-            .extend(self.podcast_note.as_ref().and_then(PodcastNote::group));
-        Some(page)
-    }
-
-    fn do_sync(&mut self) {
-        if self.report.is_none() {
-            self.toast = "no scan data — press r".into();
-            return;
-        }
-        let mut config = self.config.clone();
-        let held = music_held(&self.config, self.report.as_ref());
-        self.spawn("Sync preview", move |p| {
-            let _ = config.refresh_drives();
-            let podcasts = crate::podcast::sync::preview(&config, held, p);
-            let report = dest_scan_report(&mut config, p);
-            let mut preview = sync::sync_library(&config, &report, true, p);
-            preview.logs.splice(0..0, podcasts);
-            if config.is_ipod() {
-                preview.logs.insert(
-                    0,
-                    "iPod playlists (library, plus the services switched on under Settings ▸ Sync) are planned when the sync runs; tracks only new playlists add are not listed here.".into(),
-                );
-            }
-            TaskResult::sync_preview(preview.logs, config, report)
-        });
-    }
-
-    fn do_cleanup(&mut self) {
-        if self.report.is_none() {
-            self.toast = "no scan data — press r".into();
-            return;
-        }
-        let mut config = self.config.clone();
-        self.spawn("Cleanup preview", move |p| {
-            let report = dest_scan_report(&mut config, p);
-            let preview = sync::cleanup_stale(&config, &report, true, p);
-            TaskResult::cleanup_preview(preview.logs, config, report)
-        });
-    }
-
     fn open_picker(&mut self) {
         let (held, budget) = crate::picker::Picker::inputs(&self.config, self.report.as_ref());
         let config = self.config.clone();
@@ -612,60 +532,6 @@ impl App {
     /// Reads this player's podcasts again for the dashboard and the Preview.
     fn refresh_podcast_note(&mut self) {
         self.podcast_note = podcast_note(&self.config, self.report.as_ref());
-    }
-
-    /// A new plan for a changed choice of music. Only the selection changed,
-    /// so the library and player are read from the catalog, not walked again
-    /// (a library walk is tens of seconds on a large or network library).
-    /// Sync still walks both before it copies.
-    fn replan(&mut self) {
-        self.plan_shown = true;
-        let config = self.config.clone();
-        self.spawn("Updating plan", move |p| {
-            let report = sync::build_scan_report(&config, sync::ScanOpts::CATALOG, p);
-            TaskResult::scan(config, report)
-        });
-    }
-
-    /// `r`: walk the library and player again, then plan.
-    fn refresh_plan(&mut self) {
-        self.plan_shown = true;
-        let mut config = self.config.clone();
-        self.spawn("Refreshing plan", move |p| {
-            let report = dest_scan_report(&mut config, p);
-            TaskResult::scan(config, report)
-        });
-    }
-
-    fn do_plan(&mut self) {
-        self.plan_shown = true;
-        if self.report.is_none() {
-            self.toast = "no scan data — press r".into();
-            return;
-        }
-        self.preview = self.preview_page();
-        self.scroll = 0;
-        self.screen = Screen::Preview;
-    }
-
-    fn rebuild_preview(&mut self) {
-        if self.preview.is_some() && self.report.is_some() {
-            self.preview = self.preview_page();
-        }
-    }
-
-    fn handle_preview(&mut self, code: KeyCode) {
-        match code {
-            KeyCode::Up | KeyCode::Char('k') => self.scroll = self.scroll.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => self.scroll = self.scroll.saturating_add(1),
-            KeyCode::Char('1') => self.dispatch("sync"),
-            KeyCode::Char('r') => self.refresh_plan(),
-            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter | KeyCode::Backspace => {
-                self.preview = None;
-                self.screen = Screen::Dashboard;
-            }
-            _ => {}
-        }
     }
 
     /// Playlists on the player. On an iPod: every source planned together,
@@ -2255,284 +2121,6 @@ fn draw_settings(frame: &mut Frame, area: Rect, app: &App) {
     widgets::footer(frame, chunks[3], &keys, if fits { &app.toast } else { "" });
 }
 
-/// The Preview screen: what a sync would change, grouped by why.
-#[derive(Clone, Debug, Default)]
-struct PreviewPage {
-    add: u32,
-    modify: u32,
-    remove: u32,
-    groups: Vec<PreviewGroup>,
-}
-
-#[derive(Clone, Debug)]
-struct PreviewGroup {
-    title: String,
-    color: Color,
-    rows: Vec<PreviewRow>,
-}
-
-#[derive(Clone, Debug)]
-struct PreviewRow {
-    sign: &'static str,
-    name: String,
-    count: String,
-    why: String,
-}
-
-/// Rows a Preview group lists before "… N more".
-const PREVIEW_ROWS: usize = 8;
-
-/// Why the chosen files in an album are on the player, in a few words.
-fn reason_label(reasons: &BTreeMap<String, usize>, chosen: bool) -> String {
-    let own: Vec<(&String, &usize)> = reasons
-        .iter()
-        .filter(|(r, _)| !r.contains("playlist “"))
-        .collect();
-    match own.as_slice() {
-        [] if chosen => "chosen".into(),
-        [] => "new in the library".into(),
-        [(r, _)] => (*r).clone(),
-        many if many.iter().all(|(r, _)| r.starts_with("track ")) => {
-            format!(
-                "{} track rules",
-                many.iter().map(|(_, n)| **n).sum::<usize>()
-            )
-        }
-        [(r, _), rest @ ..] => format!("{r} + {} more rules", rest.len()),
-    }
-}
-
-/// Why an album on the player is no longer wanted there.
-fn removal_reason(sel: &crate::selection::Selection, album: &str, chosen: bool) -> String {
-    use crate::selection::Rule;
-    let fold = storage::fold_rel(album);
-    let artist = fold.split('/').next().unwrap_or("").to_string();
-    for rule in &sel.exclude {
-        match rule {
-            Rule::Album { album } if storage::fold_rel(album) == fold => {
-                return "excluded album".into()
-            }
-            Rule::Artist { artist: a } if storage::fold_rel(a) == artist => {
-                return format!("excluded artist {a}")
-            }
-            Rule::Track { track, .. }
-                if storage::fold_rel(track).starts_with(&format!("{fold}/")) =>
-            {
-                return "excluded track".into()
-            }
-            _ => {}
-        }
-    }
-    if chosen {
-        "not in any rule".into()
-    } else {
-        "no longer in the library".into()
-    }
-}
-
-/// Group a plan's changes by why they happen: newly chosen, pulled in by
-/// playlists, changed, no longer chosen, and what is kept or not copied.
-fn preview_from(
-    diff: &sync::PlanDiff,
-    why: &HashMap<String, String>,
-    sel: &crate::selection::Selection,
-) -> PreviewPage {
-    let chosen = !sel.is_default();
-    let reasons_in = |album: &str| {
-        let prefix = format!("{}/", storage::fold_rel(album));
-        let mut m: BTreeMap<String, usize> = BTreeMap::new();
-        for (rel, r) in why {
-            if rel.starts_with(&prefix) {
-                *m.entry(r.clone()).or_default() += 1;
-            }
-        }
-        m
-    };
-    let more = |rows: &mut Vec<PreviewRow>, total: usize, what: &str| {
-        if total > PREVIEW_ROWS {
-            rows.truncate(PREVIEW_ROWS);
-            rows.push(PreviewRow {
-                sign: "…",
-                name: plural(total - PREVIEW_ROWS, &format!("more {what}")),
-                count: String::new(),
-                why: String::new(),
-            });
-        }
-    };
-
-    let mut page = PreviewPage {
-        add: diff.add_files(),
-        remove: diff.remove_files(),
-        ..PreviewPage::default()
-    };
-    let (mut new_rows, mut new_n, mut new_b) = (Vec::new(), 0u32, 0u64);
-    // playlist -> (tracks, albums, bytes)
-    let mut pulled: BTreeMap<String, (u32, u32, u64)> = BTreeMap::new();
-    for album in &diff.added {
-        let reasons = reasons_in(&album.name);
-        if !reasons.is_empty() && reasons.keys().all(|r| r.contains("playlist “")) {
-            let n = reasons.len() as u64;
-            for (r, count) in &reasons {
-                let e = pulled.entry(r.clone()).or_default();
-                e.0 += (*count as u32).min(album.add_files);
-                e.1 += 1;
-                e.2 += album.add_bytes / n;
-            }
-            continue;
-        }
-        new_n += album.add_files;
-        new_b += album.add_bytes;
-        new_rows.push(PreviewRow {
-            sign: "+",
-            name: album.name.clone(),
-            count: plural(album.add_files, "track"),
-            why: reason_label(&reasons, chosen),
-        });
-    }
-    if !new_rows.is_empty() {
-        let total = new_rows.len();
-        more(&mut new_rows, total, "albums");
-        page.groups.push(PreviewGroup {
-            title: format!(
-                "{}  +{} · {}",
-                if chosen { "Newly chosen" } else { "Added" },
-                plural(new_n, "track"),
-                format::human_size(new_b)
-            ),
-            color: AMBER,
-            rows: new_rows,
-        });
-    }
-    if !pulled.is_empty() {
-        let (n, b) = pulled
-            .values()
-            .fold((0u32, 0u64), |(n, b), v| (n + v.0, b + v.2));
-        let mut rows: Vec<PreviewRow> = pulled
-            .iter()
-            .map(|(r, (t, a, _))| PreviewRow {
-                sign: "+",
-                name: format!("{} for {r}", plural(*t, "track")),
-                count: String::new(),
-                why: format!("from {} not chosen", plural(*a, "album")),
-            })
-            .collect();
-        let total = rows.len();
-        more(&mut rows, total, "playlist");
-        page.groups.push(PreviewGroup {
-            title: format!(
-                "Pulled in by playlists  +{} · {}",
-                plural(n, "track"),
-                format::human_size(b)
-            ),
-            color: AMBER,
-            rows,
-        });
-    }
-    if !diff.modified.is_empty() {
-        page.modify = diff.modified.iter().map(|a| a.add_files).sum();
-        let mut rows: Vec<PreviewRow> = diff
-            .modified
-            .iter()
-            .map(|a| PreviewRow {
-                sign: "~",
-                name: a.name.clone(),
-                count: plural(a.add_files.max(a.remove_files), "track"),
-                why: "changed in the library".into(),
-            })
-            .collect();
-        let total = rows.len();
-        more(&mut rows, total, "album");
-        page.groups.push(PreviewGroup {
-            title: format!("Changed  ~{}", plural(page.modify, "track")),
-            color: YELLOW,
-            rows,
-        });
-    }
-    if !diff.removed.is_empty() {
-        let (n, b) = diff.removed.iter().fold((0u32, 0u64), |(n, b), a| {
-            (n + a.remove_files, b + a.remove_bytes)
-        });
-        let mut rows: Vec<PreviewRow> = diff
-            .removed
-            .iter()
-            .map(|a| PreviewRow {
-                sign: "−",
-                name: a.name.clone(),
-                count: plural(a.remove_files, "track"),
-                why: removal_reason(sel, &a.name, chosen),
-            })
-            .collect();
-        let total = rows.len();
-        more(&mut rows, total, "album");
-        page.groups.push(PreviewGroup {
-            title: format!(
-                "{}  −{} · {}",
-                if chosen {
-                    "No longer chosen"
-                } else {
-                    "Removed"
-                },
-                plural(n, "track"),
-                format::human_size(b)
-            ),
-            color: RED,
-            rows,
-        });
-    }
-    // kept, and rules that bring nothing
-    let mut kept = Vec::new();
-    if chosen {
-        for rule in &sel.include {
-            let d = rule.describe();
-            if !why.values().any(|w| *w == d) {
-                kept.push(PreviewRow {
-                    sign: "·",
-                    name: format!("rule chooses nothing: {d}"),
-                    count: String::new(),
-                    why: String::new(),
-                });
-            }
-        }
-    }
-    kept.push(PreviewRow {
-        sign: "·",
-        name: format!(
-            "{} already on the player stay as they are ({})",
-            plural(diff.unchanged, "file"),
-            format::human_size(diff.unchanged_bytes)
-        ),
-        count: String::new(),
-        why: String::new(),
-    });
-    if diff.moved > 0 {
-        kept.push(PreviewRow {
-            sign: "·",
-            name: format!(
-                "{} moved or renamed in the library: renamed on the player, not copied again",
-                plural(diff.moved, "track")
-            ),
-            count: String::new(),
-            why: String::new(),
-        });
-    }
-    page.groups.push(PreviewGroup {
-        title: "Kept / not copied".into(),
-        color: MUTED,
-        rows: kept,
-    });
-    page
-}
-
-/// The shrink confirm's explanation.
-fn shrink_note(ipod: bool) -> String {
-    let what = if ipod {
-        "The files and their iTunesDB entries are removed from the iPod"
-    } else {
-        "The files are removed from the player"
-    };
-    format!("Your choice for this player drops more than 10% of what's on it. {what}; your library is not touched, and ListenBrainz keeps your play counts.")
-}
-
 /// The title row of a screen past the menu, with the player status on the right.
 fn draw_page_header(frame: &mut Frame, area: Rect, app: &App, name: &str, detail: &str) {
     let title = widgets::page_title(name, detail);
@@ -2580,89 +2168,6 @@ fn ipod_firmware_value(config: &AppConfig) -> String {
         firmware.label(),
         firmware.music_folder()
     )
-}
-
-fn draw_preview(frame: &mut Frame, area: Rect, app: &App) {
-    let rows = widgets::page(area);
-    let Some(page) = &app.preview else { return };
-    let counts = Line::from(vec![
-        Span::styled(format!("+{} add", page.add), fg(GREEN)),
-        Span::raw("   "),
-        Span::styled(format!("~{} modify", page.modify), fg(YELLOW)),
-        Span::raw("   "),
-        Span::styled(format!("−{} remove ", page.remove), fg(RED)),
-    ]);
-    let title = widgets::page_title("Preview", &player_kind_label(app));
-    widgets::ends(frame, rows[0], title, counts);
-
-    // the groups, one panel each; ↑↓ scrolls by group
-    let body = rows[2];
-    let width = body.width.saturating_sub(4) as usize;
-    let w_name = (width * 45 / 100).max(20);
-    let w_count = 12;
-    let mut y = body.y;
-    let first = app.scroll.min(page.groups.len().saturating_sub(1));
-    for group in page.groups.iter().skip(first) {
-        let left = body.y + body.height - y;
-        if left < 3 {
-            break;
-        }
-        let h = (group.rows.len() as u16 + 2).min(left);
-        let lines: Vec<Line> = group
-            .rows
-            .iter()
-            .map(|r| {
-                let sign_color = match r.sign {
-                    "+" => GREEN,
-                    "−" => RED,
-                    "~" => YELLOW,
-                    _ => MUTED,
-                };
-                let muted = matches!(r.sign, "·" | "…");
-                let name_style = if muted { fg(MUTED) } else { Style::default() };
-                let name = if r.why.is_empty() && r.count.is_empty() {
-                    r.name.clone()
-                } else {
-                    pad(&r.name, w_name)
-                };
-                Line::from(vec![
-                    Span::styled(format!("{} ", r.sign), bold(sign_color)),
-                    Span::styled(name, name_style),
-                    Span::styled(
-                        match r.count.as_str() {
-                            "" => "  ".into(),
-                            count => pad_left(count, w_count) + "   ",
-                        },
-                        fg(MUTED),
-                    ),
-                    Span::styled(r.why.clone(), fg(MUTED)),
-                ])
-            })
-            .collect();
-        let block = widgets::panel("", LINE).title(Span::styled(
-            format!(" {} ", group.title),
-            bold(group.color),
-        ));
-        frame.render_widget(
-            Paragraph::new(lines).block(block),
-            Rect {
-                y,
-                height: h,
-                ..body
-            },
-        );
-        y += h;
-    }
-    let mut keys = vec![
-        ("1", "sync"),
-        ("r", "refresh"),
-        ("↑↓", "scroll"),
-        ("esc", "back to the menu"),
-    ];
-    if first + 1 >= page.groups.len() {
-        keys.retain(|k| k.0 != "↑↓");
-    }
-    widgets::footer(frame, rows[3], &keys, &app.toast);
 }
 
 fn draw_podcasts(frame: &mut Frame, area: Rect, app: &App) {
@@ -3282,123 +2787,7 @@ mod tests {
 
     use super::*;
     use crate::tui::prompt::{is_secret_prompt, prompt_seed};
-    use crate::tui::testing::{render, settings_app};
-
-    #[test]
-    fn preview_groups_changes_by_why() {
-        use crate::selection::{Mode, Rule, Selection};
-        use crate::sync::{AlbumChange, PlanDiff};
-        let album = |name: &str, add: u32, rm: u32| AlbumChange {
-            name: name.into(),
-            add_files: add,
-            remove_files: rm,
-            add_bytes: add as u64 * 1000,
-            remove_bytes: rm as u64 * 1000,
-        };
-        let diff = PlanDiff {
-            added: vec![
-                album("Boards of Canada/Geogaddi", 23, 0),
-                album("Massive Attack/Mezzanine", 2, 0),
-            ],
-            removed: vec![
-                album("Aphex Twin/Drukqs", 0, 30),
-                album("Radiohead/Amnesiac", 0, 11),
-            ],
-            unchanged: 100,
-            ..PlanDiff::default()
-        };
-        let mut why = std::collections::HashMap::new();
-        for i in 0..23 {
-            why.insert(
-                format!("boards of canada/geogaddi/{i}.flac"),
-                "artist Boards of Canada".to_string(),
-            );
-        }
-        why.insert(
-            "massive attack/mezzanine/1.flac".into(),
-            "library playlist “Late”".into(),
-        );
-        why.insert(
-            "massive attack/mezzanine/2.flac".into(),
-            "library playlist “Late”".into(),
-        );
-        let sel = Selection {
-            mode: Mode::Chosen,
-            include: vec![
-                Rule::Artist {
-                    artist: "Boards of Canada".into(),
-                },
-                Rule::Album {
-                    album: "Gone/Away".into(),
-                },
-            ],
-            exclude: vec![Rule::Album {
-                album: "Radiohead/Amnesiac".into(),
-            }],
-            ..Selection::default()
-        };
-        let page = preview_from(&diff, &why, &sel);
-        let titles: Vec<&str> = page.groups.iter().map(|g| g.title.as_str()).collect();
-        assert!(
-            titles[0].starts_with("Newly chosen  +23 tracks"),
-            "{titles:?}"
-        );
-        assert!(
-            titles[1].starts_with("Pulled in by playlists  +2 tracks"),
-            "{titles:?}"
-        );
-        assert!(
-            titles[2].starts_with("No longer chosen  −41 tracks"),
-            "{titles:?}"
-        );
-        assert_eq!(titles[3], "Kept / not copied");
-        assert_eq!(page.groups[0].rows[0].why, "artist Boards of Canada");
-        assert_eq!(
-            page.groups[1].rows[0].name,
-            "2 tracks for library playlist “Late”"
-        );
-        assert_eq!(page.groups[1].rows[0].why, "from 1 album not chosen");
-        let gone: Vec<&str> = page.groups[2].rows.iter().map(|r| r.why.as_str()).collect();
-        assert_eq!(gone, ["not in any rule", "excluded album"]);
-        assert!(
-            page.groups[3].rows[0].name.contains("album Gone/Away"),
-            "a rule that chooses nothing is listed"
-        );
-        assert_eq!((page.add, page.remove), (25, 41));
-    }
-
-    /// What a task hands over for `report`, with these settings.
-    fn found(
-        config: &crate::sync::AppConfig,
-        report: crate::sync::ScanReport,
-    ) -> Option<(crate::sync::ScanReport, crate::sync::Changes)> {
-        let changes = crate::sync::Changes::of(config, &report);
-        Some((report, changes))
-    }
-
-    #[test]
-    fn changes_are_made_once_per_report_and_config() {
-        use std::sync::Arc;
-        let mut app = App::new();
-        assert!(app.changes().is_none());
-        let report = || crate::sync::ScanReport {
-            plan: Some(crate::sync::LibraryPlan::default()),
-            ..Default::default()
-        };
-        app.set_report(found(&app.config, report()));
-        let a = app.changes().unwrap();
-        // drawing again reuses them
-        assert!(Arc::ptr_eq(&a, &app.changes().unwrap()));
-        // a new report brings its own
-        app.set_report(found(&app.config, report()));
-        let b = app.changes().unwrap();
-        assert!(!Arc::ptr_eq(&a, &b));
-        // and a config change they depend on makes them anew
-        app.config.settings.source_dir = "/elsewhere".into();
-        assert!(!Arc::ptr_eq(&b, &app.changes().unwrap()));
-        app.set_report(None);
-        assert!(app.changes().is_none());
-    }
+    use crate::tui::testing::{found, render, settings_app};
 
     /// `draw` panics in tests when a screen asks a drive (`storage::Drawing`),
     /// so this only has to give each screen something to show.
