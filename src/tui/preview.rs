@@ -182,7 +182,8 @@ impl App {
         self.apply_dest_report(scanned);
         self.show_notices();
         self.show_text("Sync preview — nothing written yet", preview_order(logs));
-        if !planned {
+        // no plan, or nowhere to carry it out: the page says why
+        if !planned || self.config.target_refusal().is_some() {
             return;
         }
         match large_removal(removing, held) {

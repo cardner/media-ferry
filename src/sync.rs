@@ -13,6 +13,8 @@ use crate::util::{atomic, clock, format, ProgressFn};
 use crate::walkman::{self, DetectedDevice, SyncSettings};
 
 pub mod confirmed;
+#[cfg(test)]
+mod today_tests;
 
 const MANAGED_PLAYLISTS: &[&str] = &["liked songs.m3u8", "liked songs.m3u"];
 
@@ -78,7 +80,20 @@ impl AppConfig {
     /// Why nothing may be written to the folder music goes to; `None` when it
     /// may. Every step that changes the player asks again, just before.
     pub fn target_refusal(&self) -> Option<String> {
-        self.refusal_for(&self.dest_drive())
+        let dest = self.dest_drive();
+        if dest.is_empty() {
+            // paths on it would be ones in the folder the app was started from
+            return Some(self.no_target().into());
+        }
+        self.refusal_for(&dest)
+    }
+    /// What to do about a player without a folder to sync to.
+    fn no_target(&self) -> &'static str {
+        if self.dest_choice() == walkman::DEST_SD {
+            "Music goes to this player's SD card, and none was found. Put the card in, or change Settings > Player > Copy music to."
+        } else {
+            "No player to sync to was found. Plug it in, or set Settings > Player > Music folder on it."
+        }
     }
     pub fn refusal_for(&self, path: &str) -> Option<String> {
         self.guard().refusal(path).map(|r| r.to_string())
@@ -1188,8 +1203,9 @@ pub fn build_scan_report(config: &AppConfig, opts: ScanOpts, progress: ProgressF
         config.sd_drive(),
         device_scan_from_catalog(&cat, catalog::KIND_SD, &config.sd_drive()),
     );
-    // a plan for a place that may not be written to would only mislead
-    if let Some(why) = config.target_refusal() {
+    // a plan for a place that may not be written to would only mislead. One
+    // for no player at all shows what is in the library
+    if let Some(why) = config.refusal_for(&config.dest_drive()) {
         report.result.log(why.clone());
         report.blocked = why;
         return report;
@@ -3977,41 +3993,15 @@ pub fn sync_library_with(
     result
 }
 
-/// Zune: the copy plan carried out over MTP (`zune::upload`). A library file
-/// renamed since it went on the Zune is a move, which changes only the catalog.
+/// Zune: the copy plan carried out over MTP (`zune::upload`).
 fn sync_zune(
     config: &AppConfig,
     report: &ScanReport,
     jobs: &[CopyJob],
     progress: ProgressFn,
 ) -> SyncResult {
-    use crate::zune::upload::{Upload, Work};
     let dest = config.dest_drive();
-    let upload = |j: &CopyJob| Upload {
-        src: j.src.clone(),
-        rel: j.library_rel().to_string(),
-        content_key: j.content_key.clone(),
-        size: j.transfer_bytes,
-        label: j.progress_label(),
-    };
-    let mut work = Work::default();
-    let mut held = HashSet::new();
-    for j in jobs {
-        if j.op == CopyOp::Adopt {
-            if let Some(old) = dest_relative(&j.adopt_from, &dest) {
-                held.insert(storage::fold_rel(&old));
-                work.moves.push((old, upload(j)));
-                continue;
-            }
-        }
-        work.uploads.push(upload(j));
-    }
-    work.removals = report
-        .stale_files
-        .iter()
-        .filter(|r| !held.contains(&storage::fold_rel(r)))
-        .cloned()
-        .collect();
+    let work = zune_work(&dest, report, jobs);
     let mut cat = match Catalog::open(None) {
         Ok(c) => c,
         Err(e) => {
@@ -4033,6 +4023,39 @@ fn sync_zune(
     );
     refresh_dest_usage(config);
     result
+}
+
+/// The copy plan as what to send, move and remove on the Zune at `dest`. A
+/// library file renamed since it went on the Zune is a move, which changes
+/// only the catalog.
+fn zune_work(dest: &str, report: &ScanReport, jobs: &[CopyJob]) -> crate::zune::upload::Work {
+    use crate::zune::upload::{Upload, Work};
+    let upload = |j: &CopyJob| Upload {
+        src: j.src.clone(),
+        rel: j.library_rel().to_string(),
+        content_key: j.content_key.clone(),
+        size: j.transfer_bytes,
+        label: j.progress_label(),
+    };
+    let mut work = Work::default();
+    let mut held = HashSet::new();
+    for j in jobs {
+        if j.op == CopyOp::Adopt {
+            if let Some(old) = dest_relative(&j.adopt_from, dest) {
+                held.insert(storage::fold_rel(&old));
+                work.moves.push((old, upload(j)));
+                continue;
+            }
+        }
+        work.uploads.push(upload(j));
+    }
+    work.removals = report
+        .stale_files
+        .iter()
+        .filter(|r| !held.contains(&storage::fold_rel(r)))
+        .cloned()
+        .collect();
+    work
 }
 
 /// RockWheel: prepare the covers of the songs just copied, so the iPod's

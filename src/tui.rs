@@ -733,6 +733,28 @@ mod tests {
         assert_eq!(preview(0), "Run the real sync now?");
     }
 
+    /// With no folder on a player the preview says why, and asks nothing.
+    #[test]
+    fn a_sync_to_nowhere_is_not_offered() {
+        let mut app = settings_app("cinder");
+        let profile = app.config.settings.active_profile_mut();
+        profile.dest = "sd".into();
+        profile.sd_drive.clear();
+        let report = crate::sync::ScanReport {
+            plan: Some(Default::default()),
+            ..Default::default()
+        };
+        let shown = vec!["A sync would stop here".to_string()];
+        let result = TaskResult::sync_preview(shown, app.config.clone(), report);
+        app.busy = true;
+        app.task = Some(std::thread::spawn(move || result));
+        while app.task.is_some() {
+            app.poll_task();
+        }
+        assert!(app.screen == Screen::Text);
+        assert!(app.confirm.question.is_empty());
+    }
+
     /// Asking what a volume is starts `diskutil` on a Mac, which takes about
     /// 90 ms for each: a task does that, never the thread that draws.
     #[test]
