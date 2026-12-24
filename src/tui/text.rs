@@ -96,7 +96,7 @@ pub(super) fn newest_first(logs: Vec<String>) -> Vec<String> {
 pub(super) fn preview_order(logs: Vec<String>) -> Vec<String> {
     let of_files = |entry: &Vec<String>| {
         let line = &entry[0];
-        // "... 12 more copies" stands for the files after those listed
+        // "... 12 more copies" stands for the files before those listed
         sync::is_file_line(line) || line.starts_with("...") || line.starts_with('…')
     };
     let (files, about): (Vec<_>, Vec<_>) = with_details(logs).into_iter().partition(of_files);
@@ -164,9 +164,9 @@ mod tests {
             "2 file(s) would remove, 0 would modify, 90 would add",
             "- A/x/1.flac",
             "- A/x/2.flac",
+            "... 88 more copies",
             "+ B/y/1.flac",
             "+ B/y/2.flac",
-            "... 88 more copies",
             "Podcasts: 0 episode(s) would be removed, 1 added (48 MB)",
             "+ podcast: The Harbour at Night",
         ]);
@@ -179,9 +179,9 @@ mod tests {
                 "2 file(s) would remove, 0 would modify, 90 would add",
                 "Podcasts: 0 episode(s) would be removed, 1 added (48 MB)",
                 "+ podcast: The Harbour at Night",
-                "... 88 more copies",
                 "+ B/y/2.flac",
                 "+ B/y/1.flac",
+                "... 88 more copies",
                 "- A/x/2.flac",
                 "- A/x/1.flac",
             ]
