@@ -365,7 +365,7 @@ fn gifs(app: &App) {
                 };
                 crate::rain::frame(&second, Some(&first), Some(landing), j * 70, 12)
             };
-            super::ArtView {
+            super::progress::ArtView {
                 raster: Some(&shown),
             }
             .render(buf.area, buf);

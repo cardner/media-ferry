@@ -2,11 +2,11 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::stdout;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::cursor::{Hide, Show};
@@ -21,21 +21,18 @@ use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, Borders, Gauge, List, ListItem, ListState, Padding, Paragraph, Widget, Wrap,
+    Block, Borders, List, ListItem, ListState, Padding, Paragraph, Widget, Wrap,
 };
 use ratatui::{Frame, Terminal};
 
-use crate::art::{self, ArtRaster};
 use crate::audiomuse;
 use crate::badge;
 use crate::catalog;
 use crate::credentials::{Credentials, Moved};
 use crate::eject;
-use crate::ferry;
 use crate::likes;
 use crate::listenbrainz::ListenBrainz;
 use crate::navidrome;
-use crate::night;
 use crate::rain;
 use crate::secrets::{self, Place, Store};
 use crate::settings;
@@ -53,6 +50,7 @@ use crate::util::format::{self, plural};
 use crate::walkman::{self, DetectedDevice};
 
 mod drives;
+mod progress;
 #[cfg(test)]
 mod readme_shots;
 mod scanned;
@@ -63,11 +61,9 @@ mod task;
 mod tiles;
 
 use drives::{DriveView, Drives, Places};
+use progress::{draw_progress, is_updating, liked_covers, tagged_line, ArtCache, UPDATING};
 use scanned::{music_held, podcast_note, podcast_player, PlayerNotes, Scanned};
-use task::{
-    dest_scan_report, elapsed_ms, elapsed_secs, eta_label, meter_label, spinner_frame, Progress,
-    ProgressUnit, TaskResult,
-};
+use task::{dest_scan_report, Progress, TaskResult};
 use tiles::Tiles;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -172,16 +168,6 @@ struct ChangesKey {
     report_gen: u64,
     places: Places,
     keep_existing: bool,
-}
-
-#[derive(Default)]
-struct ArtCache {
-    key: Option<(String, u16, u16)>,
-    raster: Option<ArtRaster>,
-    /// The last album's cover, falling away just after the album changed.
-    prev: Option<ArtRaster>,
-    changed_at: Option<Instant>,
-    seed: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2441,22 +2427,6 @@ fn prompt_seed(app: &App, kind: &str) -> String {
     }
 }
 
-fn tagged_line(raw: &str) -> Line<'static> {
-    let (mark, rest, color) = if let Some(rest) = raw.strip_prefix("+ ") {
-        ("+", rest, GREEN)
-    } else if let Some(rest) = raw.strip_prefix("- ") {
-        ("-", rest, RED)
-    } else if let Some(rest) = raw.strip_prefix("~ ") {
-        ("~", rest, YELLOW)
-    } else {
-        return Line::from(raw.to_string());
-    };
-    Line::from(vec![
-        Span::styled(format!("{mark} "), bold(color)),
-        Span::raw(rest.to_string()),
-    ])
-}
-
 /// What is saved for a row that is picked from a list (`settings::choices`).
 fn saved_choice(config: &AppConfig, id: &str) -> String {
     match id {
@@ -3192,20 +3162,6 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     if room {
         frame.render_widget(Paragraph::new(status).alignment(Alignment::Right), row);
     }
-}
-
-fn live_dest_used(p: &Progress) -> u64 {
-    let cap = if p.dest_total > 0 {
-        p.dest_total
-    } else {
-        u64::MAX
-    };
-    let base = p.probe_used.saturating_sub(p.dest_freed);
-    if p.unit != ProgressUnit::Bytes {
-        return base.min(cap);
-    }
-    let extra = p.done.saturating_sub(p.probe_done);
-    base.saturating_add(extra).min(cap)
 }
 
 fn bar_color(fraction: f64) -> Color {
@@ -4922,391 +4878,6 @@ fn is_reference(typed: &str) -> bool {
     secrets::reference(typed).is_some()
 }
 
-/// What a task is doing. A store that is being opened may be asking the user
-/// something, perhaps in a window behind this one.
-fn doing(p: &Progress) -> String {
-    match secrets::asking() {
-        Some(store) => format!("Waiting for {}: approve it there if it asks", store.name()),
-        None => p.message.clone(),
-    }
-}
-
-const ART_MIN_LOGS: u16 = 42;
-
-const ART_MIN_SIDE: u16 = 16;
-
-/// Square art panel on the right of `body`. Terminal cells are ~1:2 and each
-/// cell is two stacked pixels, so a square cover is `width ≈ 2 * height`.
-fn art_panel_rect(body: Rect) -> Option<Rect> {
-    if body.height < 8 {
-        return None;
-    }
-    let max_w = body.width.saturating_sub(ART_MIN_LOGS);
-    if max_w < ART_MIN_SIDE {
-        return None;
-    }
-    let mut height = body.height;
-    let mut width = height.saturating_mul(2).saturating_sub(2);
-    if width > max_w {
-        width = max_w;
-        height = (width + 2) / 2;
-    }
-    if height < 8 || width < ART_MIN_SIDE || height > body.height {
-        return None;
-    }
-    Some(Rect {
-        x: body.x + body.width.saturating_sub(width),
-        y: body.y,
-        width,
-        height,
-    })
-}
-
-/// The title of the task that installs an update.
-const UPDATING: &str = "Updating Media Ferry";
-
-fn is_updating(p: &Progress) -> bool {
-    p.title == UPDATING
-}
-
-/// Indexing tasks show the ferry instead of album art.
-fn is_indexing(p: &Progress) -> bool {
-    p.title.starts_with("Indexing")
-}
-
-/// Applying likes shows the ferry too, carrying album covers.
-fn is_likes(p: &Progress) -> bool {
-    matches!(p.title.as_str(), "Applying likes" | "Likes dry run")
-}
-
-/// Albums the likes ferry carries, at most.
-const FERRY_ALBUMS: usize = 24;
-
-/// The covers of the albums with likes to write in `plan`, shrunk for the
-/// ferry's barge. Albums without art are left out.
-fn liked_covers(source_dir: &str, plan: &likes::Plan) -> Vec<ferry::Cover> {
-    plan.liked_albums(FERRY_ALBUMS)
-        .iter()
-        .filter_map(|rel| art::load_album_art(Path::new(&storage::join(source_dir, &[rel]))))
-        .map(|img| ferry::cover_from(&img))
-        .collect()
-}
-
-/// The ferry's panel, right of `body` and as tall: as wide as the logs leave
-/// room for, up to `ferry::MAX_WIDTH`, and tall enough for its rows.
-fn ferry_panel_rect(body: Rect) -> Option<Rect> {
-    let height = body.height;
-    let width = body
-        .width
-        .saturating_sub(ART_MIN_LOGS)
-        .min(ferry::MAX_WIDTH + 2);
-    if height < ferry::ROWS + 2 || width < ferry::MIN_WIDTH + 2 {
-        return None;
-    }
-    Some(Rect {
-        x: body.x + body.width - width,
-        y: body.y,
-        width,
-        height,
-    })
-}
-
-fn meter_stack_height(show_dest: bool) -> u16 {
-    3 + 3 + if show_dest { 3 } else { 0 }
-}
-
-fn current_audio_path(drives: &DriveView, message: &str) -> Option<PathBuf> {
-    let (root, rel) = if let Some(rel) = message.strip_prefix("+ ") {
-        (&drives.source, rel)
-    } else if let Some(rel) = message.strip_prefix("~ ") {
-        (&drives.source, rel)
-    } else if let Some(rel) = message.strip_prefix("- ") {
-        (&drives.dest, rel)
-    } else {
-        return None;
-    };
-    let name = Path::new(rel).file_name().and_then(|s| s.to_str())?;
-    if !storage::is_audio(name) {
-        return None;
-    }
-    Some(PathBuf::from(storage::join(root, &[rel])))
-}
-
-fn prepare_art(app: &App, path: &Path, width: u16, height: u16) {
-    if width == 0 || height == 0 {
-        return;
-    }
-    let album = path.parent().unwrap_or(path).to_string_lossy().into_owned();
-    let key = (album, width, height);
-    {
-        let cache = app.art.lock().unwrap();
-        if cache.key.as_ref() == Some(&key) {
-            return;
-        }
-    }
-    let raster = art::load_album_art(path).map(|img| art::rasterize(&img, width, height));
-    let mut cache = app.art.lock().unwrap();
-    let new_album = cache.key.as_ref().map(|k| &k.0) != Some(&key.0);
-    let old = cache.raster.take();
-    cache.prev = if new_album { old } else { None };
-    cache.changed_at = new_album.then(Instant::now);
-    cache.seed = rain::seed(&key.0);
-    cache.key = Some(key);
-    cache.raster = raster;
-}
-
-struct ArtView<'a> {
-    raster: Option<&'a ArtRaster>,
-}
-
-impl Widget for ArtView<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        let Some(raster) = self.raster else {
-            let msg = "no artwork";
-            if area.width >= msg.len() as u16 && area.height > 0 {
-                let x = area.x + (area.width.saturating_sub(msg.len() as u16)) / 2;
-                let y = area.y + area.height / 2;
-                buf.set_string(x, y, msg, fg(FAINT));
-            }
-            return;
-        };
-        let max_x = area.width.min(raster.width);
-        let max_y = area.height.min(raster.height);
-        let ox = area.x + (area.width.saturating_sub(max_x)) / 2;
-        let oy = area.y + (area.height.saturating_sub(max_y)) / 2;
-        for y in 0..max_y {
-            for x in 0..max_x {
-                let Some(cell) = raster.cell(x, y) else {
-                    continue;
-                };
-                let dest = &mut buf[(ox + x, oy + y)];
-                dest.set_char(cell.ch);
-                dest.set_style(fg(theme::rgb(cell.fg)).bg(theme::rgb(cell.bg)));
-            }
-        }
-    }
-}
-
-fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
-    let p = app.progress.lock().unwrap().clone();
-    let show_dest = p.dest_total > 0;
-    let top_h = meter_stack_height(show_dest).min(area.height.saturating_sub(8));
-    let split = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(top_h), Constraint::Min(4)])
-        .split(area);
-    let meters = split[0];
-    let body = split[1];
-    let indexing = is_indexing(&p) || is_likes(&p);
-    let art_area = if indexing {
-        ferry_panel_rect(body)
-    } else {
-        art_panel_rect(body)
-    };
-    let logs_area = match art_area {
-        Some(art) => Rect {
-            x: body.x,
-            y: body.y,
-            width: body.width.saturating_sub(art.width),
-            height: body.height,
-        },
-        None => body,
-    };
-
-    let meter_chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints(if show_dest {
-            vec![
-                Constraint::Length(3),
-                Constraint::Length(3),
-                Constraint::Min(3),
-            ]
-        } else {
-            vec![Constraint::Length(3), Constraint::Min(3)]
-        })
-        .split(meters);
-    let eta = eta_label(&p);
-    let spin = spinner_frame(elapsed_ms(&p));
-    let mut title_spans = vec![
-        Span::styled(format!(" {spin} "), bold(AMBER)),
-        Span::raw(match is_updating(&p) {
-            true => format!("{}  ", p.title),
-            false => format!("{}  →  {}  ", p.title, app.config.device_name()),
-        }),
-    ];
-    title_spans.push(Span::styled(
-        format!("{} elapsed", format::human_elapsed(elapsed_secs(&p))),
-        fg(MUTED),
-    ));
-    if let Some((text, color)) = &eta {
-        title_spans.push(Span::raw("  "));
-        title_spans.push(Span::styled(text.clone(), bold(*color)));
-    }
-    frame.render_widget(
-        Paragraph::new(Line::from(title_spans)).block(widgets::border(AMBER)),
-        meter_chunks[0],
-    );
-    let mut gauge_idx = 1;
-    if show_dest {
-        let current = live_dest_used(&p);
-        let projected = p.dest_projected.min(p.dest_total);
-        let inner_width = meter_chunks[1].width.saturating_sub(2).max(8) as usize;
-        let overflow = p.dest_projected > p.dest_total;
-        let mut title = vec![
-            Span::raw(" dest  "),
-            Span::styled(format::human_size(current), bold(GREEN)),
-        ];
-        if p.dest_projected != current {
-            title.push(Span::raw("  →  "));
-            title.push(Span::styled(
-                format::human_size(p.dest_projected.min(p.dest_total)),
-                fg(if overflow { RED } else { theme::COMING }),
-            ));
-            title.push(Span::raw(" after"));
-        }
-        title.push(Span::raw("  /  "));
-        title.push(Span::styled(format::human_size(p.dest_total), fg(FAINT)));
-        if overflow {
-            title.push(Span::styled("  OVERFLOW", bold(RED)));
-        }
-        frame.render_widget(
-            Paragraph::new(Line::from(widgets::bar(
-                &[
-                    (share(current, p.dest_total), GREEN),
-                    (
-                        share(projected.saturating_sub(current), p.dest_total),
-                        theme::COMING,
-                    ),
-                ],
-                inner_width,
-                theme::TRACK_BG,
-            )))
-            .block(widgets::border(LINE).title(Line::from(title))),
-            meter_chunks[1],
-        );
-        gauge_idx = 2;
-    }
-    if p.total == 0 {
-        let msg = match doing(&p) {
-            none if none.is_empty() => "please wait".to_string(),
-            message => message,
-        };
-        let loader = Line::from(vec![
-            Span::styled(format!(" {spin}  {msg}  "), bold(AMBER)),
-            Span::styled(
-                format!("{} elapsed", format::human_elapsed(elapsed_secs(&p))),
-                fg(FAINT),
-            ),
-        ]);
-        frame.render_widget(
-            Paragraph::new(loader).block(widgets::border(AMBER).title(" Loading ")),
-            meter_chunks[gauge_idx],
-        );
-    } else {
-        let ratio = (p.done as f64 / p.total as f64).clamp(0.0, 1.0);
-        let label = meter_label(&p);
-        let gauge_title = if p.message.is_empty() {
-            Line::from("")
-        } else {
-            tagged_line(&doing(&p)).style(fg(TEXT))
-        };
-        frame.render_widget(
-            Gauge::default()
-                .block(widgets::border(LINE).title(gauge_title))
-                .gauge_style(fg(AMBER).bg(theme::TRACK_BG))
-                .ratio(ratio)
-                .label(label),
-            meter_chunks[gauge_idx],
-        );
-    }
-    let recent: Vec<Line> = p
-        .lines
-        .iter()
-        .rev()
-        .take(16)
-        .rev()
-        .map(|s| tagged_line(s))
-        .collect();
-    frame.render_widget(
-        Paragraph::new(recent).block(widgets::panel(
-            match is_updating(&p) {
-                true => "recent — esc cancel",
-                false => "recent — q quit",
-            },
-            LINE,
-        )),
-        logs_area,
-    );
-    if let (Some(art_area), true) = (art_area, indexing) {
-        let block = widgets::border(LINE);
-        let inner = block.inner(art_area);
-        frame.render_widget(block, art_area);
-        frame.render_widget(
-            ferry::Ferry {
-                ms: elapsed_ms(&p) as u64,
-                cargo: if is_likes(&p) {
-                    ferry::Cargo::Covers(&p.covers)
-                } else {
-                    ferry::Cargo::Crates
-                },
-            },
-            inner,
-        );
-    } else if let Some(art_area) = art_area {
-        let path = current_audio_path(app.drives.view(), &p.message);
-        let block = widgets::border(LINE);
-        // Album art while files go by; night music for anything else.
-        let block = if path.is_some() {
-            block.title(" art ")
-        } else {
-            block
-        };
-        let inner = block.inner(art_area);
-        frame.render_widget(block, art_area);
-        if let Some(path) = path {
-            prepare_art(app, &path, inner.width, inner.height);
-            let cache = app.art.lock().unwrap();
-            let landing = p.album_run.landing(&p.copy_plan, p.done);
-            let since = cache
-                .changed_at
-                .map(|t| clock::since(t).as_millis() as u64)
-                .unwrap_or(u64::MAX);
-            let shown = cache
-                .raster
-                .as_ref()
-                .map(|art| rain::frame(art, cache.prev.as_ref(), landing, since, cache.seed));
-            frame.render_widget(
-                ArtView {
-                    raster: shown.as_ref(),
-                },
-                inner,
-            );
-        } else {
-            frame.render_widget(
-                night::NightMusic {
-                    scene: night_scene(&p),
-                },
-                inner,
-            );
-        }
-    }
-}
-
-/// What the night music shows for the task in `p`.
-fn night_scene(p: &Progress) -> night::Scene {
-    night::Scene {
-        ms: elapsed_ms(p) as u64,
-        done: p.done,
-        total: p.total,
-        steps: p.steps,
-        step_age: p
-            .step_at
-            .map(|t| clock::since(t).as_millis() as u64)
-            .unwrap_or(u64::MAX),
-        seed: rain::seed(&p.title) ^ p.run_seed,
-    }
-}
-
 fn draw_prompt(frame: &mut Frame, area: Rect, app: &App) {
     let form = Form {
         title: "Type",
@@ -5618,7 +5189,7 @@ fn show_pictures(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::task::note;
+    use std::time::Instant;
 
     #[test]
     fn ipod_db_action_only_for_ipods() {
@@ -5712,32 +5283,6 @@ mod tests {
     }
 
     #[test]
-    fn dest_used_drops_after_planned_removals() {
-        let p = Progress {
-            dest_total: 100,
-            dest_projected: 60,
-            dest_freed: 20,
-            probe_used: 80,
-            probe_done: 0,
-            done: 0,
-            unit: ProgressUnit::Count,
-            ..Progress::default()
-        };
-        assert_eq!(live_dest_used(&p), 60);
-        let copying = Progress {
-            dest_total: 100,
-            dest_projected: 70,
-            dest_freed: 20,
-            probe_used: 80,
-            probe_done: 0,
-            done: 10,
-            unit: ProgressUnit::Bytes,
-            ..Progress::default()
-        };
-        assert_eq!(live_dest_used(&copying), 70);
-    }
-
-    #[test]
     fn android_menu_dims_cinder_only_actions() {
         assert!(cinder_only("audiomuse"));
         assert!(cinder_only("scrobbles"));
@@ -5755,49 +5300,6 @@ mod tests {
         let capped = cap_text_rows(rows);
         assert_eq!(capped.len(), 500);
         assert!(capped.last().unwrap().contains("more"));
-    }
-
-    #[test]
-    fn art_panel_hidden_on_narrow_frame() {
-        let area = Rect {
-            x: 0,
-            y: 0,
-            width: 50,
-            height: 24,
-        };
-        assert!(art_panel_rect(area).is_none());
-    }
-
-    #[test]
-    fn art_panel_uses_remaining_height_to_stay_square() {
-        let body = Rect {
-            x: 0,
-            y: 9,
-            width: 120,
-            height: 21,
-        };
-        let art = art_panel_rect(body).expect("wide remaining area shows art");
-        assert_eq!(art.height, 21);
-        assert_eq!(art.width, 40, "outer square is 2*height - 2");
-        assert_eq!(art.x + art.width, 120);
-        assert_eq!(art.y, body.y);
-        let inner_w = art.width.saturating_sub(2);
-        let inner_h = art.height.saturating_sub(2);
-        assert_eq!(inner_w, inner_h * 2);
-    }
-
-    #[test]
-    fn art_panel_shrinks_height_when_width_is_tight() {
-        let body = Rect {
-            x: 0,
-            y: 0,
-            width: 80,
-            height: 30,
-        };
-        let art = art_panel_rect(body).expect("still room for a square");
-        assert!(art.width + ART_MIN_LOGS <= body.width);
-        assert_eq!(art.height, (art.width + 2) / 2);
-        assert!(art.height < body.height);
     }
 
     #[test]
@@ -6630,132 +6132,6 @@ mod tests {
     }
 
     #[test]
-    fn loading_screen_shows_spinner_and_title() {
-        let mut app = App::new();
-        app.screen = Screen::Loading;
-        app.busy = true;
-        {
-            let mut p = app.progress.lock().unwrap();
-            p.title = "Scanning".into();
-            p.message = "Detecting Walkman...".into();
-            p.started = Some(Instant::now());
-        }
-        let backend = ratatui::backend::TestBackend::new(80, 24);
-        let mut terminal = ratatui::Terminal::new(backend).unwrap();
-        terminal.draw(|f| draw(f, &app)).unwrap();
-        let buf = terminal.backend().buffer();
-        let mut body = String::new();
-        for y in 0..buf.area.height {
-            for x in 0..buf.area.width {
-                body.push_str(buf[(x, y)].symbol());
-            }
-        }
-        assert!(body.contains("Loading"), "{body}");
-        assert!(body.contains("Scanning"), "{body}");
-        assert!(body.contains("Detecting Walkman"), "{body}");
-    }
-
-    fn indexing_screen(width: u16) -> String {
-        let mut app = App::new();
-        app.screen = Screen::Loading;
-        app.busy = true;
-        {
-            let mut p = app.progress.lock().unwrap();
-            p.title = "Indexing library".into();
-            p.message = "library: Talk Talk/Spirit of Eden".into();
-            p.done = 12;
-            p.total = 400;
-            p.started = Some(Instant::now());
-        }
-        let backend = ratatui::backend::TestBackend::new(width, 30);
-        let mut terminal = ratatui::Terminal::new(backend).unwrap();
-        terminal.draw(|f| draw(f, &app)).unwrap();
-        let buf = terminal.backend().buffer();
-        let mut body = String::new();
-        for y in 0..buf.area.height {
-            for x in 0..buf.area.width {
-                body.push_str(buf[(x, y)].symbol());
-            }
-        }
-        body
-    }
-
-    #[test]
-    fn indexing_shows_the_ferry_not_album_art() {
-        let wide = indexing_screen(120);
-        assert!(wide.matches('▀').count() > 48 * 10, "{wide}");
-        assert!(!wide.contains("no artwork"), "{wide}");
-        assert!(wide.contains("Talk Talk"), "{wide}");
-        // Too narrow for the logs and the ferry: logs only.
-        let narrow = indexing_screen(60);
-        assert_eq!(narrow.matches('▀').count(), 0, "{narrow}");
-    }
-
-    #[test]
-    fn copy_progress_moves_the_track_rain() {
-        use std::sync::{Arc, Mutex};
-        let progress = Arc::new(Mutex::new(Progress::default()));
-        progress.lock().unwrap().copy_plan = Arc::new(rain::CopyPlan::from_files([
-            ("Talk Talk/Spirit of Eden/01.flac".to_string(), 100),
-            ("Talk Talk/Spirit of Eden/02.flac".to_string(), 100),
-        ]));
-        note(&progress, "+ Talk Talk/Spirit of Eden/01.flac", 0, 200);
-        note(&progress, "+ Talk Talk/Spirit of Eden/01.flac", 100, 200);
-        note(&progress, "+ Talk Talk/Spirit of Eden/02.flac", 100, 200);
-        note(&progress, "+ Talk Talk/Spirit of Eden/02.flac", 150, 200);
-        let p = progress.lock().unwrap();
-        let landing = p.album_run.landing(&p.copy_plan, p.done).unwrap();
-        assert_eq!((landing.tracks, landing.done), (2, 1.5));
-    }
-
-    #[test]
-    fn applying_likes_shows_the_ferry_with_covers() {
-        let mut app = App::new();
-        app.screen = Screen::Loading;
-        app.busy = true;
-        let cover = [(250, 1, 2); crate::ferry::COVER * crate::ferry::COVER];
-        {
-            let mut p = app.progress.lock().unwrap();
-            p.title = "Applying likes".into();
-            p.message = "Reading likes from device, ListenBrainz and MusicBee".into();
-            p.started = Some(Instant::now());
-            p.covers = std::sync::Arc::new(vec![cover]);
-        }
-        assert!(is_likes(&app.progress.lock().unwrap()));
-        let backend = ratatui::backend::TestBackend::new(120, 30);
-        let mut terminal = ratatui::Terminal::new(backend).unwrap();
-        terminal.draw(|f| draw(f, &app)).unwrap();
-        let buf = terminal.backend().buffer();
-        let blocks = buf.content().iter().filter(|c| c.symbol() == "▀").count();
-        assert!(blocks > 48 * 10, "{blocks}");
-        let mut text = String::new();
-        for c in buf.content() {
-            text.push_str(c.symbol());
-        }
-        assert!(!text.contains("no artwork"));
-    }
-
-    #[test]
-    fn other_tasks_show_night_music_not_no_artwork() {
-        let mut app = App::new();
-        app.screen = Screen::Loading;
-        app.busy = true;
-        note(&app.progress, "Removing stale files", 3, 10);
-        app.progress.lock().unwrap().title = "Cleanup".into();
-        let backend = ratatui::backend::TestBackend::new(120, 30);
-        let mut terminal = ratatui::Terminal::new(backend).unwrap();
-        terminal.draw(|f| draw(f, &app)).unwrap();
-        let buf = terminal.backend().buffer();
-        let blocks = buf.content().iter().filter(|c| c.symbol() == "▀").count();
-        assert!(blocks > 20 * 10, "{blocks}");
-        let text: String = buf.content().iter().map(|c| c.symbol()).collect();
-        assert!(!text.contains("no artwork"));
-        let p = app.progress.lock().unwrap();
-        assert_eq!(p.steps, 1);
-        assert!(p.step_at.is_some());
-    }
-
-    #[test]
     fn a_tall_dashboard_has_the_ferry_beside_the_title() {
         let shot = |h: u16| {
             let app = App::new();
@@ -6776,18 +6152,6 @@ mod tests {
         let short = shot(28);
         assert!(short[0].contains("MEDIA FERRY"), "{short:?}");
         assert!(!short.concat().contains('▀'), "{short:?}");
-    }
-
-    #[test]
-    fn ferry_panel_fits_beside_the_logs() {
-        let body = ratatui::layout::Rect::new(0, 0, 120, 20);
-        let r = ferry_panel_rect(body).unwrap();
-        assert_eq!(r.height, body.height);
-        assert_eq!(r.right(), body.right());
-        assert!(body.width - r.width >= ART_MIN_LOGS);
-        assert_eq!(r.width, crate::ferry::MAX_WIDTH + 2);
-        assert!(ferry_panel_rect(ratatui::layout::Rect::new(0, 0, 70, 20)).is_none());
-        assert!(ferry_panel_rect(ratatui::layout::Rect::new(0, 0, 120, 13)).is_none());
     }
 
     /// Enough of an App for Settings, with nothing of this computer's in it.

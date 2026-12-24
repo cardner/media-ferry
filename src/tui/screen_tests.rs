@@ -2,8 +2,8 @@
 //! (`crate::ui::snapshot`). Choose music and Podcasts have theirs beside
 //! their own code.
 
+use super::task::ProgressUnit;
 use super::*;
-
 use crate::credentials::Credentials;
 use crate::likes::{SinkPlan, SourceView, TrackMeta};
 use crate::selection::{Mode, Rule, Selection};
