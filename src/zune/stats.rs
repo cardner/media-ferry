@@ -23,6 +23,7 @@ use super::objects::Link;
 use super::track::{DeviceTrack, RATING};
 use crate::catalog::Catalog;
 use crate::likes::ScrobbleEntry;
+use crate::storage::target::Target;
 use crate::sync::result::SyncResult;
 use crate::util::clock;
 
@@ -138,11 +139,11 @@ pub fn read_tracks(root: &str) -> Result<Vec<DeviceTrack>, ZuneError> {
 
 /// Sets ratings (`(handle, rating)`). Needs the handshake. Returns how many
 /// were set; the first error stops it.
-pub fn set_ratings(root: &str, key_setting: &str, changes: &[(u32, u8)]) -> Result<usize, String> {
+pub fn set_ratings(on: &Target, key_setting: &str, changes: &[(u32, u8)]) -> Result<usize, String> {
     if changes.is_empty() {
         return Ok(0);
     }
-    let serial = super::device::serial_of(root).ok_or("no Zune for this player")?;
+    let serial = super::device::serial_of(on.folder()).ok_or("no Zune for this player")?;
     let keys = super::keys::load(key_setting).map_err(|e| e.to_string())?;
     let mut s = Session::open(serial, Some(&keys)).map_err(|e| e.to_string())?;
     if s.asks_for_mtpz() && !s.trusted {

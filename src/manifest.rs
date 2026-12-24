@@ -1,7 +1,7 @@
 //! Per-volume skip manifest.
 
-use crate::storage;
 pub use crate::storage::MANIFEST_NAME;
+use crate::storage::{self, target::Target};
 
 pub const PARTIAL_SUFFIX: &str = ".partial";
 
@@ -178,10 +178,7 @@ impl Manifest {
         }
     }
 
-    pub fn save(&self, volume_music: &str) -> std::io::Result<()> {
-        if volume_music.is_empty() {
-            return Ok(());
-        }
+    pub fn save(&self, on: &Target, volume_music: &str) -> std::io::Result<()> {
         let path = Self::path_for(volume_music);
         let mut lines = vec![
             "# sony-sync manifest\tsource_size\tsource_mtime\tcopy_size\tcontent_key".to_string(),
@@ -192,7 +189,7 @@ impl Manifest {
                 record.source_size, record.source_mtime, record.copy_size, record.content_key
             ));
         }
-        storage::write_text(&path, &(lines.join("\n") + "\n"))
+        on.write_text(&path, &(lines.join("\n") + "\n"))
     }
 }
 

@@ -238,7 +238,8 @@ fn serial_marker(path: &str) -> Option<String> {
 
 /// Write `.sony-sync-serial` only for a real FAT id, and only when the file
 /// is absent. A diskutil UUID or `adb-` / `mtp-` id is never written.
-pub fn ensure_fat_serial_marker(music_path: &str) {
+/// Asked of a [`storage::target::Target`].
+pub(super) fn ensure_fat_serial_marker(music_path: &str) {
     if music_path.is_empty() || storage::is_remote(music_path) {
         return;
     }
@@ -253,7 +254,7 @@ pub fn ensure_fat_serial_marker(music_path: &str) {
     let _ = write_fat_serial_marker(&root, &serial);
 }
 
-pub fn write_fat_serial_marker(root: &str, serial: &str) -> bool {
+fn write_fat_serial_marker(root: &str, serial: &str) -> bool {
     if root.is_empty() || !is_fat_serial(serial) {
         return false;
     }

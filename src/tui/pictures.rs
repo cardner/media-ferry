@@ -8,8 +8,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 
 use super::{draw, App};
-use crate::sprites;
-use crate::walkman;
+use crate::sprites::{self, Picture};
 
 thread_local! {
     /// The terminal's picture protocol, when `run` found one. Tests and
@@ -18,9 +17,9 @@ thread_local! {
         const { std::cell::Cell::new(None) };
     /// A terminal cell's width over its height, in pixels.
     pub(super) static CELL_ASPECT: std::cell::Cell<f64> = const { std::cell::Cell::new(0.5) };
-    /// Player pictures the last frame wants on screen, with their kind and
-    /// whether the player is plugged in.
-    pub(super) static PLACEMENTS: std::cell::RefCell<Vec<(crate::termimg::Placement, String, bool)>> =
+    /// Player pictures the last frame wants on screen, and whether the
+    /// player is plugged in.
+    pub(super) static PLACEMENTS: std::cell::RefCell<Vec<(crate::termimg::Placement, Picture, bool)>> =
         const { std::cell::RefCell::new(Vec::new()) };
     /// Podcast covers the last frame wants on screen, with their PNGs.
     pub(super) static COVERS: std::cell::RefCell<Vec<(crate::termimg::Placement, Arc<Vec<u8>>)>> =
@@ -28,15 +27,8 @@ thread_local! {
 }
 
 /// A picture id per player model and state, for the terminal's image cache.
-/// `kind` here names the picture (see `sprites::picture`).
-pub(super) fn image_id(kind: &str, connected: bool) -> u32 {
-    let model = match kind {
-        walkman::KIND_IPOD => 0,
-        walkman::KIND_STOCK => 2,
-        walkman::KIND_ANDROID => 3,
-        _ => 1,
-    };
-    1 + model * 2 + u32::from(connected)
+pub(super) fn image_id(picture: Picture, connected: bool) -> u32 {
+    1 + picture as u32 * 2 + u32::from(connected)
 }
 
 /// A terminal cell's width over its height, from the window's pixel size
@@ -82,9 +74,33 @@ pub(super) fn show_pictures(
         wanted
             .iter()
             .find(|w| w.0.image == id)
-            .map(|(_, kind, connected)| sprites::png(kind, *connected))
+            .map(|(_, picture, connected)| sprites::png(*picture, *connected))
             .unwrap_or_default()
     };
     images.show(&mut std::io::stdout(), &places, png)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The terminal keeps a picture under its id: two with one id would show
+    /// a Zune as a Walkman.
+    #[test]
+    fn every_picture_has_an_id_of_its_own() {
+        let all = [
+            Picture::Ipod,
+            Picture::A55,
+            Picture::Wm1a,
+            Picture::Zx500,
+            Picture::Zune,
+            Picture::ZuneHd,
+        ];
+        let ids: std::collections::HashSet<u32> = all
+            .iter()
+            .flat_map(|p| [image_id(*p, true), image_id(*p, false)])
+            .collect();
+        assert_eq!(ids.len(), 2 * all.len());
+    }
 }

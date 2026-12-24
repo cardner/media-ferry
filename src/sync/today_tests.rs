@@ -976,7 +976,7 @@ fn a_target_in_the_library_stops_every_kind_of_sync() {
         profile.internal_drive = inside.to_string_lossy().into_owned();
         profile.ipod_firmware = firmware.to_string();
         // plugged in there, or its folder would only be forgotten
-        let found = DetectedDevice::new(&profile.internal_drive, "", kind);
+        let found = DetectedDevice::new(&profile.internal_drive, "", profile.device_kind);
         t.config.detected = vec![found];
         let before = files(t.tmp.path());
         let plan = t.preview();
@@ -988,6 +988,68 @@ fn a_target_in_the_library_stops_every_kind_of_sync() {
         assert!(
             files(t.tmp.path()) == before,
             "{kind}: something was written"
+        );
+    }
+}
+
+/// A song is moved over from the player's other drive, but not when that is
+/// set to a folder in the library: then it is copied.
+#[test]
+fn nothing_is_moved_out_of_the_library() {
+    let mut t = Trial::new("today-other-drive", "MUSIC", with_playlists("cinder"));
+    t.put_song("MUSIC/Album/1.mp3", 100);
+    let other = t.at("library/MUSIC").to_string_lossy().into_owned();
+    t.config.settings.active_profile_mut().sd_drive = other.clone();
+    let song = storage::join(&other, &["Album/1.mp3"]);
+    let job = CopyJob {
+        src: song.clone(),
+        dst: storage::join(&t.config.dest_drive(), &["Album/1.mp3"]),
+        rel_path: "Album/1.mp3".into(),
+        adopt_from: song.clone(),
+        op: CopyOp::Adopt,
+        ..CopyJob::default()
+    };
+    let before = files(&t.at("library"));
+    let done = execute_copies(&t.config, &[job], &mut |_, _, _| {});
+    assert_eq!((done.copied, done.failed), (1, 0), "{:?}", done.logs);
+    assert!(files(&t.at("library")) == before);
+    assert!(t.at("player/MUSIC/Album/1.mp3").is_file());
+}
+
+/// What is at the player's folder can change during a sync. Here the library
+/// is there by the time the likes are done: the steps after that ask again.
+#[cfg(unix)]
+#[test]
+fn a_target_that_turns_into_the_library_during_a_sync_is_left_alone() {
+    for firmware in ["", "rockwheel"] {
+        let mut t = Trial::new(
+            &format!("today-swapped-{firmware}"),
+            "iPod_Control/Music",
+            with_playlists("ipod"),
+        );
+        t.config.settings.active_profile_mut().ipod_firmware = firmware.into();
+        fixture_ipod(&t.at("player"), GUID);
+        t.first_library();
+        t.index();
+        // all that a wrong write would need
+        fixture_ipod(&t.at("library"), GUID);
+        t.put(
+            "library/iPod_Control/Music/._1.mp3",
+            [0, 5, 0x16, 7, 0, 2, 0, 0],
+        );
+        let library = files(&t.at("library"));
+        let report = t.scan();
+        let mut swap = |_: &mut SyncResult| {
+            fs::rename(t.at("player"), t.at("away")).unwrap();
+            std::os::unix::fs::symlink(t.at("library"), t.at("player")).unwrap();
+        };
+        let done = sync_library_with(&t.config, &report, false, &mut swap, &mut |_, _, _| {});
+        assert_eq!((done.copied, done.failed), (5, 1), "{:?}", done.logs);
+        let said = |l: &String| l.contains("it is inside your music library");
+        assert!(done.logs.iter().any(said), "{:?}", done.logs);
+        assert!(
+            files(&t.at("library")) == library,
+            "the library was changed"
         );
     }
 }

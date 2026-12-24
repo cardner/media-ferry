@@ -11,9 +11,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::ipod::Firmware;
+use crate::player::PlayerKind;
 use crate::storage;
 use crate::sync::AppConfig;
-use crate::walkman::{self, KIND_IPOD};
+use crate::walkman;
 
 /// How old an answer may get before the drives are asked again.
 const KEEP: Duration = Duration::from_secs(2);
@@ -26,7 +27,7 @@ const FIRST: Duration = Duration::from_millis(40);
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Places {
     source: String,
-    kind: String,
+    kind: PlayerKind,
     internal: String,
     sd: String,
     dest: String,
@@ -126,7 +127,7 @@ impl DriveView {
             .map(|d| &d.internal)
             .chain(
                 player
-                    .filter(|p| p.device_kind == KIND_IPOD)
+                    .filter(|p| p.device_kind == PlayerKind::Ipod)
                     .map(|p| &p.internal_drive),
             )
             .filter_map(|path| Some((path.clone(), walkman::ipod_firmware_known(path, "")?)))
@@ -322,7 +323,7 @@ pub(super) fn hold(player: &Mutex<()>) -> MutexGuard<'_, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::walkman::{DeviceProfile, SyncSettings, KIND_CINDER};
+    use crate::walkman::{DeviceProfile, SyncSettings};
     use std::path::Path;
 
     /// Two saved players, `one` in use, each with a folder in `dir`.
@@ -335,7 +336,7 @@ mod tests {
                 key.into(),
                 DeviceProfile {
                     name: key.into(),
-                    device_kind: KIND_CINDER.into(),
+                    device_kind: PlayerKind::Cinder,
                     internal_drive: music.to_string_lossy().into_owned(),
                     ..DeviceProfile::default()
                 },

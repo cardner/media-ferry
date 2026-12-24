@@ -15,6 +15,7 @@ use super::artist_find::Finder;
 use super::artist_net::{Net, Pictures};
 use super::device::{self, parse_prop_list, AnyValue, Model, Session, ZuneError};
 use crate::catalog::{Catalog, FileRow};
+use crate::storage::target::Target;
 use crate::util::ProgressFn;
 use squirt_mtp::container::op;
 use std::collections::HashSet;
@@ -368,13 +369,14 @@ fn tagged_id(library: &Path, name: &str, rows: &[FileRow]) -> Option<String> {
 /// pictures the library lacks are downloaded first. `library` is the music folder (Artist/Album/…). Does nothing on a
 /// classic Zune, which has no artist pictures.
 pub fn sync(
-    root: &str,
+    on: &Target,
     key_setting: &str,
     library: &Path,
     finder: Option<&Finder>,
     cat: &mut Catalog,
     progress: ProgressFn,
 ) -> Result<Report, String> {
+    let root = on.folder();
     let mut report = Report::default();
     let (Some(serial), Some(Model::Hd)) = (device::serial_of(root), device::model(root)) else {
         return Ok(report);

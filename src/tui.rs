@@ -522,6 +522,7 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+    use crate::player::PlayerKind;
     use crate::tui::testing::{devices_app, found, render, settings_app};
 
     /// `draw` panics in tests when a screen asks a drive (`storage::Drawing`),
@@ -536,7 +537,7 @@ mod tests {
         };
         let library = folder("library");
         let (internal, sd) = (folder("WALKMAN/MUSIC"), folder("CARD/MUSIC"));
-        for kind in ["cinder", "stock", "android-walkman", "ipod", "zune"] {
+        for kind in PlayerKind::ALL {
             let mut app = settings_app(kind);
             app.config.settings.source_dir = library.clone();
             app.config.set_internal_drive(&internal);
@@ -620,7 +621,7 @@ mod tests {
             stale_files: vec!["A/Gone.flac".into()],
             ..Default::default()
         };
-        let mut app = settings_app("cinder");
+        let mut app = settings_app(PlayerKind::Cinder);
         app.config.set_internal_drive(&music.to_string_lossy());
         app.screen = Screen::Dashboard;
         let config = app.config.clone();
@@ -646,7 +647,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let music = dir.path().join("WALKMAN/MUSIC");
         std::fs::create_dir_all(&music).unwrap();
-        let mut app = settings_app("cinder");
+        let mut app = settings_app(PlayerKind::Cinder);
         app.config.set_internal_drive(&music.to_string_lossy());
         let config = app.config.clone();
         let mut rows_after = |result: TaskResult| {
@@ -693,7 +694,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let music = dir.path().join("WALKMAN/MUSIC");
         std::fs::create_dir_all(&music).unwrap();
-        let mut app = settings_app("cinder");
+        let mut app = settings_app(PlayerKind::Cinder);
         app.config.set_internal_drive(&music.to_string_lossy());
         let songs: Vec<String> = (0..40).map(|i| format!("A/{i}.flac")).collect();
         let hidden = (0..40).map(|i| format!("A/._{i}.flac"));
@@ -736,7 +737,7 @@ mod tests {
     /// With no folder on a player the preview says why, and asks nothing.
     #[test]
     fn a_sync_to_nowhere_is_not_offered() {
-        let mut app = settings_app("cinder");
+        let mut app = settings_app(PlayerKind::Cinder);
         let profile = app.config.settings.active_profile_mut();
         profile.dest = "sd".into();
         profile.sd_drive.clear();
@@ -770,7 +771,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let music = dir.path().join("IPOD/iPod_Control/Music");
         std::fs::create_dir_all(&music).unwrap();
-        let mut app = settings_app("ipod");
+        let mut app = settings_app(PlayerKind::Ipod);
         // typed, so no search for the players of this computer starts
         app.config.set_internal_drive(&music.to_string_lossy());
 

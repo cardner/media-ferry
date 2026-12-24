@@ -110,14 +110,10 @@ pub fn write_playlists(
     progress: ProgressFn,
 ) -> Result<Vec<String>, String> {
     let _ = config.refresh_drives();
-    let folder = plan.root.join(&plan.dir);
-    let refused = config
-        .target_refusal()
-        .or_else(|| config.refusal_for(&folder.to_string_lossy()));
-    if let Some(why) = refused {
-        return Err(why);
-    }
-    let (written, removed) = playlists::apply(plan)?;
+    // nowhere to copy the tracks to, then no playlists of them either
+    config.checked_target()?;
+    let on = config.checked(&plan.folder().to_string_lossy())?;
+    let (written, removed) = playlists::apply(&on, plan)?;
     let mut logs = vec![format!(
         "{} written, {} unchanged, {removed} removed",
         plural(written, "playlist file"),
@@ -142,6 +138,7 @@ fn not_as_shown(extra: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::player::PlayerKind;
     use crate::storage;
     use crate::sync::tests::test_config;
     use std::fs;
@@ -159,7 +156,7 @@ mod tests {
         write(&player.join("Old/Album/1.flac"));
         // a serial of its own: the tests share a catalog
         fs::write(player.join(".sony-sync-serial"), serial).unwrap();
-        let mut config = test_config(&player.to_string_lossy(), crate::walkman::KIND_CINDER);
+        let mut config = test_config(&player.to_string_lossy(), PlayerKind::Cinder);
         config.settings.source_dir = root.join("library").to_string_lossy().into_owned();
         config.settings.playlist_dir = root.join("none").to_string_lossy().into_owned();
         config

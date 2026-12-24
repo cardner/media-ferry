@@ -683,14 +683,14 @@ impl Picker {
         let kind = config
             .settings
             .active_profile()
-            .map(|p| p.device_kind.clone())
+            .map(|p| p.device_kind)
             .unwrap_or_default();
         let mut p = Picker::new(
             Tree::load(config, held),
             config.selection(),
             budget,
             crate::sprites::kind_label(
-                &kind,
+                kind,
                 &config
                     .settings
                     .active_profile()

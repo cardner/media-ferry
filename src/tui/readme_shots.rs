@@ -9,8 +9,9 @@
 
 use super::task::{ProgressUnit, TaskKind};
 use super::{App, Screen};
+use crate::player::PlayerKind;
 use crate::settings::{Job, SettingId};
-use crate::walkman::{DetectedDevice, KIND_IPOD, KIND_STOCK};
+use crate::walkman::DetectedDevice;
 use ratatui::backend::TestBackend;
 use ratatui::style::{Color, Modifier};
 use ratatui::Terminal;
@@ -54,8 +55,8 @@ fn shot(app: &mut App, name: &str) {
     let (cw, ch) = (9, 20);
     // Player pictures, laid over their cells the way iTerm2 shows them.
     let mut pictures = String::new();
-    for (p, kind, connected) in super::pictures::PLACEMENTS.take() {
-        let png = crate::sprites::png(&kind, connected);
+    for (p, picture, connected) in super::pictures::PLACEMENTS.take() {
+        let png = crate::sprites::png(picture, connected);
         let mut b64 = Vec::new();
         crate::termimg::base64(&mut b64, &png);
         let _ = write!(
@@ -248,7 +249,7 @@ fn readme_shots() {
     app.config.detected = vec![
         DetectedDevice {
             internal: internal.clone(),
-            kind: KIND_STOCK.into(),
+            kind: PlayerKind::Stock,
             model: "NW-WM1A".into(),
             label: "WALKMAN".into(),
             internal_serial: "demo0001".into(),
@@ -258,7 +259,7 @@ fn readme_shots() {
         },
         DetectedDevice {
             internal: "/Volumes/IPOD/Music".into(),
-            kind: KIND_IPOD.into(),
+            kind: PlayerKind::Ipod,
             label: "IPOD".into(),
             internal_serial: "demo0003".into(),
             total: 160 << 30,

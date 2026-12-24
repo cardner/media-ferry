@@ -22,6 +22,7 @@ use rusqlite::params;
 use super::cache::{Cache, Row};
 use super::chunk::ITunesDb;
 use super::{device, playcounts, CACHE_PATH};
+use crate::storage::target::Target;
 
 /// 5 stars, the only rating that counts as a like.
 pub const LIKED: u32 = 100;
@@ -161,7 +162,8 @@ pub struct LikeWrite {
 
 /// Queue ratings so exactly the tracks in `liked` (plus 5-star ratings given on
 /// the iPod) are at 5 stars. Applied by the next iTunesDB write.
-pub fn queue_likes(root: &Path, liked: &HashSet<u32>, otg_likes: bool) -> Result<LikeWrite> {
+pub fn queue_likes(on: &Target, liked: &HashSet<u32>, otg_likes: bool) -> Result<LikeWrite> {
+    let root = &on.root();
     if is_rockwheel(root) {
         return rockwheel_write(root, liked);
     }
@@ -210,7 +212,7 @@ pub fn queue_likes(root: &Path, liked: &HashSet<u32>, otg_likes: bool) -> Result
             }
         }
     }
-    cache.close()?;
+    cache.close(on)?;
     Ok(out)
 }
 
@@ -425,7 +427,7 @@ mod rockwheel_tests {
         };
 
         // liked elsewhere: One goes to 5 stars; Two (rated on the iPod) stays
-        let w = queue_likes(root, &[id("One")].into(), false).unwrap();
+        let w = queue_likes(&Target::ipod(root), &[id("One")].into(), false).unwrap();
         assert!(w.written_now);
         assert_eq!((w.liked, w.restored, w.kept.len()), (1, 0, 1));
         let now = |title: &str| {
@@ -444,7 +446,7 @@ mod rockwheel_tests {
         );
 
         // unliked elsewhere: One goes back to its 3 stars
-        let w = queue_likes(root, &HashSet::new(), false).unwrap();
+        let w = queue_likes(&Target::ipod(root), &HashSet::new(), false).unwrap();
         assert_eq!(w.restored, 1);
         assert_eq!(now("One"), 60);
         assert!(root.join(ROCKWHEEL_BACKUP).is_file());
@@ -454,7 +456,7 @@ mod rockwheel_tests {
             .unwrap()
             .modified()
             .unwrap();
-        queue_likes(root, &[id("Two")].into(), false).unwrap();
+        queue_likes(&Target::ipod(root), &[id("Two")].into(), false).unwrap();
         let after = fs::metadata(root.join(".rockbox/database_idx.tcd"))
             .unwrap()
             .modified()

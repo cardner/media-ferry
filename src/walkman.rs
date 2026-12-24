@@ -9,6 +9,7 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 
 use crate::paths;
+use crate::player::PlayerKind;
 use crate::storage;
 #[cfg(target_os = "macos")]
 use crate::storage::volume::DiskInfo;
@@ -24,18 +25,6 @@ pub const COPY_SPACE_RESERVE_BYTES: u64 = 64 * 1024 * 1024;
 pub const DEST_INTERNAL: &str = "internal";
 pub const DEST_SD: &str = "sd";
 pub const DEST_AUTO: &str = "auto";
-pub const KIND_CINDER: &str = "cinder";
-pub const KIND_ANDROID: &str = "android-walkman";
-pub const KIND_STOCK: &str = "stock";
-/// An iPod (Rockbox dual-boot) whose Apple side reads an iTunesDB.
-pub const KIND_IPOD: &str = "ipod";
-/// A Microsoft Zune (HD or classic), reached over USB as `zune://<serial>`.
-pub const KIND_ZUNE: &str = "zune";
-
-/// Kinds with one volume and no card slot: music always goes to the player.
-pub fn single_volume(kind: &str) -> bool {
-    kind == KIND_IPOD || kind == KIND_ZUNE
-}
 pub const PENDING_DEVICE_ID: &str = "pending";
 
 const CINDER_MARKERS: &[&str] = &[
@@ -76,8 +65,8 @@ pub struct DeviceProfile {
     pub sd_drive: String,
     #[serde(default = "default_dest")]
     pub dest: String,
-    #[serde(default = "default_kind")]
-    pub device_kind: String,
+    #[serde(default)]
+    pub device_kind: PlayerKind,
     /// Model the player last reported (`NW-ZX300`), shown on the Devices
     /// screen while it is unplugged. Empty until it has been seen.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -161,10 +150,6 @@ fn is_zero_u64(v: &u64) -> bool {
 fn default_dest() -> String {
     DEST_AUTO.to_string()
 }
-fn default_kind() -> String {
-    KIND_CINDER.to_string()
-}
-
 impl Default for DeviceProfile {
     fn default() -> Self {
         Self {
@@ -174,7 +159,7 @@ impl Default for DeviceProfile {
             internal_drive: String::new(),
             sd_drive: String::new(),
             dest: DEST_AUTO.to_string(),
-            device_kind: KIND_CINDER.to_string(),
+            device_kind: PlayerKind::Cinder,
             model: String::new(),
             internal_max_gb: 0.0,
             sd_max_gb: 0.0,
@@ -367,7 +352,11 @@ fn read_settings(path: &Path) -> Result<serde_json::Value, (serde_json::Value, S
         Some(bad("sync_steps"))
     } else {
         match data.get("devices") {
-            None => None,
+            // the oldest files hold one player, not in a list
+            None => data
+                .get("device_kind")
+                .filter(|v| serde_json::from_value::<PlayerKind>((*v).clone()).is_err())
+                .map(|_| bad("device_kind")),
             Some(serde_json::Value::Object(map)) => map
                 .iter()
                 .find(|(_, v)| serde_json::from_value::<DeviceProfile>((*v).clone()).is_err())
@@ -550,8 +539,8 @@ impl SyncSettings {
                 device_kind: data
                     .get("device_kind")
                     .and_then(|v| v.as_str())
-                    .unwrap_or(KIND_CINDER)
-                    .to_string(),
+                    .and_then(PlayerKind::from_name)
+                    .unwrap_or_default(),
                 internal_max_gb: data
                     .get("internal_max_gb")
                     .and_then(|v| v.as_f64())
@@ -618,7 +607,7 @@ impl SyncSettings {
 
     pub fn internal_drive(&self) -> String {
         match self.active_profile() {
-            Some(p) if p.device_kind == KIND_IPOD => {
+            Some(p) if p.device_kind == PlayerKind::Ipod => {
                 ipod_music_path_for(&p.internal_drive, &p.ipod_firmware)
             }
             Some(p) => p.internal_drive.clone(),
@@ -628,33 +617,33 @@ impl SyncSettings {
     /// Empty on an iPod or Zune: no card slot, so a second volume is never its SD.
     pub fn sd_drive(&self) -> String {
         self.active_profile()
-            .filter(|p| !single_volume(&p.device_kind))
+            .filter(|p| !p.device_kind.single_volume())
             .map(|p| p.sd_drive.clone())
             .unwrap_or_default()
     }
     /// Always internal on an iPod or Zune (no SD card).
     pub fn dest(&self) -> String {
         match self.active_profile() {
-            Some(p) if single_volume(&p.device_kind) => DEST_INTERNAL.into(),
+            Some(p) if p.device_kind.single_volume() => DEST_INTERNAL.into(),
             Some(p) => p.dest.clone(),
             None => DEST_AUTO.into(),
         }
     }
     pub fn has_sd_slot(&self) -> bool {
-        !single_volume(&self.device_kind())
+        !self.device_kind().single_volume()
     }
     /// iPod only: the firmware the active iPod runs, from `ipod_firmware`
     /// or, when that is empty/"auto", from its files. None for other players.
     pub fn ipod_firmware(&self) -> Option<crate::ipod::Firmware> {
         let p = self
             .active_profile()
-            .filter(|p| p.device_kind == KIND_IPOD)?;
+            .filter(|p| p.device_kind == PlayerKind::Ipod)?;
         Some(ipod_firmware_for(&p.internal_drive, &p.ipod_firmware))
     }
-    pub fn device_kind(&self) -> String {
+    pub fn device_kind(&self) -> PlayerKind {
         self.active_profile()
-            .map(|p| p.device_kind.clone())
-            .unwrap_or_else(|| KIND_CINDER.into())
+            .map(|p| p.device_kind)
+            .unwrap_or_default()
     }
     pub fn device_name(&self) -> String {
         self.active_profile()
@@ -868,16 +857,6 @@ pub fn stock_m3u_name(name: &str) -> String {
     }
 }
 
-fn kind_for_new_profile(inferred: &str) -> String {
-    match inferred {
-        KIND_ANDROID => KIND_ANDROID.into(),
-        KIND_STOCK => KIND_STOCK.into(),
-        KIND_IPOD => KIND_IPOD.into(),
-        KIND_ZUNE => KIND_ZUNE.into(),
-        _ => KIND_CINDER.into(),
-    }
-}
-
 fn marker_dirs(path: &str) -> Vec<String> {
     let mut dirs = vec![path.to_string()];
     let leaf = Path::new(path)
@@ -904,10 +883,10 @@ fn volume_present(path: &str) -> bool {
 
 /// Kind from files on a mounted volume. The volume label and the path
 /// (`D:\`, `adb://`, `mtp://`) are not evidence.
-pub fn evident_device_kind(internal_root: &str, sd_root: &str) -> Option<&'static str> {
+pub fn evident_device_kind(internal_root: &str, sd_root: &str) -> Option<PlayerKind> {
     // A Zune is known by its USB id, which `zune://` paths come from.
     if crate::zune::device::is_zune_path(internal_root) {
-        return crate::zune::device::present(internal_root).then_some(KIND_ZUNE);
+        return crate::zune::device::present(internal_root).then_some(PlayerKind::Zune);
     }
     let mounted: Vec<&str> = [internal_root, sd_root]
         .into_iter()
@@ -920,26 +899,24 @@ pub fn evident_device_kind(internal_root: &str, sd_root: &str) -> Option<&'stati
         .iter()
         .any(|path| has_named_marker(path, CINDER_MARKERS))
     {
-        Some(KIND_CINDER)
+        Some(PlayerKind::Cinder)
     } else if mounted
         .iter()
         .any(|path| has_named_marker(path, IPOD_MARKERS))
     {
-        Some(KIND_IPOD)
+        Some(PlayerKind::Ipod)
     } else if mounted
         .iter()
         .any(|path| has_named_marker(path, STOCK_MARKERS))
     {
-        Some(KIND_STOCK)
+        Some(PlayerKind::Stock)
     } else {
-        Some(KIND_ANDROID)
+        Some(PlayerKind::Android)
     }
 }
 
-pub fn infer_device_kind(internal_root: &str, sd_root: &str) -> String {
-    evident_device_kind(internal_root, sd_root)
-        .unwrap_or(KIND_CINDER)
-        .to_string()
+pub fn infer_device_kind(internal_root: &str, sd_root: &str) -> PlayerKind {
+    evident_device_kind(internal_root, sd_root).unwrap_or(PlayerKind::Cinder)
 }
 
 #[derive(Clone, Debug)]
@@ -1344,7 +1321,7 @@ pub struct DetectedDevice {
     pub internal: String,
     /// Music folder on its SD card, if one was paired.
     pub sd: String,
-    pub kind: String,
+    pub kind: PlayerKind,
     /// Volume label (or MTP device name), for a player with no saved profile.
     pub label: String,
     pub internal_serial: String,
@@ -1354,27 +1331,27 @@ pub struct DetectedDevice {
     pub free: u64,
     /// Model it reports (`NW-ZX300`); empty when it says nothing.
     pub model: String,
-    /// Kind its files prove (see `evident_device_kind`); empty when they
+    /// Kind its files prove (see `evident_device_kind`); `None` when they
     /// prove none, as over adb or MTP.
-    pub evident_kind: String,
+    pub evident_kind: Option<PlayerKind>,
 }
 
 impl DetectedDevice {
-    pub fn new(internal: &str, sd: &str, kind: &str) -> Self {
+    pub fn new(internal: &str, sd: &str, kind: PlayerKind) -> Self {
         let (internal_serial, sd_serial) = live_serials(internal, sd);
         let main = if internal.is_empty() { sd } else { internal };
         let (total, free) = storage::disk_usage(main).unwrap_or((0, 0));
         let mut device = Self {
             internal: internal.to_string(),
             sd: sd.to_string(),
-            kind: kind.to_string(),
+            kind,
             label: default_device_name(internal, sd, &[]),
             internal_serial,
             sd_serial,
             total,
             free,
             model: String::new(),
-            evident_kind: String::new(),
+            evident_kind: None,
         };
         device.identify();
         device
@@ -1383,24 +1360,17 @@ impl DetectedDevice {
     /// Read model and evident kind again, after a card was paired.
     fn identify(&mut self) {
         self.model = device_model(&self.internal, &self.sd);
-        self.evident_kind = evident_device_kind(&self.internal, &self.sd)
-            .unwrap_or("")
-            .to_string();
-        if !self.evident_kind.is_empty() {
-            self.kind = self.evident_kind.clone();
+        self.evident_kind = evident_device_kind(&self.internal, &self.sd);
+        if let Some(kind) = self.evident_kind {
+            self.kind = kind;
         }
     }
 
     /// Kind to show for this player, given the kind its saved profile holds.
-    pub fn shown_kind(&self, saved: Option<&str>) -> String {
+    pub fn shown_kind(&self, saved: Option<PlayerKind>) -> PlayerKind {
         match saved {
-            Some(saved) => merged_kind(
-                saved,
-                Some(&self.evident_kind)
-                    .filter(|k| !k.is_empty())
-                    .map(|k| k.as_str()),
-            ),
-            None => self.kind.clone(),
+            Some(saved) => merged_kind(saved, self.evident_kind),
+            None => self.kind,
         }
     }
 
@@ -1424,7 +1394,7 @@ pub fn marked_volumes(volumes: &[VolumeCandidate]) -> usize {
 /// the sync says why it will not write there.
 pub fn without_refused(
     mut volumes: Vec<VolumeCandidate>,
-    guard: &crate::target::Guard,
+    guard: &crate::storage::target::Guard,
 ) -> Vec<VolumeCandidate> {
     volumes
         .retain(|v| is_walkman(v) || guard.refusal(&resolve_music_path(&v.root, false)).is_none());
@@ -1527,10 +1497,10 @@ fn group_marked_devices(
     let mut found = Vec::new();
     for (volume, cards) in &players {
         let kind = infer_device_kind(&volume.root, "");
-        let android = kind == KIND_ANDROID || kind == KIND_IPOD;
+        let android = kind == PlayerKind::Android || kind == PlayerKind::Ipod;
         let internal = resolve_music_path(&volume.root, android);
-        let mut device = DetectedDevice::new(&internal, "", &kind);
-        if kind == KIND_IPOD {
+        let mut device = DetectedDevice::new(&internal, "", kind);
+        if kind == PlayerKind::Ipod {
             found.push(device);
             continue;
         }
@@ -1567,7 +1537,7 @@ fn group_marked_devices(
     let cardless: Vec<usize> = found
         .iter()
         .enumerate()
-        .filter(|(_, d)| d.sd.is_empty() && d.kind != KIND_IPOD)
+        .filter(|(_, d)| d.sd.is_empty() && d.kind != PlayerKind::Ipod)
         .map(|(i, _)| i)
         .collect();
     if cardless.len() == 1 && loose_cards.len() == 1 {
@@ -1580,8 +1550,8 @@ fn group_marked_devices(
     // A card with no player to go with is still listed, as before.
     for volume in loose_cards {
         let kind = infer_device_kind(&volume.root, "");
-        let internal = resolve_music_path(&volume.root, kind == KIND_ANDROID);
-        found.push(DetectedDevice::new(&internal, "", &kind));
+        let internal = resolve_music_path(&volume.root, kind == PlayerKind::Android);
+        found.push(DetectedDevice::new(&internal, "", kind));
     }
     found
 }
@@ -1652,15 +1622,13 @@ fn apply_evident_kind(
     internal: &str,
     sd: &str,
     created: bool,
-    inferred: &str,
+    inferred: PlayerKind,
 ) {
     let evident = evident_device_kind(internal, sd);
     profile.device_kind = if created {
-        evident
-            .map(str::to_string)
-            .unwrap_or_else(|| kind_for_new_profile(inferred))
+        evident.unwrap_or(inferred)
     } else {
-        merged_kind(&profile.device_kind, evident)
+        merged_kind(profile.device_kind, evident)
     };
 }
 
@@ -1670,16 +1638,11 @@ fn apply_evident_kind(
 /// found, so it never overrides a kind that markers once proved (a Cinder,
 /// stock or iPod player seen through an unmarked volume, such as a share
 /// mistaken for its card). With nothing mounted the saved kind stands.
-pub fn merged_kind(saved: &str, evident: Option<&str>) -> String {
+pub fn merged_kind(saved: PlayerKind, evident: Option<PlayerKind>) -> PlayerKind {
     match evident {
-        Some(KIND_CINDER) => KIND_CINDER.into(),
-        Some(KIND_IPOD) => KIND_IPOD.into(),
-        Some(KIND_ZUNE) => KIND_ZUNE.into(),
-        Some(KIND_STOCK) if saved != KIND_CINDER => KIND_STOCK.into(),
-        Some(KIND_ANDROID) if ![KIND_STOCK, KIND_CINDER, KIND_IPOD, KIND_ZUNE].contains(&saved) => {
-            KIND_ANDROID.into()
-        }
-        _ => saved.to_string(),
+        Some(kind @ (PlayerKind::Cinder | PlayerKind::Ipod | PlayerKind::Zune)) => kind,
+        Some(PlayerKind::Stock) if saved != PlayerKind::Cinder => PlayerKind::Stock,
+        Some(PlayerKind::Stock | PlayerKind::Android) | None => saved,
     }
 }
 
@@ -1687,7 +1650,7 @@ pub fn bind_live_device(
     settings: &mut SyncSettings,
     internal_drive: &str,
     sd_drive: &str,
-    inferred_kind: &str,
+    inferred_kind: PlayerKind,
 ) -> (bool, bool) {
     if internal_drive.is_empty() && sd_drive.is_empty() {
         return (false, false);
@@ -1731,7 +1694,7 @@ pub fn bind_live_device(
             primary.clone(),
             DeviceProfile {
                 name: default_device_name(internal_drive, sd_drive, &names),
-                device_kind: kind_for_new_profile(inferred_kind),
+                device_kind: inferred_kind,
                 dest: DEST_AUTO.into(),
                 ..DeviceProfile::default()
             },
@@ -1881,7 +1844,7 @@ mod kind_tests {
         assert_eq!(Path::new(&music), root.join("IPOD_CONTROL").join("music"));
         assert_eq!(volume_root(&music), drive);
         assert_eq!(volume_root(&format!("{music}/")), drive);
-        assert_eq!(evident_device_kind(&music, ""), Some(KIND_IPOD));
+        assert_eq!(evident_device_kind(&music, ""), Some(PlayerKind::Ipod));
         // a plain Music folder still resolves to its parent
         let plain = root.join("Music").to_string_lossy().into_owned();
         assert_eq!(volume_root(&plain), drive);
@@ -1904,8 +1867,8 @@ mod kind_tests {
         let root = tmp.path();
         fs::create_dir_all(root.join("Music")).unwrap();
         let path = root.join("Music").to_string_lossy().into_owned();
-        assert_eq!(evident_device_kind(&path, ""), Some(KIND_ANDROID));
-        assert_eq!(infer_device_kind(&path, ""), KIND_ANDROID);
+        assert_eq!(evident_device_kind(&path, ""), Some(PlayerKind::Android));
+        assert_eq!(infer_device_kind(&path, ""), PlayerKind::Android);
     }
 
     #[test]
@@ -1923,8 +1886,8 @@ mod kind_tests {
         fs::create_dir_all(root.join("MUSIC")).unwrap();
         fs::write(root.join("cinder_loved.tsv"), "x").unwrap();
         let music = root.join("MUSIC").to_string_lossy().into_owned();
-        assert_eq!(infer_device_kind(&music, ""), KIND_CINDER);
-        assert_eq!(evident_device_kind(&music, ""), Some(KIND_CINDER));
+        assert_eq!(infer_device_kind(&music, ""), PlayerKind::Cinder);
+        assert_eq!(evident_device_kind(&music, ""), Some(PlayerKind::Cinder));
 
         fs::write(root.join(".sony-sync-serial"), "silver").unwrap();
         let mut settings = SyncSettings::default();
@@ -1932,14 +1895,14 @@ mod kind_tests {
             "silver".into(),
             DeviceProfile {
                 name: "Silver Walkman".into(),
-                device_kind: KIND_ANDROID.into(),
+                device_kind: PlayerKind::Android,
                 internal_serial: "silver".into(),
                 ..DeviceProfile::default()
             },
         );
         settings.active_device = "silver".into();
-        bind_live_device(&mut settings, &music, "", KIND_CINDER);
-        assert_eq!(settings.device_kind(), KIND_CINDER);
+        bind_live_device(&mut settings, &music, "", PlayerKind::Cinder);
+        assert_eq!(settings.device_kind(), PlayerKind::Cinder);
     }
 
     #[test]
@@ -1949,7 +1912,7 @@ mod kind_tests {
         fs::create_dir_all(root.join("MUSIC")).unwrap();
         fs::write(root.join("default-capability.xml"), "<c/>").unwrap();
         let music = root.join("MUSIC").to_string_lossy().into_owned();
-        assert_eq!(evident_device_kind(&music, ""), Some(KIND_ANDROID));
+        assert_eq!(evident_device_kind(&music, ""), Some(PlayerKind::Android));
     }
 
     #[test]
@@ -1964,6 +1927,9 @@ mod kind_tests {
             r#"{"sync_steps": {"likes": "no"}}"#,
             r#"{"devices": []}"#,
             r#"{"active_device": "a", "devices": {"a": {"name": "A"}, "b": {"selection": 7}}}"#,
+            // a kind only a later version knows
+            r#"{"active_device": "a", "devices": {"a": {"name": "A"}, "b": {"device_kind": "zen"}}}"#,
+            r#"{"internal_drive": "/w", "device_kind": "zen"}"#,
         ] {
             fs::write(&path, text).unwrap();
             let settings = SyncSettings::load_from(&path);
@@ -1972,6 +1938,11 @@ mod kind_tests {
             assert_eq!(fs::read_to_string(&path).unwrap(), text);
         }
         // what can be read is still there to look at
+        fs::write(
+            &path,
+            r#"{"active_device": "a", "devices": {"a": {"name": "A"}, "b": {"selection": 7}}}"#,
+        )
+        .unwrap();
         assert_eq!(SyncSettings::load_from(&path).devices["a"].name, "A");
 
         for text in ["{}", "\u{feff}{\"source_dir\": \"/m\", \"later\": 1}"] {
@@ -1986,6 +1957,40 @@ mod kind_tests {
             ""
         );
         assert_eq!(SyncSettings::default().source_dir, "", "no one's own share");
+    }
+
+    /// Files from 0.3.1 and older load, and they can read ours.
+    #[test]
+    fn a_kind_is_saved_as_it_always_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sync.json");
+        for kind in PlayerKind::ALL {
+            let name = kind.name();
+            let saved = serde_json::json!({
+                "active_device": "a",
+                "devices": {"a": {"name": "A", "device_kind": name}},
+            });
+            // before there was more than one player
+            let flat = serde_json::json!({"internal_drive": "/w", "device_kind": name});
+            for old in [saved, flat] {
+                fs::write(&path, old.to_string()).unwrap();
+                let settings = SyncSettings::load_from(&path);
+                assert_eq!((settings.device_kind(), &*settings.problem), (kind, ""));
+                settings.save_to(&path).unwrap();
+                let text = fs::read_to_string(&path).unwrap();
+                let now: serde_json::Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(now["devices"][&settings.active_device]["device_kind"], name);
+            }
+        }
+        for old in [
+            r#"{"devices": {"a": {"name": "A"}}}"#,
+            r#"{"internal_drive": "/w"}"#,
+        ] {
+            fs::write(&path, old).unwrap();
+            let settings = SyncSettings::load_from(&path);
+            assert_eq!(settings.device_kind(), PlayerKind::Cinder);
+            assert_eq!(settings.problem, "");
+        }
     }
 
     #[cfg(unix)]
@@ -2090,10 +2095,10 @@ mod kind_tests {
         fs::create_dir_all(root.join(".rockbox")).unwrap();
         let music = root.join("Music").to_string_lossy().into_owned();
         assert!(has_walkman_marker(&music));
-        assert_eq!(evident_device_kind(&music, ""), Some(KIND_IPOD));
+        assert_eq!(evident_device_kind(&music, ""), Some(PlayerKind::Ipod));
         let mut settings = SyncSettings::default();
-        bind_live_device(&mut settings, &music, "", KIND_IPOD);
-        assert_eq!(settings.device_kind(), KIND_IPOD);
+        bind_live_device(&mut settings, &music, "", PlayerKind::Ipod);
+        assert_eq!(settings.device_kind(), PlayerKind::Ipod);
     }
 
     /// A saved iPod stays an iPod when it is bound through an unmarked
@@ -2105,17 +2110,17 @@ mod kind_tests {
         let share = tmp.path().join("share");
         fs::create_dir_all(share.join("MUSIC")).unwrap();
         let music = share.join("MUSIC").to_string_lossy().into_owned();
-        assert_eq!(evident_device_kind("", &music), Some(KIND_ANDROID));
+        assert_eq!(evident_device_kind("", &music), Some(PlayerKind::Android));
         let mut profile = DeviceProfile {
-            device_kind: KIND_IPOD.into(),
+            device_kind: PlayerKind::Ipod,
             ..DeviceProfile::default()
         };
-        apply_evident_kind(&mut profile, "", &music, false, KIND_ANDROID);
-        assert_eq!(profile.device_kind, KIND_IPOD);
+        apply_evident_kind(&mut profile, "", &music, false, PlayerKind::Android);
+        assert_eq!(profile.device_kind, PlayerKind::Ipod);
         // A new profile still takes the guess, and a saved Android stays Android.
         let mut fresh = DeviceProfile::default();
-        apply_evident_kind(&mut fresh, "", &music, true, KIND_ANDROID);
-        assert_eq!(fresh.device_kind, KIND_ANDROID);
+        apply_evident_kind(&mut fresh, "", &music, true, PlayerKind::Android);
+        assert_eq!(fresh.device_kind, PlayerKind::Android);
     }
 
     /// With an iPod plugged in, another big removable volume holding music
@@ -2168,7 +2173,7 @@ mod kind_tests {
         let backup = plain_volume(&at("Backup"), "Backup", 4 << 40, DRIVE_FIXED);
         let library = plain_volume(&at("Library"), "Library", 2 << 40, DRIVE_REMOVABLE);
         storage::set_network_prefix_for_test(Some(share.root.clone()));
-        let guard = crate::target::Guard {
+        let guard = crate::storage::target::Guard {
             library: vec![library.root.clone()],
             allow_same_volume: true, // all of it is in one temporary folder
         };
@@ -2321,7 +2326,7 @@ mod kind_tests {
         assert_eq!(Path::new(&found[0].sd), tmp.path().join("CARD/MUSIC"));
         assert_eq!(found[0].internal_serial, "daf707e5");
         assert_eq!(found[0].sd_serial, "882c5dc4");
-        assert_eq!(found[0].kind, KIND_CINDER);
+        assert_eq!(found[0].kind, PlayerKind::Cinder);
     }
 
     #[test]
@@ -2421,7 +2426,8 @@ mod kind_tests {
             },
         );
         settings.active_device = "882c5dc4".into();
-        let (created, changed) = bind_live_device(&mut settings, &internal, &card, KIND_CINDER);
+        let (created, changed) =
+            bind_live_device(&mut settings, &internal, &card, PlayerKind::Cinder);
         assert!(!created);
         assert!(changed);
         assert_eq!(settings.devices.len(), 1);
@@ -2503,28 +2509,47 @@ mod kind_tests {
         assert_eq!(found[0].internal_serial, "daf707e5");
         assert_eq!(found[0].sd_serial, "882c5dc4");
         assert_eq!(found[0].model, "NW-ZX300");
-        assert_eq!(found[0].kind, KIND_CINDER);
+        assert_eq!(found[0].kind, PlayerKind::Cinder);
     }
 
     #[test]
     fn plugged_in_files_beat_a_stale_saved_kind() {
         let tmp = tempfile::tempdir().unwrap();
         let v = cinder_volume(&tmp.path().join("WALKMAN"), "daf707e5", "WALKMAN", None);
-        let device = DetectedDevice::new(&resolve_music_path(&v.root, false), "", KIND_CINDER);
-        assert_eq!(device.evident_kind, KIND_CINDER);
-        assert_eq!(device.shown_kind(Some(KIND_STOCK)), KIND_CINDER);
-        assert_eq!(device.shown_kind(Some(KIND_ANDROID)), KIND_CINDER);
-        assert_eq!(device.shown_kind(None), KIND_CINDER);
+        let device =
+            DetectedDevice::new(&resolve_music_path(&v.root, false), "", PlayerKind::Cinder);
+        assert_eq!(device.evident_kind, Some(PlayerKind::Cinder));
+        assert_eq!(
+            device.shown_kind(Some(PlayerKind::Stock)),
+            PlayerKind::Cinder
+        );
+        assert_eq!(
+            device.shown_kind(Some(PlayerKind::Android)),
+            PlayerKind::Cinder
+        );
+        assert_eq!(device.shown_kind(None), PlayerKind::Cinder);
         // Nothing to look at (adb, MTP): the saved kind stands.
         let adb = DetectedDevice {
-            kind: KIND_CINDER.into(),
+            kind: PlayerKind::Cinder,
             ..DetectedDevice::default()
         };
-        assert_eq!(adb.shown_kind(Some(KIND_ANDROID)), KIND_ANDROID);
+        assert_eq!(
+            adb.shown_kind(Some(PlayerKind::Android)),
+            PlayerKind::Android
+        );
         // Stock files under a saved Cinder: Cinder keeps them.
-        assert_eq!(merged_kind(KIND_CINDER, Some(KIND_STOCK)), KIND_CINDER);
-        assert_eq!(merged_kind(KIND_ANDROID, Some(KIND_STOCK)), KIND_STOCK);
-        assert_eq!(merged_kind(KIND_STOCK, Some(KIND_ANDROID)), KIND_STOCK);
+        assert_eq!(
+            merged_kind(PlayerKind::Cinder, Some(PlayerKind::Stock)),
+            PlayerKind::Cinder
+        );
+        assert_eq!(
+            merged_kind(PlayerKind::Android, Some(PlayerKind::Stock)),
+            PlayerKind::Stock
+        );
+        assert_eq!(
+            merged_kind(PlayerKind::Stock, Some(PlayerKind::Android)),
+            PlayerKind::Stock
+        );
     }
 
     #[test]
@@ -2537,7 +2562,7 @@ mod kind_tests {
             &mut settings,
             &resolve_music_path(&v.root, false),
             "",
-            KIND_CINDER,
+            PlayerKind::Cinder,
         );
         assert_eq!(settings.active_profile().unwrap().model, "NW-ZX300");
     }
@@ -2546,13 +2571,13 @@ mod kind_tests {
     fn ipod_has_no_sd_card() {
         let mut settings = SyncSettings::default();
         let p = settings.active_profile_mut();
-        p.device_kind = KIND_IPOD.into();
+        p.device_kind = PlayerKind::Ipod;
         p.sd_drive = "/Volumes/OTHER/Music".into();
         p.dest = DEST_SD.into();
         assert!(!settings.has_sd_slot());
         assert_eq!(settings.sd_drive(), "");
         assert_eq!(settings.dest(), DEST_INTERNAL);
-        settings.active_profile_mut().device_kind = KIND_CINDER.into();
+        settings.active_profile_mut().device_kind = PlayerKind::Cinder;
         assert!(settings.has_sd_slot());
         assert_eq!(settings.sd_drive(), "/Volumes/OTHER/Music");
         assert_eq!(settings.dest(), DEST_SD);
@@ -2566,12 +2591,12 @@ mod kind_tests {
         fs::write(root.join("DevIcon.fil"), "icon").unwrap();
         fs::write(root.join(".sony-sync-serial"), "wm1a").unwrap();
         let music = root.join("MUSIC").to_string_lossy().into_owned();
-        assert_eq!(evident_device_kind(&music, ""), Some(KIND_STOCK));
-        assert_eq!(infer_device_kind(&music, ""), KIND_STOCK);
+        assert_eq!(evident_device_kind(&music, ""), Some(PlayerKind::Stock));
+        assert_eq!(infer_device_kind(&music, ""), PlayerKind::Stock);
 
         let mut settings = SyncSettings::default();
-        bind_live_device(&mut settings, &music, "", KIND_STOCK);
-        assert_eq!(settings.device_kind(), KIND_STOCK);
+        bind_live_device(&mut settings, &music, "", PlayerKind::Stock);
+        assert_eq!(settings.device_kind(), PlayerKind::Stock);
     }
 
     #[test]
@@ -2582,7 +2607,7 @@ mod kind_tests {
         fs::write(root.join("DevIcon.fil"), "icon").unwrap();
         fs::write(root.join("cinder_loved.tsv"), "a\tb\n").unwrap();
         let music = root.join("MUSIC").to_string_lossy().into_owned();
-        assert_eq!(evident_device_kind(&music, ""), Some(KIND_CINDER));
+        assert_eq!(evident_device_kind(&music, ""), Some(PlayerKind::Cinder));
     }
 
     #[test]
@@ -2592,8 +2617,8 @@ mod kind_tests {
         fs::create_dir_all(root.join("MUSIC")).unwrap();
         fs::write(root.join(".scrobbler.log"), "#AUDIOSCROBBLER/1.1\n").unwrap();
         let music = root.join("MUSIC").to_string_lossy().into_owned();
-        assert_ne!(evident_device_kind(&music, ""), Some(KIND_CINDER));
-        assert_eq!(infer_device_kind(&music, ""), KIND_ANDROID);
+        assert_ne!(evident_device_kind(&music, ""), Some(PlayerKind::Cinder));
+        assert_eq!(infer_device_kind(&music, ""), PlayerKind::Android);
     }
 
     #[test]
@@ -2608,14 +2633,14 @@ mod kind_tests {
             "wm1a-sd".into(),
             DeviceProfile {
                 name: "WM1A".into(),
-                device_kind: KIND_STOCK.into(),
+                device_kind: PlayerKind::Stock,
                 sd_serial: "wm1a-sd".into(),
                 ..DeviceProfile::default()
             },
         );
         settings.active_device = "wm1a-sd".into();
-        bind_live_device(&mut settings, "", &music, KIND_ANDROID);
-        assert_eq!(settings.device_kind(), KIND_STOCK);
+        bind_live_device(&mut settings, "", &music, PlayerKind::Android);
+        assert_eq!(settings.device_kind(), PlayerKind::Stock);
     }
 }
 

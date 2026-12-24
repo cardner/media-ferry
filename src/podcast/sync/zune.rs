@@ -439,6 +439,7 @@ mod tests {
         let mut rules = PodcastSelection::default();
         rules.shows.insert(show, rule);
         Job {
+            on: Target::at(dir),
             root: PathBuf::new(),
             zune: None,
             fnn: None,

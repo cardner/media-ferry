@@ -12,6 +12,7 @@ use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
+use crate::player::PlayerKind;
 use crate::ui::text::{cut, pad, tail, wrap};
 use crate::ui::theme::{self, bold, fg, AMBER, CURSOR, FAINT, GREEN, GROUP, LINE, MUTED, TEXT};
 use crate::ui::widgets;
@@ -390,25 +391,33 @@ impl Choice {
     /// What is saved, its name, and a word about it.
     pub fn list(self) -> &'static [(&'static str, &'static str, &'static str)] {
         match self {
-            Choice::DeviceKind => &[
-                (
-                    "cinder",
-                    "Cinder Walkman",
-                    "NW-A50 series and others with Cinder",
-                ),
-                (
-                    "android-walkman",
-                    "Android Walkman",
-                    "ZX500, A100, A300, ZX700, WM1AM2",
-                ),
-                (
-                    "stock",
-                    "Stock Walkman",
-                    "NW-WM1A and others with Sony's own system",
-                ),
-                ("ipod", "iPod", ""),
-                ("zune", "Zune", "Zune HD and the older Zunes"),
-            ],
+            Choice::DeviceKind => {
+                const {
+                    &[
+                        (
+                            PlayerKind::Cinder.name(),
+                            "Cinder Walkman",
+                            "NW-A50 series and others with Cinder",
+                        ),
+                        (
+                            PlayerKind::Android.name(),
+                            "Android Walkman",
+                            "ZX500, A100, A300, ZX700, WM1AM2",
+                        ),
+                        (
+                            PlayerKind::Stock.name(),
+                            "Stock Walkman",
+                            "NW-WM1A and others with Sony's own system",
+                        ),
+                        (PlayerKind::Ipod.name(), "iPod", ""),
+                        (
+                            PlayerKind::Zune.name(),
+                            "Zune",
+                            "Zune HD and the older Zunes",
+                        ),
+                    ]
+                }
+            }
             Choice::IpodFirmware => &[
                 ("auto", "Automatic", "read it from the iPod"),
                 ("stock", "Apple's own", ""),

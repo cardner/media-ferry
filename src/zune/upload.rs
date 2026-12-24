@@ -21,7 +21,7 @@ use super::objects::{format, Track, Writer};
 use super::{keys, library};
 use crate::catalog::{self, Catalog, FileRow, ZuneObject};
 use crate::ipod::tags;
-use crate::storage;
+use crate::storage::{self, target::Target};
 use crate::sync::result::SyncResult;
 use crate::util::ProgressFn;
 
@@ -240,10 +240,10 @@ const GIVE_UP_AFTER: usize = 3;
 /// How often the catalog's table is saved during uploads.
 const SAVE_EVERY: usize = 20;
 
-/// Carries out `work` on the Zune behind `root`. Writes need the MTPZ
+/// Carries out `work` on the Zune `on`. Writes need the MTPZ
 /// handshake, so the key file in `key_setting` must be good.
 pub fn run(
-    root: &str,
+    on: &Target,
     key_setting: &str,
     ffmpeg_setting: &str,
     lossless: bool,
@@ -252,7 +252,7 @@ pub fn run(
     progress: ProgressFn,
 ) -> SyncResult {
     let mut result = SyncResult::default();
-    let Some(serial) = device::serial_of(root).map(str::to_string) else {
+    let Some(serial) = device::serial_of(on.folder()).map(str::to_string) else {
         result.log("Zune: no Zune for this player");
         return result;
     };
@@ -298,10 +298,10 @@ pub fn run(
         result.log(format!("Zune: catalog not saved: {e}"));
     }
     drop(session);
-    device::invalidate_disk_usage(root);
+    device::invalidate_disk_usage(on.folder());
 
     progress("Zune: listing what is on it now", 0, 0);
-    match library::index(cat, root, &mut |step| {
+    match library::index(cat, on.folder(), &mut |step| {
         progress(&format!("Zune: {step}"), 0, 0)
     }) {
         Ok(stats) => result.log(stats.summary()),

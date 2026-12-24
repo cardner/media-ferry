@@ -30,6 +30,8 @@ use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 
+use crate::storage::target::Target;
+
 pub const INBOX_NAME: &str = "covers_inbox.dat";
 const INBOX_TMP: &str = "covers_inbox.tmp";
 /// The `Features:` word of `rockbox-info.txt` that says the build reads it.
@@ -630,10 +632,11 @@ pub struct Written {
 /// inbox the iPod hasn't read yet already holds. `progress(done, total)`.
 /// Ok(None) when this iPod doesn't take an inbox, or there is nothing to put.
 pub fn write_for_songs(
-    root: &Path,
+    on: &Target,
     songs: &[PathBuf],
     progress: &(dyn Fn(usize, usize) + Sync),
 ) -> std::io::Result<Option<Written>> {
+    let root = &on.root();
     let Some(side) = inbox_side(root) else {
         return Ok(None);
     };
@@ -952,14 +955,20 @@ mod tests {
         let a = song("a.flac", 300);
         let b = song("b.flac", 320);
         info("tagcache");
-        assert!(write_for_songs(root, std::slice::from_ref(&a), &|_, _| {})
-            .unwrap()
-            .is_none());
+        assert!(
+            write_for_songs(&Target::ipod(root), std::slice::from_ref(&a), &|_, _| {})
+                .unwrap()
+                .is_none()
+        );
         info("tagcache:covers_inbox");
-        let w = write_for_songs(root, &[a], &|_, _| {}).unwrap().unwrap();
+        let w = write_for_songs(&Target::ipod(root), &[a], &|_, _| {})
+            .unwrap()
+            .unwrap();
         assert_eq!((w.pictures, w.songs), (1, 1));
         // not read by the iPod yet: the next sync keeps its pictures
-        let w = write_for_songs(root, &[b], &|_, _| {}).unwrap().unwrap();
+        let w = write_for_songs(&Target::ipod(root), &[b], &|_, _| {})
+            .unwrap()
+            .unwrap();
         assert_eq!((w.pictures, w.songs), (2, 1));
         assert!(!root.join(".rockbox").join(INBOX_TMP).exists());
     }

@@ -591,11 +591,7 @@ impl Catalog {
         progress: Option<ProgressFn<'_>>,
     ) -> RefreshStats {
         let _span = crate::trace::span("catalog.refresh_dest");
-        let stats = self.refresh(kind, music_path, true, opts, progress);
-        if storage::isdir(music_path) {
-            volume::ensure_fat_serial_marker(music_path);
-        }
-        stats
+        self.refresh(kind, music_path, true, opts, progress)
     }
 
     fn refresh(

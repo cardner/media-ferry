@@ -35,9 +35,12 @@ The first index is slow if every MP3 is hashed end to end, and the dashboard is 
 
 ## Where a sync may write
 
-- `target::Guard` (`src/target.rs`) is the one check. It refuses a target that is the library or playlist folder, is in one or holds one; is on a network share; or is on the library's own drive without `allow_same_volume`. Paths are compared with links followed and by file id, so the disk decides whether case matters. `adb://`, `mtp://` and `zune://` pass.
-- Every step that changes a player asks it again just before: copies, removals, playlists, likes, podcasts, the iPod database and artwork, AudioMuse files, scrobble logs. A new step that writes must call `AppConfig::target_refusal` or `refusal_for`.
-- Without a folder on a player (none found, or an SD card that is not there) `target_refusal` refuses too: paths on it would be ones in the folder the app was started from. The plan is still made and shown, but no sync is offered.
+- `target::Guard` (`src/storage/target.rs`) is the one check. It refuses a target that is the library or playlist folder, is in one or holds one; is on a network share; or is on the library's own drive without `allow_same_volume`. Paths are compared with links followed and by file id, so the disk decides whether case matters. `adb://`, `mtp://` and `zune://` pass.
+- What changes a player takes a `Target`, and only the check makes one: `AppConfig::checked_target` for the folder music goes to, `checked` for another folder on the player. A new step that forgets does not compile, as `storage` writes, copies and removes only through a `Target`. The modules that write with `std::fs` themselves (`ipod`, `playlists`, `podcast::sync`) and the ones that write to a Zune take a `Target` in the functions others call; a new one must too.
+- Every step makes its own `Target` just before it writes, and again after something slow, as a drive can be swapped: copies, removals, playlists, likes, podcasts, the iPod database and artwork, AudioMuse files, scrobble logs. It cannot be cloned, and it is not kept for a later step.
+- A `Target` writes only on the volume that was checked, so a path planned for another drive, or read from a record on the player, is refused.
+- `target_refusal` and `refusal_for` say why not, for what only reads or shows. They are no check before a write.
+- Without a folder on a player (none found, or an SD card that is not there) `checked_target` refuses too: paths on it would be ones in the folder the app was started from. The plan is still made and shown, but no sync is offered.
 - Saved folders that can never be right are forgotten when the app looks for players (`drop_refused_drives`), and the user is told.
 - A folder in the library that holds `.sony-sync-manifest.tsv` was written by a sync. It is left out of the library and pointed out, never deleted.
 
@@ -77,6 +80,8 @@ The first index is slow if every MP3 is hashed end to end, and the dashboard is 
 - `http`: every web request starts from `http::agent`, which sets the app's name and the time limits. Podcast addresses go through `podcast::http`, which also decides where a key may be sent.
 
 `src/id3.rs` reads the frames of an MP3's tag for the content keys (`keys.rs`) and the cover art (`art.rs`).
+
+`src/player.rs` has the kinds of player (`PlayerKind`). `sync.json` holds them by name. A name this version does not know, as from a later one, makes that player unreadable: Sync stops and says so, and the file is never saved over. Where every kind needs an answer, `match` on it without `_`, so that a new kind does not compile until it has one.
 
 Several modules fold names before they compare them, each by its own rule (`target::caseless_path`, `storage::fold_rel`, `ipod::tag_key`, `zune::library::letters_and_digits`). They are not duplicates: the rule decides which files count as the same.
 
