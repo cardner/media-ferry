@@ -131,6 +131,25 @@ impl Selection {
         std::borrow::Cow::Owned(sel)
     }
 
+    /// Whether a song in one of these folders that the library's index does
+    /// not have may still be one chosen: unless the rules leave no way for it,
+    /// it is not taken off a player for being unknown.
+    pub fn may_choose_in(&self, folders: &storage::CaseTwins) -> bool {
+        let sel = self.effective();
+        let names = |r: &Rule| match r {
+            Rule::Artist { artist } => folders.holds(&storage::fold_rel(artist)),
+            Rule::Album { album } => folders.holds(&storage::fold_rel(album)),
+            Rule::Track { track, .. } => folders.holds(&storage::fold_rel(track)),
+            // what a playlist names there is not known
+            Rule::Playlist { .. } => true,
+        };
+        let artist_out = sel
+            .exclude
+            .iter()
+            .any(|r| matches!(r, Rule::Artist { .. }) && names(r));
+        (sel.mode == Mode::All && !artist_out) || sel.include.iter().any(names)
+    }
+
     /// Whether a library playlist (by file name) goes on the player.
     pub fn wants_library_playlist(&self, file_name: &str) -> bool {
         self.wants_playlist("library", file_name, "")
@@ -602,6 +621,36 @@ mod tests {
         "Portishead/Dummy/11 Glory Box.flac",
         "Bjork/Post/03 Hyperballad.flac",
     ];
+
+    #[test]
+    fn an_unknown_song_in_a_case_twin_may_be_chosen_unless_the_rules_rule_it_out() {
+        let twins = storage::CaseTwins {
+            names: vec!["CAKE".into(), "Cake".into()],
+        };
+        let artist = |name: &str| Rule::Artist {
+            artist: name.into(),
+        };
+        let sel = |mode, include: Vec<Rule>, exclude: Vec<Rule>| Selection {
+            mode,
+            include,
+            exclude,
+            likes: false,
+        };
+        let may = |s: Selection| s.may_choose_in(&twins);
+        assert!(may(Selection::default()));
+        assert!(may(sel(Mode::All, vec![], vec![artist("Other")])));
+        assert!(!may(sel(Mode::All, vec![], vec![artist("cake")])));
+        assert!(may(sel(Mode::Chosen, vec![artist("Cake")], vec![])));
+        assert!(!may(sel(Mode::Chosen, vec![artist("Other")], vec![])));
+        let album = Rule::Album {
+            album: "CAKE/Comfort Eagle".into(),
+        };
+        assert!(may(sel(Mode::Chosen, vec![album], vec![artist("Cake")])));
+        assert!(may(Selection {
+            likes: true,
+            ..sel(Mode::Chosen, vec![], vec![])
+        }));
+    }
 
     #[test]
     fn default_is_whole_library_and_not_saved() {

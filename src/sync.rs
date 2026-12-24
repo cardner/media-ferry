@@ -640,6 +640,12 @@ pub struct ScanReport {
     pub source_total_bytes: u64,
     pub catalog_coverage: HashMap<String, Option<catalog::VolumeInfo>>,
     pub stale_files: Vec<String>,
+    /// Files on the player (folded) that the library's index does not have,
+    /// from folders this computer cannot tell apart: they may still be in the
+    /// library, so they are not in `stale_files` ([`storage::CaseTwins`]).
+    pub kept_twins: HashSet<String>,
+    /// What to say about those folders; empty when there are none.
+    pub twin_warnings: Vec<String>,
     /// Why there is no plan; empty when there is one.
     pub blocked: String,
     /// iPod: the name each `Fnn/` file on the player goes by in the library
@@ -703,10 +709,18 @@ pub fn source_files_from_catalog(
     let _span = crate::trace::span("sync.source_files_from_catalog");
     let mut grouped: HashMap<String, Vec<FileEntry>> =
         folders.iter().map(|f| (f.clone(), Vec::new())).collect();
-    let fold_map: HashMap<String, String> = folders
-        .iter()
-        .map(|f| (storage::fold_rel(f), f.clone()))
-        .collect();
+    // of folders whose names differ only in case, always the same one
+    let mut fold_map: HashMap<String, String> = HashMap::new();
+    for folder in folders {
+        fold_map
+            .entry(storage::fold_rel(folder))
+            .and_modify(|held| {
+                if folder < held {
+                    *held = folder.clone();
+                }
+            })
+            .or_insert_with(|| folder.clone());
+    }
     for row in cat.files_for(catalog::KIND_SOURCE, Some(source_dir)) {
         let name = Path::new(&row.rel)
             .file_name()
@@ -800,6 +814,66 @@ pub fn unconfirmed_removals(report: &ScanReport, confirmed: &HashSet<String>) ->
         .collect()
 }
 
+/// What to say about library folders this computer cannot tell apart.
+fn case_twin_warnings(cat: &Catalog, src: &str) -> Vec<String> {
+    let twins = cat.case_twins(src);
+    if twins.is_empty() {
+        return Vec::new();
+    }
+    let mut songs = vec![0usize; twins.len()];
+    for row in cat.files_for(catalog::KIND_SOURCE, Some(src)) {
+        let folded = storage::fold_rel(&row.rel);
+        if let Some(i) = twins.iter().position(|t| t.holds(&folded)) {
+            songs[i] += 1;
+        }
+    }
+    let mut lines = vec![
+        "Warning: these library folders have names that differ only in capitals. This computer opens only one of each, and which one changes:".to_string(),
+    ];
+    for (twin, songs) in twins.iter().zip(songs) {
+        lines.push(format!("  {twin} ({songs} song(s) indexed)"));
+    }
+    lines.push(
+        "  They are not read. Songs indexed from them before are kept, but may fail to copy; new ones are not found. Rename or merge them on the server, then index the library again."
+            .into(),
+    );
+    lines
+}
+
+/// Take out of `stale` the files that may still be in the library, in one of
+/// two folders this computer cannot tell apart: the index not having them says
+/// nothing. `names` has the library path of files with short names (iPod).
+fn keep_case_twins(
+    twins: &[storage::CaseTwins],
+    config: &AppConfig,
+    library: &HashSet<String>,
+    names: &HashMap<String, String>,
+    stale: &mut Vec<String>,
+) -> HashSet<String> {
+    let mut kept = HashSet::new();
+    if twins.is_empty() {
+        return kept;
+    }
+    let selection = config.selection();
+    let excluded = config.excluded_albums();
+    let wanted: Vec<&storage::CaseTwins> = twins
+        .iter()
+        .filter(|t| selection.may_choose_in(t))
+        .filter(|t| !excluded.iter().any(|e| t.holds(&storage::fold_rel(e))))
+        .collect();
+    stale.retain(|rel| {
+        let device = storage::fold_rel(rel);
+        let song = names.get(&device).map(|name| storage::fold_rel(name));
+        let song = song.unwrap_or_else(|| device.clone());
+        let keep = !library.contains(&song) && wanted.iter().any(|t| t.holds(&song));
+        if keep {
+            kept.insert(device);
+        }
+        !keep
+    });
+    kept
+}
+
 /// Re-index the library. `full` reads every file; otherwise files are read only
 /// in folders whose modified time changed since the last walk.
 pub fn index_library(
@@ -828,9 +902,15 @@ pub fn index_library(
     if stats.nothing_found {
         result.log(no_music(&src));
         result.log("What was indexed before is kept.");
+        for line in case_twin_warnings(&cat, &src) {
+            result.log(line);
+        }
         return result;
     }
     for line in target::synced_copy_warnings(&src) {
+        result.log(line);
+    }
+    for line in case_twin_warnings(&cat, &src) {
         result.log(line);
     }
     result.log(format!(
@@ -1007,6 +1087,7 @@ pub fn build_scan_report(
     } else {
         progress("library: using catalog", 0, 0);
     }
+    report.twin_warnings = case_twin_warnings(&cat, &src);
 
     let mut dest_walked = false;
     let mut dest_refreshed = false;
@@ -1105,18 +1186,31 @@ pub fn build_scan_report(
                 short_names.contains_key(folded) || manifest.lookup(folded).is_some()
             };
             collect_stale_files(plan, scan, &owned, &mut report.stale_files, progress);
-            if config.is_ipod() {
-                let tags = name_orphans(
+            let library: HashMap<String, FileRow> = cat
+                .files_for(catalog::KIND_SOURCE, Some(&src))
+                .into_iter()
+                .map(|r| (storage::fold_rel(&r.rel), r))
+                .collect();
+            let tags = if config.is_ipod() {
+                name_orphans(
                     &dest,
                     &report.stale_files,
                     &short_names,
                     &mut report.device_names,
-                );
-                let library: HashMap<String, FileRow> = cat
-                    .files_for(catalog::KIND_SOURCE, Some(&src))
-                    .into_iter()
-                    .map(|r| (storage::fold_rel(&r.rel), r))
-                    .collect();
+                )
+            } else {
+                HashMap::new()
+            };
+            let mut song_names = report.device_names.clone();
+            song_names.extend(short_names.clone());
+            report.kept_twins = keep_case_twins(
+                &cat.case_twins(&src),
+                config,
+                &library.keys().cloned().collect(),
+                &song_names,
+                &mut report.stale_files,
+            );
+            if config.is_ipod() {
                 let moves = match_moved_files(
                     config,
                     plan,
@@ -1134,12 +1228,19 @@ pub fn build_scan_report(
             }
         }
         if dest_refreshed && !dest.is_empty() {
+            let kept_albums: HashSet<String> =
+                report.kept_twins.iter().map(|r| parent_folder(r)).collect();
             let already: HashSet<String> = report
                 .stale_files
                 .iter()
                 .map(|s| storage::fold_rel(s))
                 .collect();
             for rel in storage::walk_dest_unwanted(&dest) {
+                // the cover art and such of an album that is kept
+                let album = parent_folder(&rel);
+                if !album.is_empty() && kept_albums.contains(&album) {
+                    continue;
+                }
                 if already.contains(&storage::fold_rel(&rel)) {
                     continue;
                 }
@@ -1155,6 +1256,15 @@ pub fn build_scan_report(
         }
     }
     report
+}
+
+/// The folder a file is in, folded; empty for one at the top.
+fn parent_folder(rel: &str) -> String {
+    let folded = storage::fold_rel(rel);
+    folded
+        .rsplit_once('/')
+        .map(|(folder, _)| folder.to_string())
+        .unwrap_or_default()
 }
 
 /// Library-style names for stale iPod `Fnn/` files that no library file
@@ -1680,7 +1790,9 @@ pub fn build_library_plan(
         && source_files.values().all(|v| v.is_empty())
     {
         // empty catalog: walk folders
-        for folder in &source_artists {
+        let twins = cat.case_twins(&src);
+        let known = |f: &&String| !twins.iter().any(|t| t.holds(&storage::fold_rel(f)));
+        for folder in source_artists.iter().filter(known) {
             let tree = storage::walk_files(&storage::join(&src, &[folder]), false);
             source_files.insert(
                 folder.clone(),
@@ -2283,6 +2395,7 @@ fn add_playlist_tracks(
     if refs.is_empty() {
         return;
     }
+    let twins = cat.case_twins(src);
     // library files by path, and by the short name they get on an iPod
     let all: Vec<FileEntry> = source_files_from_catalog(cat, src, &resolve_source_folders(src))
         .into_values()
@@ -2312,7 +2425,11 @@ fn add_playlist_tracks(
             .get(&key)
             .or_else(|| by_short.get(&key))
             .map(|e| (*e).clone())
-            .or_else(|| source_entry(src, r));
+            .or_else(|| {
+                // whether the disk has it now is chance in one of two twins
+                let known = !twins.iter().any(|t| t.holds(&key));
+                known.then(|| source_entry(src, r)).flatten()
+            });
         // the path a playlist will name on the device
         let device = match &entry {
             Some(e) => plan.device_rel(&e.rel_path),
@@ -2912,9 +3029,18 @@ impl Changes {
         let _span = crate::trace::span("sync.changes");
         let dest = config.dest_drive();
         let (add, remove) = dest_space_delta(&dest, report, &jobs);
+        // files left alone are no part of what a sync changes
+        let scan = report.device_scans.get(&dest);
+        let without_kept = scan.filter(|_| !report.kept_twins.is_empty()).map(|scan| {
+            let mut scan = scan.clone();
+            for files in scan.artist_files.values_mut() {
+                files.retain(|rel| !report.kept_twins.contains(&storage::fold_rel(rel)));
+            }
+            scan
+        });
         let diff = classify_plan_diff(
             report.plan.as_ref(),
-            report.device_scans.get(&dest),
+            without_kept.as_ref().or(scan),
             &dest,
             &jobs,
             &report.stale_files,
@@ -3667,6 +3793,15 @@ pub fn sync_library_with(
         for line in target::synced_copy_warnings(&config.source_dir()) {
             r.log(line);
         }
+        for line in &report.twin_warnings {
+            r.log(line);
+        }
+        if !report.kept_twins.is_empty() {
+            r.log(format!(
+                "  {} file(s) on the player may be from them and are not indexed: left as they are",
+                report.kept_twins.len()
+            ));
+        }
         r.log(format!(
             "{} file(s) would remove, {} would modify, {} would add",
             report.stale_files.len(),
@@ -3820,6 +3955,12 @@ pub fn sync_library_with(
     result.failed += copies.failed;
     for line in copies.logs {
         result.log(line);
+    }
+    if copies.failed > 0 {
+        // a song in one of two twins is not there while the other is shown
+        for line in &report.twin_warnings {
+            result.log(line);
+        }
     }
     if !deferred.is_empty() {
         let leftovers = cleanup_stale_files(config, &deferred, false, false, progress);
@@ -5008,6 +5149,164 @@ mod tests {
         assert_eq!(albums.len(), 3);
         assert_eq!(pick(7).0, a, "same seed, same sample");
         assert_ne!(pick(8).0, a, "another seed draws another sample");
+    }
+
+    /// What a sync would do: (the library files chosen, the files copied, the
+    /// files removed), sorted.
+    fn planned(config: &AppConfig) -> (ScanReport, [Vec<String>; 3]) {
+        let report = build_scan_report(config, ScanOpts::BEFORE_SYNC, &mut |_, _, _| {});
+        let plan = report.plan.as_ref().expect(&report.blocked);
+        let jobs = build_copy_jobs(config, plan, &report.device_scans);
+        let mut lists = [
+            plan.desired_files.iter().cloned().collect::<Vec<_>>(),
+            jobs.iter().map(|j| j.library_rel().to_string()).collect(),
+            report.stale_files.clone(),
+        ]
+        .map(|rels| {
+            rels.iter()
+                .map(|r| r.replace('\\', "/"))
+                .collect::<Vec<_>>()
+        });
+        lists.iter_mut().for_each(|l| l.sort());
+        (report, lists)
+    }
+
+    #[test]
+    fn plans_agree_whichever_of_two_case_twins_the_share_shows() {
+        let share = storage::stand_in::TwinShare::new();
+        let player = share.path("player");
+        let on_player = |rel: &str| {
+            fs::create_dir_all(player.join(rel).parent().unwrap()).unwrap();
+            fs::write(player.join(rel), [0u8; 10]).unwrap();
+        };
+        let mut config = test_config(&player.to_string_lossy(), crate::walkman::KIND_CINDER);
+        config.settings.source_dir = share.root();
+        config.settings.playlist_dir = share.path("none").to_string_lossy().into_owned();
+        // a serial of its own: the tests share a catalog
+        fs::create_dir_all(&player).unwrap();
+        fs::write(player.join(".sony-sync-serial"), "case-twins").unwrap();
+        on_player("Mae/Morning/1.flac");
+        on_player("Mae/Evening/1.flac");
+        on_player("Mae/Evening/cover.jpg");
+        on_player("Old/Album/1.flac");
+        // indexed while the server had one of the two folders
+        share.one_name();
+        let (_, before) = planned(&config);
+        assert_eq!(
+            before[2],
+            [
+                "Mae/Evening/1.flac",
+                "Mae/Evening/cover.jpg",
+                "Old/Album/1.flac"
+            ]
+        );
+
+        share.two_names();
+        for shown in ["two", "one", "two"] {
+            share.show(shown);
+            let (report, [chosen, copied, removed]) = planned(&config);
+            assert_eq!(
+                chosen,
+                [
+                    "Mae/Morning/1.flac",
+                    "Mae/Morning/2.flac",
+                    "Other/Album/1.flac"
+                ],
+                "{shown}"
+            );
+            assert_eq!(
+                copied,
+                ["Mae/Morning/2.flac", "Other/Album/1.flac"],
+                "{shown}"
+            );
+            // the song only the player has may be in the folder not shown
+            assert_eq!(removed, ["Old/Album/1.flac"], "{shown}");
+            let changes = Changes::of(&config, &report);
+            assert_eq!(changes.diff.remove_files(), 1, "{shown}");
+            let said = sync_library(&config, &report, true, &mut |_, _, _| {}).logs;
+            assert!(
+                said.iter().any(|l| l == "  Mae / mae (2 song(s) indexed)"),
+                "{said:?}"
+            );
+            assert!(
+                said.iter().any(|l| l.contains("1 file(s) on the player")),
+                "{said:?}"
+            );
+        }
+
+        // not chosen for this player: it goes, as any other song would
+        config.settings.excluded_albums = "Mae".into();
+        let (_, [chosen, _, removed]) = planned(&config);
+        assert_eq!(chosen, ["Other/Album/1.flac"]);
+        assert_eq!(removed.len(), 4, "{removed:?}");
+        config.settings.excluded_albums.clear();
+
+        // merged on the server
+        share.one_name();
+        share.show("one");
+        assert_eq!(planned(&config).1, before);
+    }
+
+    #[test]
+    fn an_ipod_keeps_songs_named_as_a_case_twin() {
+        let twins = [storage::CaseTwins {
+            names: vec!["CAKE".into(), "Cake".into()],
+        }];
+        let config = test_config("/nowhere/ipod", crate::walkman::KIND_IPOD);
+        let names: HashMap<String, String> = [
+            ("f00/aaaaaa.flac", "Cake/Fashion Nugget/Frank Sinatra"),
+            ("f00/bbbbbb.flac", "Cakewalk/Album/Song"),
+            ("f00/cccccc.flac", "CAKE/Comfort Eagle/1.flac"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .into();
+        let library = HashSet::from(["cake/comfort eagle/1.flac".to_string()]);
+        let mut stale: Vec<String> = ["F00/AAAAAA.flac", "F00/BBBBBB.flac", "F00/CCCCCC.flac"]
+            .map(String::from)
+            .into();
+        let kept = keep_case_twins(&twins, &config, &library, &names, &mut stale);
+        assert_eq!(kept, HashSet::from(["f00/aaaaaa.flac".to_string()]));
+        // the last is in the index, so the plan knows it is not wanted
+        assert_eq!(stale, ["F00/BBBBBB.flac", "F00/CCCCCC.flac"]);
+    }
+
+    /// A playlist's track that the index lacks is looked for on the disk; in
+    /// one of two twins that would find it on one scan and not the next.
+    #[test]
+    fn a_playlist_does_not_bring_a_song_from_a_case_twin_by_chance() {
+        let share = storage::stand_in::TwinShare::new();
+        let lists = share.path("lists");
+        fs::create_dir_all(&lists).unwrap();
+        fs::write(
+            lists.join("Mix.m3u8"),
+            "Mae/Morning/1.flac\nOther/Album/1.flac\n",
+        )
+        .unwrap();
+        let mut selection = crate::selection::Selection::default();
+        selection.include = vec![crate::selection::Rule::Playlist {
+            playlist: "library".into(),
+            name: "Mix".into(),
+            id: String::new(),
+        }];
+        let mut cat = Catalog::open(Some(&share.path("cat.sqlite"))).unwrap();
+        cat.refresh_source(&share.root(), RefreshOpts::default(), None);
+        for shown in ["one", "two"] {
+            share.show(shown);
+            let mut plan = LibraryPlan::default();
+            add_playlist_tracks(
+                &selection,
+                &cat,
+                &share.root(),
+                &lists.to_string_lossy(),
+                "",
+                0,
+                &mut 0,
+                &mut plan,
+                &mut SyncResult::default(),
+            );
+            let added: Vec<_> = plan.extra_files.iter().map(|e| &e.rel_path).collect();
+            assert_eq!(added, ["Other/Album/1.flac"], "{shown}");
+        }
     }
 
     #[test]

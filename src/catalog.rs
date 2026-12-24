@@ -630,6 +630,7 @@ impl Catalog {
         // the catalog already, and adb/mtp have no folder times to trust.
         let fast_walk = !dest && !storage::is_remote(root);
         let mut walked_dirs: Option<Vec<(String, f64, String)>> = None;
+        let mut twins: Vec<storage::CaseTwins> = Vec::new();
         let live_list = if fast_walk {
             let prev_dirs = if opts.fast {
                 self.dir_times(volume_id)
@@ -648,12 +649,27 @@ impl Catalog {
                 ));
             }
             let mut list = walk.files;
-            if !walk.unchanged.is_empty() || !walk.failed.is_empty() || !walk.unreadable.is_empty()
-            {
+            twins = walk.twins;
+            // those in a folder that could not be listed now are still there
+            twins.extend(self.case_twins_in(volume_id).into_iter().filter(|t| {
+                let folded = storage::fold_rel(&t.names[0]);
+                walk.failed.iter().any(|f| is_under(&folded, f))
+            }));
+            // Which of the twins a listing shows is chance. Their songs stay as
+            // the catalog has them: none dropped for being in the other folder,
+            // and none added that the next scan would not find.
+            let mut kept = walk.failed;
+            kept.extend(
+                twins
+                    .iter()
+                    .flat_map(|t| &t.names)
+                    .map(|name| storage::fold_rel(name)),
+            );
+            if !walk.unchanged.is_empty() || !kept.is_empty() || !walk.unreadable.is_empty() {
                 let unchanged: HashSet<String> = walk.unchanged.into_iter().collect();
                 let unreadable: HashSet<String> = walk.unreadable.into_iter().collect();
                 let _span = crate::trace::span("catalog.files_in_dirs");
-                list.extend(self.files_in_dirs(volume_id, &unchanged, &walk.failed, &unreadable));
+                list.extend(self.files_in_dirs(volume_id, &unchanged, &kept, &unreadable));
             }
             walked_dirs = Some(walk.dirs);
             list
@@ -662,16 +678,23 @@ impl Catalog {
         };
         let mut live_by_fold: HashMap<String, (String, u64, f64)> = HashMap::new();
         for (rel, size, mtime) in live_list {
-            let shown = storage::display_rel(&rel);
+            let file = (storage::display_rel(&rel), size, mtime);
+            // of two files with one key, always the same one
             live_by_fold
                 .entry(storage::fold_rel(&rel))
-                .or_insert((shown, size, mtime));
+                .and_modify(|held| {
+                    if file.0 < held.0 {
+                        *held = file.clone();
+                    }
+                })
+                .or_insert(file);
         }
         let live: Vec<(String, u64, f64)> = live_by_fold.into_values().collect();
         // A library with nothing in it is far more often a drive that is not
         // mounted than one that was emptied: keep what was read from it.
         if !dest && live.is_empty() {
             stats.nothing_found = true;
+            let _ = save_case_twins(&self.db, volume_id, &twins);
             return stats;
         }
         let remote = storage::is_network_fs(root);
@@ -885,6 +908,7 @@ impl Catalog {
                         if saved { "1" } else { "0" }
                     ],
                 );
+                let _ = save_case_twins(&tx, volume_id, &twins);
             }
             let _ = tx.commit();
         }
@@ -956,6 +980,25 @@ impl Catalog {
             .is_ok_and(|v| v == "1")
     }
 
+    /// The folders in this library that the last walk could not tell apart.
+    pub fn case_twins(&self, source_dir: &str) -> Vec<storage::CaseTwins> {
+        self.volume_for_root(KIND_SOURCE, source_dir)
+            .map(|v| self.case_twins_in(v.id))
+            .unwrap_or_default()
+    }
+
+    fn case_twins_in(&self, volume_id: i64) -> Vec<storage::CaseTwins> {
+        self.db
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?",
+                params![format!("case_twins:{volume_id}")],
+                |r| r.get::<_, String>(0),
+            )
+            .ok()
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default()
+    }
+
     /// Catalog files directly inside `dirs`, anywhere under `subtrees`, or
     /// named in `files` (folded rels), as walk entries, so they count as seen.
     fn files_in_dirs(
@@ -980,15 +1023,9 @@ impl Catalog {
             }) {
                 for (rel, folded, size, mtime) in rows.flatten() {
                     let parent = folded.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
-                    let under = |tree: &String| {
-                        tree.is_empty()
-                            || folded
-                                .strip_prefix(tree.as_str())
-                                .is_some_and(|rest| rest.starts_with('/'))
-                    };
                     if dirs.contains(parent)
                         || files.contains(&folded)
-                        || subtrees.iter().any(under)
+                        || subtrees.iter().any(|tree| is_under(&folded, tree))
                     {
                         out.push((rel, size, mtime));
                     }
@@ -1050,6 +1087,9 @@ impl Catalog {
                 jobs.extend(rows.flatten());
             }
         }
+        // a song in one of two twins may be read from the other, or not found
+        let twins = self.case_twins_in(volume_id);
+        jobs.retain(|job| !twins.iter().any(|t| t.holds(&job.folded)));
         let total = jobs.len().max(1);
         let remote = storage::is_remote(root) || storage::is_network_fs(root);
         let use_rayon = !dest && !remote && jobs.len() > 4;
@@ -1687,6 +1727,28 @@ impl Drop for Catalog {
     }
 }
 
+fn save_case_twins(
+    db: &Connection,
+    volume_id: i64,
+    twins: &[storage::CaseTwins],
+) -> rusqlite::Result<usize> {
+    db.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+        params![
+            format!("case_twins:{volume_id}"),
+            serde_json::to_string(twins).unwrap_or_default()
+        ],
+    )
+}
+
+/// Whether a folded path is in the folder `tree` (empty: the library itself).
+fn is_under(folded: &str, tree: &str) -> bool {
+    tree.is_empty()
+        || folded
+            .strip_prefix(tree)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// The tables and indexes `SCHEMA` makes.
 fn schema_names() -> impl Iterator<Item = &'static str> {
     SCHEMA
@@ -1870,7 +1932,131 @@ pub fn format_age(scanned_at: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::stand_in::TwinShare;
     use std::fs::File;
+
+    /// The library's rows after a scan.
+    fn scan(cat: &mut Catalog, root: &str, fast: bool) -> Vec<String> {
+        let opts = RefreshOpts {
+            walk: true,
+            enrich: false,
+            fast,
+        };
+        cat.refresh_source(root, opts, None);
+        let rows = cat.files_for(KIND_SOURCE, Some(root));
+        let mut rows: Vec<String> = rows.into_iter().map(|r| r.rel).collect();
+        rows.sort();
+        rows
+    }
+
+    fn twin_names(cat: &Catalog, root: &str) -> Vec<String> {
+        cat.case_twins(root).iter().map(|t| t.to_string()).collect()
+    }
+
+    #[test]
+    fn scans_agree_whichever_of_two_case_twins_the_share_shows() {
+        let share = TwinShare::new();
+        let root = share.root();
+        let mut cat = Catalog::open(Some(&share.path("cat.sqlite"))).unwrap();
+        // indexed before the second folder was made on the server
+        share.one_name();
+        let before = scan(&mut cat, &root, false);
+        assert_eq!(
+            before,
+            [
+                "Mae/Morning/1.flac",
+                "Mae/Morning/2.flac",
+                "Other/Album/1.flac"
+            ]
+        );
+        assert!(cat.case_twins(&root).is_empty());
+        share.two_names();
+        for (shown, fast) in [
+            ("two", true),
+            ("one", true),
+            ("two", false),
+            ("one", false),
+            ("two", true),
+        ] {
+            share.show(shown);
+            let rows = scan(&mut cat, &root, fast);
+            assert_eq!(rows, before, "shown {shown}, fast {fast}");
+            assert_eq!(twin_names(&cat, &root), ["Mae / mae"]);
+        }
+        // the full index does not try to read their tags either
+        cat.refresh_source(&root, RefreshOpts::default(), None);
+        let read: i64 = cat
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM files WHERE rel LIKE 'Mae/%' AND tags_v > 0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(read, 0);
+
+        // merged on the server: read like any other folder again
+        share.one_name();
+        share.show("two");
+        let merged = ["Mae/Evening/1.flac", "Other/Album/1.flac"];
+        assert_eq!(scan(&mut cat, &root, true), merged);
+        assert!(cat.case_twins(&root).is_empty());
+    }
+
+    #[test]
+    fn a_first_scan_takes_nothing_from_case_twins_and_names_them() {
+        let share = TwinShare::new();
+        let root = share.root();
+        for shown in ["one", "two"] {
+            share.show(shown);
+            let mut cat = Catalog::open(Some(&share.path(shown).with_extension("db"))).unwrap();
+            for fast in [false, true] {
+                assert_eq!(scan(&mut cat, &root, fast), ["Other/Album/1.flac"]);
+                assert_eq!(twin_names(&cat, &root), ["Mae / mae"]);
+            }
+        }
+    }
+
+    // Windows is never asked whether two names are one folder
+    #[cfg(unix)]
+    #[test]
+    fn case_twins_that_can_be_told_apart_are_both_read() {
+        let share = TwinShare::new();
+        let root = share.root();
+        share.one_name();
+        storage::stand_in::second_name(Path::new(&root), "mae", &share.path("two"));
+        let mut cat = Catalog::open(Some(&share.path("cat.sqlite"))).unwrap();
+        for fast in [false, true, true] {
+            assert_eq!(
+                scan(&mut cat, &root, fast),
+                [
+                    "Mae/Morning/1.flac",
+                    "Mae/Morning/2.flac",
+                    "Other/Album/1.flac",
+                    "mae/Evening/1.flac"
+                ]
+            );
+            assert!(cat.case_twins(&root).is_empty());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn case_twins_are_remembered_when_the_library_cannot_be_listed() {
+        use std::os::unix::fs::PermissionsExt;
+        let share = TwinShare::new();
+        let root = share.root();
+        let mut cat = Catalog::open(Some(&share.path("cat.sqlite"))).unwrap();
+        let before = scan(&mut cat, &root, false);
+        let allow = |mode| {
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        allow(0o000);
+        let rows = scan(&mut cat, &root, true);
+        allow(0o755);
+        assert_eq!(rows, before);
+        assert_eq!(twin_names(&cat, &root), ["Mae / mae"]);
+    }
 
     #[test]
     fn a_library_refresh_bumps_the_library_generation() {
