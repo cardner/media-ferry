@@ -138,9 +138,13 @@ impl Trial {
         self.tmp.path().join(rel)
     }
 
+    /// A file that is there is replaced, not written into: indexing the library
+    /// looks only in folders whose time changed (or was new a moment ago, so
+    /// that a slow machine would see less).
     fn put(&self, rel: &str, body: impl AsRef<[u8]>) {
         let path = self.at(rel);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let _ = fs::remove_file(&path);
         fs::write(path, body).unwrap();
     }
 
