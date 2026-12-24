@@ -37,6 +37,7 @@ The first index is slow if every MP3 is hashed end to end, and the dashboard is 
 
 - `target::Guard` (`src/target.rs`) is the one check. It refuses a target that is the library or playlist folder, is in one or holds one; is on a network share; or is on the library's own drive without `allow_same_volume`. Paths are compared with links followed and by file id, so the disk decides whether case matters. `adb://`, `mtp://` and `zune://` pass.
 - Every step that changes a player asks it again just before: copies, removals, playlists, likes, podcasts, the iPod database and artwork, AudioMuse files, scrobble logs. A new step that writes must call `AppConfig::target_refusal` or `refusal_for`.
+- Without a folder on a player (none found, or an SD card that is not there) `target_refusal` refuses too: paths on it would be ones in the folder the app was started from. The plan is still made and shown, but no sync is offered.
 - Saved folders that can never be right are forgotten when the app looks for players (`drop_refused_drives`), and the user is told.
 - A folder in the library that holds `.sony-sync-manifest.tsv` was written by a sync. It is left out of the library and pointed out, never deleted.
 
@@ -110,6 +111,7 @@ All without live hardware or live servers:
 - `.env` setting account variables only;
 - ListenBrainz listen payloads and feedback parsing, and scrobble batching that keeps unsent rows;
 - a confirmed sync or cleanup: it stops when it would remove a file the preview did not show, or when the library is gone;
+- what a sync does today, written down whole, for a Cinder, stock and Android Walkman, an iPod with Apple's software and one with RockWheel, and a Zune in memory (`src/sync/today_tests.rs`): every removal, move and copy, and what is on the player afterwards. Moving sync code never changes these;
 - how every screen looks, words and colours, at two window sizes (`src/ui/snapshot.rs`, saved in `tests/screens`). They are drawn with the clock stopped (`src/util/clock.rs`) and only on a Mac;
 - the Devices screen (plugged vs saved players, sprite and list layouts, rows and pages in `src/tui/tiles.rs`) and the sprites themselves.
 
