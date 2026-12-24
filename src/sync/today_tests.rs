@@ -9,15 +9,17 @@
 //! Every player starts empty and gets one library twice, with changes between
 //! ([`Trial::first_library`], [`Trial::change_everything`]).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
 use super::confirmed::{self, Outcome};
+use super::jobs::dest_relative;
+use super::zune::zune_work;
 use super::*;
-use crate::catalog::ZuneObject;
+use crate::catalog::{self, FileRow, ZuneObject};
 use crate::credentials::Credentials;
 use crate::ipod::tests::{db_track_ids, fixture_ipod};
 use crate::walkman::{DetectedDevice, SyncSettings};

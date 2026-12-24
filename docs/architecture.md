@@ -26,9 +26,9 @@ The first index is slow if every MP3 is hashed end to end, and the dashboard is 
   - **Told apart** (two file ids): both are read. Of two songs with the same path in each, the index has one, always the same.
   - **Not told apart** (one file id for both names, `take_case_twins` in `src/storage.rs`): a Mac's SMB client ignores case, so both names open one of the two folders. Which one is whichever name was asked for first after its cache ran out, and it was seen to change within a minute. Waiting or reading without the cache does not bring up the other. Windows gives no file id without opening the folder, so twins there count as not told apart.
   - Folders that are not told apart are not read. Their songs stay in the catalog as they were, so scans agree; new ones are not added, and `I` does not read their tags. The names are kept in `meta` (`case_twins:<volume>`).
-  - A song on the player from such a folder that the index lacks is not removed, unless the player's selection leaves that folder out (`keep_case_twins` in `src/sync.rs`). A playlist's track there that the index lacks is not looked for on the disk.
+  - A song on the player from such a folder that the index lacks is not removed, unless the player's selection leaves that folder out (`keep_case_twins` in `src/sync/scan.rs`). A playlist's track there that the index lacks is not looked for on the disk.
   - Indexing the library and Preview name the folders and say how many of their songs are indexed. A sync does too when a copy failed, as a song in the folder not shown cannot be opened. Renaming or merging them on the server ends it at the next scan.
-- **An empty library is not believed:** when a walk finds no audio at all, the catalog keeps its rows, and no plan is made (`library_problem` and `build_library_plan` in `src/sync.rs`), so Sync and Cleanup remove nothing. A drive that is not mounted often leaves an empty folder behind.
+- **An empty library is not believed:** when a walk finds no audio at all, the catalog keeps its rows, and no plan is made (`library_problem` in `src/sync/index.rs`, `build_library_plan` in `src/sync/library_plan.rs`), so Sync and Cleanup remove nothing. A drive that is not mounted often leaves an empty folder behind.
 - **Removals are held to the preview:** a run scans again after the yes. If it would remove a file the preview did not list (`unconfirmed_removals`), it stops and shows the new preview.
 - A folder that cannot be listed (a share refusing a request) keeps its catalog rows instead of reading as deleted.
 - **Tags:** besides artist, title, album and track number, the catalog keeps album artist, genre and year (FLAC/Ogg Vorbis comments, MP3 ID3). An older catalog gains the columns on start; `I` fills them in.
@@ -98,6 +98,13 @@ Every screen is drawn from the same pieces, in `src/ui`, which knows nothing abo
 - `dashboard`, `preview`, `devices`, `likes_screen`, `settings_screen` (with `accounts` and `updates`), `welcome`, `progress` and `text`, a page of lines. `actions` has what the menu does without a screen of its own. Choose music and Podcasts draw themselves (`src/picker.rs`, `src/podcast`); `choose` and `podcasts` open them.
 - `task` starts a background task and takes in its result, `confirm` asks for a yes, and `prompt` asks for something typed.
 - A row of Settings, what a prompt asks for and a task are enums (`settings::SettingId`, `settings::PromptKind`, `TaskKind`), so a new one does not compile until it has its value and its action.
+
+`src/sync.rs` has the order of a whole sync, and the names the rest of the app uses. The steps are in `src/sync`:
+
+- `index` brings the catalog up to date, `library_plan` chooses the music, and `scan` compares it with the player. `plan` has the types they fill.
+- `jobs` makes the list of files to copy, and `diff` counts what would change, for Preview and the dashboard.
+- `copy` copies and removes files on a player that is a drive, and `playlists` writes a Walkman's playlists.
+- `ipod` and `zune` have what only those players need.
 
 What a yes to a sync, a cleanup or new playlists then does is in `src/sync/confirmed.rs`, without any screen. It scans again first, and removes nothing that the preview did not show.
 
