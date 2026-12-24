@@ -238,7 +238,15 @@ pub struct State {
     /// was saved, so a heart is only taken as removed from that same object.
     #[serde(default)]
     pub zune_handles: BTreeMap<String, BTreeMap<String, u32>>,
+    /// For each iPod's device snapshot: the files of each like that had 5 stars
+    /// when it was saved (`Rated::file`), so stars only count as taken off when
+    /// one of those files has lost them.
+    #[serde(default)]
+    pub ipod_files: BTreeMap<String, SongFiles>,
 }
+
+/// The files on an iPod that hold a song, by like key.
+pub type SongFiles = BTreeMap<String, Vec<u32>>;
 
 /// How long a like ListenBrainz couldn't match waits before it is tried
 /// again: MusicBrainz grows, but every try is a lookup.
@@ -259,6 +267,7 @@ impl Default for State {
             stock_playlist_paths: BTreeMap::new(),
             unmatched: BTreeMap::new(),
             zune_handles: BTreeMap::new(),
+            ipod_files: BTreeMap::new(),
         }
     }
 }
@@ -336,6 +345,7 @@ impl State {
         state.stock_playlist_paths = data.stock_playlist_paths;
         state.unmatched = data.unmatched;
         state.zune_handles = data.zune_handles;
+        state.ipod_files = data.ipod_files;
         drop_numbered_twins(&mut state);
         state
     }
@@ -1112,6 +1122,21 @@ fn ipod_keys(
     out
 }
 
+/// The files of each song in `keys`, of the tracks that are `wanted`.
+fn song_files(
+    tracks: &[crate::ipod::ratings::Rated],
+    keys: &HashMap<u32, (String, TrackMeta)>,
+    wanted: impl Fn(&crate::ipod::ratings::Rated) -> bool,
+) -> SongFiles {
+    let mut out = SongFiles::new();
+    for t in tracks.iter().filter(|t| wanted(t)) {
+        if let Some((key, _)) = keys.get(&t.row.id) {
+            out.entry(key.clone()).or_default().push(t.file);
+        }
+    }
+    out
+}
+
 /// Zune tracks by handle: their like key (matched loosely to a known like, as
 /// for the iPod), artist and title, and rating. Podcasts are left out.
 fn zune_keys(
@@ -1232,7 +1257,7 @@ fn write_ipod_ratings(
     plan: &Plan,
     dry_run: bool,
     result: &mut ApplyResult,
-) -> Option<BTreeMap<String, TrackMeta>> {
+) -> Option<(BTreeMap<String, TrackMeta>, SongFiles)> {
     use crate::ipod::ratings;
     let root = Path::new(root);
     let tracks = match ratings::read(root, otg_likes) {
@@ -1274,12 +1299,13 @@ fn write_ipod_ratings(
                     w.kept.len()
                 ));
             }
-            Some(
-                w.five_star
-                    .iter()
-                    .filter_map(|id| keys.get(id).cloned())
-                    .collect(),
-            )
+            let songs = w
+                .five_star
+                .iter()
+                .filter_map(|id| keys.get(id).cloned())
+                .collect();
+            let files = song_files(&tracks, &keys, |t| w.five_star.contains(&t.row.id));
+            Some((songs, files))
         }
         Err(e) => {
             result.log(format!("iPod ratings not written: {e}"));
@@ -1335,7 +1361,7 @@ fn find_loved_playlist(playlist_dir: &str) -> String {
     String::new()
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn read_loved_playlist(
     path: &str,
     source_dir: &str,
@@ -1358,7 +1384,7 @@ fn read_loved_playlist(
         } else {
             playlist_dir.join(&candidate)
         };
-        if let Ok(rel) = resolved.strip_prefix(&source) {
+        if let Ok(rel) = without_dots(&resolved).strip_prefix(&source) {
             let rel_s = rel.to_string_lossy();
             if let Some(entry) = index
                 .entries
@@ -1379,41 +1405,58 @@ fn read_loved_playlist(
     loved
 }
 
+/// `path` with each `..` taken with the folder before it.
+#[cfg(any(windows, test))]
+fn without_dots(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        if part == std::path::Component::ParentDir {
+            out.pop();
+        } else {
+            out.push(part);
+        }
+    }
+    out
+}
+
 fn write_musicbee_playlist(
     path: &Path,
     entries: &[&Entry],
     source_dir: &str,
     dry_run: bool,
-) -> usize {
+) -> std::io::Result<()> {
     if dry_run {
-        return entries.len();
+        return Ok(());
     }
     let _span = crate::trace::span("likes.write_musicbee_playlist");
     if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+        fs::create_dir_all(parent)?;
     }
     // the library folder as seen from the playlist's, worked out once: asking
     // about each track is slow when the library is on a network share
     let base = path
         .parent()
-        .and_then(|p| pathdiff(Path::new(source_dir), p))
-        .map(PathBuf::from)
+        .and_then(|p| seen_from(p, Path::new(source_dir)))
         .unwrap_or_else(|| PathBuf::from(source_dir));
     let mut lines = vec!["#EXTM3U".to_string()];
     for entry in entries {
         let track = base.join(&entry.rel_path);
         lines.push(track.to_string_lossy().replace('/', "\\"));
     }
-    let _ = fs::write(path, lines.join("\n") + "\n");
-    entries.len()
+    // replaced, not written over: on a network share the end of a longer list
+    // stayed behind a shorter one
+    crate::util::atomic::write(path, (lines.join("\n") + "\n").as_bytes())
 }
 
-fn pathdiff(path: &Path, base: &Path) -> Option<String> {
-    let path = path.canonicalize().ok()?;
-    let base = base.canonicalize().ok()?;
-    path.strip_prefix(base)
-        .ok()
-        .map(|p| p.to_string_lossy().into_owned())
+/// The way from folder `dir` to `library`, when one of them holds the other. A
+/// list written so also works where the share has another name.
+fn seen_from(dir: &Path, library: &Path) -> Option<PathBuf> {
+    let dir = dir.canonicalize().ok()?;
+    let library = library.canonicalize().ok()?;
+    if let Ok(up) = dir.strip_prefix(&library) {
+        return Some(up.components().map(|_| "..").collect());
+    }
+    library.strip_prefix(&dir).ok().map(Path::to_path_buf)
 }
 
 // ── engine ─────────────────────────────────────────────────────
@@ -1430,10 +1473,11 @@ pub struct SourceView {
     /// (`State::zune_handles`) can count as un-hearted: a track deleted or
     /// sent again (a new object, no rating) is not one you took the heart off.
     pub handles: Option<BTreeMap<String, u32>>,
-    /// An iPod: the keys of every track on it, liked or not. Only one of these
-    /// can count as unliked there: a track a sync took off is not one whose
-    /// stars you lowered.
-    pub held: Option<HashSet<String>>,
+    /// An iPod: the files of every song on it, liked or not. A song only counts
+    /// as unliked there when a file that had 5 stars (`State::ipod_files`) is
+    /// still on it without them: you did not lower the stars of a file a sync
+    /// took off, or of another copy it put in its place.
+    pub files: Option<SongFiles>,
 }
 
 impl SourceView {
@@ -1605,7 +1649,7 @@ pub fn gather(
                     .collect();
                 view.available = true;
                 let keys = ipod_keys(&tracks, &state.liked);
-                view.held = Some(keys.values().map(|(k, _)| k.clone()).collect());
+                view.files = Some(song_files(&tracks, &keys, |_| true));
                 view.tracks = keys
                     .into_iter()
                     .filter(|(id, _)| five_star.contains(id))
@@ -1710,11 +1754,19 @@ pub fn build_plan(
                 .and_then(|then| then.get(key))
                 .is_some_and(|h| now.get(key) == Some(h)),
         };
-        // an iPod: only stars lowered on a track still there
-        let still_held = |key: &str| view.held.as_ref().is_none_or(|held| held.contains(key));
+        // an iPod: only stars lowered on a file that had them
+        let same_file = |key: &str| match &view.files {
+            None => true,
+            Some(now) => state
+                .ipod_files
+                .get(&snap_name)
+                .and_then(|then| then.get(key))
+                .zip(now.get(key))
+                .is_some_and(|(then, now)| then.iter().any(|f| now.contains(f))),
+        };
         if seen_before && !view.additive_only {
             for key in previous.keys.keys() {
-                if !view.tracks.contains_key(key) && same_object(key) && still_held(key) {
+                if !view.tracks.contains_key(key) && same_object(key) && same_file(key) {
                     removed_by
                         .entry(key.clone())
                         .or_default()
@@ -2025,6 +2077,10 @@ pub fn apply_plan(
             dry_run,
             &mut result,
         )
+        .map(|(songs, files)| {
+            state.ipod_files.insert(config.device_snapshot_key(), files);
+            songs
+        })
     } else {
         None
     };
@@ -2035,8 +2091,13 @@ pub fn apply_plan(
             .keys()
             .filter_map(|k| plan.matched.get(k))
             .collect();
-        let n = write_musicbee_playlist(&target, &entries, &config.source_dir, dry_run);
-        result.log(format!("MusicBee: {} — {n} track(s)", target.display()));
+        let to = target.display();
+        result.log(
+            match write_musicbee_playlist(&target, &entries, &config.source_dir, dry_run) {
+                Ok(()) => format!("MusicBee: {to} — {} track(s)", entries.len()),
+                Err(e) => format!("MusicBee: {to} not written: {e}"),
+            },
+        );
     }
     if !dry_run {
         state.liked = plan.desired.clone();
@@ -2737,12 +2798,155 @@ mod stock_tests {
         }
         // all three were liked on the iPod; a sync has since removed Gone
         state.set_snapshot(&config.device_snapshot_key(), state.liked.clone());
+        let files = gather(&config, &index, None, &state)["device"]
+            .files
+            .clone();
+        state
+            .ipod_files
+            .insert(config.device_snapshot_key(), files.unwrap());
         let views = gather(&config, &index, None, &state);
         let plan = build_plan(&config, &index, views, &state);
         let liked = |title: &str| plan.desired.contains_key(&meta("Queen", title).0);
         assert!(liked("Song 0"));
         assert!(!liked("Song 1"), "unliked on the iPod");
         assert!(liked("Gone"), "taken off, not unliked");
+    }
+
+    /// A RockWheel iPod holding these songs: (path, title, rating 0..=10).
+    fn rockwheel_ipod(root: &Path, songs: &[(&str, &str, u32)]) {
+        let songs: Vec<_> = songs
+            .iter()
+            .map(|(path, title, rating)| (*path, "Queen", *title, *rating))
+            .collect();
+        crate::ipod::tagcache::tests::fixture(root, &songs);
+        fs::write(
+            root.join(".rockbox/rockbox-info.txt"),
+            "Target: ipodvideo\nDistribution: RockWheel\n",
+        )
+        .unwrap();
+    }
+
+    /// A sync that puts another copy of a liked song on the iPod brings a file with
+    /// no stars. That is not you taking the stars off.
+    #[test]
+    fn a_liked_song_whose_file_was_replaced_stays_liked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let config = LikesConfig {
+            device_kind: KIND_IPOD.into(),
+            ..stock_config(&root.to_string_lossy())
+        };
+        let index = LibraryIndex::default();
+        let mut state = State {
+            path: root.join("state.json"),
+            ..State::default()
+        };
+        for title in ["Swapped", "Lowered", "Kept"] {
+            let (key, m) = meta("Queen", title);
+            state.liked.insert(key, m);
+        }
+        rockwheel_ipod(
+            root,
+            &[
+                ("Music/Q/Swapped.m4a", "Swapped", 0),
+                ("Music/Q/Lowered.m4a", "Lowered", 0),
+                ("Music/Q/Kept.m4a", "Kept", 0),
+            ],
+        );
+        let sync = |state: &mut State| {
+            let views = gather(&config, &index, None, state);
+            let plan = build_plan(&config, &index, views, state);
+            apply_plan(&config, &plan, state, None, false);
+        };
+        // the likes are new to this iPod: all three get 5 stars
+        sync(&mut state);
+        assert_eq!(state.liked.len(), 3);
+
+        // the iPod reads its music again: one song is another file now, one had
+        // its stars taken off
+        rockwheel_ipod(
+            root,
+            &[
+                ("Music/Q/Swapped (1).m4a", "Swapped", 0),
+                ("Music/Q/Lowered.m4a", "Lowered", 0),
+                ("Music/Q/Kept.m4a", "Kept", 10),
+            ],
+        );
+        // saved and read back, as between two runs of the app
+        let mut state = State::load(&state.path);
+        sync(&mut state);
+        let liked = |state: &State, title: &str| state.liked.contains_key(&meta("Queen", title).0);
+        assert!(liked(&state, "Swapped"), "another file, not an unlike");
+        assert!(!liked(&state, "Lowered"), "its stars were taken off");
+        assert!(liked(&state, "Kept"));
+
+        // the new file has its 5 stars now, so taking them off counts
+        rockwheel_ipod(
+            root,
+            &[
+                ("Music/Q/Swapped (1).m4a", "Swapped", 0),
+                ("Music/Q/Kept.m4a", "Kept", 10),
+            ],
+        );
+        sync(&mut state);
+        assert!(!liked(&state, "Swapped"));
+        assert!(liked(&state, "Kept"));
+    }
+
+    /// Likes saved by an older version do not say which files had the stars.
+    #[test]
+    fn nothing_is_unliked_before_the_files_with_stars_are_known() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        rockwheel_ipod(root, &[("Music/Q/New copy.m4a", "Night", 0)]);
+        let config = LikesConfig {
+            device_kind: KIND_IPOD.into(),
+            ..stock_config(&root.to_string_lossy())
+        };
+        let index = LibraryIndex::default();
+        let mut state = State::default();
+        let (key, m) = meta("Queen", "Night");
+        state.liked.insert(key.clone(), m);
+        state.set_snapshot(&config.device_snapshot_key(), state.liked.clone());
+        let views = gather(&config, &index, None, &state);
+        assert!(build_plan(&config, &index, views, &state)
+            .desired
+            .contains_key(&key));
+    }
+
+    /// The list in a folder beside the music, as `_Playlists` is: its songs are
+    /// written from there (`..`), so another computer finds them too, and nothing
+    /// of a longer list stays behind it.
+    #[test]
+    fn the_liked_list_reaches_music_beside_its_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let library = tmp.path().join("Music");
+        fs::create_dir_all(library.join("Artist")).unwrap();
+        fs::create_dir_all(library.join("_Playlists/Mine")).unwrap();
+        let source = library.to_string_lossy().into_owned();
+        let index = index_with("Artist/01.flac", "Queen", "Night");
+        let entry = Entry {
+            rel_path: "Artist/01.flac".into(),
+            artist: "Queen".into(),
+            title: "Night".into(),
+            album: String::new(),
+            track_no: 1,
+        };
+        for (list, want) in [
+            ("Liked.m3u8", "Artist\\01.flac"),
+            ("_Playlists/Liked.m3u8", "..\\Artist\\01.flac"),
+            ("_Playlists/Mine/Liked.m3u8", "..\\..\\Artist\\01.flac"),
+        ] {
+            let list = library.join(list);
+            fs::write(&list, "x".repeat(9000)).unwrap();
+            write_musicbee_playlist(&list, &[&entry], &source, false).unwrap();
+            assert_eq!(
+                fs::read_to_string(&list).unwrap(),
+                format!("#EXTM3U\n{want}\n")
+            );
+            let read = read_loved_playlist(&list.to_string_lossy(), &source, &index);
+            assert!(read.contains_key(&meta("Queen", "Night").0), "{want}");
+        }
     }
 
     #[test]
@@ -3487,7 +3691,7 @@ mod musicbee_playlist_tests {
         let source = music.to_string_lossy().into_owned();
         let track = "AFI\\Sing the Sorrow\\01 Miseria Cantare.flac";
         let line = |list: PathBuf| {
-            assert_eq!(write_musicbee_playlist(&list, &[&entry], &source, false), 1);
+            write_musicbee_playlist(&list, &[&entry], &source, false).unwrap();
             fs::read_to_string(list)
                 .unwrap()
                 .lines()
