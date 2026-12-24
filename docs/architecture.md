@@ -99,10 +99,10 @@ Every screen is drawn from the same pieces, in `src/ui`, which knows nothing abo
 - `task` starts a background task and takes in its result, `confirm` asks for a yes, and `prompt` asks for something typed.
 - A row of Settings, what a prompt asks for and a task are enums (`settings::SettingId`, `settings::PromptKind`, `TaskKind`), so a new one does not compile until it has its value and its action.
 
-`src/sync.rs` has the order of a whole sync, and the names the rest of the app uses. The steps are in `src/sync`:
+`src/sync.rs` has the order of a whole sync, and the names the rest of the app uses. `sync_library_with` checks that it may write, then chooses `sync_walkman`, `sync_ipod` or `sync_zune` by the kind of player. The first two share `sync_files`, as those players are drives. The steps are in `src/sync`:
 
 - `index` brings the catalog up to date, `library_plan` chooses the music, and `scan` compares it with the player. `plan` has the types they fill.
-- `jobs` makes the list of files to copy, and `diff` counts what would change, for Preview and the dashboard.
+- `jobs` makes the list of files to copy, and `diff` counts what would change, for Preview and the dashboard. `preview` says it line by line.
 - `copy` copies and removes files on a player that is a drive, and `playlists` writes a Walkman's playlists.
 - `ipod` and `zune` have what only those players need.
 
