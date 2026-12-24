@@ -80,7 +80,20 @@ impl AppConfig {
     /// Why nothing may be written to the folder music goes to; `None` when it
     /// may. Every step that changes the player asks again, just before.
     pub fn target_refusal(&self) -> Option<String> {
-        self.refusal_for(&self.dest_drive())
+        let dest = self.dest_drive();
+        if dest.is_empty() {
+            // paths on it would be ones in the folder the app was started from
+            return Some(self.no_target().into());
+        }
+        self.refusal_for(&dest)
+    }
+    /// What to do about a player without a folder to sync to.
+    fn no_target(&self) -> &'static str {
+        if self.dest_choice() == walkman::DEST_SD {
+            "Music goes to this player's SD card, and none was found. Put the card in, or change Settings > Player > Copy music to."
+        } else {
+            "No player to sync to was found. Plug it in, or set Settings > Player > Music folder on it."
+        }
     }
     pub fn refusal_for(&self, path: &str) -> Option<String> {
         self.guard().refusal(path).map(|r| r.to_string())
@@ -1146,8 +1159,9 @@ pub fn build_scan_report(config: &AppConfig, opts: ScanOpts, progress: ProgressF
         config.sd_drive(),
         device_scan_from_catalog(&cat, catalog::KIND_SD, &config.sd_drive()),
     );
-    // a plan for a place that may not be written to would only mislead
-    if let Some(why) = config.target_refusal() {
+    // a plan for a place that may not be written to would only mislead. One
+    // for no player at all shows what is in the library
+    if let Some(why) = config.refusal_for(&config.dest_drive()) {
         report.result.log(why.clone());
         report.blocked = why;
         return report;

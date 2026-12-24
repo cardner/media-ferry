@@ -957,6 +957,42 @@ fn a_target_in_the_library_stops_every_kind_of_sync() {
     }
 }
 
+/// No folder to sync to, as with the music set to go to an SD card that was
+/// never found. Paths on the player would be ones in the folder the app was
+/// started from. The plan is still made: it shows what is in the library.
+#[test]
+fn without_a_player_folder_a_sync_stops() {
+    for (dest, says) in [("sd", "SD card"), ("internal", "No player")] {
+        let mut t = Trial::new("today-nowhere", "MUSIC", with_playlists("cinder"));
+        t.first_library();
+        t.index();
+        let profile = t.config.settings.active_profile_mut();
+        profile.dest = dest.into();
+        profile.internal_drive.clear();
+        assert_eq!(t.config.dest_drive(), "");
+        // first, as nothing below may run without it
+        let why = t.config.target_refusal().expect("nowhere to write to");
+        assert!(why.contains(says), "{why}");
+
+        let report = t.scan();
+        assert_eq!(plan_text(&t.config, &report), FIRST);
+        let shown = sync_library(&t.config, &report, true, &mut |_, _, _| {}).logs;
+        assert_eq!(shown[0], format!("A sync would stop here: {why}"));
+        let before = files(t.tmp.path());
+        assert!(matches!(t.confirm(), Outcome::Stopped(w) if w == why));
+        // and each step by itself
+        let done = sync_library(&t.config, &report, false, &mut |_, _, _| {});
+        assert_eq!(done.logs, [why.as_str(), "Nothing was changed."]);
+        let plan = report.plan.as_ref().unwrap();
+        let jobs = build_copy_jobs(&t.config, plan, &report.device_scans);
+        let copied = execute_copies(&t.config, &jobs, &mut |_, _, _| {});
+        assert_eq!((copied.copied, copied.failed), (0, 5));
+        assert_eq!(write_playlist_files(&t.config, plan), [why]);
+        assert!(files(t.tmp.path()) == before);
+        assert!(!Path::new("Keep/Album/1.mp3").exists());
+    }
+}
+
 /// The copy a sync once made inside the library: no player gets it again.
 #[test]
 fn a_synced_folder_in_the_library_goes_on_no_player() {

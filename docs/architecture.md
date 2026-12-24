@@ -37,6 +37,7 @@ The first index is slow if every MP3 is hashed end to end, and the dashboard is 
 
 - `target::Guard` (`src/target.rs`) is the one check. It refuses a target that is the library or playlist folder, is in one or holds one; is on a network share; or is on the library's own drive without `allow_same_volume`. Paths are compared with links followed and by file id, so the disk decides whether case matters. `adb://`, `mtp://` and `zune://` pass.
 - Every step that changes a player asks it again just before: copies, removals, playlists, likes, podcasts, the iPod database and artwork, AudioMuse files, scrobble logs. A new step that writes must call `AppConfig::target_refusal` or `refusal_for`.
+- Without a folder on a player (none found, or an SD card that is not there) `target_refusal` refuses too: paths on it would be ones in the folder the app was started from. The plan is still made and shown, but no sync is offered.
 - Saved folders that can never be right are forgotten when the app looks for players (`drop_refused_drives`), and the user is told.
 - A folder in the library that holds `.sony-sync-manifest.tsv` was written by a sync. It is left out of the library and pointed out, never deleted.
 
