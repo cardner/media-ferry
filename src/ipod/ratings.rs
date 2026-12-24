@@ -36,6 +36,9 @@ CREATE TABLE IF NOT EXISTS rating_intents (id INTEGER PRIMARY KEY, rating INTEGE
 pub struct Rated {
     pub row: Row,
     pub rating: u32,
+    /// Which file this is: another number when a sync puts another file on the
+    /// iPod for the same song, as that one starts with no stars.
+    pub file: u32,
 }
 
 fn table(cache: &Cache, sql: &str) -> Result<HashMap<u32, u32>> {
@@ -113,7 +116,11 @@ fn rated(root: &Path, cache: &Cache, otg_likes: bool) -> Result<Vec<Rated>> {
             } else {
                 rating
             };
-            Rated { row, rating }
+            Rated {
+                file: row.id,
+                row,
+                rating,
+            }
         })
         .collect())
 }
@@ -248,12 +255,19 @@ pub fn is_rockwheel(root: &Path) -> bool {
 /// Stable id for a song on a RockWheel iPod (its database position changes
 /// with every library update).
 fn rockwheel_id(path: &str) -> u32 {
-    let mut h: u32 = 0x811c_9dc5;
-    for b in path.to_lowercase().bytes() {
-        h ^= b as u32;
-        h = h.wrapping_mul(0x0100_0193);
-    }
-    h
+    fnv(0x811c_9dc5, path.to_lowercase().as_bytes())
+}
+
+/// Stable number for a file: its place and its time, as a file replaced in the
+/// same place is another one.
+fn rockwheel_file(id: u32, mtime: i32) -> u32 {
+    fnv(id, &mtime.to_le_bytes())
+}
+
+fn fnv(start: u32, bytes: &[u8]) -> u32 {
+    bytes
+        .iter()
+        .fold(start, |h, b| (h ^ u32::from(*b)).wrapping_mul(0x0100_0193))
 }
 
 fn rockwheel_rated(db: &super::tagcache::Db) -> Vec<Rated> {
@@ -280,6 +294,7 @@ fn rockwheel_rated(db: &super::tagcache::Db) -> Vec<Rated> {
                 ..Default::default()
             };
             Rated {
+                file: rockwheel_file(row.id, e.mtime),
                 rating: row.rating,
                 row,
             }
@@ -445,6 +460,14 @@ mod rockwheel_tests {
             .modified()
             .unwrap();
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn a_file_replaced_in_the_same_place_is_another_file() {
+        let of = |path: &str, mtime| rockwheel_file(rockwheel_id(path), mtime);
+        assert_eq!(of("Music/A/1.flac", 5), of("music/a/1.FLAC", 5));
+        assert_ne!(of("Music/A/1.flac", 5), of("Music/A/1.flac", 6));
+        assert_ne!(of("Music/A/1.flac", 5), of("Music/A/2.flac", 5));
     }
 
     #[test]
