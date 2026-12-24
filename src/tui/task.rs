@@ -12,7 +12,6 @@ use ratatui::style::Color;
 use super::dashboard::volume_used;
 use super::drives::DriveView;
 use super::scanned::{PlayerNotes, Scanned, Target};
-use super::text::newest_first;
 use super::{drives, space, App, Screen};
 use crate::audiomuse;
 use crate::credentials::{Credentials, Moved};
@@ -380,7 +379,7 @@ impl App {
             } => {
                 self.likes.session = Some(session);
                 self.likes.plan = Some(plan);
-                self.show_text(&title, newest_first(logs));
+                self.show_log(&title, logs);
             }
             TaskResult::Devices(found) => self.finish_device_scan(found),
             TaskResult::Looked {
@@ -418,7 +417,7 @@ impl App {
             Ok(path) => logs.push(format!("Log saved: {}", crate::zune::keys::shown(&path))),
             Err(e) => logs.push(format!("Log not saved: {e}")),
         }
-        self.show_text(title, newest_first(logs));
+        self.show_log(title, logs);
         if rescan {
             self.rescan();
         }
