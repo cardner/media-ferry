@@ -47,13 +47,13 @@ fn shot(app: &mut App, name: &str) {
     let app = &*app;
     let out = std::env::var("README_SHOTS_OUT").expect("README_SHOTS_OUT");
     let mut terminal = Terminal::new(TestBackend::new(W, H)).unwrap();
-    super::PLACEMENTS.with_borrow_mut(Vec::clear);
+    super::pictures::PLACEMENTS.with_borrow_mut(Vec::clear);
     terminal.draw(|f| super::draw(f, app)).unwrap();
     let buf = terminal.backend().buffer();
     let (cw, ch) = (9, 20);
     // Player pictures, laid over their cells the way iTerm2 shows them.
     let mut pictures = String::new();
-    for (p, kind, connected) in super::PLACEMENTS.take() {
+    for (p, kind, connected) in super::pictures::PLACEMENTS.take() {
         let png = crate::sprites::png(&kind, connected);
         let mut b64 = Vec::new();
         crate::termimg::base64(&mut b64, &png);
@@ -238,8 +238,8 @@ fn readme_shots() {
     shot(&mut app, "syncing");
 
     // Devices, with the player pictures a terminal like iTerm2 shows.
-    super::IMAGE_PROTOCOL.set(Some(crate::termimg::Protocol::Iterm));
-    super::CELL_ASPECT.set(9.0 / 20.0);
+    super::pictures::IMAGE_PROTOCOL.set(Some(crate::termimg::Protocol::Iterm));
+    super::pictures::CELL_ASPECT.set(9.0 / 20.0);
 
     // Devices: two plugged in, one saved.
     let mut app = scanned();
@@ -267,7 +267,7 @@ fn readme_shots() {
     ];
     app.screen = Screen::Devices;
     shot(&mut app, "devices");
-    super::IMAGE_PROTOCOL.set(None);
+    super::pictures::IMAGE_PROTOCOL.set(None);
 
     gifs(&app);
 }
