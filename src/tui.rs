@@ -37,6 +37,7 @@ use crate::update;
 use crate::util::format::{self, plural};
 use crate::walkman;
 
+mod choose;
 mod confirm;
 mod dashboard;
 mod devices;
@@ -60,6 +61,7 @@ mod text;
 mod tiles;
 mod welcome;
 
+use choose::draw_picker;
 use confirm::{draw_confirm, ConfirmAction};
 use dashboard::{draw_dashboard, header, player_kind_label};
 use devices::draw_devices;
@@ -331,59 +333,6 @@ impl App {
         let (report, changes) = found.unzip();
         *self.changes.lock().unwrap() = changes.map(|c| (self.changes_key(), Arc::new(c)));
         self.report = report;
-    }
-
-    fn open_picker(&mut self) {
-        let (held, budget) = crate::picker::Picker::inputs(&self.config, self.report.as_ref());
-        let config = self.config.clone();
-        self.spawn("Loading library", move |progress| {
-            progress("Reading the library index", 0, 0);
-            TaskResult::Picker(Box::new(crate::picker::Picker::load(
-                &config, &held, budget,
-            )))
-        });
-    }
-
-    fn handle_picker(&mut self, key: KeyEvent) {
-        let Some(picker) = self.picker.as_mut() else {
-            self.screen = Screen::Dashboard;
-            return;
-        };
-        match picker.key(key) {
-            crate::picker::Outcome::Stay => {}
-            crate::picker::Outcome::Save { leave } => {
-                picker.sel.normalize();
-                let sel = picker.sel.clone();
-                let summary = sel.summary();
-                self.config.settings.active_profile_mut().selection = sel;
-                match self.config.persist() {
-                    Ok(_) => {
-                        picker.mark_saved();
-                        self.toast = format!("music on this player: {summary}");
-                        if leave {
-                            self.picker = None;
-                            self.screen = Screen::Dashboard;
-                        }
-                        // the preview and This sync follow the new choice
-                        self.replan();
-                    }
-                    Err(e) => self.toast = format!("could not save sync.json: {e}"),
-                }
-            }
-            crate::picker::Outcome::Leave => {
-                self.picker = None;
-                self.screen = Screen::Dashboard;
-            }
-            crate::picker::Outcome::PullPlaylists => {
-                let config = self.config.clone();
-                self.spawn("Pulling playlists", move |progress| {
-                    let mut status = |msg: &str| progress(msg, 0, 0);
-                    let notes = crate::playlists::refresh_remote(&config, &mut status);
-                    let cache = crate::playlists::RemoteCache::load_matched(&config.source_dir());
-                    TaskResult::PickerPlaylists { notes, cache }
-                });
-            }
-        }
     }
 
     /// Playlists on the player. On an iPod: every source planned together,
@@ -1618,13 +1567,6 @@ fn ipod_firmware_value(config: &AppConfig) -> String {
         firmware.label(),
         firmware.music_folder()
     )
-}
-
-fn draw_picker(frame: &mut Frame, area: Rect, app: &App) {
-    if let Some(picker) = &app.picker {
-        crate::picker::draw(frame, area, picker);
-    }
-    draw_status(frame, area, app);
 }
 
 /// The player's status on the right of a screen's title row.
