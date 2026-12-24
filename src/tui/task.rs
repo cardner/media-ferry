@@ -8,12 +8,10 @@ use std::time::Instant;
 use anyhow::Result;
 use ratatui::style::Color;
 
+use super::confirm::{large_removal, shown_removals, ConfirmAction};
 use super::drives::DriveView;
 use super::scanned::{PlayerNotes, Scanned, Target};
-use super::{
-    device_entries, drives, large_removal, shown_removals, shrink_note, space, volume_used, App,
-    ConfirmAction, Screen,
-};
+use super::{device_entries, drives, shrink_note, space, volume_used, App, Screen};
 use crate::audiomuse;
 use crate::credentials::{Credentials, Moved};
 use crate::ferry;
