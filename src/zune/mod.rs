@@ -31,6 +31,7 @@ pub mod objects;
 pub mod playlists;
 pub mod podcasts;
 pub mod stats;
+pub mod track;
 pub mod upload;
 pub mod wmal;
 

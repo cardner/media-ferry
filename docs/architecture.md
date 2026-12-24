@@ -64,7 +64,7 @@ The first index is slow if every MP3 is hashed end to end, and the dashboard is 
 ## Player id
 
 - FAT/exFAT volumes keep the 8-hex Windows volume serial. macOS reads that serial from the boot sector before falling back to a diskutil UUID.
-- On a Mac, `diskutil info` tells a volume's serial and whether it is a card, and takes about 90 ms. One look for players asks it once per volume (`walkman::OneLook`). The next look asks again: another player may be there under the same name. Only tasks and the thread that reads the drives ask, never the one that draws.
+- On a Mac, `diskutil info` tells a volume's serial and whether it is a card, and takes about 90 ms. One look for players asks it once per volume (`storage::volume::OneLook`). The next look asks again: another player may be there under the same name. Only tasks and the thread that reads the drives ask, never the one that draws.
 - `.sony-sync-serial` is written only when missing, and only with that 8-hex id, so an existing `sync.json` device is not replaced.
 - `adb-` and `mtp-` ids are left as they are.
 

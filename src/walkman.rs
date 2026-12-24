@@ -1850,49 +1850,6 @@ pub fn pick_dest(dest: &str, internal_drive: &str, sd_drive: &str) -> String {
     }
 }
 
-/// Values from a `listen_sources.conf` on the Walkman (music folder first, then
-/// the volume root). Read only to seed the computer's credentials file on first
-/// run — see `credentials::import_first_run`.
-pub fn read_listen_sources(internal: &str, sd: &str) -> BTreeMap<String, String> {
-    for root in [internal, sd] {
-        if root.is_empty() {
-            continue;
-        }
-        let vol = volume_root(root);
-        for candidate in [
-            storage::join(root, &["listen_sources.conf"]),
-            storage::join(&vol, &["listen_sources.conf"]),
-        ] {
-            let Ok(text) = storage::read_text(&candidate) else {
-                continue;
-            };
-            let parsed = parse_listen_sources(&text);
-            if !parsed.is_empty() {
-                return parsed;
-            }
-        }
-    }
-    BTreeMap::new()
-}
-
-pub fn parse_listen_sources(text: &str) -> BTreeMap<String, String> {
-    let mut values = BTreeMap::new();
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') || !line.contains('=') {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let value = value.trim().trim_matches(|c| c == '"' || c == '\'');
-        if !value.is_empty() {
-            values.insert(key.trim().to_string(), value.to_string());
-        }
-    }
-    values
-}
-
 pub fn describe_mount(path: &str) -> String {
     if path.is_empty() {
         return "(none)".into();

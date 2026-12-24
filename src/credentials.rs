@@ -28,6 +28,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::storage::{self, volume};
+
 use crate::secrets::{self, Place, Secrets, Store};
 
 pub const DEFAULT_LISTENBRAINZ_API: &str = "https://api.listenbrainz.org";
@@ -623,6 +625,49 @@ fn delete_old(old: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Values from a `listen_sources.conf` on the Walkman (music folder first, then
+/// the volume root). Read only to seed the computer's credentials file on first
+/// run — see [`import_first_run`].
+pub fn read_listen_sources(internal: &str, sd: &str) -> BTreeMap<String, String> {
+    for root in [internal, sd] {
+        if root.is_empty() {
+            continue;
+        }
+        let vol = volume::volume_root(root);
+        for candidate in [
+            storage::join(root, &["listen_sources.conf"]),
+            storage::join(&vol, &["listen_sources.conf"]),
+        ] {
+            let Ok(text) = storage::read_text(&candidate) else {
+                continue;
+            };
+            let parsed = parse_listen_sources(&text);
+            if !parsed.is_empty() {
+                return parsed;
+            }
+        }
+    }
+    BTreeMap::new()
+}
+
+pub fn parse_listen_sources(text: &str) -> BTreeMap<String, String> {
+    let mut values = BTreeMap::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || !line.contains('=') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim().trim_matches(|c| c == '"' || c == '\'');
+        if !value.is_empty() {
+            values.insert(key.trim().to_string(), value.to_string());
+        }
+    }
+    values
+}
+
 /// First run only: when no credentials file exists yet, copy any values from the
 /// Walkman's `listen_sources.conf` and the environment into it, so they keep
 /// working after the player is unplugged. Once the file exists the device is
@@ -636,7 +681,7 @@ pub fn import_first_run_to(path: &Path, internal: &str, sd: &str) -> bool {
         return false;
     }
     let mut creds = Credentials::default();
-    let player = crate::walkman::read_listen_sources(internal, sd);
+    let player = read_listen_sources(internal, sd);
     fill_first_run(&mut creds, &player, |env| std::env::var(env).ok());
     if creds == Credentials::default() {
         return false;

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use super::device::{AnyValue, ZuneError};
 use super::objects::{format, long_text, zprop, Link, Writer};
-use super::stats::USE_COUNT;
+use super::track::USE_COUNT;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OnZune {

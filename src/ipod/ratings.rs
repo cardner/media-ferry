@@ -274,7 +274,7 @@ fn rockwheel_rated(db: &super::tagcache::Db) -> Vec<Rated> {
     db.entries
         .iter()
         // a podcast's stars are not a liked song
-        .filter(|e| !crate::podcast::sync::is_podcast_path(&e.path))
+        .filter(|e| !crate::podcast::is_podcast_path(&e.path))
         .map(|e| {
             let tags = super::tags::TagInfo {
                 title: e.title.clone(),

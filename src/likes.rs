@@ -1142,7 +1142,7 @@ fn song_files(
 /// Zune tracks by handle: their like key (matched loosely to a known like, as
 /// for the iPod), artist and title, and rating. Podcasts are left out.
 fn zune_keys(
-    tracks: &[crate::zune::library::DeviceTrack],
+    tracks: &[crate::zune::track::DeviceTrack],
     known: &BTreeMap<String, TrackMeta>,
 ) -> HashMap<u32, (String, TrackMeta, u8)> {
     let loose: HashMap<String, &String> = known
@@ -3313,8 +3313,8 @@ mod plan_tests {
 #[cfg(test)]
 mod zune_tests {
     use super::*;
-    use crate::zune::library::DeviceTrack;
     use crate::zune::stats::{BROKEN_HEART, HEART};
+    use crate::zune::track::DeviceTrack;
 
     fn t(handle: u32, artist: &str, title: &str, rating: u8) -> DeviceTrack {
         DeviceTrack {
@@ -3380,7 +3380,7 @@ mod zune_tests {
 
     #[test]
     fn replayed_hearts_read_as_likes_and_follow_them() {
-        let tracks = crate::zune::library::classic_tracks();
+        let tracks = crate::zune::track::classic_tracks();
         let keys = zune_keys(&tracks, &BTreeMap::new());
         assert_eq!(keys.len(), 9, "the podcast is left out");
         let mut hearted: Vec<&str> = keys

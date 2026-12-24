@@ -261,7 +261,7 @@ impl Link for Session {
 
     fn set_prop(&mut self, handle: u32, code: u16, data: &[u8]) -> Result<(), ZuneError> {
         // ratings are read afresh each time anyway
-        if code != super::stats::RATING {
+        if code != super::track::RATING {
             super::listing::forget(&self.found.serial, handle);
         }
         self.transact(
