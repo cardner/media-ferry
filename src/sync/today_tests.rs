@@ -18,7 +18,9 @@ use serde_json::{json, Value};
 use super::confirmed::{self, Outcome};
 use super::*;
 use crate::catalog::ZuneObject;
+use crate::credentials::Credentials;
 use crate::ipod::tests::{db_track_ids, fixture_ipod};
+use crate::walkman::{DetectedDevice, SyncSettings};
 use crate::zune::objects::fake::Fake;
 use crate::zune::objects::{Track, Writer};
 
