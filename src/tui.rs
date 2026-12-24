@@ -641,6 +641,51 @@ mod tests {
         assert!(app.confirm.note.contains(&*folder), "{}", app.confirm.note);
     }
 
+    #[test]
+    fn previews_and_finished_tasks_list_the_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let music = dir.path().join("WALKMAN/MUSIC");
+        std::fs::create_dir_all(&music).unwrap();
+        let mut app = settings_app("cinder");
+        app.config.set_internal_drive(&music.to_string_lossy());
+        let config = app.config.clone();
+        let mut rows_after = |result: TaskResult| {
+            app.busy = true;
+            app.task = Some(std::thread::spawn(move || result));
+            while app.task.is_some() {
+                app.poll_task();
+            }
+            app.text.rows.clone()
+        };
+        let logs = || ["2 files", "- A/Gone.flac", "+ B/New.flac"].map(String::from);
+        let report = || crate::sync::ScanReport {
+            plan: Some(Default::default()),
+            ..Default::default()
+        };
+        let planned = ["2 files", "+ B/New.flac", "- A/Gone.flac"];
+        let sync = TaskResult::sync_preview(logs().into(), config.clone(), report());
+        assert_eq!(rows_after(sync), planned);
+        let cleanup = TaskResult::cleanup_preview(logs().into(), config, report());
+        assert_eq!(rows_after(cleanup), planned);
+
+        let done = rows_after(TaskResult::Logs {
+            title: "Sync complete".into(),
+            logs: logs().into(),
+            rescan: false,
+        });
+        let saved = done[0].strip_prefix("Log saved: ").expect(&done[0]);
+        assert_eq!(done[1..], ["+ B/New.flac", "- A/Gone.flac", "2 files"]);
+        // the file reads from its start, as logs do
+        let text = std::fs::read_to_string(
+            crate::tasklog::dir().join(std::path::Path::new(saved).file_name().unwrap()),
+        )
+        .unwrap();
+        assert!(
+            text.ends_with("2 files\n- A/Gone.flac\n+ B/New.flac\n"),
+            "{text}"
+        );
+    }
+
     /// Hidden files and cover art go too, but they are no songs: counted, they
     /// could make "3186 of 2570", or ask for a typed yes over nothing.
     #[test]

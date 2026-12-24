@@ -605,7 +605,11 @@ impl CopyJob {
     }
 }
 
+/// Lines about files that a log keeps: the latest ones.
 const LOG_CAP: usize = 400;
+
+/// Files that a sync preview lists of its removals, and of its copies.
+const PREVIEW_CAP: usize = 80;
 
 #[derive(Clone, Debug, Default)]
 pub struct SyncResult {
@@ -616,33 +620,73 @@ pub struct SyncResult {
     pub artists_internal: u32,
     pub artists_sd: u32,
     pub artists_skipped: u32,
+    /// Lines about files that gave way to later ones.
     omitted: u32,
-    /// Where "… and N more" sits in `logs`, once there is one.
-    summary_at: Option<usize>,
 }
 
-/// A line about one file ("+ a.flac", "- b.mp3", "~ c", "! d: why"). Past
-/// [`LOG_CAP`] lines these are counted instead of kept; any other line (a
-/// summary, a step's result) is always kept.
-fn is_file_line(m: &str) -> bool {
+/// A line about one file ("+ a.flac", "- b.mp3", "~ c", "! d: why"). Only the
+/// last [`LOG_CAP`] of these are kept, and the others are counted; any other
+/// line (a summary, a step's result) is always kept.
+pub fn is_file_line(m: &str) -> bool {
     ["+ ", "- ", "~ ", "! "].iter().any(|p| m.starts_with(p))
 }
 
 impl SyncResult {
     pub fn log(&mut self, m: impl Into<String>) {
         let m = m.into();
-        if self.logs.len() < LOG_CAP || !is_file_line(&m) {
-            self.logs.push(m);
-            return;
+        let of_file = is_file_line(&m);
+        self.logs.push(m);
+        if of_file && self.logs.iter().filter(|l| is_file_line(l)).count() > LOG_CAP {
+            self.omit_oldest();
         }
-        self.omitted = self.omitted.saturating_add(1);
-        let summary = format!("… and {} more", self.omitted);
-        match self.summary_at {
-            Some(i) => self.logs[i] = summary,
-            None => {
-                self.summary_at = Some(self.logs.len());
-                self.logs.push(summary);
+    }
+
+    /// The log of a later step, after this one.
+    fn append_log(&mut self, later: SyncResult) {
+        let left_out = later.omitted_line();
+        for line in later.logs {
+            if left_out.as_ref() != Some(&line) {
+                self.log(line);
             }
+        }
+        if later.omitted > 0 {
+            // it kept LOG_CAP files of its own, so its first one is the oldest
+            let at = self.take_omitted_line();
+            self.omitted = self.omitted.saturating_add(later.omitted);
+            let at = at.or_else(|| self.logs.iter().position(|l| is_file_line(l)));
+            self.put_omitted_line(at.unwrap_or(self.logs.len()));
+        }
+    }
+
+    /// Counts the oldest file instead of listing it: one that failed only when
+    /// all have, as why it did is said nowhere else.
+    fn omit_oldest(&mut self) {
+        self.take_omitted_line();
+        let done = |l: &String| is_file_line(l) && !l.starts_with("! ");
+        let oldest = self.logs.iter().position(done);
+        if let Some(at) = oldest.or_else(|| self.logs.iter().position(|l| is_file_line(l))) {
+            self.logs.remove(at);
+            self.omitted = self.omitted.saturating_add(1);
+            self.put_omitted_line(at);
+        }
+    }
+
+    /// "… and N more", which stands where the files left out were.
+    fn omitted_line(&self) -> Option<String> {
+        (self.omitted > 0).then(|| format!("… and {} more", self.omitted))
+    }
+
+    /// Takes that line out, and gives where it was.
+    fn take_omitted_line(&mut self) -> Option<usize> {
+        let line = self.omitted_line()?;
+        let at = self.logs.iter().position(|l| *l == line)?;
+        self.logs.remove(at);
+        Some(at)
+    }
+
+    fn put_omitted_line(&mut self, at: usize) {
+        if let Some(line) = self.omitted_line() {
+            self.logs.insert(at, line);
         }
     }
 }
@@ -3308,6 +3352,7 @@ fn execute_copies_ordered(
             }
             if let Ok(()) = fs::rename(&job.adopt_from, &job.dst) {
                 result.copied += 1;
+                result.log(label.as_str());
                 let size = fs::metadata(&job.dst)
                     .map(|m| m.len())
                     .unwrap_or(job.transfer_bytes);
@@ -3341,6 +3386,7 @@ fn execute_copies_ordered(
         }) {
             Ok(copied) => {
                 result.copied += 1;
+                result.log(label.as_str());
                 manifest.remember(
                     &job.rel_path,
                     job.transfer_bytes,
@@ -3810,20 +3856,20 @@ pub fn sync_library_with(
                 });
             }
         }
-        for rel in report.stale_files.iter().take(80) {
+        // the last ones, as in the log of the sync itself
+        let more = report.stale_files.len().saturating_sub(PREVIEW_CAP);
+        if more > 0 {
+            r.log(format!("... {more} more removals"));
+        }
+        for rel in &report.stale_files[more..] {
             r.log(format!("- {rel}"));
         }
-        if report.stale_files.len() > 80 {
-            r.log(format!(
-                "... {} more removals",
-                report.stale_files.len() - 80
-            ));
+        let more = jobs.len().saturating_sub(PREVIEW_CAP);
+        if more > 0 {
+            r.log(format!("... {more} more copies"));
         }
-        for j in jobs.iter().take(80) {
+        for j in &jobs[more..] {
             r.log(j.progress_label());
-        }
-        if jobs.len() > 80 {
-            r.log(format!("... {} more copies", jobs.len() - 80));
         }
         return r;
     }
@@ -3918,10 +3964,9 @@ pub fn sync_library_with(
     result.copied += copies.copied;
     result.skipped += copies.skipped;
     result.failed += copies.failed;
-    for line in copies.logs {
-        result.log(line);
-    }
-    if copies.failed > 0 {
+    let copies_failed = copies.failed > 0;
+    result.append_log(copies);
+    if copies_failed {
         // a song in one of two twins is not there while the other is shown
         for line in &report.twin_warnings {
             result.log(line);
@@ -3929,9 +3974,7 @@ pub fn sync_library_with(
     }
     if !deferred.is_empty() {
         let leftovers = cleanup_stale_files(config, &deferred, false, false, progress);
-        for line in leftovers.logs {
-            result.log(line);
-        }
+        result.append_log(leftovers);
     }
     for line in crate::podcast::sync::copy(config, podcasts, progress) {
         result.log(line);
@@ -4246,13 +4289,11 @@ pub fn sync_playlist_tracks(config: &AppConfig, progress: ProgressFn) -> SyncRes
         result.log("Playlists: every track is already on the iPod");
     } else {
         let copies = execute_copies_ordered(config, &jobs, progress);
-        result.copied += copies.copied;
+        let copied = copies.copied;
+        result.copied += copied;
         result.failed += copies.failed;
-        result.log(format!(
-            "Playlists: copied {} track(s) to the iPod",
-            copies.copied
-        ));
-        result.logs.extend(copies.logs);
+        result.append_log(copies);
+        result.log(format!("Playlists: copied {copied} track(s) to the iPod"));
     }
     for line in trim_ipod_playlists(config) {
         result.log(line);
@@ -4897,6 +4938,32 @@ mod tests {
     }
 
     #[test]
+    fn a_long_preview_lists_the_last_files() {
+        let config = AppConfig {
+            settings: crate::walkman::SyncSettings {
+                auto_detect_drives: false,
+                ..Default::default()
+            },
+            credentials: Credentials::default(),
+            detected: Vec::new(),
+            new_walkman: String::new(),
+        };
+        let report = ScanReport {
+            plan: Some(LibraryPlan::default()),
+            stale_files: (0..200).map(|i| format!("{i}.flac")).collect(),
+            ..ScanReport::default()
+        };
+        let logs = sync_library(&config, &report, true, &mut |_, _, _| {}).logs;
+        let at = logs
+            .iter()
+            .position(|l| l == "... 120 more removals")
+            .expect("the files left out");
+        assert_eq!(logs[at + 1], "- 120.flac");
+        assert_eq!(logs[at + PREVIEW_CAP], "- 199.flac");
+        assert_eq!(logs.len(), at + PREVIEW_CAP + 1);
+    }
+
+    #[test]
     fn sync_deletes_before_replace_before_add() {
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("lib");
@@ -4991,6 +5058,10 @@ mod tests {
             .expect("replace");
         let add_at = labels.iter().position(|s| s.starts_with('+')).expect("add");
         assert!(remove_at < replace_at && replace_at < add_at, "{labels:?}");
+        // the log lists what was seen going by, copies too
+        let mut listed = result.logs.clone();
+        listed.retain(|l| is_file_line(l));
+        assert_eq!(listed, labels);
         assert!(!dest.join("Gone").join("x.flac").exists());
         assert_eq!(
             fs::read(dest.join("Keep").join("old.flac")).unwrap(),
@@ -5002,34 +5073,65 @@ mod tests {
         );
     }
 
-    #[test]
-    fn log_caps_and_summarizes_overflow() {
+    /// A log of `files` removals, numbered from 0.
+    fn long_log(files: usize) -> SyncResult {
         let mut result = SyncResult::default();
-        for i in 0..450 {
+        for i in 0..files {
             result.log(format!("- line {i}"));
         }
-        assert_eq!(result.logs.len(), LOG_CAP + 1);
-        assert!(
-            result.logs.last().unwrap().contains("more"),
-            "{}",
-            result.logs.last().unwrap()
-        );
+        result
     }
 
     #[test]
-    fn summary_lines_survive_a_long_log() {
+    fn a_long_log_keeps_the_latest_files() {
+        let logs = long_log(450).logs;
+        assert_eq!(logs.len(), LOG_CAP + 1);
+        assert_eq!(logs[..2], ["… and 50 more", "- line 50"]);
+        assert_eq!(logs[LOG_CAP], "- line 449");
+        assert_eq!(long_log(LOG_CAP).logs[0], "- line 0", "all of them fit");
+    }
+
+    #[test]
+    fn summary_and_failed_lines_survive_a_long_log() {
         let mut result = SyncResult::default();
-        for i in 0..450 {
-            result.log(format!("- removed {i}"));
-        }
         result.log("Zune: 89 file(s) converted");
-        result.log("+ late.flac");
+        result.log("- first");
+        result.log("! bad.flac: could not read");
+        for i in 0..450 {
+            result.log(format!("+ {i}"));
+        }
         result.log("Likes: 67 hearts set");
-        assert_eq!(result.logs[LOG_CAP], "… and 51 more");
         assert_eq!(
-            &result.logs[LOG_CAP + 1..],
-            ["Zune: 89 file(s) converted", "Likes: 67 hearts set"]
+            result.logs[..4],
+            [
+                "Zune: 89 file(s) converted",
+                "! bad.flac: could not read",
+                "… and 52 more",
+                "+ 51"
+            ]
         );
+        assert_eq!(result.logs.last().unwrap(), "Likes: 67 hearts set");
+    }
+
+    #[test]
+    fn long_logs_of_two_steps_count_what_is_left_out_once() {
+        let more = |r: &SyncResult| -> Vec<String> {
+            let more = r.logs.iter().filter(|l| l.starts_with('…'));
+            more.cloned().collect()
+        };
+        for (first, then) in [(10, 450), (450, 10), (450, 450), (300, 300)] {
+            let mut result = long_log(first);
+            result.log("a step's result");
+            result.append_log(long_log(then));
+            let left_out = first + then - LOG_CAP;
+            assert_eq!(more(&result), [format!("… and {left_out} more")]);
+            let files = result.logs.iter().filter(|l| is_file_line(l)).count();
+            assert_eq!(files, LOG_CAP, "{first} then {then}");
+            assert_eq!(result.logs.last(), Some(&format!("- line {}", then - 1)));
+            // where the files left out were: before all that are listed
+            let at = |what: fn(&str) -> bool| result.logs.iter().position(|l| what(l));
+            assert!(at(|l| l.starts_with('…')) < at(is_file_line));
+        }
     }
 
     #[test]

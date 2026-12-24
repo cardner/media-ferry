@@ -18,6 +18,7 @@ use super::drives::Places;
 use super::podcasts::PodcastNote;
 use super::scanned::{music_held, Scanned, Target};
 use super::task::{TaskKind, TaskResult};
+use super::text::preview_order;
 use super::{App, Screen};
 use crate::storage;
 use crate::sync::{self, AlbumChange, CopyJob, RemovedFile};
@@ -84,7 +85,8 @@ impl App {
             let podcasts = crate::podcast::sync::preview(&config, held, p);
             let report = sync::confirmed::scan(&mut config, p);
             let mut preview = sync::sync_library(&config, &report, true, p);
-            preview.logs.splice(0..0, podcasts);
+            // episodes are copied after the music
+            preview.logs.extend(podcasts);
             if config.is_ipod() {
                 preview.logs.insert(
                     0,
@@ -179,7 +181,7 @@ impl App {
         self.confirm.removals = shown_removals(&scanned.report);
         self.apply_dest_report(scanned);
         self.show_notices();
-        self.show_text("Sync preview — nothing written yet", logs);
+        self.show_text("Sync preview — nothing written yet", preview_order(logs));
         // no plan, or nowhere to carry it out: the page says why
         if !planned || self.config.target_refusal().is_some() {
             return;
@@ -246,7 +248,7 @@ impl App {
             self.show_text("Cleanup preview", vec![why, "Nothing was changed.".into()]);
             return;
         }
-        self.show_text("Cleanup preview", logs);
+        self.show_text("Cleanup preview", preview_order(logs));
         self.ask(
             "Delete the stale files listed above?",
             ConfirmAction::Cleanup,

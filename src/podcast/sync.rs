@@ -1102,10 +1102,9 @@ pub fn copy(config: &AppConfig, room: Room, progress: ProgressFn) -> Vec<String>
     with_job(config, |job, logs| {
         let (copied, failed) = job.copy(room.0, logs, progress);
         if copied + failed > 0 {
-            logs.insert(
-                0,
-                format!("Podcasts: {copied} episode(s) copied, {failed} failed"),
-            );
+            logs.push(format!(
+                "Podcasts: {copied} episode(s) copied, {failed} failed"
+            ));
         }
     })
 }
