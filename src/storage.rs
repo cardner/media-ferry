@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -1164,15 +1164,6 @@ pub fn remove(path: &str) -> io::Result<()> {
     }
 }
 
-pub fn makedirs(path: &str) -> io::Result<()> {
-    match scheme(path) {
-        Scheme::Fs => fs::create_dir_all(path),
-        Scheme::Adb => adb_mkdir(path),
-        Scheme::Mtp => Ok(()),
-        Scheme::Zune => Err(io::Error::other(ZUNE_NO_FILES)),
-    }
-}
-
 pub fn local_file(path: &str) -> Option<PathBuf> {
     if is_remote(path) {
         None
@@ -1370,12 +1361,6 @@ fn adb_write(uri: &str, body: &str) -> io::Result<()> {
 fn adb_remove(uri: &str) -> io::Result<()> {
     let (serial, path) = parse_adb(uri).ok_or_else(|| io::Error::other("bad adb uri"))?;
     adb_shell(&serial, &format!("rm -f \"{path}\""));
-    Ok(())
-}
-
-fn adb_mkdir(uri: &str) -> io::Result<()> {
-    let (serial, path) = parse_adb(uri).ok_or_else(|| io::Error::other("bad adb uri"))?;
-    adb_shell(&serial, &format!("mkdir -p \"{path}\""));
     Ok(())
 }
 
@@ -1954,10 +1939,6 @@ fn mtp_walk_windows(root: &str, dest: bool, keep: FileKeep) -> Vec<(String, u64,
         .collect()
 }
 
-pub fn copy_file(src: &str, dst: &str) -> io::Result<u64> {
-    copy_file_progress(src, dst, &mut |_| {})
-}
-
 pub fn copy_file_progress(src: &str, dst: &str, progress: &mut dyn FnMut(u64)) -> io::Result<u64> {
     if is_remote(dst) || is_remote(src) {
         if scheme(dst) == Scheme::Adb {
@@ -1973,28 +1954,6 @@ pub fn copy_file_progress(src: &str, dst: &str, progress: &mut dyn FnMut(u64)) -
         return Err(io::Error::other("remote copy not supported"));
     }
     crate::copy::copy_atomic_progress(Path::new(src), Path::new(dst), progress)
-}
-
-pub fn write_bytes(path: &str, data: &[u8]) -> io::Result<()> {
-    match scheme(path) {
-        Scheme::Fs => {
-            if let Some(dir) = Path::new(path).parent() {
-                fs::create_dir_all(dir)?;
-            }
-            let mut f = fs::File::create(path)?;
-            f.write_all(data)
-        }
-        _ => write_text(path, &String::from_utf8_lossy(data)),
-    }
-}
-
-pub fn read_bytes(path: &str) -> io::Result<Vec<u8>> {
-    match scheme(path) {
-        Scheme::Fs => fs::read(path),
-        Scheme::Adb => Ok(adb_read(path)?.into_bytes()),
-        Scheme::Mtp => Err(io::Error::other("mtp")),
-        Scheme::Zune => Err(io::Error::other(ZUNE_NO_FILES)),
-    }
 }
 
 #[cfg(test)]
