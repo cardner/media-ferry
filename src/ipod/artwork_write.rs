@@ -873,13 +873,7 @@ pub fn write_artwork_db(root: &Path, data: &[u8]) -> std::io::Result<()> {
     if path.is_file() {
         fs::copy(&path, dir.join("ArtworkDB.prev"))?;
     }
-    let tmp = dir.join("ArtworkDB.walkman-sync-new");
-    {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(data)?;
-        f.sync_all()?;
-    }
-    fs::rename(&tmp, &path)
+    crate::util::atomic::write(&path, data)
 }
 
 #[cfg(test)]

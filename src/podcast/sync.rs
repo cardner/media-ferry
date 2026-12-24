@@ -32,6 +32,7 @@ use super::{art, download, now, refresh, short_hash, Episode, OnPlayer};
 use crate::catalog::Catalog;
 use crate::ipod::{build, tagcache, Firmware};
 use crate::sync::AppConfig;
+use crate::util::atomic;
 use crate::walkman::human_size;
 
 mod zune;
@@ -603,10 +604,7 @@ impl Job {
                 continue;
             }
             if let Some(bytes) = art::jpeg(&podcast.image, COVER_SIDE) {
-                let partial = dir.join("cover.partial");
-                let _ = fs::create_dir_all(&dir)
-                    .and_then(|()| fs::write(&partial, bytes))
-                    .and_then(|()| fs::rename(&partial, &cover));
+                let _ = fs::create_dir_all(&dir).and_then(|()| atomic::write(&cover, &bytes));
             }
         }
     }

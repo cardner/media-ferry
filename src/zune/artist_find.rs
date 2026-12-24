@@ -6,8 +6,9 @@
 //! naming the sites asked, and is looked up again after [`AGAIN`], or once
 //! there is a key for a site not asked before.
 
+use crate::util::atomic;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 const AGAIN: Duration = Duration::from_secs(30 * 24 * 3600);
@@ -141,7 +142,7 @@ impl Finder {
                 Some(jpeg) => {
                     out.downloaded += 1;
                     let _ = std::fs::remove_file(&none);
-                    save(&self.dir.join(format!("{id}.jpg")), &jpeg)
+                    atomic::write(&self.dir.join(format!("{id}.jpg")), &jpeg)
                 }
                 None => {
                     out.none += 1;
@@ -150,7 +151,7 @@ impl Finder {
                     } else {
                         "theaudiodb"
                     };
-                    save(&none, asked.as_bytes())
+                    atomic::write(&none, asked.as_bytes())
                 }
             };
             if let Err(e) = saved {
@@ -160,13 +161,6 @@ impl Finder {
         }
         out
     }
-}
-
-/// Written whole or not at all.
-fn save(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let part = path.with_extension("part");
-    std::fs::write(&part, bytes)?;
-    std::fs::rename(&part, path)
 }
 
 fn fanart(id: &str, key: &str, get: Get) -> Result<Option<Vec<u8>>, Failure> {

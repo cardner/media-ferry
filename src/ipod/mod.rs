@@ -31,11 +31,11 @@ pub mod tags;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use unicode_normalization::UnicodeNormalization;
 
+use crate::util::atomic;
 use build::{apply_tracks, track_from_tags, Rng, Track};
 use cache::{now, Cache, ContentKey, Row};
 use chunk::ITunesDb;
@@ -687,16 +687,6 @@ pub fn read_playlists(
         }
     }
     found_any.then_some(result)
-}
-
-fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("media-ferry-new");
-    {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(data)?;
-        f.sync_all()?;
-    }
-    fs::rename(&tmp, path)
 }
 
 const REMOTE_SEEN_META: &str = "remote_newest_listen";
@@ -1490,7 +1480,7 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
             return out.fail(format!("write ArtworkDB: {e}"));
         }
     }
-    if let Err(e) = write_atomic(&db_path, &signed) {
+    if let Err(e) = atomic::write(&db_path, &signed) {
         return out.fail(format!("write {}: {e}", db_path.display()));
     }
     if pc_path.exists() {
@@ -1505,7 +1495,8 @@ pub fn sync_db(root: &Path, opts: &Options, progress: &mut dyn FnMut(&str, u64, 
             .map(|db| db.tracks().iter().map(|m| m.get_u32(0x10)).collect())
             .unwrap_or_default();
         for f in &otg_files {
-            if let Err(e) = write_atomic(&f.path, &f.remapped(&new_ids, |id| podcasts.id_now(id))) {
+            if let Err(e) = atomic::write(&f.path, &f.remapped(&new_ids, |id| podcasts.id_now(id)))
+            {
                 out.log(format!(
                     "On-The-Go: could not update {}: {e}",
                     f.path.display()

@@ -122,16 +122,8 @@ impl Cache {
 
     fn save(&self) -> Result<()> {
         let bytes = std::fs::read(&self.local)?;
-        let tmp = self.device.with_extension("sqlite-new");
-        // synced through the handle that wrote it: Windows refuses a read-only one
-        std::fs::File::create(&tmp)
-            .and_then(|mut f| {
-                std::io::Write::write_all(&mut f, &bytes)?;
-                f.sync_all()
-            })
-            .and_then(|_| std::fs::rename(&tmp, &self.device))
-            .with_context(|| format!("saving the iPod cache to {}", self.device.display()))?;
-        Ok(())
+        crate::util::atomic::write(&self.device, &bytes)
+            .with_context(|| format!("saving the iPod cache to {}", self.device.display()))
     }
 
     /// The open connection, for other tables kept in the same file (artwork).

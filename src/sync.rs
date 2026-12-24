@@ -9,6 +9,7 @@ use crate::credentials::Credentials;
 use crate::manifest::Manifest;
 use crate::storage;
 use crate::target::{self, Guard};
+use crate::util::atomic;
 use crate::walkman::{self, DetectedDevice, SyncSettings};
 
 const MANAGED_PLAYLISTS: &[&str] = &["liked songs.m3u8", "liked songs.m3u"];
@@ -2533,15 +2534,8 @@ pub fn fix_ipod_playlist_paths(root: &Path, folder: &str) -> usize {
                 })
                 .collect();
             if dirty {
-                let tmp = file.with_extension("media-ferry-new");
-                if fs::write(&tmp, lines.join("\n"))
-                    .and_then(|_| fs::rename(&tmp, &file))
-                    .is_ok()
-                {
-                    changed += 1;
-                } else {
-                    let _ = fs::remove_file(&tmp);
-                }
+                let written = atomic::write(&file, lines.join("\n").as_bytes());
+                changed += usize::from(written.is_ok());
             }
         }
     }

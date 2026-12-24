@@ -40,6 +40,7 @@ pub mod trace;
 pub mod tui;
 mod ui;
 pub mod update;
+mod util;
 pub mod walkman;
 pub mod welcome;
 pub mod zune;

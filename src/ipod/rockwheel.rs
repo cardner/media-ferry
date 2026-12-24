@@ -319,19 +319,7 @@ fn rewrite_file(src: &Path, dst: &Path, map: &dyn Fn(&str) -> Option<String>) ->
             }
         })
         .collect();
-    if !dirty {
-        return false;
-    }
-    let tmp = dst.with_extension("media-ferry-new");
-    if fs::write(&tmp, lines.join("\n"))
-        .and_then(|_| fs::rename(&tmp, dst))
-        .is_ok()
-    {
-        true
-    } else {
-        let _ = fs::remove_file(&tmp);
-        false
-    }
+    dirty && crate::util::atomic::write(dst, lines.join("\n").as_bytes()).is_ok()
 }
 
 fn remove_sidecar(file: &Path) {
