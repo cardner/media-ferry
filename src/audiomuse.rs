@@ -1,5 +1,7 @@
 //! AudioMuse mixes + Channels scores for Cinder.
 
+use std::time::{Duration, Instant};
+
 use serde_json::Value;
 
 use crate::storage;
@@ -15,6 +17,8 @@ const ENERGY_MAX: f64 = 0.15;
 const MOOD_FLOOR: f64 = 0.05;
 const PAGE_LIMIT: u32 = 500;
 const USER_AGENT: &str = "sony-sync/audiomuse (+walkman)";
+/// The longest one request may take, from connecting to the answer's end.
+const TIME_LIMIT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug, Default)]
 pub struct Track {
@@ -365,14 +369,25 @@ fn render_scores(scores: &[Score]) -> String {
 }
 
 fn fetch(url: &str, token: &str) -> Result<String, String> {
-    let mut req = ureq::get(url).set("User-Agent", USER_AGENT);
+    fetch_within(TIME_LIMIT, url, token)
+}
+
+fn fetch_within(limit: Duration, url: &str, token: &str) -> Result<String, String> {
+    let mut req = ureq::get(url).timeout(limit).set("User-Agent", USER_AGENT);
     if !token.is_empty() {
         req = req.set("Authorization", &format!("Bearer {token}"));
     }
-    req.call()
-        .map_err(|e| e.to_string())?
-        .into_string()
-        .map_err(|e| e.to_string())
+    let began = Instant::now();
+    let answer = match req.call() {
+        Ok(answer) => answer.into_string().map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
+    };
+    // a socket's timer can go off a few milliseconds early
+    let spent = began.elapsed() + Duration::from_millis(50);
+    answer.map_err(|e| match spent >= limit {
+        true => format!("the server gave no full answer within {limit:?}"),
+        false => e,
+    })
 }
 
 /// AudioMuse may need none.
@@ -690,7 +705,82 @@ pub fn preview_rows(result: &PullResult) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::thread;
+
     use super::*;
+
+    /// An AudioMuse on localhost that takes one request and answers it with
+    /// `parts`, `pause` apart, then keeps the line open without a word.
+    /// Returns its address and the request it got.
+    fn server(parts: Vec<&'static str>, pause: Duration) -> (String, mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/api/playlists", listener.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = conn.read(&mut buf).unwrap();
+            let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+            for part in parts {
+                if conn.write_all(part.as_bytes()).is_err() {
+                    return; // the app hung up
+                }
+                thread::sleep(pause);
+            }
+            let _ = conn.read(&mut buf); // until the app hangs up
+        });
+        (url, rx)
+    }
+
+    const HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n";
+
+    /// What `fetch_within` says of a server; fails if it is still waiting
+    /// long after its limit.
+    fn asked(limit: Duration, url: String) -> Result<String, String> {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || tx.send(fetch_within(limit, &url, "")));
+        rx.recv_timeout(Duration::from_secs(20))
+            .expect("still waiting for the server")
+    }
+
+    #[test]
+    fn a_server_that_stalls_is_given_up_on() {
+        let limit = Duration::from_millis(300);
+        let mut trickle = vec![HEAD];
+        trickle.extend([" "; 1000]);
+        for (what, parts) in [
+            ("says nothing", vec![]),
+            ("stops half way", vec![HEAD, "{"]),
+            ("never stops trickling", trickle),
+        ] {
+            let (url, _request) = server(parts, Duration::from_millis(40));
+            assert_eq!(
+                asked(limit, url),
+                Err("the server gave no full answer within 300ms".into()),
+                "a server that {what}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_slow_answer_within_the_limit_is_taken() {
+        let parts = vec!["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n", "{", "}"];
+        let (url, request) = server(parts, Duration::from_millis(100));
+        assert_eq!(fetch(&url, "key"), Ok("{}".into()));
+        let request = request.recv().unwrap();
+        assert!(request.contains("Authorization: Bearer key"), "{request}");
+    }
+
+    #[test]
+    fn other_failures_keep_their_own_words() {
+        let refused = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n";
+        let (url, _request) = server(vec![refused], Duration::ZERO);
+        let said = asked(Duration::from_secs(10), url).unwrap_err();
+        assert!(said.contains("401"), "{said}");
+    }
 
     #[test]
     fn grouped_servers_become_separate_mixes() {
