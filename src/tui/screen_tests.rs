@@ -2,12 +2,20 @@
 //! (`crate::ui::snapshot`). Choose music and Podcasts have theirs beside
 //! their own code.
 
+use super::confirm::ConfirmAction;
 use super::*;
+use crate::settings::{Account, Choice, Info, PromptKind, SettingId};
+use std::collections::{BTreeMap, HashMap};
+
+use super::preview::{shrink_note, PreviewRow};
+use super::task::{ProgressUnit, TaskKind};
 use crate::credentials::Credentials;
-use crate::likes::{SinkPlan, SourceView, TrackMeta};
+use crate::likes::{self, SinkPlan, SourceView, TrackMeta};
 use crate::selection::{Mode, Rule, Selection};
 use crate::sync::{AlbumChange, Changes, DeviceScan, FileEntry, LibraryPlan, PlanDiff};
 use crate::ui::snapshot::{check, LARGE, SMALL};
+use crate::util::clock;
+use crate::walkman::DetectedDevice;
 use crate::walkman::{DeviceProfile, SyncSettings, KIND_CINDER, KIND_IPOD, KIND_STOCK};
 
 const INTERNAL: &str = "/Volumes/WALKMAN/MUSIC";
@@ -214,7 +222,7 @@ fn likes_plan() -> likes::Plan {
 fn screens_look_dashboard() {
     let _clock = clock::stop();
     let mut app = previewed();
-    app.likes_plan = Some(likes_plan());
+    app.likes.plan = Some(likes_plan());
     app.scrobble_note = "42 plays to send".into();
     app.scrobble_pending = 42;
     app.config.credentials.listenbrainz_token = "x".into();
@@ -252,8 +260,8 @@ fn screens_look_preview() {
         "Remove 412 of 3400 files (13% of the player's music)?",
         ConfirmAction::SyncLarge,
     );
-    app.confirm_note = shrink_note(true);
-    app.confirm_buf = "ye".into();
+    app.confirm.note = shrink_note(true);
+    app.confirm.typed = "ye".into();
     both("confirm-large-removal", &app);
 }
 
@@ -266,11 +274,20 @@ fn screens_look_settings() {
     // what this computer says of itself
     let loaded = app.page.loaded.as_mut().unwrap();
     for (id, value) in [
-        ("version", "0.0.0 · installed"),
-        ("data_folder", "/Users/demo/Media Ferry"),
-        ("creds_file", "/Users/demo/Media Ferry/credentials.json"),
-        ("source_dir", "/Volumes/MEDIA/Music"),
-        ("playlist_dir", "/Volumes/MEDIA/Playlists"),
+        (SettingId::Info(Info::Version), "0.0.0 · installed"),
+        (SettingId::Info(Info::DataFolder), "/Users/demo/Media Ferry"),
+        (
+            SettingId::Info(Info::CredentialsFile),
+            "/Users/demo/Media Ferry/credentials.json",
+        ),
+        (
+            SettingId::Typed(PromptKind::MusicFolder),
+            "/Volumes/MEDIA/Music",
+        ),
+        (
+            SettingId::Typed(PromptKind::PlaylistFolder),
+            "/Volumes/MEDIA/Playlists",
+        ),
     ] {
         loaded.values.insert(id, value.into());
     }
@@ -289,7 +306,10 @@ fn screens_look_settings() {
         );
         both(name, &app);
     }
-    let row = settings::ROWS.iter().find(|r| r.id == "dest").unwrap();
+    let row = settings::ROWS
+        .iter()
+        .find(|r| r.id == SettingId::Choice(Choice::Destination))
+        .unwrap();
     app.page.choose(row, "sd");
     small("settings-list", &app);
 }
@@ -313,7 +333,7 @@ fn screens_look_text_and_likes() {
         .to_vec(),
     );
     both("text", &app);
-    app.likes_plan = Some(likes_plan());
+    app.likes.plan = Some(likes_plan());
     app.screen = Screen::Likes;
     both("likes", &app);
 }
@@ -368,24 +388,24 @@ fn screens_look_questions() {
     let _clock = clock::stop();
     let mut app = app();
     app.screen = Screen::Prompt;
-    app.prompt_label = "Music library folder".into();
-    app.prompt_kind = "source_dir".into();
-    app.prompt_buf = "/Volumes/MEDIA/音楽/Library".into();
-    app.prompt_cursor = 15;
+    app.prompt.label = "Music library folder".into();
+    app.prompt.kind = PromptKind::MusicFolder;
+    app.prompt.typed = "/Volumes/MEDIA/音楽/Library".into();
+    app.prompt.cursor = 15;
     small("prompt", &app);
     // longer than the field: the end, where the caret is, stays in view
-    app.prompt_buf =
+    app.prompt.typed =
         "/Volumes/MEDIA/Music/Lossless/Bought on Bandcamp/2026/Aurora Vale/Night Ferry".into();
-    app.prompt_cursor = app.prompt_buf.chars().count();
+    app.prompt.cursor = app.prompt.typed.chars().count();
     small("prompt-long", &app);
-    app.prompt_buf = "/Volumes/MEDIA/音楽/Library".into();
-    app.prompt_kind = "lb_token".into();
-    app.prompt_cursor = app.prompt_buf.chars().count();
+    app.prompt.typed = "/Volumes/MEDIA/音楽/Library".into();
+    app.prompt.kind = PromptKind::Account(Account::ListenBrainzToken);
+    app.prompt.cursor = app.prompt.typed.chars().count();
     small("prompt-secret", &app);
     app.screen = Screen::Dashboard;
     app.ask("Eject Night Walkman now?", ConfirmAction::Eject);
     small("confirm", &app);
-    app.confirm_note = "The podcasts it plays are marked first. Do not unplug it before the message that it is safe, or the last files may be lost.".into();
+    app.confirm.note = "The podcasts it plays are marked first. Do not unplug it before the message that it is safe, or the last files may be lost.".into();
     both("confirm-note", &app);
 }
 
@@ -397,7 +417,7 @@ fn screens_look_progress() {
     app.screen = Screen::Loading;
     let ago = |secs: u64| Some(clock.now - Duration::from_secs(secs));
     let started = Progress {
-        title: "Scanning".into(),
+        kind: TaskKind::Other("Scanning"),
         message: "Detecting Walkman...".into(),
         started: ago(3),
         ..Progress::default()
@@ -407,7 +427,7 @@ fn screens_look_progress() {
 
     // a copy with the space it takes on the player
     let copying = Progress {
-        title: "Syncing".into(),
+        kind: TaskKind::Sync,
         message: "Copying playlists".into(),
         lines: vec![
             "Plan: 13 to copy, 41 to remove".into(),
@@ -438,7 +458,7 @@ fn screens_look_progress() {
     small("progress-overflow", &app);
 
     *app.progress.lock().unwrap() = Progress {
-        title: "Indexing library".into(),
+        kind: TaskKind::IndexLibrary,
         message: "library: Aurora Vale/Night Ferry".into(),
         done: 12,
         total: 400,

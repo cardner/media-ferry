@@ -1272,31 +1272,6 @@ fn has_named_marker(path: &str, names: &[&str]) -> bool {
     false
 }
 
-pub fn canonical_device_kind(raw: &str) -> Option<&'static str> {
-    let folded = raw.trim().to_ascii_lowercase().replace(' ', "-");
-    match folded.as_str() {
-        "cinder" => Some(KIND_CINDER),
-        "android" | "android-walkman" | "zx500" | "a100" => Some(KIND_ANDROID),
-        "stock" | "wm1a" => Some(KIND_STOCK),
-        "ipod" | "ipod-classic" => Some(KIND_IPOD),
-        "zune" | "zune-hd" | "zune-classic" | "zune-30" | "zune-80" | "zune-120" => Some(KIND_ZUNE),
-        _ if canonical_ipod_firmware(&folded).is_some() => Some(KIND_IPOD),
-        _ => None,
-    }
-}
-
-/// An iPod sub-type typed where a device kind goes: `rockwheel`,
-/// `ipod-rockwheel`, `rockbox`, `repriseos`, `ipod-stock` -> the
-/// `ipod_firmware` value. Plain `stock` stays the stock Walkman.
-pub fn canonical_ipod_firmware(raw: &str) -> Option<&'static str> {
-    let folded = raw.trim().to_ascii_lowercase().replace([' ', '_'], "-");
-    let sub = folded.strip_prefix("ipod-").unwrap_or(&folded);
-    if sub == "stock" && !folded.starts_with("ipod-") {
-        return None;
-    }
-    crate::ipod::Firmware::parse_setting(sub).map(|f| f.name())
-}
-
 pub fn stock_m3u_name(name: &str) -> String {
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".m3u8") {
@@ -2575,14 +2550,6 @@ mod kind_tests {
         let music = root.join("Music").to_string_lossy().into_owned();
         assert!(has_walkman_marker(&music));
         assert_eq!(evident_device_kind(&music, ""), Some(KIND_IPOD));
-        assert_eq!(canonical_device_kind("Rockbox"), Some(KIND_IPOD));
-        assert_eq!(canonical_device_kind("RockWheel"), Some(KIND_IPOD));
-        assert_eq!(canonical_device_kind("ipod-stock"), Some(KIND_IPOD));
-        assert_eq!(canonical_device_kind("stock"), Some(KIND_STOCK));
-        assert_eq!(canonical_ipod_firmware("stock"), None);
-        assert_eq!(canonical_ipod_firmware("iPod stock"), Some("stock"));
-        assert_eq!(canonical_ipod_firmware("rockwheel"), Some("rockwheel"));
-        assert_eq!(canonical_ipod_firmware("ipod"), None);
         let mut settings = SyncSettings::default();
         bind_live_device(&mut settings, &music, "", KIND_IPOD);
         assert_eq!(settings.device_kind(), KIND_IPOD);

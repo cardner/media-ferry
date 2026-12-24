@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::Progress;
+use super::task::Progress;
 use crate::storage;
 
 /// How often the thread looks whether it is time to ask again.

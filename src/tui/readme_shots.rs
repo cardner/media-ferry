@@ -7,7 +7,9 @@
 //! Ignored by `cargo test`; the script runs it with `SONY_SYNC_ROOT`,
 //! `SONY_SYNC_CATALOG`, `SONY_SYNC_CREDENTIALS` and `README_SHOTS_OUT` set.
 
-use super::{App, ProgressUnit, Screen};
+use super::task::{ProgressUnit, TaskKind};
+use super::{App, Screen};
+use crate::settings::{Job, SettingId};
 use crate::walkman::{DetectedDevice, KIND_IPOD, KIND_STOCK};
 use ratatui::backend::TestBackend;
 use ratatui::style::{Color, Modifier};
@@ -46,13 +48,13 @@ fn shot(app: &mut App, name: &str) {
     let app = &*app;
     let out = std::env::var("README_SHOTS_OUT").expect("README_SHOTS_OUT");
     let mut terminal = Terminal::new(TestBackend::new(W, H)).unwrap();
-    super::PLACEMENTS.with_borrow_mut(Vec::clear);
+    super::pictures::PLACEMENTS.with_borrow_mut(Vec::clear);
     terminal.draw(|f| super::draw(f, app)).unwrap();
     let buf = terminal.backend().buffer();
     let (cw, ch) = (9, 20);
     // Player pictures, laid over their cells the way iTerm2 shows them.
     let mut pictures = String::new();
-    for (p, kind, connected) in super::PLACEMENTS.take() {
+    for (p, kind, connected) in super::pictures::PLACEMENTS.take() {
         let png = crate::sprites::png(&kind, connected);
         let mut b64 = Vec::new();
         crate::termimg::base64(&mut b64, &png);
@@ -176,14 +178,14 @@ fn readme_shots() {
     shot(&mut app, "choose-music");
 
     // Settings.
-    app.page.go_to("selection");
+    app.page.go_to(SettingId::Job(Job::ChooseMusic));
     app.open_settings();
     app.load_settings();
     shot(&mut app, "settings");
 
     // A sync under way.
     let mut app = scanned();
-    app.begin("Syncing");
+    app.begin(TaskKind::Sync);
     // Overgrown is mid-copy: two tracks landed, the third half there.
     let album = "Static Gardens/Overgrown";
     let tracks = [
@@ -200,19 +202,19 @@ fn readme_shots() {
     app.progress.lock().unwrap().copy_plan =
         std::sync::Arc::new(crate::rain::CopyPlan::from_files(files));
     let file = format!("+ {album}/03 Feedback Flowers.mp3");
-    super::note(
+    super::task::note(
         &app.progress,
         &format!("+ {album}/01 Weeds.mp3"),
         67 << 20,
         150 << 20,
     );
-    super::note(
+    super::task::note(
         &app.progress,
         &format!("+ {album}/02 Bloom.mp3"),
         77 << 20,
         150 << 20,
     );
-    super::note(&app.progress, &file, 87 << 20, 150 << 20);
+    super::task::note(&app.progress, &file, 87 << 20, 150 << 20);
     {
         let mut p = app.progress.lock().unwrap();
         p.message = file.clone();
@@ -237,8 +239,8 @@ fn readme_shots() {
     shot(&mut app, "syncing");
 
     // Devices, with the player pictures a terminal like iTerm2 shows.
-    super::IMAGE_PROTOCOL.set(Some(crate::termimg::Protocol::Iterm));
-    super::CELL_ASPECT.set(9.0 / 20.0);
+    super::pictures::IMAGE_PROTOCOL.set(Some(crate::termimg::Protocol::Iterm));
+    super::pictures::CELL_ASPECT.set(9.0 / 20.0);
 
     // Devices: two plugged in, one saved.
     let mut app = scanned();
@@ -266,7 +268,7 @@ fn readme_shots() {
     ];
     app.screen = Screen::Devices;
     shot(&mut app, "devices");
-    super::IMAGE_PROTOCOL.set(None);
+    super::pictures::IMAGE_PROTOCOL.set(None);
 
     gifs(&app);
 }
@@ -364,7 +366,7 @@ fn gifs(app: &App) {
                 };
                 crate::rain::frame(&second, Some(&first), Some(landing), j * 70, 12)
             };
-            super::ArtView {
+            super::progress::ArtView {
                 raster: Some(&shown),
             }
             .render(buf.area, buf);
