@@ -3,7 +3,7 @@
 │ Internal  █████████████░░░  50.00 GB ││ No changes yet                       │
 │ SD card   ███████████████░  123.00 G ││ Music     whole library   4 choose   │
 │ Source    0 B   0 albums             ││ Preview with  2  or choose music wit │
-│ Excluded  1 album(s)                 ││                                      │
+│ Excluded  1 album                    ││                                      │
 │ Library index never · Walkman index  ││                                      │
 │ SD leftover will be cleared          ││                                      │
 └───┌ Confirm ─────────────────────────────────────────────────────────────┐───┘

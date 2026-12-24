@@ -21,6 +21,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
+use unicode_width::UnicodeWidthStr;
 
 use crate::catalog::{self, Catalog, FileRow};
 use crate::playlists::{Hidden, Origin, RemoteCache};
@@ -28,6 +29,7 @@ use crate::selection::{self, LibraryPlaylist, Mode, Rule, Selection};
 use crate::storage;
 use crate::sync::{self, AppConfig, FileEntry, ScanReport};
 use crate::theme;
+use crate::ui::text::{noun, pad, pad_left, plural};
 use crate::walkman::human_size;
 
 // The shared palette (`theme.rs`).
@@ -1432,26 +1434,6 @@ fn box_for(chosen: usize, total: usize, mode: Mode) -> (&'static str, Color) {
     }
 }
 
-fn pad(s: &str, w: usize) -> String {
-    let n = s.chars().count();
-    if n > w {
-        let mut t: String = s.chars().take(w.saturating_sub(1)).collect();
-        t.push('…');
-        t
-    } else {
-        format!("{s}{}", " ".repeat(w - n))
-    }
-}
-
-fn rpad(s: &str, w: usize) -> String {
-    let n = s.chars().count();
-    if n >= w {
-        s.chars().take(w).collect()
-    } else {
-        format!("{}{s}", " ".repeat(w - n))
-    }
-}
-
 struct RowText {
     box_: (&'static str, Color),
     name: String,
@@ -1506,8 +1488,8 @@ impl Picker {
                     name: self.tree.artists[a].folder.clone(),
                     name_color: Color::Reset,
                     detail: format!(
-                        "{albums} album{}{}",
-                        if albums == 1 { "" } else { "s" },
+                        "{}{}",
+                        plural(albums, "album"),
                         if n > 0 && n < total {
                             format!(" · {n} chosen")
                         } else {
@@ -1652,10 +1634,7 @@ impl Picker {
                     let (shown, dupes, thin, dimmed) = self.playlist_counts();
                     let mut hidden = Vec::new();
                     if dupes > 0 {
-                        hidden.push(format!(
-                            "{dupes} duplicate{}",
-                            if dupes == 1 { "" } else { "s" }
-                        ));
+                        hidden.push(plural(dupes, "duplicate"));
                     }
                     if thin > 0 {
                         hidden.push(format!(
@@ -1843,7 +1822,7 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
         let n = p.items().len();
         frame.render_widget(
             Paragraph::new(Span::styled(
-                format!("{n} match{} ", if n == 1 { "" } else { "es" }),
+                format!("{} ", plural(n, "match")),
                 Style::default().fg(DIM),
             ))
             .alignment(ratatui::layout::Alignment::Right),
@@ -1878,9 +1857,9 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
         } else {
             String::new()
         },
-        rpad("tracks", w_count),
-        rpad("size", w_size),
-        rpad("on player", w_dev)
+        pad_left("tracks", w_count),
+        pad_left("size", w_size),
+        pad_left("on player", w_dev)
     );
     frame.render_widget(
         Paragraph::new(Span::styled(head, Style::default().fg(DIM))),
@@ -1947,9 +1926,12 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
         if w_detail > 0 {
             spans.push(Span::styled(pad(&r.detail, w_detail), base.fg(DIM)));
         }
-        spans.push(Span::styled(rpad(&r.count, w_count), base.fg(DIM)));
-        spans.push(Span::styled(rpad(&r.size, w_size), base));
-        spans.push(Span::styled(rpad(&r.device.0, w_dev), base.fg(r.device.1)));
+        spans.push(Span::styled(pad_left(&r.count, w_count), base.fg(DIM)));
+        spans.push(Span::styled(pad_left(&r.size, w_size), base));
+        spans.push(Span::styled(
+            pad_left(&r.device.0, w_dev),
+            base.fg(r.device.1),
+        ));
         lines.push(Line::from(spans));
     }
     frame.render_widget(Paragraph::new(lines), parts[3]);
@@ -1968,7 +1950,7 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
                 p.chosen_tracks().to_string(),
                 Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
             ),
-            Span::raw(" tracks · "),
+            Span::raw(format!(" {} · ", noun(p.chosen_tracks(), "track"))),
             Span::styled(
                 human_size(sel),
                 Style::default().add_modifier(Modifier::BOLD),
@@ -2060,7 +2042,7 @@ pub fn draw(frame: &mut Frame, area: Rect, p: &Picker) {
         }
         let width = |v: &[(&str, &str, i32)]| {
             v.iter()
-                .map(|(k, l, _)| k.chars().count() + l.chars().count() + 6)
+                .map(|(k, l, _)| k.width() + l.width() + 6)
                 .sum::<usize>()
         };
         while width(&all) > rows[5].width as usize {
@@ -2260,11 +2242,7 @@ fn draw_rules(frame: &mut Frame, area: Rect, p: &Picker) {
                 ("!", "matches nothing — moved or deleted?".to_string(), RED)
             } else {
                 let n = counts.get(rule).copied().unwrap_or(0);
-                (
-                    sign,
-                    format!("{n} track{}", if n == 1 { "" } else { "s" }),
-                    theme::MUTED,
-                )
+                (sign, plural(n, "track"), theme::MUTED)
             };
             lines.push(Line::from(vec![
                 Span::styled(

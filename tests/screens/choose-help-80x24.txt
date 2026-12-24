@@ -7,7 +7,7 @@
 │   │  x   exclude (overrides a broader choice)                            │er │
 │▸ [│  esc   clear the marks, then back to the menu                        │+2 │
 │  [│  ⏎ → l   open the next level                                         │−1 │
-│  [│  ← ⌫ h   up one level                                                │   │
+│  [│  ← ⌫ h   up one level                                                │+1 │
 │   │  tab ⇧tab  1–4   switch view                                         │   │
 │   │  /   filter (⏎ back to the list, esc clears)                         │   │
 │   │    genre: year: artist:   filter by tag: /genre:jazz year:195        │   │
@@ -33,7 +33,7 @@ styles, where not on cap
  6: 0 line on ink, 4 amber, 7 amber bold, 11 text, 75 amber, 76 group on ink, 79 line on ink
  7: 0 line on ink, 1 amber bold on cursor, 3 yellow bold on cursor, 4 amber, 7 amber bold, 13 text, 75 amber, 76 green on cursor, 78 on ink, 79 line on ink
  8: 0 line on ink, 1 plain, 3 faint bold, 4 amber, 7 amber bold, 15 text, 75 amber, 76 red, 78 on ink, 79 line on ink
- 9: 0 line on ink, 1 plain, 3 amber bold, 4 amber, 7 amber bold, 15 text, 75 amber, 76 plain, 79 line on ink
+ 9: 0 line on ink, 1 plain, 3 amber bold, 4 amber, 7 amber bold, 15 text, 75 amber, 76 green, 78 on ink, 79 line on ink
 10: 0 line on ink, 4 amber, 7 amber bold, 23 text, 75 amber, 76 on ink, 79 line on ink
 11: 0 line on ink, 4 amber, 7 amber bold, 11 text, 75 amber, 76 on ink, 79 line on ink
 12: 0 line on ink, 4 amber, 9 amber bold, 32 text, 75 amber, 76 on ink, 79 line on ink

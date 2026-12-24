@@ -3,13 +3,13 @@
 │ Internal  █████████████░░░  50.00 GB ││ No changes yet                       │
 │ SD card   ███████████████░  123.00 G ││ Music     whole library   4 choose   │
 │ Source    0 B   0 albums             ││ Preview with  2  or choose music wit │
-│ Excluded  1 album(s)                 ││                                      │
-│ Li┌ Confirm ─────────────────────────────────────────────────────────────┐   │
-│ SD│ Eject Night Walkman now?                                             │   │
-└───│                                                                      │───┘
-┌ Me│ The podcasts it plays are marked first. Do not unplug it before the  │───┐
-│  S│ message that it is safe, or the last files may be lost.              │ · │
-│▸  │                                                                      │   │
+│ Excluded  1 album                    ││                                      │
+│ Library index never · Walkman index  ││                                      │
+│ SD┌ Confirm ─────────────────────────────────────────────────────────────┐   │
+└───│ Eject Night Walkman now?                                             │───┘
+┌ Me│                                                                      │───┐
+│  S│ The podcasts it plays are marked first. Do not unplug it before the  │ · │
+│▸  │ message that it is safe, or the last files may be lost.              │   │
 │   │ ┌──────────────────────────────────────────────────────────────────┐ │op │
 │   │ │                                                                  │ │───┘
 │   │ └──────────────────────────────────────────────────────────────────┘ │───┐
@@ -30,12 +30,12 @@ styles, where not on ink
  3: 0 line, 2 text, 12 terminal-red, 30 text, 39 line, 40 amber, 42 text, 68 muted, 79 amber
  4: 0 line, 2 text, 12 text bold, 18 text, 39 line, 40 amber, 42 muted, 55 on cap, 56 amber bold on cap, 58 blank, 59 muted, 79 amber
  5: 0 line, 2 text, 12 muted, 39 line, 40 amber
- 6: 0 line, 2 muted, 4 amber on cap, 6 amber bold on cap, 14 amber on cap, 76 blank, 79 amber
- 7: 0 line, 2 yellow, 4 amber on cap, 6 text on cap, 75 amber on cap, 76 blank, 79 amber
- 8: 0 line, 4 amber on cap, 76 amber
- 9: 0 line, 2 muted, 4 amber on cap, 6 muted on cap, 75 amber on cap, 76 line
+ 6: 0 line, 2 muted, 39 line, 40 amber
+ 7: 0 line, 2 yellow, 4 amber on cap, 6 amber bold on cap, 14 amber on cap, 76 blank, 79 amber
+ 8: 0 line, 4 amber on cap, 6 text on cap, 75 amber on cap, 76 amber
+ 9: 0 line, 2 muted, 4 amber on cap, 76 line
 10: 0 line, 3 group, 4 amber on cap, 6 muted on cap, 75 amber on cap, 76 blank, 77 text, 79 line
-11: 0 line, 1 terminal-black bold on amber, 4 amber on cap, 76 blank, 79 line
+11: 0 line, 1 terminal-black bold on amber, 4 amber on cap, 6 muted on cap, 75 amber on cap, 76 blank, 79 line
 12: 0 line, 4 amber on cap, 6 line, 74 on cap, 75 amber on cap, 76 muted, 79 line
 13: 0 line, 4 amber on cap, 6 line, 7 on amber, 8 blank, 73 line, 74 on cap, 75 amber on cap, 76 line
 14: 0 line, 4 amber on cap, 6 line, 74 on cap, 75 amber on cap, 76 line

@@ -4,7 +4,7 @@
 │ + Aurora Vale/Night Ferry                                         12 tracks   artist Aurora Vale                                         │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Pulled in by playlists  +1 track · 30.0 MB ──────────────────────────────────────────────────────────────────────────────────────────────┐
-│ + 1 track for library playlist “Late”                          from 1 album not chosen                                                   │
+│ + 1 track for library playlist “Late”                            from 1 album not chosen                                                 │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Changed  ~1 track ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ ~ The Copper Quartet/Blue Hours                                     1 track   changed in the library                                     │
@@ -47,7 +47,7 @@ styles, where not on ink
  3: 0 line, 2 green bold, 4 text, 68 muted, 139 line
  4: 0 line
  5: 0 line, 2 amber bold, 45 line
- 6: 0 line, 2 green bold, 4 text, 65 muted, 139 line
+ 6: 0 line, 2 green bold, 4 text, 67 muted, 139 line
  7: 0 line
  8: 0 line, 2 yellow bold, 20 line
  9: 0 line, 2 yellow bold, 4 text, 70 muted, 139 line

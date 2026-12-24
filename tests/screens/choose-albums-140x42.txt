@@ -7,7 +7,7 @@
 │      album                                                                                                   tracks      size  on player │
 │▸ [ ] A record with a very long name that goes on and on ›                     Aurora Vale                         1   12.0 MB            │
 │  [x] Night Ferry ›                                                            Aurora Vale                         2   59.0 MB         +2 │
-│  [ ] Blue Hours 🎷 ›                                                           The Copper Quartet                  1   25.0 MB       ● −1│
+│  [ ] Blue Hours 🎷 ›                                                          The Copper Quartet                  1   25.0 MB       ● −1 │
 │                                                                                                                                          │
 │                                                                                                                                          │
 │                                                                                                                                          │
@@ -50,7 +50,7 @@ styles, where not on ink
  6: 0 line, 7 group, 139 line
  7: 0 line, 1 amber bold on cursor, 3 faint bold on cursor, 7 plain on cursor, 80 group on cursor, 120 text on cursor, 138 blank, 139 line
  8: 0 line, 1 plain, 3 amber bold, 7 plain, 80 group, 120 text, 136 green, 138 blank, 139 line
- 9: 0 line, 1 plain, 3 faint bold, 7 plain, 81 group, 121 text, 135 red, 139 line
+ 9: 0 line, 1 plain, 3 faint bold, 7 plain, 80 group, 120 text, 134 red, 138 blank, 139 line
 10: 0 line
 11: 0 line
 12: 0 line

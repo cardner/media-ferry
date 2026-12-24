@@ -7,7 +7,7 @@
 │      artist                                      tracks      size  on player │
 │▸ [~] Aurora Vale ›                                    3   71.0 MB         +2 │
 │  [ ] The Copper Quartet ›                             1   25.0 MB       ● −1 │
-│  [x] 夜の港 ›                                            1   40.0 MB         │
+│  [x] 夜の港 ›                                         1   40.0 MB         +1 │
 │                                                                              │
 │                                                                              │
 │                                                                              │
@@ -32,7 +32,7 @@ styles, where not on ink
  6: 0 line, 7 group, 79 line
  7: 0 line, 1 amber bold on cursor, 3 yellow bold on cursor, 7 plain on cursor, 56 group on cursor, 60 text on cursor, 76 green on cursor, 78 blank, 79 line
  8: 0 line, 1 plain, 3 faint bold, 7 plain, 56 group, 60 text, 74 red, 78 blank, 79 line
- 9: 0 line, 1 plain, 3 amber bold, 7 plain, 59 group, 63 text, 79 line
+ 9: 0 line, 1 plain, 3 amber bold, 7 plain, 56 group, 60 text, 76 green, 78 blank, 79 line
 10: 0 line
 11: 0 line
 12: 0 line

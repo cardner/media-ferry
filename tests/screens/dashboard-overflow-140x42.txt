@@ -4,7 +4,7 @@
 │ Internal  ████████████████  50.00 GB / 5.00 GB  1840 files  dest   ││ Albums    +2 add   ~1 modify   −2 remove                           │
 │ SD card   ███████████████░  123.00 GB / 128.00 GB  unused          ││ Music     only chosen — 1 artist, 1 album; left out: 1 album   4 c │
 │ Source    212.00 GB   2 albums                                     ││ Podcasts  +1 add   −0 remove · 3 new                               │
-│ Excluded  1 album(s)                                               ││ Files     14 to copy · 42 to remove                                │
+│ Excluded  1 album                                                  ││ Files     14 to copy · 42 to remove                                │
 │ Library index never (0/0 keys) · Walkman index never (0/0) connect ││ Size      11.72 GB of 5.00 GB · net −840.0 MB (+0 albums)          │
 │ SD leftover will be cleared                                        ││ Playlists 1 placed                                                 │
 │                                                                    ││ OVERFLOW short 6.72 GB                                             │
@@ -15,11 +15,11 @@
 │    2  Preview (added / modified / removed)                         ││ Players   3 saved   d choose · c copies music                      │
 │    4  Choose music for this player                                 │└────────────────────────────────────────────────────────────────────┘
 │▸   7  Podcasts for this player                                     │┌ Likes ─────────────────────────────────────────────────────────────┐
-│    r  Refresh the preview                                          ││ Merged    12 liked track(s)                                        │
+│    r  Refresh the preview                                          ││ Merged    12 liked tracks                                          │
 │  Playlists                                                         ││ ok device       9  +3 -1                                           │
 │    3  Playlists (view and pull)                                    ││ ok listenbrainz   12                                               │
 │  Likes & plays                                                     ││ -- musicbee     0                                                  │
-│    5  Likes                                                        ││ Playlist  2 track(s) on the Walkman                                │
+│    5  Likes                                                        ││ Playlist  2 tracks on the Walkman                                  │
 │    6  Upload scrobbles                                             │└────────────────────────────────────────────────────────────────────┘
 │  Player                                                            │┌ Scrobbles ─────────────────────────────────────────────────────────┐
 │    d  Choose player                                                ││ 42 plays to send                                                   │

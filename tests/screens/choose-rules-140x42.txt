@@ -8,11 +8,11 @@
 │ ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── │
 │ Include                                                                                                                                  │
 │ ▸ +     album     Aurora Vale/Night Ferry                                                   2 tracks                                     │
-│   +     artist    夜の港                                                                       1 track                                   │
+│   +     artist    夜の港                                                                    1 track                                      │
 │   !     album     Gone/Away                                                                 matches nothing — moved or deleted?          │
 │                                                                                                                                          │
 │ Exclude                                                                                                                                  │
-│   −     album     The Copper Quartet/Blue Hours 🎷                                           0 tracks                                    │
+│   −     album     The Copper Quartet/Blue Hours 🎷                                          0 tracks                                     │
 │                                                                                                                                          │
 │   ♥     likes     liked songs always on                                                     1 found in the library (L turns it off)      │
 │                                                                                                                                          │
@@ -52,11 +52,11 @@ styles, where not on cap
  7: 0 amber, 2 rule, 139 amber
  8: 0 amber, 2 amber bold, 139 amber
  9: 0 amber, 2 amber bold on cursor, 4 green bold on cursor, 10 text on cursor, 94 muted on cursor, 138 blank, 139 amber
-10: 0 amber, 2 plain, 4 green bold, 10 text, 97 muted, 138 blank, 139 amber
+10: 0 amber, 2 plain, 4 green bold, 10 text, 94 muted, 138 blank, 139 amber
 11: 0 amber, 2 plain, 4 red bold, 10 text, 94 red, 138 blank, 139 amber
 12: 0 amber
 13: 0 amber, 2 amber bold, 139 amber
-14: 0 amber, 2 plain, 4 red bold, 10 text, 95 muted, 138 blank, 139 amber
+14: 0 amber, 2 plain, 4 red bold, 10 text, 94 muted, 138 blank, 139 amber
 15: 0 amber
 16: 0 amber, 4 green, 10 text, 94 muted, 139 amber
 17: 0 amber

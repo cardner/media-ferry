@@ -17,43 +17,13 @@ use super::store::Podcast;
 use super::{now, Episode};
 use crate::termimg::Placement;
 use crate::theme::{self, AMBER, AMBER_SOFT, FAINT, GREEN, GROUP, MUTED, RED, TEXT, YELLOW};
+use crate::ui::text::{cut, noun, pad, pad_left, plural, tail, wrap};
 use crate::walkman::human_size;
 
 /// Narrower than this, one pane at a time.
 pub const TWO_PANES: u16 = 100;
 
 // ---------------------------------------------------------------- text
-
-/// `s` cut or padded to `w` columns, whatever the width of its characters.
-fn pad(s: &str, w: usize) -> String {
-    let have = s.width();
-    if have <= w {
-        return format!("{s}{}", " ".repeat(w - have));
-    }
-    // measured whole: an emoji of several characters is narrower than their sum
-    let mut out = String::new();
-    for c in s.chars() {
-        out.push(c);
-        if out.width() + 1 > w {
-            out.pop();
-            break;
-        }
-    }
-    if out.width() < w {
-        out.push('…');
-    }
-    let used = out.width().min(w);
-    out + &" ".repeat(w - used)
-}
-
-fn rpad(s: &str, w: usize) -> String {
-    let have = s.width();
-    if have > w {
-        pad(s, w)
-    } else {
-        format!("{}{s}", " ".repeat(w - have))
-    }
-}
 
 /// `10 h 54 min`, `47 min`; empty for nothing.
 pub fn hours(secs: u64) -> String {
@@ -121,10 +91,6 @@ fn fg(c: Color) -> Style {
 
 fn bold(c: Color) -> Style {
     fg(c).add_modifier(Modifier::BOLD)
-}
-
-fn plural(n: usize, one: &str) -> String {
-    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
 
 // ---------------------------------------------------------------- screen
@@ -461,21 +427,10 @@ fn draw_about(
 /// The start of `text` on two lines of `w` columns, broken between words.
 fn two_lines(text: &str, w: usize) -> Vec<Line<'static>> {
     let words: Vec<&str> = text.split_whitespace().collect();
-    let mut first = String::new();
-    let mut used = 0;
-    for word in &words {
-        let gap = usize::from(used > 0);
-        if used > 0 && first.width() + gap + word.width() > w {
-            break;
-        }
-        if gap > 0 {
-            first.push(' ');
-        }
-        first.push_str(word);
-        used += 1;
-    }
-    let rest = words[used..].join(" ");
-    vec![Line::raw(pad(&first, w)), Line::raw(pad(&rest, w))]
+    let mut lines = wrap(&words.join(" "), w).into_iter();
+    let first = lines.next().unwrap_or_default();
+    let rest = lines.collect::<Vec<_>>().join(" ");
+    vec![Line::raw(first), Line::raw(cut(&rest, w))]
 }
 
 /// "Chosen: 3 episodes · 2 h 30 min · 120 MB"
@@ -572,7 +527,10 @@ fn draw_podcasts(frame: &mut Frame, area: Rect, s: &PodcastScreen) {
                 lines.push(Line::from(vec![
                     mark,
                     Span::styled(pad("★   New episodes", w.saturating_sub(12)), base.fg(TEXT)),
-                    Span::styled(rpad(&count, 10), base.fg(if n > 0 { GREEN } else { FAINT })),
+                    Span::styled(
+                        pad_left(&count, 10),
+                        base.fg(if n > 0 { GREEN } else { FAINT }),
+                    ),
                 ]));
                 lines.push(Line::from(Span::styled(" ".repeat(w), base)));
             }
@@ -600,7 +558,7 @@ fn draw_podcasts(frame: &mut Frame, area: Rect, s: &PodcastScreen) {
                         pad(&p.title, w.saturating_sub(15)),
                         base.fg(if rule.is_some() { TEXT } else { MUTED }),
                     ),
-                    Span::styled(rpad(&new, 9), base.fg(GREEN)),
+                    Span::styled(pad_left(&new, 9), base.fg(GREEN)),
                 ]));
                 let (detail, detail_color) = if !p.error.is_empty() {
                     (p.error.clone(), RED)
@@ -645,10 +603,7 @@ fn draw_episodes(frame: &mut Frame, area: Rect, s: &PodcastScreen, covers: &mut 
     let here = s.pane == Pane::Episodes;
     let podcast = s.podcast();
     let title = podcast.map_or("New episodes", |p| p.title.as_str());
-    let title = pad(
-        title,
-        title.width().min((area.width as usize).saturating_sub(6)),
-    );
+    let title = cut(title, (area.width as usize).saturating_sub(6));
     let block = theme::panel(&title, if here { AMBER } else { theme::LINE });
     let mut inner = block.inner(area);
     frame.render_widget(block, area);
@@ -710,14 +665,14 @@ fn draw_episodes(frame: &mut Frame, area: Rect, s: &PodcastScreen, covers: &mut 
     let w_title = w.saturating_sub(6 + w_date + w_len + w_played + w_why + w_on);
     let mut head = pad("episode", w_title) + &pad("date", w_date);
     if w_len > 0 {
-        head += &rpad("length ", w_len);
+        head += &pad_left("length ", w_len);
     }
     if w_played > 0 {
         head += &pad("  played", w_played);
     }
     head += &pad(" why", w_why);
     // "on" is short for on the player: ● now, + going on, − coming off
-    head += &rpad("on", w_on);
+    head += &pad_left("on", w_on);
     frame.render_widget(
         Paragraph::new(Span::styled(format!("      {head}"), fg(FAINT))),
         take(&mut inner, 1),
@@ -760,7 +715,7 @@ fn draw_episodes(frame: &mut Frame, area: Rect, s: &PodcastScreen, covers: &mut 
                 0 => String::new(),
                 l => format!("{} min ", (l / 60).max(1)),
             };
-            spans.push(Span::styled(rpad(&len, w_len), base.fg(MUTED)));
+            spans.push(Span::styled(pad_left(&len, w_len), base.fg(MUTED)));
         }
         if w_played > 0 {
             let (text, color) = played(s, e);
@@ -823,7 +778,7 @@ fn on_player(d: Option<&Decision>, base: Style, w: usize) -> Vec<Span<'static>> 
         _ => ("", FAINT),
     };
     vec![Span::styled(
-        rpad(text, w),
+        pad_left(text, w),
         base.fg(color).add_modifier(Modifier::BOLD),
     )]
 }
@@ -902,7 +857,7 @@ fn draw_totals(frame: &mut Frame, [totals, bar, note]: [Rect; 3], s: &PodcastScr
     let mut spans = vec![
         Span::raw(" Chosen "),
         Span::styled(n.to_string(), bold(AMBER)),
-        Span::raw(if n == 1 { " episode" } else { " episodes" }),
+        Span::raw(format!(" {}", noun(n, "episode"))),
     ];
     if n > 0 {
         spans.push(Span::raw(format!(" · {} · ", hours(secs))));
@@ -1167,8 +1122,7 @@ fn draw_unfollow(frame: &mut Frame, area: Rect, title: &str, on_player: bool) {
 
 fn draw_rule(frame: &mut Frame, area: Rect, s: &PodcastScreen, b: &RuleBox) {
     let title = format!("{} on {}", s.title_of(&b.show), s.player.name);
-    let title = pad(&title, title.width().min(66));
-    let inner = popup(frame, area, 76, 18, &title);
+    let inner = popup(frame, area, 76, 18, &cut(&title, 66));
     let w = inner.width as usize;
     let mut lines: Vec<Line> = CHOICES
         .iter()
@@ -1279,10 +1233,7 @@ fn draw_add(frame: &mut Frame, area: Rect, s: &PodcastScreen, b: &AddBox, covers
     let w = inner.width as usize;
     let field = w.saturating_sub(2);
     // the end of a long address is the part being typed
-    let mut shown: String = b.input.clone();
-    while !shown.is_empty() && shown.width() + 1 > field {
-        shown.remove(0);
-    }
+    let shown = tail(&b.input, field.saturating_sub(1));
     let caret = if b.in_list { " " } else { "▏" };
     let mut lines = vec![
         Line::from(Span::styled(
@@ -1408,22 +1359,6 @@ fn draw_add(frame: &mut Frame, area: Rect, s: &PodcastScreen, b: &AddBox, covers
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn text_keeps_its_columns() {
-        for s in [
-            "short",
-            "a much longer title",
-            "日本語のタイトル",
-            "🎅🏻 holiday",
-            "",
-        ] {
-            assert_eq!(pad(s, 9).width(), 9, "{s}");
-            assert_eq!(rpad(s, 9).width(), 9, "{s}");
-        }
-        assert_eq!(pad("a much longer", 7), "a much…");
-        assert_eq!(pad("x", 0), "");
-    }
 
     #[test]
     fn says_times_as_people_do() {

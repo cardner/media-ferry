@@ -6,7 +6,7 @@
 │   ok listenbrainz   12 liked  demo                                           │
 │   -- musicbee      0 liked  not set up                                       │
 │                                                                              │
-│ Merged list: 12 liked track(s)                                               │
+│ Merged list: 12 liked tracks                                                 │
 │   device     +3  -1                                                          │
 │       + Aurora Vale — Song 1                                                 │
 │       + Aurora Vale — Song 2                                                 │

@@ -7,7 +7,7 @@
 │      artist                                      tracks      size  on player │
 │▸ [~] Aurora Vale ›                                    3   71.0 MB         +2 │
 │  [ ] T┌ Leave with unsaved changes? ─────────────────────────────────┐  ● −1 │
-│  [x] 夜 Your choices for this player are not saved yet.              │       │
+│  [x] 夜 Your choices for this player are not saved yet.              │    +1 │
 │       │                                                              │       │
 │       │  s  Save and leave    y  Discard and leave    n  Keep        │       │
 │       │ editing                                                      │       │
@@ -32,7 +32,7 @@ styles, where not on ink
  6: 0 line, 7 group, 79 line
  7: 0 line, 1 amber bold on cursor, 3 yellow bold on cursor, 7 plain on cursor, 56 group on cursor, 60 text on cursor, 76 green on cursor, 78 blank, 79 line
  8: 0 line, 1 plain, 3 faint bold, 7 plain, 8 amber on cap, 10 amber bold on cap, 38 amber on cap, 72 plain, 74 red, 78 blank, 79 line
- 9: 0 line, 1 plain, 3 amber bold, 7 plain, 9 on cap, 10 group on cap, 71 amber on cap, 72 plain, 79 line
+ 9: 0 line, 1 plain, 3 amber bold, 7 plain, 9 on cap, 10 group on cap, 71 amber on cap, 72 plain, 76 green, 78 blank, 79 line
 10: 0 line, 8 amber on cap, 72 blank, 79 line
 11: 0 line, 8 amber on cap, 11 amber bold on cap, 14 text on cap, 32 amber bold on cap, 35 text on cap, 56 amber bold on cap, 59 text on cap, 71 amber on cap, 72 blank, 79 line
 12: 0 line, 8 amber on cap, 10 text on cap, 71 amber on cap, 72 blank, 79 line

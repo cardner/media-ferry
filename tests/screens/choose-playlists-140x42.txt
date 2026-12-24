@@ -6,7 +6,7 @@
 │ /  filter — type to narrow, ⏎ or ↓ back to the list, esc clears                                                                          │
 │      playlist                                                                                                tracks      size  on player │
 │▸ [ ] Late ›                                                                   Library · 1/1 in library            1   31.0 MB            │
-│  [ ] 霧の夜 ›                                                                    Library · 2/3 in library            2   68.0 MB         │
+│  [ ] 霧の夜 ›                                                                 Library · 2/3 in library            2   68.0 MB            │
 │                                                                                                                                          │
 │                                                                                                                                          │
 │                                                                                                                                          │
@@ -49,7 +49,7 @@ styles, where not on ink
  5: 0 line, 1 on cap, 2 amber bold on cap, 4 blank, 5 group, 139 line
  6: 0 line, 7 group, 139 line
  7: 0 line, 1 amber bold on cursor, 3 faint bold on cursor, 7 plain on cursor, 80 group on cursor, 120 text on cursor, 138 blank, 139 line
- 8: 0 line, 1 plain, 3 faint bold, 7 plain, 83 group, 123 text, 139 line
+ 8: 0 line, 1 plain, 3 faint bold, 7 plain, 80 group, 120 text, 138 blank, 139 line
  9: 0 line
 10: 0 line
 11: 0 line

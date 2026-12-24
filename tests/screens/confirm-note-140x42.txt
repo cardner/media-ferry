@@ -4,7 +4,7 @@
 │ Internal  █████████████░░░  50.00 GB / 64.00 GB  dest              ││ No changes yet                                                     │
 │ SD card   ███████████████░  123.00 GB / 128.00 GB  unused          ││ Music     whole library   4 choose                                 │
 │ Source    0 B   0 albums                                           ││ Preview with  2  or choose music with  4                           │
-│ Excluded  1 album(s)                                               ││                                                                    │
+│ Excluded  1 album                                                  ││                                                                    │
 │ Library index never · Walkman index never                          ││                                                                    │
 │ SD leftover will be cleared                                        ││                                                                    │
 └────────────────────────────────────────────────────────────────────┘└────────────────────────────────────────────────────────────────────┘
@@ -13,12 +13,12 @@
 │▸   1  Sync library to the player                                   ││ Max       no limit   s settings                                    │
 │    2  Preview (added / modified / removed)                         ││ Players   3 saved   d choose · c copies music                      │
 │    4  Choose music for this player                                 │└────────────────────────────────────────────────────────────────────┘
-│    7  Podcasts for┌ Confirm ─────────────────────────────────────────────────────────────────────────────────────────┐───────────────────┐
-│    r  Refresh the │ Eject Night Walkman now?                                                                         │                   │
-│  Playlists        │                                                                                                  │                   │
-│    3  Playlists (v│ The podcasts it plays are marked first. Do not unplug it before the message that it is safe, or  │                   │
-│  Likes & plays    │ the last files may be lost.                                                                      │───────────────────┘
-│    5  Likes       │                                                                                                  │───────────────────┐
+│    7  Podcasts for this player                                     │┌ Likes ─────────────────────────────────────────────────────────────┐
+│    r  Refresh the ┌ Confirm ─────────────────────────────────────────────────────────────────────────────────────────┐                   │
+│  Playlists        │ Eject Night Walkman now?                                                                         │                   │
+│    3  Playlists (v│                                                                                                  │                   │
+│  Likes & plays    │ The podcasts it plays are marked first. Do not unplug it before the message that it is safe, or  │───────────────────┘
+│    5  Likes       │ the last files may be lost.                                                                      │───────────────────┐
 │    6  Upload scrob│ ┌──────────────────────────────────────────────────────────────────────────────────────────────┐ │                   │
 │  Player           │ │                                                                                              │ │                   │
 │    d  Choose playe│ └──────────────────────────────────────────────────────────────────────────────────────────────┘ │                   │
@@ -57,12 +57,12 @@ styles, where not on ink
 12: 0 line, 1 terminal-black bold on amber, 69 line, 72 muted, 82 text, 93 muted, 139 line
 13: 0 line, 5 text, 69 line, 72 muted, 82 text, 92 muted, 139 line
 14: 0 line, 5 text, 69 line
-15: 0 line, 5 #585858, 20 amber on cap, 22 amber bold on cap, 30 amber on cap, 120 line
-16: 0 line, 5 text, 20 amber on cap, 22 text on cap, 119 amber on cap, 120 blank, 139 line
-17: 0 line, 3 group, 20 amber on cap, 120 blank, 139 line
-18: 0 line, 5 text, 20 amber on cap, 22 muted on cap, 119 amber on cap, 120 blank, 139 line
+15: 0 line, 5 #585858, 69 line, 72 muted, 78 line
+16: 0 line, 5 text, 20 amber on cap, 22 amber bold on cap, 30 amber on cap, 120 blank, 139 line
+17: 0 line, 3 group, 20 amber on cap, 22 text on cap, 119 amber on cap, 120 blank, 139 line
+18: 0 line, 5 text, 20 amber on cap, 120 blank, 139 line
 19: 0 line, 3 group, 20 amber on cap, 22 muted on cap, 119 amber on cap, 120 line
-20: 0 line, 5 text, 20 amber on cap, 120 line
+20: 0 line, 5 text, 20 amber on cap, 22 muted on cap, 119 amber on cap, 120 line
 21: 0 line, 5 text, 20 amber on cap, 22 line, 118 on cap, 119 amber on cap, 120 blank, 139 line
 22: 0 line, 3 group, 20 amber on cap, 22 line, 23 on amber, 24 blank, 117 line, 118 on cap, 119 amber on cap, 120 blank, 139 line
 23: 0 line, 5 text, 20 amber on cap, 22 line, 118 on cap, 119 amber on cap, 120 blank, 139 line

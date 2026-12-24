@@ -10,9 +10,10 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 use ratatui::Frame;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 use crate::theme::{self, AMBER, CURSOR, FAINT, GREEN, GROUP, LINE, MUTED, TEXT};
+use crate::ui::text::{cut, pad, tail, wrap};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Section {
@@ -535,10 +536,7 @@ fn search_span(page: &Page, room: usize) -> Vec<Span<'static>> {
         return vec![key, Span::styled(" search", Style::default().fg(MUTED))];
     }
     // the end of a long search is the part being typed
-    let mut words = page.query.clone();
-    while words.width() + 2 > room.max(6) {
-        words.remove(0);
-    }
+    let words = tail(&page.query, room.max(6) - 2);
     let mut spans = vec![
         key,
         Span::styled(format!(" {words}"), Style::default().fg(TEXT)),
@@ -575,7 +573,7 @@ fn side_lines(page: &Page, loaded: &Loaded, height: u16) -> Vec<Line<'static>> {
         ]));
         if statuses {
             let color = if status.amber { AMBER } else { MUTED };
-            let text = fit(&status.text, room - 5);
+            let text = cut(&status.text, room - 5);
             lines.push(Line::from(Span::styled(
                 pad(&format!("    {text}"), room),
                 base.fg(color),
@@ -708,7 +706,7 @@ fn row_lines(
     // all of a long value shows while its row is highlighted
     let values = match here {
         true => wrap(&shown, value_w),
-        false => vec![fit(&shown, value_w)],
+        false => vec![cut(&shown, value_w)],
     };
     let mark = if here { "▸ " } else { "  " };
     let label_style = match here {
@@ -718,7 +716,7 @@ fn row_lines(
     let mut lines = Vec::new();
     for (i, v) in values.into_iter().enumerate() {
         let label = if i == 0 {
-            fit(row.label, label_w)
+            cut(row.label, label_w)
         } else {
             String::new()
         };
@@ -775,7 +773,7 @@ fn draw_list(frame: &mut Frame, area: Rect, open: &Choosing) {
         let left = room.saturating_sub(name.width());
         lines.push(Line::from(vec![
             Span::styled(name, base.fg(color)),
-            Span::styled(pad(&fit(note, left), left), base.fg(MUTED)),
+            Span::styled(pad(note, left), base.fg(MUTED)),
         ]));
     }
     lines.push(Line::default());
@@ -785,55 +783,6 @@ fn draw_list(frame: &mut Frame, area: Rect, open: &Choosing) {
     frame.render_widget(Clear, pop);
     frame.render_widget(block, pop);
     frame.render_widget(Paragraph::new(lines), inner);
-}
-
-/// `text` in `width` columns, with `…` where it was cut.
-fn fit(text: &str, width: usize) -> String {
-    if text.width() <= width {
-        return text.to_string();
-    }
-    let mut out = String::new();
-    let mut used = 0;
-    for c in text.chars() {
-        let w = c.width().unwrap_or(0);
-        if used + w + 1 > width {
-            break;
-        }
-        out.push(c);
-        used += w;
-    }
-    out.push('…');
-    out
-}
-
-fn pad(text: &str, width: usize) -> String {
-    let gap = width.saturating_sub(text.width());
-    format!("{text}{}", " ".repeat(gap))
-}
-
-/// Lines of at most `width` columns, broken between words where there are any.
-fn wrap(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(2);
-    let mut lines = vec![String::new()];
-    for word in text.split(' ') {
-        let line = lines.last_mut().expect("never empty");
-        if !line.is_empty() && line.width() + 1 + word.width() <= width {
-            line.push(' ');
-            line.push_str(word);
-            continue;
-        }
-        if !line.is_empty() {
-            lines.push(String::new());
-        }
-        for c in word.chars() {
-            let w = c.width().unwrap_or(0);
-            if lines.last().is_some_and(|l| l.width() + w > width) {
-                lines.push(String::new());
-            }
-            lines.last_mut().expect("never empty").push(c);
-        }
-    }
-    lines
 }
 
 #[cfg(test)]

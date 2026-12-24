@@ -43,6 +43,7 @@ use crate::sprites;
 use crate::storage;
 use crate::sync::{self, AppConfig, ScanReport};
 use crate::theme::{self, keycap};
+use crate::ui::text::{cut, cut_start, pad, pad_left, plural, wrap};
 use crate::update;
 use crate::walkman::{self, DetectedDevice};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -801,8 +802,8 @@ impl App {
             Ok(TaskResult::LibraryCounted(songs, all)) => {
                 self.toast = match (songs, all) {
                     (0, true) => "saved, but there are no songs in that folder".into(),
-                    (n, true) => format!("saved: {n} song(s) found"),
-                    (n, false) => format!("saved: more than {n} song(s) found"),
+                    (n, true) => format!("saved: {} found", plural(n, "song")),
+                    (n, false) => format!("saved: more than {} found", plural(n, "song")),
                 };
                 self.screen = Screen::Settings;
             }
@@ -915,7 +916,7 @@ impl App {
             return;
         }
         let more = if all { "" } else { "more than " };
-        self.toast = format!("{more}{songs} song(s) found");
+        self.toast = format!("{more}{} found", plural(songs, "song"));
         self.screen = Screen::Dashboard;
         self.do_index_library(false);
     }
@@ -948,9 +949,9 @@ impl App {
             sync::missing_scrobble_message(&self.config).into()
         } else {
             format!(
-                "{} log(s) · {} play(s) to upload",
-                files.len(),
-                self.scrobble_pending
+                "{} · {} to upload",
+                plural(files.len(), "log"),
+                plural(self.scrobble_pending, "play")
             )
         };
     }
@@ -1062,8 +1063,8 @@ impl App {
             let plan = session.refresh(&mut status);
             if !result.listenbrainz_failed.is_empty() {
                 logs.push(format!(
-                    "{} ListenBrainz call(s) failed",
-                    result.listenbrainz_failed.len()
+                    "{} failed",
+                    plural(result.listenbrainz_failed.len(), "ListenBrainz call")
                 ));
             }
             TaskResult::LikesLogs {
@@ -1397,7 +1398,7 @@ impl App {
         let mut rows = Vec::new();
         if let Some(plan) = &report.plan {
             for (name, tracks) in &plan.playlist {
-                rows.push(format!("{name}  {} tracks", tracks.len()));
+                rows.push(format!("{name}  {}", plural(tracks.len(), "track")));
             }
         }
         if rows.is_empty() {
@@ -1661,15 +1662,18 @@ impl App {
                     let mut logs = Vec::new();
                     let done = match config.target_refusal() {
                         Some(why) => Err(why),
-                        None => match config.refusal_for(&plan.root.join(&plan.dir).to_string_lossy()) {
-                            Some(why) => Err(why),
-                            None => crate::playlists::apply(&plan),
-                        },
+                        None => {
+                            match config.refusal_for(&plan.root.join(&plan.dir).to_string_lossy()) {
+                                Some(why) => Err(why),
+                                None => crate::playlists::apply(&plan),
+                            }
+                        }
                     };
                     let written = match done {
                         Ok((written, removed)) => {
                             logs.push(format!(
-                                "{written} playlist file(s) written, {} unchanged, {removed} removed",
+                                "{} written, {} unchanged, {removed} removed",
+                                plural(written, "playlist file"),
                                 plan.write.len() - written
                             ));
                             true
@@ -2626,7 +2630,7 @@ impl App {
         };
         self.toast = match moved.count {
             0 => format!("secrets will be kept in {}", to.name()),
-            n => format!("{n} secret(s) moved to {}", to.name()),
+            n => format!("{} moved to {}", plural(n, "secret"), to.name()),
         };
         if !moved.note.is_empty() {
             self.toast = format!("{}, but {}", self.toast, moved.note);
@@ -3692,8 +3696,8 @@ fn likes_rows(plan: &likes::Plan) -> Vec<String> {
     }
     rows.push(String::new());
     rows.push(format!(
-        "Merged list: {} liked track(s)",
-        plan.desired.len()
+        "Merged list: {}",
+        plural(plan.desired.len(), "liked track")
     ));
     for name in ["device", "listenbrainz", "musicbee"] {
         if let Some(sink) = plan.sinks.get(name) {
@@ -4052,7 +4056,7 @@ fn storage_line<'a>(
         )
     };
     if let Some(n) = files {
-        sizes.push_str(&format!("  {n} files"));
+        sizes.push_str(&format!("  {}", plural(n, "file")));
     }
     sizes.push(' ');
     Line::from(vec![
@@ -4209,7 +4213,7 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
                 walkman::human_size(source_bytes),
                 Style::default().fg(UI_TEXT).add_modifier(Modifier::BOLD),
             ),
-            Span::raw(format!("   {albums} albums")),
+            Span::raw(format!("   {}", plural(albums, "album"))),
         ]),
         Line::from(vec![
             Span::raw("Excluded  "),
@@ -4217,7 +4221,7 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
                 if excluded.is_empty() {
                     "none".into()
                 } else {
-                    format!("{} album(s)", excluded.len())
+                    plural(excluded.len(), "album")
                 },
                 Style::default().fg(UI_MUTED),
             ),
@@ -4441,11 +4445,7 @@ impl PodcastNote {
                 Span::raw(" remove"),
             ]);
         } else {
-            spans.push(Span::raw(format!(
-                "{} episode{} chosen",
-                self.chosen,
-                if self.chosen == 1 { "" } else { "s" }
-            )));
+            spans.push(Span::raw(plural(self.chosen, "episode") + " chosen"));
             spans.push(Span::styled(
                 " · not synced yet",
                 Style::default().fg(UI_YELLOW),
@@ -4479,7 +4479,7 @@ impl PodcastNote {
         if more > 0 {
             rows.push(PreviewRow {
                 sign: "…",
-                name: format!("{more} more episodes"),
+                name: plural(more, "more episode"),
                 count: String::new(),
                 why: String::new(),
             });
@@ -4585,11 +4585,11 @@ fn music_change_lines(app: &App) -> Vec<Line<'static>> {
         ]),
     ];
     let net = format!(
-        "net {}{} ({}{} albums)",
+        "net {}{} ({}{})",
         if net_size >= 0 { "+" } else { "−" },
         walkman::human_size(net_size.unsigned_abs()),
         if net >= 0 { "+" } else { "" },
-        net
+        plural(net, "album")
     );
     let drives = app.drives.view();
     let held = report
@@ -4689,8 +4689,8 @@ fn likes_summary_lines(app: &App) -> Vec<Line<'static>> {
         ];
     };
     let mut lines = vec![Line::from(format!(
-        "Merged    {} liked track(s)",
-        plan.desired.len()
+        "Merged    {}",
+        plural(plan.desired.len(), "liked track")
     ))];
     for name in ["device", "listenbrainz", "musicbee"] {
         let view = plan.views.get(name);
@@ -4724,7 +4724,8 @@ fn likes_summary_lines(app: &App) -> Vec<Line<'static>> {
     }
     let on_device: usize = plan.playlist.values().map(|p| p.len()).sum();
     lines.push(Line::from(format!(
-        "Playlist  {on_device} track(s) on the Walkman"
+        "Playlist  {} on the Walkman",
+        plural(on_device, "track")
     )));
     lines
 }
@@ -4795,10 +4796,6 @@ struct PreviewRow {
 
 /// Rows a Preview group lists before "… N more".
 const PREVIEW_ROWS: usize = 8;
-
-fn tracks_word(n: u32) -> String {
-    format!("{n} track{}", if n == 1 { "" } else { "s" })
-}
 
 /// Why the chosen files in an album are on the player, in a few words.
 fn reason_label(reasons: &BTreeMap<String, usize>, chosen: bool) -> String {
@@ -4871,7 +4868,7 @@ fn preview_from(
             rows.truncate(PREVIEW_ROWS);
             rows.push(PreviewRow {
                 sign: "…",
-                name: format!("{} more {what}", total - PREVIEW_ROWS),
+                name: plural(total - PREVIEW_ROWS, &format!("more {what}")),
                 count: String::new(),
                 why: String::new(),
             });
@@ -4903,7 +4900,7 @@ fn preview_from(
         new_rows.push(PreviewRow {
             sign: "+",
             name: album.name.clone(),
-            count: tracks_word(album.add_files),
+            count: plural(album.add_files, "track"),
             why: reason_label(&reasons, chosen),
         });
     }
@@ -4914,7 +4911,7 @@ fn preview_from(
             title: format!(
                 "{}  +{} · {}",
                 if chosen { "Newly chosen" } else { "Added" },
-                tracks_word(new_n),
+                plural(new_n, "track"),
                 walkman::human_size(new_b)
             ),
             color: theme::AMBER,
@@ -4929,20 +4926,17 @@ fn preview_from(
             .iter()
             .map(|(r, (t, a, _))| PreviewRow {
                 sign: "+",
-                name: format!("{} for {r}", tracks_word(*t)),
+                name: format!("{} for {r}", plural(*t, "track")),
                 count: String::new(),
-                why: format!(
-                    "from {a} album{} not chosen",
-                    if *a == 1 { "" } else { "s" }
-                ),
+                why: format!("from {} not chosen", plural(*a, "album")),
             })
             .collect();
         let total = rows.len();
-        more(&mut rows, total, "playlists");
+        more(&mut rows, total, "playlist");
         page.groups.push(PreviewGroup {
             title: format!(
                 "Pulled in by playlists  +{} · {}",
-                tracks_word(n),
+                plural(n, "track"),
                 walkman::human_size(b)
             ),
             color: theme::AMBER,
@@ -4957,14 +4951,14 @@ fn preview_from(
             .map(|a| PreviewRow {
                 sign: "~",
                 name: a.name.clone(),
-                count: tracks_word(a.add_files.max(a.remove_files)),
+                count: plural(a.add_files.max(a.remove_files), "track"),
                 why: "changed in the library".into(),
             })
             .collect();
         let total = rows.len();
-        more(&mut rows, total, "albums");
+        more(&mut rows, total, "album");
         page.groups.push(PreviewGroup {
-            title: format!("Changed  ~{}", tracks_word(page.modify)),
+            title: format!("Changed  ~{}", plural(page.modify, "track")),
             color: theme::YELLOW,
             rows,
         });
@@ -4979,12 +4973,12 @@ fn preview_from(
             .map(|a| PreviewRow {
                 sign: "−",
                 name: a.name.clone(),
-                count: tracks_word(a.remove_files),
+                count: plural(a.remove_files, "track"),
                 why: removal_reason(sel, &a.name, chosen),
             })
             .collect();
         let total = rows.len();
-        more(&mut rows, total, "albums");
+        more(&mut rows, total, "album");
         page.groups.push(PreviewGroup {
             title: format!(
                 "{}  −{} · {}",
@@ -4993,7 +4987,7 @@ fn preview_from(
                 } else {
                     "Removed"
                 },
-                tracks_word(n),
+                plural(n, "track"),
                 walkman::human_size(b)
             ),
             color: theme::RED,
@@ -5018,8 +5012,8 @@ fn preview_from(
     kept.push(PreviewRow {
         sign: "·",
         name: format!(
-            "{} files already on the player stay as they are ({})",
-            diff.unchanged,
+            "{} already on the player stay as they are ({})",
+            plural(diff.unchanged, "file"),
             walkman::human_size(diff.unchanged_bytes)
         ),
         count: String::new(),
@@ -5030,7 +5024,7 @@ fn preview_from(
             sign: "·",
             name: format!(
                 "{} moved or renamed in the library: renamed on the player, not copied again",
-                tracks_word(diff.moved)
+                plural(diff.moved, "track")
             ),
             count: String::new(),
             why: String::new(),
@@ -5180,7 +5174,7 @@ fn draw_preview(frame: &mut Frame, area: Rect, app: &App) {
                 let name = if r.why.is_empty() && r.count.is_empty() {
                     r.name.clone()
                 } else {
-                    pad_cut(&r.name, w_name)
+                    pad(&r.name, w_name)
                 };
                 Line::from(vec![
                     Span::styled(
@@ -5189,10 +5183,9 @@ fn draw_preview(frame: &mut Frame, area: Rect, app: &App) {
                     ),
                     Span::styled(name, name_style),
                     Span::styled(
-                        if r.count.is_empty() {
-                            String::new()
-                        } else {
-                            format!("{:>w_count$}   ", r.count)
+                        match r.count.as_str() {
+                            "" => "  ".into(),
+                            count => pad_left(count, w_count) + "   ",
                         },
                         Style::default().fg(UI_MUTED),
                     ),
@@ -5226,18 +5219,6 @@ fn draw_preview(frame: &mut Frame, area: Rect, app: &App) {
         keys.retain(|k| k.0 != "↑↓");
     }
     theme::footer(frame, rows[3], &keys, &app.toast);
-}
-
-/// `s` padded or cut to `w` columns.
-fn pad_cut(s: &str, w: usize) -> String {
-    let n = s.chars().count();
-    if n > w {
-        let mut out: String = s.chars().take(w.saturating_sub(1)).collect();
-        out.push('…');
-        out
-    } else {
-        format!("{s}{}", " ".repeat(w - n))
-    }
 }
 
 fn draw_text(frame: &mut Frame, area: Rect, app: &App) {
@@ -5546,16 +5527,6 @@ fn short_mount(path: &str) -> String {
     }
 }
 
-fn fit(text: &str, width: usize) -> String {
-    let count = text.chars().count();
-    if count <= width {
-        return text.to_string();
-    }
-    let keep = width.saturating_sub(1);
-    let tail: String = text.chars().skip(count - keep).collect();
-    format!("…{tail}")
-}
-
 fn device_card_lines(entry: &DeviceEntry, width: usize) -> Vec<Line<'static>> {
     let mut name = entry.name.clone();
     if entry.active {
@@ -5595,7 +5566,7 @@ fn device_card_lines(entry: &DeviceEntry, width: usize) -> Vec<Line<'static>> {
         Color::DarkGray
     };
     vec![
-        Line::from(Span::styled(fit(&name, width), name_style)),
+        Line::from(Span::styled(cut_start(&name, width), name_style)),
         Line::from(Span::styled(
             sprites::device_label(&entry.kind, &entry.model, &entry.firmware),
             Style::default().fg(if entry.device.is_some() {
@@ -5604,8 +5575,14 @@ fn device_card_lines(entry: &DeviceEntry, width: usize) -> Vec<Line<'static>> {
                 Color::DarkGray
             }),
         )),
-        Line::from(Span::styled(fit(&mount, width), Style::default().fg(dim))),
-        Line::from(Span::styled(fit(&space, width), Style::default().fg(dim))),
+        Line::from(Span::styled(
+            cut_start(&mount, width),
+            Style::default().fg(dim),
+        )),
+        Line::from(Span::styled(
+            cut_start(&space, width),
+            Style::default().fg(dim),
+        )),
         if entry.music.is_empty() {
             Line::from(Span::styled(
                 "♪ whole library",
@@ -5618,16 +5595,6 @@ fn device_card_lines(entry: &DeviceEntry, width: usize) -> Vec<Line<'static>> {
             ))
         },
     ]
-}
-
-/// The start of `text`, cut to `width` with an ellipsis.
-fn cut(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
-        return text.to_string();
-    }
-    let mut out: String = text.chars().take(width.saturating_sub(1)).collect();
-    out.push('…');
-    out
 }
 
 fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
@@ -6332,12 +6299,11 @@ fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
     }
     let width = area.width.saturating_sub(8).clamp(42, 100);
     let text_w = usize::from(width.min(area.width).saturating_sub(4)).max(1);
-    let note = Line::raw(app.confirm_note.as_str()).width();
-    // wrapped between words, so it may need a line more
-    let note_h = match note {
-        0 => 0,
-        n => (n.div_ceil(text_w) + usize::from(n > text_w)) as u16,
+    let note = match app.confirm_note.as_str() {
+        "" => Vec::new(),
+        note => wrap(note, text_w),
     };
+    let note_h = note.len() as u16;
     let pop = popup_area(area, width, 8 + note_h);
     frame.render_widget(Clear, pop);
     let block = theme::popup("Confirm", theme::AMBER);
@@ -6356,8 +6322,8 @@ fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
         Paragraph::new(app.confirm_q.clone()).wrap(Wrap { trim: false }),
         chunks[0],
     );
-    let note = Paragraph::new(app.confirm_note.clone()).style(Style::default().fg(UI_MUTED));
-    frame.render_widget(note.wrap(Wrap { trim: false }), chunks[1]);
+    let note = Paragraph::new(note.join("\n")).style(Style::default().fg(UI_MUTED));
+    frame.render_widget(note, chunks[1]);
     let input = prompt_line(
         &app.confirm_buf,
         app.confirm_buf.chars().count(),
@@ -6388,8 +6354,8 @@ fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
 fn draw_shrink_confirm(frame: &mut Frame, area: Rect, app: &App) {
     let width = area.width.saturating_sub(8).clamp(42, 110);
     let text_w = width.saturating_sub(4).max(1) as usize;
-    // one line spare: words wrap before the edge
-    let note_h = app.confirm_note.chars().count().div_ceil(text_w) as u16 + 1;
+    let note = wrap(&app.confirm_note, text_w);
+    let note_h = note.len() as u16 + 1;
     let pop = popup_area(area, width, note_h + 6);
     frame.render_widget(Clear, pop);
     let block = theme::popup(&app.confirm_q, UI_RED);
@@ -6403,10 +6369,7 @@ fn draw_shrink_confirm(frame: &mut Frame, area: Rect, app: &App) {
             Constraint::Length(3),
         ])
         .split(inner);
-    frame.render_widget(
-        Paragraph::new(app.confirm_note.clone()).wrap(Wrap { trim: false }),
-        chunks[0],
-    );
+    frame.render_widget(Paragraph::new(note.join("\n")), chunks[0]);
     let row = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
@@ -6474,8 +6437,8 @@ fn shown_removals(report: &ScanReport) -> Arc<HashSet<String>> {
 fn removals_changed(extra: &[String]) -> Vec<String> {
     vec![
         format!(
-            "Stopped: {} file(s) you were not shown would be removed too, such as {}.",
-            extra.len(),
+            "Stopped: {} you were not shown would be removed too, such as {}.",
+            plural(extra.len(), "file"),
             extra[0]
         ),
         "The library, playlists or player changed since the preview. No music was changed; this is the new preview:".into(),
