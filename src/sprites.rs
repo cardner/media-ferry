@@ -13,8 +13,17 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::walkman::{KIND_ANDROID, KIND_IPOD, KIND_STOCK, KIND_ZUNE};
 
-/// The picture of a Zune HD (`picture`); a classic Zune's is `KIND_ZUNE`.
-pub const PICTURE_ZUNE_HD: &str = "zune-hd";
+/// The player drawn. Not the same as its kind: a Cinder NW-ZX300 looks like
+/// the ZX500 (see `picture`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Picture {
+    Ipod,
+    A55,
+    Wm1a,
+    Zx500,
+    Zune,
+    ZuneHd,
+}
 
 pub type Rgb = (u8, u8, u8);
 
@@ -170,24 +179,24 @@ impl Sprite {
 
 /// The hand-drawn art for a player: the largest that is at most `height` pixels
 /// tall (one of `SIZES`, else the smallest), and its palette.
-fn art(kind: &str, height: usize) -> (&'static [&'static str], &'static [(char, Rgb)]) {
+fn art(picture: Picture, height: usize) -> (&'static [&'static str], &'static [(char, Rgb)]) {
     let pick = |large, medium, small| match height {
         ART_HEIGHT.. => large,
         HEIGHT.. => medium,
         _ => small,
     };
-    let (large, medium, small, palette): (&[_], &[_], &[_], _) = match kind {
-        KIND_IPOD => (&IPOD_40, &IPOD_32, &IPOD_24, IPOD_PALETTE),
-        KIND_STOCK => (&NW_WM1A_40, &NW_WM1A_32, &NW_WM1A_24, NW_WM1A_PALETTE),
-        KIND_ANDROID => (&NW_ZX500_40, &NW_ZX500_32, &NW_ZX500_24, NW_ZX500_PALETTE),
-        KIND_ZUNE => (&ZUNE_40, &ZUNE_32, &ZUNE_24, ZUNE_PALETTE),
-        PICTURE_ZUNE_HD => (&ZUNE_HD_40, &ZUNE_HD_32, &ZUNE_HD_24, ZUNE_HD_PALETTE),
-        _ => (&NW_A55_40, &NW_A55_32, &NW_A55_24, NW_A55_PALETTE),
+    let (large, medium, small, palette): (&[_], &[_], &[_], _) = match picture {
+        Picture::Ipod => (&IPOD_40, &IPOD_32, &IPOD_24, IPOD_PALETTE),
+        Picture::Wm1a => (&NW_WM1A_40, &NW_WM1A_32, &NW_WM1A_24, NW_WM1A_PALETTE),
+        Picture::Zx500 => (&NW_ZX500_40, &NW_ZX500_32, &NW_ZX500_24, NW_ZX500_PALETTE),
+        Picture::Zune => (&ZUNE_40, &ZUNE_32, &ZUNE_24, ZUNE_PALETTE),
+        Picture::ZuneHd => (&ZUNE_HD_40, &ZUNE_HD_32, &ZUNE_HD_24, ZUNE_HD_PALETTE),
+        Picture::A55 => (&NW_A55_40, &NW_A55_32, &NW_A55_24, NW_A55_PALETTE),
     };
     (pick(large, medium, small), palette)
 }
 
-fn artwork(kind: &str) -> &'static Artwork {
+fn artwork(picture: Picture) -> &'static Artwork {
     static ART: OnceLock<[Artwork; 6]> = OnceLock::new();
     let all = ART.get_or_init(|| {
         [
@@ -200,21 +209,19 @@ fn artwork(kind: &str) -> &'static Artwork {
         ]
         .map(Artwork::from_png)
     });
-    match kind {
-        KIND_ZUNE => &all[4],
-        PICTURE_ZUNE_HD => &all[5],
-        KIND_IPOD => &all[0],
-        KIND_STOCK => &all[2],
-        KIND_ANDROID => &all[3],
-        _ => &all[1],
+    match picture {
+        Picture::Ipod => &all[0],
+        Picture::A55 => &all[1],
+        Picture::Wm1a => &all[2],
+        Picture::Zx500 => &all[3],
+        Picture::Zune => &all[4],
+        Picture::ZuneHd => &all[5],
     }
 }
 
-/// Sprite for a device kind: iPod Classic, NW-WM1A (stock), NW-ZX500
-/// (Android), and NW-A55 (Cinder) for anything else, in the largest art that
-/// `height` has room for.
-pub fn sprite_for(kind: &str, height: usize) -> Arc<Sprite> {
-    let (rows, palette) = art(kind, height);
+/// A player's sprite, in the largest art that `height` has room for.
+pub fn sprite_for(picture: Picture, height: usize) -> Arc<Sprite> {
+    let (rows, palette) = art(picture, height);
     type Cache = Mutex<HashMap<usize, Arc<Sprite>>>;
     static CACHE: OnceLock<Cache> = OnceLock::new();
     let mut cache = CACHE
@@ -252,18 +259,18 @@ fn dim(c: Rgb) -> Rgb {
 }
 
 /// Width over height of a player's picture, for fitting the PNG to a card.
-pub fn aspect(kind: &str) -> f64 {
-    let art = artwork(kind);
+pub fn aspect(picture: Picture) -> f64 {
+    let art = artwork(picture);
     art.width as f64 / art.height as f64
 }
 
 /// The player's PNG cropped to the player, background clear, coloured the
 /// way the card draws it (lifted blacks, or muted when not plugged in):
 /// for terminals that show pictures. Built once per player and state.
-pub fn png(kind: &str, connected: bool) -> Arc<Vec<u8>> {
+pub fn png(picture: Picture, connected: bool) -> Arc<Vec<u8>> {
     type Cache = Mutex<HashMap<(usize, bool), Arc<Vec<u8>>>>;
     static CACHE: OnceLock<Cache> = OnceLock::new();
-    let art = artwork(kind);
+    let art = artwork(picture);
     let key = (art as *const Artwork as usize, connected);
     let mut cache = CACHE
         .get_or_init(Default::default)
@@ -306,8 +313,8 @@ pub struct Cell {
 
 /// `(width, cells)`: `width` × `height / 2` cells, row-major, for a sprite
 /// `height` pixels tall (see `sprite_for`).
-pub fn cells(kind: &str, connected: bool, height: usize) -> (usize, Vec<Cell>) {
-    let sprite = sprite_for(kind, height);
+pub fn cells(picture: Picture, connected: bool, height: usize) -> (usize, Vec<Cell>) {
+    let sprite = sprite_for(picture, height);
     let width = sprite.width();
     let pixel = |x: usize, y: usize| -> Option<Rgb> {
         let rgb = sprite.pixel(x, y)?;
@@ -757,22 +764,22 @@ const NW_ZX500_24: [&str; SMALL_HEIGHT / 2] = [
     "EOOOOOOOOOE.",
 ];
 
-/// Which picture a player gets, named by the kind whose art it is: the
+/// Which picture a player gets: the
 /// family its reported model belongs to (any NW-ZX looks like the ZX500,
 /// any NW-WM1 like the WM1A, any NW-A like the A55), else its kind's own.
-pub fn picture(kind: &str, model: &str) -> &'static str {
+pub fn picture(kind: &str, model: &str) -> Picture {
     let family = model.trim().to_ascii_uppercase();
     let family = family.strip_prefix("NW-").unwrap_or(&family);
     match kind {
-        KIND_IPOD => KIND_IPOD,
-        KIND_ZUNE if family.contains("HD") => PICTURE_ZUNE_HD,
-        KIND_ZUNE => KIND_ZUNE,
-        _ if family.starts_with("ZX") => KIND_ANDROID,
-        _ if family.starts_with("WM1") => KIND_STOCK,
-        _ if family.starts_with('A') => crate::walkman::KIND_CINDER,
-        KIND_STOCK => KIND_STOCK,
-        KIND_ANDROID => KIND_ANDROID,
-        _ => crate::walkman::KIND_CINDER,
+        KIND_IPOD => Picture::Ipod,
+        KIND_ZUNE if family.contains("HD") => Picture::ZuneHd,
+        KIND_ZUNE => Picture::Zune,
+        _ if family.starts_with("ZX") => Picture::Zx500,
+        _ if family.starts_with("WM1") => Picture::Wm1a,
+        _ if family.starts_with('A') => Picture::A55,
+        KIND_STOCK => Picture::Wm1a,
+        KIND_ANDROID => Picture::Zx500,
+        _ => Picture::A55,
     }
 }
 
@@ -811,7 +818,8 @@ mod tests {
     use super::*;
     use crate::walkman::KIND_CINDER;
 
-    const KINDS: [&str; 4] = [KIND_IPOD, KIND_CINDER, KIND_STOCK, KIND_ANDROID];
+    /// The iPod and the Walkmans.
+    const PLAYERS: [Picture; 4] = [Picture::Ipod, Picture::A55, Picture::Wm1a, Picture::Zx500];
 
     fn saturation(c: Rgb) -> u8 {
         c.0.max(c.1).max(c.2) - c.0.min(c.1).min(c.2)
@@ -819,41 +827,48 @@ mod tests {
 
     #[test]
     fn hand_drawn_art_comes_in_every_size() {
-        for kind in KINDS {
+        for picture in PLAYERS {
             for height in SIZES {
-                let (rows, palette) = art(kind, height);
-                assert_eq!(rows.len() * 2, height, "{kind}");
+                let (rows, palette) = art(picture, height);
+                assert_eq!(rows.len() * 2, height, "{picture:?}");
                 let w = rows[0].chars().count();
-                assert!(w <= max_width(height), "{kind} {height}: {w} wide");
+                assert!(w <= max_width(height), "{picture:?} {height}: {w} wide");
                 for (y, row) in rows.iter().enumerate() {
-                    assert_eq!(row.chars().count(), w, "{kind} {height} row {y}: {row:?}");
+                    assert_eq!(
+                        row.chars().count(),
+                        w,
+                        "{picture:?} {height} row {y}: {row:?}"
+                    );
                     for ch in row.chars().filter(|c| *c != '.') {
                         assert!(
                             palette.iter().any(|(k, _)| *k == ch),
-                            "{kind}: no colour for {ch:?}"
+                            "{picture:?}: no colour for {ch:?}"
                         );
                     }
                 }
                 // Stands on the bottom row and has no holes in its middle.
-                let s = sprite_for(kind, height);
-                assert!((0..w).any(|x| s.pixel(x, height - 1).is_some()), "{kind}");
+                let s = sprite_for(picture, height);
+                assert!(
+                    (0..w).any(|x| s.pixel(x, height - 1).is_some()),
+                    "{picture:?}"
+                );
                 assert!(
                     (2..w - 3).all(|x| s.pixel(x, height / 2).is_some()),
-                    "{kind}: hole"
+                    "{picture:?}: hole"
                 );
             }
             // In-between heights get the next smaller art; taller ones the large.
-            assert_eq!(sprite_for(kind, 30).height(), SMALL_HEIGHT);
-            assert_eq!(sprite_for(kind, 38).height(), HEIGHT);
-            assert_eq!(sprite_for(kind, 64).height(), ART_HEIGHT);
-            let (cw, cells) = cells(kind, true, ART_HEIGHT);
+            assert_eq!(sprite_for(picture, 30).height(), SMALL_HEIGHT);
+            assert_eq!(sprite_for(picture, 38).height(), HEIGHT);
+            assert_eq!(sprite_for(picture, 64).height(), ART_HEIGHT);
+            let (cw, cells) = cells(picture, true, ART_HEIGHT);
             assert_eq!(cells.len(), cw * ART_HEIGHT / 2);
         }
         // The WM1A's shoulders make it the widest, the ZX500 the narrowest.
         for height in SIZES {
-            let widths: Vec<usize> = KINDS
+            let widths: Vec<usize> = PLAYERS
                 .iter()
-                .map(|k| sprite_for(k, height).width())
+                .map(|k| sprite_for(*k, height).width())
                 .collect();
             assert_eq!(widths.iter().max(), Some(&widths[2]));
             assert_eq!(widths.iter().min(), Some(&widths[3]));
@@ -871,43 +886,44 @@ mod tests {
 
     #[test]
     fn zune_art_comes_in_every_size_and_two_models() {
-        for kind in [KIND_ZUNE, PICTURE_ZUNE_HD] {
+        for picture in [Picture::Zune, Picture::ZuneHd] {
             for height in SIZES {
-                let (rows, palette) = art(kind, height);
-                assert_eq!(rows.len() * 2, height, "{kind}");
+                let (rows, palette) = art(picture, height);
+                assert_eq!(rows.len() * 2, height, "{picture:?}");
                 let w = rows[0].chars().count();
-                assert!(w <= max_width(height), "{kind} {height}: {w} wide");
+                assert!(w <= max_width(height), "{picture:?} {height}: {w} wide");
                 for row in rows {
-                    assert_eq!(row.chars().count(), w, "{kind} {height}: {row:?}");
+                    assert_eq!(row.chars().count(), w, "{picture:?} {height}: {row:?}");
                     assert!(
                         row.chars()
                             .all(|c| c == '.' || palette.iter().any(|(k, _)| *k == c)),
-                        "{kind}: {row:?}"
+                        "{picture:?}: {row:?}"
                     );
                 }
             }
             assert!(
-                aspect(kind) > 0.4 && aspect(kind) < 0.8,
-                "{kind}: {}",
-                aspect(kind)
+                aspect(picture) > 0.4 && aspect(picture) < 0.8,
+                "{picture:?}: {}",
+                aspect(picture)
             );
         }
-        assert_eq!(picture(KIND_ZUNE, "Zune HD"), PICTURE_ZUNE_HD);
-        assert_eq!(picture(KIND_ZUNE, "Zune"), KIND_ZUNE);
-        assert_eq!(picture(KIND_ZUNE, ""), KIND_ZUNE);
+        assert_eq!(picture(KIND_ZUNE, "Zune HD"), Picture::ZuneHd);
+        assert_eq!(picture(KIND_ZUNE, "Zune"), Picture::Zune);
+        assert_eq!(picture(KIND_ZUNE, ""), Picture::Zune);
         assert_eq!(device_label(KIND_ZUNE, "Zune HD", ""), "Zune HD");
         assert_eq!(device_label(KIND_ZUNE, "Zune", ""), "Zune · classic");
-        assert!(!png(KIND_ZUNE, true).is_empty());
+        assert!(!png(Picture::Zune, true).is_empty());
         // The pictures are the Zunes' own shapes: the Zune 80 is the wider.
-        assert!((aspect(KIND_ZUNE) - 62.0 / 108.0).abs() < 0.01);
-        assert!((aspect(PICTURE_ZUNE_HD) - 53.0 / 102.0).abs() < 0.01);
+        assert!((aspect(Picture::Zune) - 62.0 / 108.0).abs() < 0.01);
+        assert!((aspect(Picture::ZuneHd) - 53.0 / 102.0).abs() < 0.01);
         for height in SIZES {
             assert!(
-                sprite_for(KIND_ZUNE, height).width() > sprite_for(PICTURE_ZUNE_HD, height).width()
+                sprite_for(Picture::Zune, height).width()
+                    > sprite_for(Picture::ZuneHd, height).width()
             );
-            for kind in [KIND_ZUNE, PICTURE_ZUNE_HD] {
+            for picture in [Picture::Zune, Picture::ZuneHd] {
                 for connected in [true, false] {
-                    assert!(cells(kind, connected, height)
+                    assert!(cells(picture, connected, height)
                         .1
                         .iter()
                         .all(|c| c.top == c.bottom));
@@ -920,29 +936,29 @@ mod tests {
     fn picture_follows_the_model_family() {
         assert_eq!(
             picture(KIND_CINDER, "NW-ZX300"),
-            KIND_ANDROID,
+            Picture::Zx500,
             "ZX300 looks like the ZX500"
         );
-        assert_eq!(picture(KIND_STOCK, "NW-ZX300"), KIND_ANDROID);
-        assert_eq!(picture(KIND_CINDER, "NW-WM1Z"), KIND_STOCK);
-        assert_eq!(picture(KIND_ANDROID, "NW-A105"), KIND_CINDER);
-        assert_eq!(picture(KIND_CINDER, "NW-A55"), KIND_CINDER);
+        assert_eq!(picture(KIND_STOCK, "NW-ZX300"), Picture::Zx500);
+        assert_eq!(picture(KIND_CINDER, "NW-WM1Z"), Picture::Wm1a);
+        assert_eq!(picture(KIND_ANDROID, "NW-A105"), Picture::A55);
+        assert_eq!(picture(KIND_CINDER, "NW-A55"), Picture::A55);
         // No model: the kind's own picture.
-        assert_eq!(picture(KIND_CINDER, ""), KIND_CINDER);
-        assert_eq!(picture(KIND_STOCK, ""), KIND_STOCK);
-        assert_eq!(picture(KIND_ANDROID, ""), KIND_ANDROID);
-        assert_eq!(picture(KIND_IPOD, "NW-ZX300"), KIND_IPOD);
+        assert_eq!(picture(KIND_CINDER, ""), Picture::A55);
+        assert_eq!(picture(KIND_STOCK, ""), Picture::Wm1a);
+        assert_eq!(picture(KIND_ANDROID, ""), Picture::Zx500);
+        assert_eq!(picture(KIND_IPOD, "NW-ZX300"), Picture::Ipod);
     }
 
     /// Every cell is one colour, top and bottom, so the screen never needs a
     /// half-block glyph (they leave stripes with extra line spacing).
     #[test]
     fn art_fills_whole_cells() {
-        for kind in KINDS {
+        for picture in PLAYERS {
             for height in SIZES {
                 for connected in [true, false] {
-                    for cell in cells(kind, connected, height).1 {
-                        assert_eq!(cell.top, cell.bottom, "{kind} {height}");
+                    for cell in cells(picture, connected, height).1 {
+                        assert_eq!(cell.top, cell.bottom, "{picture:?} {height}");
                     }
                 }
             }
@@ -951,8 +967,8 @@ mod tests {
 
     #[test]
     fn players_keep_their_details() {
-        let colour_of = |kind: &str, ch: char| {
-            art(kind, HEIGHT)
+        let colour_of = |picture: Picture, ch: char| {
+            art(picture, HEIGHT)
                 .1
                 .iter()
                 .find(|(k, _)| *k == ch)
@@ -960,62 +976,66 @@ mod tests {
                 .unwrap()
         };
         for height in SIZES {
-            let has = |kind: &str, ch: char| art(kind, height).0.iter().any(|r| r.contains(ch));
+            let has =
+                |picture: Picture, ch: char| art(picture, height).0.iter().any(|r| r.contains(ch));
             // iPod: light screen, black wheel with its labels.
             assert!(["s", "W", "m"]
                 .iter()
-                .all(|c| has(KIND_IPOD, c.chars().next().unwrap())));
+                .all(|c| has(Picture::Ipod, c.chars().next().unwrap())));
             // Walkmans: glass, screen and side buttons; the orange mark on
             // the A55 and WM1A, gold jacks on the WM1A and ZX500.
-            for kind in [KIND_CINDER, KIND_STOCK, KIND_ANDROID] {
+            for picture in [Picture::A55, Picture::Wm1a, Picture::Zx500] {
                 assert!(
-                    has(kind, 'g') && has(kind, 's') && has(kind, 'k'),
-                    "{kind} {height}"
+                    has(picture, 'g') && has(picture, 's') && has(picture, 'k'),
+                    "{picture:?} {height}"
                 );
             }
-            assert!(has(KIND_CINDER, 'w') && has(KIND_STOCK, 'w') && has(KIND_ANDROID, 'l'));
-            assert!(has(KIND_STOCK, 'G') && has(KIND_ANDROID, 'G'));
+            assert!(has(Picture::A55, 'w') && has(Picture::Wm1a, 'w') && has(Picture::Zx500, 'l'));
+            assert!(has(Picture::Wm1a, 'G') && has(Picture::Zx500, 'G'));
         }
-        assert!(luma(colour_of(KIND_IPOD, 's')) > 180.0);
-        assert!(luma(colour_of(KIND_CINDER, 'g')) < 40.0);
-        assert!(saturation(colour_of(KIND_CINDER, 'w')) > 150, "orange mark");
+        assert!(luma(colour_of(Picture::Ipod, 's')) > 180.0);
+        assert!(luma(colour_of(Picture::A55, 'g')) < 40.0);
+        assert!(
+            saturation(colour_of(Picture::A55, 'w')) > 150,
+            "orange mark"
+        );
     }
 
     #[test]
     fn png_is_cropped_with_a_clear_background() {
-        for kind in KINDS {
+        for picture in PLAYERS {
             for connected in [true, false] {
-                let bytes = png(kind, connected);
+                let bytes = png(picture, connected);
                 let img = image::load_from_memory(&bytes).unwrap().to_rgba8();
                 let ratio = img.width() as f64 / img.height() as f64;
-                assert!((ratio - aspect(kind)).abs() < 0.01, "{kind}");
-                assert_eq!(img.get_pixel(0, 0).0[3], 0, "{kind}: corner is clear");
+                assert!((ratio - aspect(picture)).abs() < 0.01, "{picture:?}");
+                assert_eq!(img.get_pixel(0, 0).0[3], 0, "{picture:?}: corner is clear");
                 let mid = img.get_pixel(img.width() / 2, img.height() / 2).0;
-                assert_eq!(mid[3], 255, "{kind}: middle is solid");
+                assert_eq!(mid[3], 255, "{picture:?}: middle is solid");
             }
         }
         // Cropped tight: the WM1A is the widest player, the ZX500 the slimmest.
-        assert!(aspect(KIND_STOCK) > aspect(KIND_IPOD));
-        assert!(aspect(KIND_ANDROID) < aspect(KIND_CINDER));
+        assert!(aspect(Picture::Wm1a) > aspect(Picture::Ipod));
+        assert!(aspect(Picture::Zx500) < aspect(Picture::A55));
         assert!(
-            Arc::ptr_eq(&png(KIND_IPOD, true), &png(KIND_IPOD, true)),
+            Arc::ptr_eq(&png(Picture::Ipod, true), &png(Picture::Ipod, true)),
             "cached"
         );
     }
 
     #[test]
     fn unplugged_players_are_muted_but_keep_a_hint_of_colour() {
-        for kind in KINDS {
-            let lit = cells(kind, true, ART_HEIGHT).1;
-            let off = cells(kind, false, ART_HEIGHT).1;
+        for picture in PLAYERS {
+            let lit = cells(picture, true, ART_HEIGHT).1;
+            let off = cells(picture, false, ART_HEIGHT).1;
             for (a, b) in lit.iter().zip(&off) {
                 for (a, b) in [(a.top, b.top), (a.bottom, b.bottom)] {
                     let (Some(a), Some(b)) = (a, b) else { continue };
                     assert!(
                         saturation(b) <= saturation(a) / 2 + 1,
-                        "{kind}: {a:?} → {b:?}"
+                        "{picture:?}: {a:?} → {b:?}"
                     );
-                    assert!(luma(b) <= luma(a).max(60.0), "{kind}: {a:?} → {b:?}");
+                    assert!(luma(b) <= luma(a).max(60.0), "{picture:?}: {a:?} → {b:?}");
                 }
             }
         }
@@ -1028,12 +1048,15 @@ mod tests {
     /// plugged in or not, so a black Walkman keeps its outline.
     #[test]
     fn players_show_on_a_dark_terminal() {
-        for kind in KINDS {
+        for picture in PLAYERS {
             for height in SIZES {
                 for connected in [true, false] {
-                    for cell in cells(kind, connected, height).1 {
+                    for cell in cells(picture, connected, height).1 {
                         for rgb in [cell.top, cell.bottom].into_iter().flatten() {
-                            assert!(luma(rgb) >= 28.0, "{kind} connected={connected}: {rgb:?}");
+                            assert!(
+                                luma(rgb) >= 28.0,
+                                "{picture:?} connected={connected}: {rgb:?}"
+                            );
                         }
                     }
                 }

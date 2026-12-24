@@ -17,7 +17,7 @@ use super::task::TaskResult;
 use super::tiles::Tiles;
 use super::{tiles, App, Screen};
 use crate::eject;
-use crate::sprites;
+use crate::sprites::{self, Picture};
 use crate::storage::volume;
 use crate::sync::{self, AppConfig};
 use crate::ui::text::{cut, cut_start};
@@ -360,16 +360,16 @@ fn kind_accent(kind: &str) -> Color {
     }
 }
 
-struct SpriteView<'a> {
-    kind: &'a str,
+struct SpriteView {
+    picture: Picture,
     connected: bool,
     /// Sprite height in pixels (two per terminal row).
     height: usize,
 }
 
-impl Widget for SpriteView<'_> {
+impl Widget for SpriteView {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let (width, cells) = sprites::cells(self.kind, self.connected, self.height);
+        let (width, cells) = sprites::cells(self.picture, self.connected, self.height);
         let w = width as u16;
         let h = (cells.len() / width.max(1)) as u16;
         if area.width < w || area.height < h {
@@ -633,11 +633,11 @@ fn draw_tile(
             cols,
             rows: sprite_h,
         };
-        PLACEMENTS.with_borrow_mut(|p| p.push((placement, art.to_string(), connected)));
+        PLACEMENTS.with_borrow_mut(|p| p.push((placement, art, connected)));
     } else {
         frame.render_widget(
             SpriteView {
-                kind: art,
+                picture: art,
                 connected,
                 height: sprite,
             },
@@ -856,7 +856,7 @@ mod tests {
                 }
             }
         }
-        let width = crate::sprites::sprite_for(crate::walkman::KIND_STOCK, px).width();
+        let width = crate::sprites::sprite_for(Picture::Wm1a, px).width();
         assert_eq!(columns.len(), width, "columns drawn: {columns:?}");
     }
 
@@ -865,29 +865,32 @@ mod tests {
     /// the screen takes the pictures away.
     #[test]
     fn picture_terminals_get_the_pngs() {
-        use crate::walkman::{KIND_ANDROID, KIND_IPOD, KIND_STOCK};
         let mut app = devices_app();
         IMAGE_PROTOCOL.set(Some(crate::termimg::Protocol::Kitty));
         PLACEMENTS.with_borrow_mut(Vec::clear);
         let body = render(&app, 120, 40);
         let placed = PLACEMENTS.take();
-        let kinds: Vec<(&str, bool)> = placed.iter().map(|(_, k, c)| (k.as_str(), *c)).collect();
+        let shown: Vec<(Picture, bool)> = placed.iter().map(|(_, p, c)| (*p, *c)).collect();
         // The Cinder NW-ZX300 gets the ZX picture.
         assert_eq!(
-            kinds,
-            [(KIND_ANDROID, true), (KIND_IPOD, true), (KIND_STOCK, false)]
+            shown,
+            [
+                (Picture::Zx500, true),
+                (Picture::Ipod, true),
+                (Picture::Wm1a, false)
+            ]
         );
         let ids: std::collections::HashSet<u32> = placed.iter().map(|p| p.0.image).collect();
         assert_eq!(ids.len(), 3);
-        for (p, kind, _) in &placed {
+        for (p, picture, _) in &placed {
             assert!(
                 p.rows > crate::sprites::ART_HEIGHT as u16 / 2,
-                "{kind}: bigger than text art"
+                "{picture:?}: bigger than text art"
             );
             let ratio = f64::from(p.cols) * 0.5 / f64::from(p.rows);
             assert!(
-                (ratio - crate::sprites::aspect(kind)).abs() < 0.1,
-                "{kind}: {ratio}"
+                (ratio - crate::sprites::aspect(*picture)).abs() < 0.1,
+                "{picture:?}: {ratio}"
             );
         }
         assert!(

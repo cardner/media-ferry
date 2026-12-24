@@ -338,7 +338,7 @@ fn loaded_settings(app: &App) -> settings::Loaded {
         // one not plugged in since models were saved may be either
         zune_hd: config.is_zune()
             && model.is_none_or(|m| {
-                m.is_empty() || sprites::picture(walkman::KIND_ZUNE, m) == sprites::PICTURE_ZUNE_HD
+                m.is_empty() || sprites::picture(walkman::KIND_ZUNE, m) == sprites::Picture::ZuneHd
             }),
         card_slot: config.settings.has_sd_slot(),
         early_ipod: config.is_ipod()
