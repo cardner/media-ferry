@@ -929,7 +929,6 @@ dependencies = [
  "sha2",
  "squirt-mtp",
  "tempfile",
- "thiserror 1.0.69",
  "unicode-normalization",
  "unicode-width 0.2.0",
  "ureq",

@@ -42,7 +42,7 @@ mk() { # genre artist album year track...
   shift 4
   dir="$media/Music/$artist/$title"
   mkdir -p "$dir"
-  c="${covers[$((album % 8))]}"
+  c="${covers[album % 8]}"
   ffmpeg -loglevel error -f lavfi -i "gradients=s=600x600:c0=${c%%:*}:c1=${c##*:}:x0=0:y0=0:x1=600:y1=600" \
     -frames:v 1 "$dir/cover.jpg"
   album=$((album + 1))

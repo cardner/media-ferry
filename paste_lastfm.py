@@ -16,8 +16,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import getpass
-import hashlib
 import json
 import os
 import re
@@ -26,9 +24,16 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib import error, parse, request
+from urllib import error, request
 
-LASTFM_API_URL = "https://ws.audioscrobbler.com/2.0/"
+from lastfm_common import (
+    Play,
+    load_local_env,
+    login,
+    read_config,
+    upload_plays,
+)
+
 LOCAL_TZ = dt.datetime.now().astimezone().tzinfo
 DEFAULT_GEMINI_MODEL = "gemini-flash-lite-latest"
 
@@ -45,135 +50,6 @@ class TrackEntry:
     timestamp: int
     duration: int = 0
     featured_artists: str = ""  # Extracted featured artists for reference
-
-
-@dataclass
-class LastfmConfig:
-    api_key: str
-    api_secret: str
-    username: str
-    session_key: str
-
-
-# ---------------------------------------------------------------------------
-# .env helpers
-# ---------------------------------------------------------------------------
-
-def load_local_env(env_path: str = ".env") -> None:
-    path = Path(env_path)
-    if not path.exists():
-        return
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
-
-
-def save_env_value(key: str, value: str, env_path: str = ".env") -> None:
-    path = Path(env_path)
-    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
-    updated = False
-    next_lines: list[str] = []
-    for line in lines:
-        stripped = line.strip()
-        if stripped.startswith(f"{key}=") or stripped.startswith(f"{key} ="):
-            next_lines.append(f'{key}="{value}"')
-            updated = True
-        else:
-            next_lines.append(line)
-    if not updated:
-        next_lines.append(f'{key}="{value}"')
-    path.write_text("\n".join(next_lines) + "\n", encoding="utf-8")
-    os.environ[key] = value
-
-
-def read_config() -> LastfmConfig:
-    return LastfmConfig(
-        api_key=os.environ.get("LASTFM_API_KEY", "").strip(),
-        api_secret=os.environ.get("LASTFM_API_SECRET", "").strip(),
-        username=os.environ.get("LASTFM_USERNAME", "").strip(),
-        session_key=os.environ.get("LASTFM_SESSION_KEY", "").strip(),
-    )
-
-
-# ---------------------------------------------------------------------------
-# Last.fm API
-# ---------------------------------------------------------------------------
-
-def build_lastfm_api_sig(params: dict[str, str], api_secret: str) -> str:
-    signature_base = "".join(f"{key}{params[key]}" for key in sorted(params))
-    return hashlib.md5((signature_base + api_secret).encode("utf-8")).hexdigest()
-
-
-def post_lastfm(params: dict[str, str]) -> ET.Element:
-    body = parse.urlencode(params).encode("utf-8")
-    req = request.Request(
-        LASTFM_API_URL,
-        data=body,
-        headers={"Content-Type": "application/x-www-form-urlencoded; charset=utf-8"},
-        method="POST",
-    )
-    with request.urlopen(req, timeout=30) as response:
-        payload = response.read()
-    return ET.fromstring(payload)
-
-
-def require_credentials(config: LastfmConfig, include_session: bool) -> None:
-    missing = []
-    if not config.api_key:
-        missing.append("LASTFM_API_KEY")
-    if not config.api_secret:
-        missing.append("LASTFM_API_SECRET")
-    if include_session and not config.session_key:
-        missing.append("LASTFM_SESSION_KEY")
-    if missing:
-        raise RuntimeError(
-            "Missing " + ", ".join(missing)
-            + ". Add them to .env, or run with --login after setting the API key and secret."
-        )
-
-
-def fetch_lastfm_session(
-    config: LastfmConfig, username: str, password: str
-) -> tuple[str, str]:
-    params = {
-        "method": "auth.getMobileSession",
-        "username": username,
-        "password": password,
-        "api_key": config.api_key,
-    }
-    params["api_sig"] = build_lastfm_api_sig(params, config.api_secret)
-    root = post_lastfm(params)
-    if root.attrib.get("status") != "ok":
-        error_node = root.find("error")
-        message = (error_node.text or "").strip() if error_node is not None else "unknown error"
-        code = error_node.attrib.get("code", "?") if error_node is not None else "?"
-        raise RuntimeError(f"Last.fm error {code}: {message}")
-    session_node = root.find("session")
-    name_node = session_node.find("name") if session_node is not None else None
-    key_node = session_node.find("key") if session_node is not None else None
-    if name_node is None or key_node is None or not name_node.text or not key_node.text:
-        raise RuntimeError("Last.fm did not return a usable session key.")
-    return name_node.text.strip(), key_node.text.strip()
-
-
-def login(config: LastfmConfig) -> None:
-    require_credentials(config, include_session=False)
-    username = (
-        input(f"Last.fm username [{config.username or 'not set'}]: ").strip()
-        or config.username
-    )
-    if not username:
-        raise RuntimeError("A Last.fm username is required.")
-    password = getpass.getpass("Last.fm password: ").strip()
-    if not password:
-        raise RuntimeError("A Last.fm password is required.")
-    authenticated_username, session_key = fetch_lastfm_session(config, username, password)
-    save_env_value("LASTFM_USERNAME", authenticated_username)
-    save_env_value("LASTFM_SESSION_KEY", session_key)
-    print(f"Authenticated as {authenticated_username}. Session saved to .env")
 
 
 # ---------------------------------------------------------------------------
@@ -1010,10 +886,6 @@ def preview_entries(entries: list[TrackEntry], main_artist_only: bool = False) -
 # Scrobble submission
 # ---------------------------------------------------------------------------
 
-def iter_batches(entries: list[TrackEntry], batch_size: int = 50) -> list[list[TrackEntry]]:
-    return [entries[i : i + batch_size] for i in range(0, len(entries), batch_size)]
-
-
 def format_artist_title_for_scrobble(
     raw_artist: str, raw_title: str, main_artist_only: bool = False
 ) -> tuple[str, str]:
@@ -1031,48 +903,14 @@ def format_artist_title_for_scrobble(
     return ", ".join(artists), raw_title
 
 
-def submit_scrobble_batch(
-    entries: list[TrackEntry], config: LastfmConfig, main_artist_only: bool = False
-) -> tuple[int, int]:
-    params: dict[str, str] = {
-        "method": "track.scrobble",
-        "api_key": config.api_key,
-        "sk": config.session_key,
-    }
-    for index, entry in enumerate(entries):
+def plays_of(entries: list[TrackEntry], main_artist_only: bool = False) -> list[Play]:
+    plays = []
+    for entry in entries:
         artist, title = format_artist_title_for_scrobble(
             entry.artist, entry.title, main_artist_only
         )
-        params[f"artist[{index}]"] = artist
-        params[f"track[{index}]"] = title
-        params[f"timestamp[{index}]"] = str(entry.timestamp)
-        if entry.duration > 0:
-            params[f"duration[{index}]"] = str(entry.duration)
-    params["api_sig"] = build_lastfm_api_sig(params, config.api_secret)
-    root = post_lastfm(params)
-    if root.attrib.get("status") != "ok":
-        error_node = root.find("error")
-        message = (error_node.text or "").strip() if error_node is not None else "unknown error"
-        code = error_node.attrib.get("code", "?") if error_node is not None else "?"
-        raise RuntimeError(f"Last.fm error {code}: {message}")
-    scrobbles_node = root.find("scrobbles")
-    if scrobbles_node is None:
-        raise RuntimeError("Last.fm response did not include scrobble results.")
-    return (
-        int(scrobbles_node.attrib.get("accepted", "0")),
-        int(scrobbles_node.attrib.get("ignored", "0")),
-    )
-
-
-def upload_entries(entries: list[TrackEntry], config: LastfmConfig, main_artist_only: bool = False) -> None:
-    require_credentials(config, include_session=True)
-    accepted_total = ignored_total = 0
-    for batch_number, batch in enumerate(iter_batches(entries), start=1):
-        accepted, ignored = submit_scrobble_batch(batch, config, main_artist_only)
-        accepted_total += accepted
-        ignored_total += ignored
-        print(f"Batch {batch_number}: accepted {accepted}, ignored {ignored}")
-    print(f"Done. Accepted {accepted_total}, ignored {ignored_total}.")
+        plays.append(Play(artist, title, entry.timestamp, entry.duration))
+    return plays
 
 
 # ---------------------------------------------------------------------------
@@ -1175,7 +1013,7 @@ def main() -> int:
 
         confirm = input("\nUpload these plays to Last.fm? [y/N]: ").strip().lower()
         if confirm == "y":
-            upload_entries(entries, config, args.main_artist_only)
+            upload_plays(plays_of(entries, args.main_artist_only), config)
         else:
             print("Upload cancelled.")
 

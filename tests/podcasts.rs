@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::process::Command;
 
 use lofty::file::TaggedFileExt;
 use lofty::tag::{Accessor, ItemKey};
@@ -28,8 +28,28 @@ fn mp3(frames: usize) -> Vec<u8> {
 
 const GUID: &str = "000A27001234ABCD";
 
-/// Where the app keeps its files is one setting for the whole program.
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+/// Whether the test of this name has the process for itself. If not, it is run in
+/// a new one, and passed when this returns.
+///
+/// Where the app keeps its files is one setting for the whole program: in one
+/// process, the tests would have to take turns.
+fn alone(name: &str) -> bool {
+    const ALONE: &str = "MEDIA_FERRY_TEST_ALONE";
+    if std::env::var(ALONE).is_ok_and(|v| v == name) {
+        return true;
+    }
+    let run = Command::new(std::env::current_exe().unwrap())
+        .args([name, "--exact", "--nocapture"])
+        .env(ALONE, name)
+        .output()
+        .unwrap();
+    let said = [run.stdout, run.stderr].concat();
+    let said = String::from_utf8_lossy(&said);
+    // no test of that name is a success too
+    let passed = run.status.success() && said.contains("1 passed");
+    assert!(passed, "{said}");
+    false
+}
 
 fn feed(base: &str, cover: bool) -> String {
     let image = if cover {
@@ -150,7 +170,6 @@ fn empty_itunesdb() -> Vec<u8> {
 }
 
 struct Pretend {
-    _alone: MutexGuard<'static, ()>,
     tmp: tempfile::TempDir,
     config: AppConfig,
     ipod: PathBuf,
@@ -159,7 +178,6 @@ struct Pretend {
 
 impl Pretend {
     fn new(firmware: &str) -> Self {
-        let alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let reprise = firmware == "repriseos";
         let music = if firmware != "rockwheel" {
             "iPod_Control/Music"
@@ -229,7 +247,6 @@ impl Pretend {
             new_walkman: String::new(),
         };
         Self {
-            _alone: alone,
             tmp,
             config,
             ipod,
@@ -273,6 +290,9 @@ const ONE: &str = "2026-12-01 Part 1_ who_what_.mp3";
 
 #[test]
 fn episodes_go_on_are_played_and_come_off() {
+    if !alone("episodes_go_on_are_played_and_come_off") {
+        return;
+    }
     let mut p = Pretend::new("rockwheel");
     // a podcast someone put there without this app
     let own = p.ipod.join("Podcasts/Mine/talk.mp3");
@@ -489,6 +509,9 @@ impl Pretend {
 
 #[test]
 fn repriseos_lists_episodes_from_the_itunesdb() {
+    if !alone("repriseos_lists_episodes_from_the_itunesdb") {
+        return;
+    }
     let mut p = Pretend::new("repriseos");
     assert_eq!(podcasts::unsupported(&p.config), "");
     let [one, two, four] = [1, 2, 4].map(|n| format!("Part {n}: who/what?"));
@@ -574,6 +597,9 @@ fn repriseos_lists_episodes_from_the_itunesdb() {
 
 #[test]
 fn an_ipod_whose_itunesdb_cannot_be_written_gets_no_files() {
+    if !alone("an_ipod_whose_itunesdb_cannot_be_written_gets_no_files") {
+        return;
+    }
     let p = Pretend::new("repriseos");
     let db = p.ipod.join("iPod_Control/iTunes/iTunesDB");
     let mut other = fs::read(&db).unwrap();
@@ -613,6 +639,9 @@ fn playlists_of(p: &Pretend, section: u32) -> Vec<(String, Vec<String>)> {
 
 #[test]
 fn early_ipods_list_episodes_by_show() {
+    if !alone("early_ipods_list_episodes_by_show") {
+        return;
+    }
     let mut p = Pretend::new("stock");
     // a newer iPod with Apple's software gets none
     assert!(podcasts::unsupported(&p.config).contains("Not copied yet"));
@@ -675,6 +704,9 @@ fn early_ipods_list_episodes_by_show() {
 /// Each firmware keeps episodes elsewhere: a change moves them, leaving none.
 #[test]
 fn a_change_of_firmware_leaves_no_episodes_behind() {
+    if !alone("a_change_of_firmware_leaves_no_episodes_behind") {
+        return;
+    }
     let mut p = Pretend::new("rockwheel");
     p.sync();
     assert_eq!(p.on_ipod(), [TWO, FOUR]);

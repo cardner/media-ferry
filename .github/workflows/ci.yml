@@ -48,7 +48,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: shellcheck scripts/install.sh scripts/test-install.sh scripts/sign-release.sh
+      - run: shellcheck scripts/install.sh scripts/test-install.sh scripts/sign-release.sh scripts/readme-shots.sh
+      # A set version, or each new ruff could refuse code that did not change
+      - run: pipx run ruff==0.14.0 check .
+      - run: python3 -m unittest discover -s tests
       - shell: pwsh
         run: |
           $found = Get-ChildItem scripts/*.ps1 | ForEach-Object {
