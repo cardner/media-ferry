@@ -78,8 +78,7 @@ pub fn sync_library(
 /// Syncs likes, and says how it went in the log it is given.
 type LikesStep<'a> = &'a mut dyn FnMut(&mut SyncResult);
 
-/// [`sync_library`] with the likes, at the point that suits the player. Not for
-/// a Walkman: its likes are synced from the Likes screen.
+/// [`sync_library`] with the likes, at the point that suits the player.
 pub fn sync_library_with(
     config: &AppConfig,
     report: &ScanReport,
@@ -116,21 +115,25 @@ pub fn sync_library_with(
         PlayerKind::Zune => sync_zune(config, report, plan, &jobs, likes, progress),
         PlayerKind::Ipod => sync_ipod(config, report, plan, jobs, likes, progress),
         PlayerKind::Cinder | PlayerKind::Android | PlayerKind::Stock => {
-            sync_walkman(config, report, plan, &jobs, progress)
+            sync_walkman(config, report, plan, &jobs, likes, progress)
         }
     }
 }
 
-/// A Walkman, whichever software it has: only files.
+/// A Walkman, whichever software it has. The likes come last, as its list of
+/// them names only songs that are on it.
 fn sync_walkman(
     config: &AppConfig,
     report: &ScanReport,
     plan: &LibraryPlan,
     jobs: &[CopyJob],
+    likes: LikesStep,
     progress: ProgressFn,
 ) -> SyncResult {
     let stale = &report.stale_files;
-    let result = sync_files(config, report, plan, jobs, stale, Vec::new(), progress);
+    let mut result = sync_files(config, report, plan, jobs, stale, Vec::new(), progress);
+    progress("Walkman: syncing likes", 0, 0);
+    likes(&mut result);
     refresh_dest_usage(config);
     result
 }

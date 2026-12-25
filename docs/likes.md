@@ -17,7 +17,7 @@ musicbee an exported playlist (and optionally file-tag ratings)
 2. **MusicBee** (Windows only): export a Loved/Liked playlist as `.m3u` into the playlists folder.
 3. **The device**: nothing to configure. `Liked Songs.m3u8` works on any Cinder build; the hearts on the device update only on a build that has the liked-import.
 
-The likes step of **Sync library** can be turned off in Settings ▸ Sync ▸ *Likes*.
+**Sync library** syncs the likes of every kind of player, after the music is on it. Turn that off in Settings ▸ Sync ▸ *Likes*; **5 Likes** does it by itself.
 
 ## Why it keeps state
 
@@ -26,6 +26,8 @@ A three-way set comparison cannot tell "just loved over here" from "just unliked
 - **The first run is additive:** the union of all three. Nothing is removed. (ListenBrainz starts with no history, so what it already has loved is only added.)
 - **A source that is not available contributes nothing.** An unplugged Walkman or a ListenBrainz outage is not evidence that anything was unliked.
 - **While an import is pending** (Cinder has not merged it yet), the device is additive-only. Its export still shows the pre-push list, and treating that as removals would push the difference back out as unloves.
+- **On a Walkman, only a song that is still there can be unliked.** Cinder's import keeps only the songs it finds, so its list lacks the likes that are not on the Walkman. A song missing from the list counts as unliked only when the file that was liked at the last likes sync is still on the Walkman: not when a sync took it off or swapped it for another copy. The files are remembered in `.likesync/state.json` (`ipod_files`, shared with iPods). So a like sent from elsewhere can be taken off on the Walkman once a likes sync has seen it there, and the first sync after an update from a version without this unlikes nothing from it.
+- **No list, no unlikes.** If Cinder has not written `cinder_loved.tsv`, or it cannot be read, the device only adds. An empty list means that everything was unliked.
 - **A conflict keeps the like** by default (`conflict: liked`): losing a hand-curated like to an ambiguity is worse than keeping one you meant to drop. `conflict: latest` does the opposite.
 
 ## Matching

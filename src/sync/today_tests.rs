@@ -1108,6 +1108,39 @@ fn a_synced_folder_in_the_library_goes_on_no_player() {
     assert!(!t.at("player/MUSIC/MUSIC").exists());
 }
 
+/// The likes come after the files on every player that is a drive, so that their
+/// list names what was just copied. A Zune's need a real one.
+#[test]
+fn every_sync_ends_with_the_likes() {
+    for kind in ["cinder", "stock", "android-walkman", "ipod"] {
+        let music = if kind == "ipod" {
+            "iPod_Control/Music"
+        } else {
+            "MUSIC"
+        };
+        let mut profile = json!({ "device_kind": kind });
+        if kind == "ipod" {
+            profile["ipod_guid"] = json!("000A27001234ABCD");
+        }
+        let t = Trial::new(&format!("today-likes-{kind}"), music, profile);
+        if kind == "ipod" {
+            fixture_ipod(&t.at("player"), "000A27001234ABCD");
+        }
+        t.first_library();
+        t.index();
+        let report = t.scan();
+        let mut on_it = Vec::new();
+        let mut likes = |result: &mut SyncResult| {
+            on_it.push(t.on_player().matches(".mp3").count());
+            result.log("Likes: here");
+        };
+        let done = sync_library_with(&t.config, &report, false, &mut likes, &mut |_, _, _| {});
+        let planned = report.plan.as_ref().unwrap().desired_files.len();
+        assert_eq!(on_it, [planned], "{kind}: {:#?}", done.logs);
+        assert!(done.logs.contains(&"Likes: here".to_string()));
+    }
+}
+
 /// The iPod's Liked Songs names Gone's song. That alone neither brings it nor
 /// keeps it there.
 #[test]
