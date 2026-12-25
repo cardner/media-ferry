@@ -20,8 +20,13 @@ impl Catalog {
         progress: Option<ProgressFn<'_>>,
     ) -> RefreshStats {
         let _span = crate::trace::span("catalog.refresh_source");
+        let (mut changed, _) = self.library_version(source_dir);
         let stats = self.refresh(KIND_SOURCE, source_dir, false, opts, progress);
-        bump_library_generation();
+        if stats.changed() {
+            bump_library_generation();
+            changed = clock::now().as_secs_f64();
+        }
+        self.note_library_change(source_dir, changed);
         stats
     }
 
@@ -85,9 +90,11 @@ impl Catalog {
         }
 
         let mut known = self.known_rows(volume_id);
-        let (unchanged, changed) = compare(root, live, &mut known, progress.as_mut());
-        stats.unchanged = unchanged.len() as u32;
-        self.mark_seen(stamp, &unchanged);
+        let total = live.len();
+        let (renamed, changed) = compare(root, live, &mut known, progress.as_mut());
+        stats.unchanged = (total - changed.len()) as u32;
+        stats.renamed = renamed.len() as u32;
+        self.save_renames(&renamed);
         let read = if opts.enrich {
             read_files(root, dest, changed, |_, _| {})
         } else {
@@ -178,16 +185,16 @@ impl Catalog {
         known
     }
 
-    /// The rows whose file is there as it was: row id, and the path now.
-    fn mark_seen(&mut self, stamp: f64, unchanged: &[(i64, String)]) {
-        if unchanged.is_empty() {
+    /// The paths of files whose name is now spelled another way, by row id.
+    /// The other rows of a scan are not written: most scans change none.
+    fn save_renames(&mut self, renamed: &[(i64, String)]) {
+        if renamed.is_empty() {
             return;
         }
-        let _span = crate::trace::span("catalog.mark_seen");
         if let Ok(tx) = self.db.transaction() {
-            if let Ok(mut seen) = tx.prepare("UPDATE files SET seen_at = ?, rel = ? WHERE id = ?") {
-                for (id, rel) in unchanged {
-                    let _ = seen.execute(params![stamp, rel, id]);
+            if let Ok(mut rename) = tx.prepare("UPDATE files SET rel = ? WHERE id = ?") {
+                for (id, rel) in renamed {
+                    let _ = rename.execute(params![rel, id]);
                 }
             }
             let _ = tx.commit();
@@ -277,7 +284,7 @@ impl Catalog {
     ) {
         let mut jobs = Vec::new();
         let sql = format!(
-            "SELECT {EXISTING}, rel, suffix FROM files WHERE volume_id = ?1 \
+            "SELECT {EXISTING}, suffix FROM files WHERE volume_id = ?1 \
              AND (content_key = '' OR (artist = '' AND title = '') OR (?2 AND (tags_v < 1 \
              OR (tags_v < ?3 AND suffix IN (SELECT value FROM json_each(?4))))))"
         );
@@ -289,7 +296,7 @@ impl Catalog {
             if let Ok(rows) = stmt.query_map(wanted, |row| {
                 let known = Existing::from_row(row)?;
                 Ok(EnrichJob {
-                    rel: row.get(12)?,
+                    rel: known.rel.clone(),
                     folded: known.rel_fold.clone(),
                     size: known.size,
                     mtime: known.mtime,
@@ -383,7 +390,7 @@ struct Found {
 
 /// The columns of an [`Existing`], in its order.
 const EXISTING: &str = "id, rel_fold, size, mtime, content_key, artist, title, album, track_no, \
-                        album_artist, genre, year";
+                        album_artist, genre, year, rel";
 
 /// A file as the catalog has it.
 struct Existing {
@@ -399,6 +406,7 @@ struct Existing {
     album_artist: String,
     genre: String,
     year: i32,
+    rel: String,
 }
 
 impl Existing {
@@ -416,6 +424,7 @@ impl Existing {
             album_artist: row.get(9)?,
             genre: row.get(10)?,
             year: row.get(11)?,
+            rel: row.get(12)?,
         })
     }
 }
@@ -437,8 +446,9 @@ fn one_per_path(files: Vec<(String, u64, f64)>) -> Vec<(String, u64, f64)> {
     by_fold.into_values().collect()
 }
 
-/// Splits the files found into those that are as the catalog has them (row id
-/// and path) and those to read. Takes the rows of both out of `known`.
+/// The files found that are to be read, and before them those that are as the
+/// catalog has them but for the spelling of their path (row id and path). Takes
+/// the rows of all files found out of `known`.
 fn compare(
     root: &str,
     live: Vec<(String, u64, f64)>,
@@ -448,7 +458,7 @@ fn compare(
     // a share's file times differ from one computer to the next
     let any_time = storage::is_network_fs(root);
     let total = live.len();
-    let (mut unchanged, mut changed) = (Vec::new(), Vec::new());
+    let (mut renamed, mut changed) = (Vec::new(), Vec::new());
     for (index, (rel, size, mtime)) in live.into_iter().enumerate() {
         if let Some(cb) = progress.as_mut() {
             if index == 0 || (index + 1) % 64 == 0 || index + 1 == total {
@@ -463,7 +473,9 @@ fn compare(
             Some(p)
                 if p.size == size && (any_time || (p.mtime - mtime).abs() <= MTIME_TOLERANCE) =>
             {
-                unchanged.push((p.id, rel));
+                if p.rel != rel {
+                    renamed.push((p.id, rel));
+                }
             }
             prev => changed.push(EnrichJob {
                 prev,
@@ -478,7 +490,7 @@ fn compare(
             }),
         }
     }
-    (unchanged, changed)
+    (renamed, changed)
 }
 
 /// Reads the key and tags of each file: of a library on this computer, many at
@@ -745,6 +757,7 @@ fn legacy_mp3_key(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::library_generation;
 
     /// A share can list two files that are one to this computer, in any order.
     #[test]
@@ -760,5 +773,56 @@ mod tests {
             kept.sort_by_key(|f| f.1);
             assert_eq!(kept, [upper.clone(), other.clone()]);
         }
+    }
+
+    /// What is made from the library's rows is made again only when one of
+    /// them changed, whichever scan changed it.
+    #[test]
+    fn only_a_scan_that_changes_a_row_makes_a_new_version_of_the_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = dir.path().join("lib");
+        let root = lib.to_string_lossy().into_owned();
+        std::fs::create_dir_all(lib.join("Art/Alb")).unwrap();
+        std::fs::write(lib.join("Art/Alb/1.mp3"), b"one").unwrap();
+        let mut cat = Catalog::open(Some(&dir.path().join("cat.sqlite"))).unwrap();
+        let scan = |cat: &mut Catalog, fast: bool| {
+            let generation = library_generation();
+            let opts = RefreshOpts {
+                walk: true,
+                enrich: false,
+                fast,
+            };
+            let stats = cat.refresh_source(&root, opts, None);
+            let counted = library_generation() > generation;
+            (stats, counted, cat.library_version(&root))
+        };
+        let (stats, counted, first) = scan(&mut cat, false);
+        assert!(stats.added == 1 && counted && first.0 > 0.0 && first.1 == 1);
+
+        for fast in [false, true] {
+            let (stats, _, version) = scan(&mut cat, fast);
+            assert_eq!((stats.unchanged, stats.changed()), (1, false));
+            assert_eq!(version, first, "fast {fast}");
+        }
+
+        // the path of a file, spelled another way
+        let respelled = "UPDATE files SET rel = 'art/alb/1.MP3'";
+        cat.db.execute(respelled, []).unwrap();
+        let (stats, counted, second) = scan(&mut cat, false);
+        assert_eq!((stats.unchanged, stats.renamed), (1, 1));
+        assert!(counted && second.0 > first.0);
+        assert_eq!(
+            cat.files_for(KIND_SOURCE, Some(&root))[0].rel,
+            "Art/Alb/1.mp3"
+        );
+
+        std::fs::write(lib.join("Art/Alb/1.mp3"), b"longer").unwrap();
+        let (stats, counted, third) = scan(&mut cat, false);
+        assert!(stats.updated == 1 && counted && third.0 > second.0);
+
+        // an older version of the app scans it, and says nothing of changes
+        let later = "UPDATE volumes SET scanned_at = scanned_at + 5";
+        cat.db.execute(later, []).unwrap();
+        assert!(cat.library_version(&root).0 > third.0);
     }
 }

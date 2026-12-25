@@ -94,6 +94,9 @@ pub fn sync(
     if let Some(why) = library_problem(config).or_else(|| config.target_refusal()) {
         return Outcome::Stopped(why);
     }
+    // answered while the songs are copied
+    let with_likes = config.settings.sync_steps.likes;
+    let mut loves = with_likes.then(likes::AskedLoves::ask).flatten();
     // iPod playlists first (library, plus Navidrome / AudioMuse when switched
     // on in Settings), so their tracks join the plan
     let planned = match planned.filter(|p| p.are_for(config)) {
@@ -115,19 +118,18 @@ pub fn sync(
     if let Some(plan) = &report.plan {
         about_to_copy(&build_copy_jobs(config, plan, &report.device_scans));
     }
-    let with_likes = config.settings.sync_steps.likes;
-    let mut likes_step = |result: &mut SyncResult| sync_likes(with_likes, result);
+    let mut likes_step = |result: &mut SyncResult| sync_likes(with_likes, loves.take(), result);
     let result = sync_library_with(config, &report, false, &mut likes_step, progress);
     logs.extend(result.logs);
     Outcome::Done(logs)
 }
 
-fn sync_likes(on: bool, result: &mut SyncResult) {
+fn sync_likes(on: bool, loves: Option<likes::AskedLoves>, result: &mut SyncResult) {
     if !on {
         result.log("Likes: switched off in Settings");
         return;
     }
-    let mut session = likes::Session::new();
+    let mut session = likes::Session::with_loves(loves);
     session.refresh(&mut |_| {});
     let applied = session.apply(false, &mut |_| {});
     result.log("Likes:");
