@@ -280,7 +280,13 @@ pub fn run(
         return result;
     };
     progress("Zune: reading plays", 0, 0);
-    super::stats::record_plays(&mut session, cat, &serial, &mut result);
+    // a Zune that can't say what is on it isn't written to
+    if let Err(e) = super::stats::record_plays(&mut session, cat, &serial, &mut result) {
+        result.log(format!(
+            "Zune: nothing changed — its songs could not be listed: {e}"
+        ));
+        return result;
+    }
     let converter = converter_for(work, ffmpeg_setting, lossless, cat, &mut result, progress);
     let mut table = cat.zune_objects(&serial);
     let mut w = Writer::new(&mut session, storage_id);

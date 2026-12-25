@@ -238,7 +238,8 @@ pub fn index_walkman(config: &AppConfig, progress: ProgressFn) -> SyncResult {
         if !storage::isdir(&root) {
             result.log("Zune not connected — plug it in and try again.");
         } else {
-            index_zune(&mut cat, &root, &mut result, progress);
+            // what went wrong is in the log
+            let _ = index_zune(&mut cat, &root, &mut result, progress);
         }
         return result;
     }
@@ -295,7 +296,7 @@ pub(super) fn index_zune(
     root: &str,
     result: &mut SyncResult,
     progress: ProgressFn,
-) -> bool {
+) -> Result<(), String> {
     let _span = crate::trace::span("sync.index_zune");
     progress("Indexing the Zune...", 0, 0);
     match crate::zune::library::index(cat, root, &mut |step| {
@@ -303,11 +304,12 @@ pub(super) fn index_zune(
     }) {
         Ok(stats) => {
             result.log(stats.summary());
-            true
+            Ok(())
         }
         Err(e) => {
-            result.log(format!("Zune: {e}"));
-            false
+            let why = format!("Zune: its songs could not be listed: {e}");
+            result.log(why.clone());
+            Err(why)
         }
     }
 }

@@ -89,24 +89,26 @@ impl ScanOpts {
 }
 
 /// Lists the active Zune into the catalog when `walk` asks for it or the
-/// catalog has never seen it. True when it was listed now.
+/// catalog has never seen it. True when it was listed now, and why when that
+/// failed.
 fn scan_zune(
     cat: &mut Catalog,
     config: &AppConfig,
+    plugged_in: bool,
     walk: bool,
     result: &mut SyncResult,
     progress: ProgressFn,
-) -> bool {
+) -> Result<bool, String> {
     let root = config.internal_drive();
-    if !storage::isdir(&root) {
+    if !plugged_in {
         result.log("Zune: not plugged in — showing what the catalog knows");
-        return false;
+        return Ok(false);
     }
     if !walk && cat.volume_for_root(catalog::KIND_INTERNAL, &root).is_some() {
         progress("Zune: using catalog", 0, 0);
-        return false;
+        return Ok(false);
     }
-    index_zune(cat, &root, result, progress)
+    index_zune(cat, &root, result, progress).map(|()| true)
 }
 
 pub fn build_scan_report(config: &AppConfig, opts: ScanOpts, progress: ProgressFn) -> ScanReport {
@@ -155,10 +157,20 @@ pub(super) fn build_scan_report_with(
 
     let mut dest_walked = false;
     let mut dest_refreshed = false;
+    let mut unlisted = None;
     // A Zune has no files to walk: its tracks are listed over MTP instead.
     let player_roots = if config.is_zune() {
-        if scan_zune(&mut cat, config, dest_walk, &mut report.result, progress) {
-            dest_walked = true;
+        let plugged_in = storage::isdir(&config.internal_drive());
+        match scan_zune(
+            &mut cat,
+            config,
+            plugged_in,
+            dest_walk,
+            &mut report.result,
+            progress,
+        ) {
+            Ok(listed) => dest_walked = listed,
+            Err(why) => unlisted = Some(why),
         }
         Vec::new()
     } else {
@@ -204,7 +216,7 @@ pub(super) fn build_scan_report_with(
             dest_refreshed = true;
         }
     }
-    report.dest_walked = dest_walked || dest_walk;
+    report.dest_walked = dest_walked || (dest_walk && unlisted.is_none());
     report.catalog_coverage = cat.coverage(&config.internal_drive(), &config.sd_drive());
     report.device_scans.insert(
         config.internal_drive(),
@@ -214,6 +226,11 @@ pub(super) fn build_scan_report_with(
         config.sd_drive(),
         device_scan_from_catalog(&cat, catalog::KIND_SD, &config.sd_drive()),
     );
+    // a plan made without the songs on it would send them all again
+    if let Some(why) = unlisted {
+        report.blocked = why;
+        return report;
+    }
     // a plan for a place that may not be written to would only mislead. One
     // for no player at all shows what is in the library
     if let Some(why) = config.refusal_for(&config.dest_drive()) {
@@ -589,6 +606,34 @@ mod tests {
     use crate::sync::jobs::build_copy_jobs;
     use crate::sync::plan::CopyOp;
     use crate::sync::tests::{sep, test_config};
+
+    #[test]
+    fn a_zune_that_cannot_be_listed_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cat = Catalog::open(Some(&tmp.path().join("c.sqlite"))).unwrap();
+        // on no USB port, so listing it fails
+        let config = test_config("zune://no-such-zune", PlayerKind::Zune);
+        let mut scan = |plugged_in, walk| {
+            let mut result = SyncResult::default();
+            let listed = scan_zune(
+                &mut cat,
+                &config,
+                plugged_in,
+                walk,
+                &mut result,
+                &mut |_, _, _| {},
+            );
+            (listed, result.logs)
+        };
+        for walk in [true, false] {
+            let (listed, logs) = scan(true, walk);
+            let why = listed.unwrap_err();
+            assert!(why.contains("could not be listed"), "{why}");
+            assert_eq!(logs, [why]);
+            // unplugged, the Preview still shows what the catalog knows
+            assert_eq!(scan(false, walk).0, Ok(false));
+        }
+    }
 
     #[test]
     fn ipod_moved_library_files_pair_with_their_old_copies() {

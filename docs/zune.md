@@ -62,6 +62,8 @@ For planning, a file still to convert counts at its converted size: AAC 256k com
 
 ## What is on it already
 
+The first listing after plugging the Zune in reads every track: about a minute for 3,400 songs on a first generation Zune. Later ones, while it stays plugged in, take a few seconds.
+
 Listing the Zune (Preview, Refresh, Index the player) matches its tracks to your library by their tags: album and title, then artist, then track number. A matched track counts as that library file, so a sync doesn't send it again. Tracks that match nothing (podcasts, music not in your library) are left alone.
 
 A matched track that is its library file copied over without converting (an ALAC or FLAC file put on as it is, by other software) won't play: the Zune skips it. Media Ferry spots these by their size, and the next sync sends a converted copy in their place.
@@ -107,6 +109,8 @@ The iPod database (`b`), AudioMuse mixes (written as files on the player), and e
 | the handshake did not run / the key file was refused | Check Settings ▸ Player ▸ Test the connection and the key file |
 | N file(s) skipped — they need converting: there's no ffmpeg | Install ffmpeg, or set Settings ▸ Player ▸ ffmpeg |
 | stopped after 3 failures in a row | The Zune stopped taking files: unplug it, plug it back in and sync again. What was sent is kept. |
+| its songs could not be listed | Media Ferry can't tell what is on the Zune, so it plans and changes nothing. Do what the rest of the message says, then preview again. |
+| the computer sees the Zune but can't connect to it | It was plugged in, but the computer did not set up its connection. Media Ferry resets it on USB and tries again by itself; this message means that didn't help. Unplug it and plug it back in. |
 | the Zune stopped answering on USB, even after a reset | A Zune HD left plugged in for a while can stop answering (macOS error 0xe00002ed). Media Ferry resets it on USB and tries again by itself, as a replug would; this message means the reset didn't help. Unplug it and plug it back in. |
 
 ## For developers
