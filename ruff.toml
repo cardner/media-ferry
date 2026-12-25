@@ -1,0 +1,3 @@
+# The rules are named, so that a newer ruff does not refuse code that did not change
+[lint]
+select = ["E4", "E7", "E9", "F"]
