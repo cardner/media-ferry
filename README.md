@@ -278,7 +278,7 @@ ListenBrainz, AudioMuse, Navidrome and Podcast Index are set up once in Settings
 
 | Switch | What it does |
 |---|---|
-| Likes | On by default. |
+| Likes | Syncs likes with every player, after the music. On by default. |
 | Navidrome playlists (iPod) | Pulls them during sync. On by default. |
 | AudioMuse mixes (iPod) | Pulls them during sync. Off by default. |
 | ListenBrainz play counts (iPod) | Shows them on the iPod. On by default. |

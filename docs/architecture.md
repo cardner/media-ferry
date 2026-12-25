@@ -99,7 +99,7 @@ Every screen is drawn from the same pieces, in `src/ui`, which knows nothing abo
 - `task` starts a background task and takes in its result, `confirm` asks for a yes, and `prompt` asks for something typed.
 - A row of Settings, what a prompt asks for and a task are enums (`settings::SettingId`, `settings::PromptKind`, `TaskKind`), so a new one does not compile until it has its value and its action.
 
-`src/sync.rs` has the order of a whole sync, and the names the rest of the app uses. `sync_library_with` checks that it may write, then chooses `sync_walkman`, `sync_ipod` or `sync_zune` by the kind of player. The first two share `sync_files`, as those players are drives. The steps are in `src/sync`:
+`src/sync.rs` has the order of a whole sync, and the names the rest of the app uses. `sync_library_with` checks that it may write, then chooses `sync_walkman`, `sync_ipod` or `sync_zune` by the kind of player. The first two share `sync_files`, as those players are drives. On all three, the likes come after the music. The steps are in `src/sync`:
 
 - `index` brings the catalog up to date, `library_plan` chooses the music, and `scan` compares it with the player. `plan` has the types they fill.
 - `jobs` makes the list of files to copy, and `diff` counts what would change, for Preview and the dashboard. `preview` says it line by line.
@@ -123,6 +123,7 @@ All without live hardware or live servers:
 - `.env` setting account variables only;
 - ListenBrainz listen payloads and feedback parsing, and scrobble batching that keeps unsent rows;
 - a confirmed sync or cleanup: it stops when it would remove a file the preview did not show, or when the library is gone;
+- likes: what counts as an unlike on each kind of player, and a whole Walkman sync with them (`tests/walkman_likes.rs`);
 - what a sync does today, written down whole, for a Cinder, stock and Android Walkman, an iPod with Apple's software and one with RockWheel, and a Zune in memory (`src/sync/today_tests.rs`): every removal, move and copy, and what is on the player afterwards. Moving sync code never changes these;
 - how every screen looks, words and colours, at two window sizes (`src/ui/snapshot.rs`, saved in `tests/screens`). They are drawn with the clock stopped (`src/util/clock.rs`) and only on a Mac;
 - the Devices screen (plugged vs saved players, sprite and list layouts, rows and pages in `src/tui/tiles.rs`) and the sprites themselves.
