@@ -155,8 +155,7 @@ static LIBRARY_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 
 /// Counts this process's writes to library (source) rows: a value derived
 /// from them, such as `likes::LibraryIndex::from_catalog`, is stale once it
-/// changes. Writes from another process show in the volume's `scanned_at` /
-/// `file_count` instead.
+/// changes. Writes from another process show in [`Catalog::library_version`].
 pub fn library_generation() -> u64 {
     LIBRARY_GENERATION.load(std::sync::atomic::Ordering::SeqCst)
 }
@@ -178,8 +177,17 @@ pub struct RefreshStats {
     pub removed: u32,
     pub unchanged: u32,
     pub keyed: u32,
+    /// Files that are as they were, but for the spelling of their path.
+    pub renamed: u32,
     /// The library folder had no music in it, so the catalog was left as it was.
     pub nothing_found: bool,
+}
+
+impl RefreshStats {
+    /// Whether any row may say something else than before.
+    fn changed(&self) -> bool {
+        self.added + self.updated + self.removed + self.keyed + self.renamed > 0
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -439,6 +447,41 @@ impl Catalog {
             .optional()
             .ok()
             .flatten()
+    }
+
+    /// When the library's rows last changed, and how many there are. A scan
+    /// that finds everything as it was leaves this as it is.
+    pub fn library_version(&self, source_dir: &str) -> (f64, i64) {
+        let Some(volume) = self.volume_for_root(KIND_SOURCE, source_dir) else {
+            return (0.0, 0);
+        };
+        let noted = self
+            .db
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?",
+                params![format!("library_changed:{}", volume.id)],
+                |r| r.get::<_, String>(0),
+            )
+            .ok();
+        let changed = noted.as_deref().and_then(|v| {
+            let (changed, scan) = v.split_once(' ')?;
+            // an older version scans without noting it: take that as a change
+            (scan.parse() == Ok(volume.scanned_at)).then(|| changed.parse().ok())?
+        });
+        (changed.unwrap_or(volume.scanned_at), volume.file_count)
+    }
+
+    /// Notes that the rows last changed at `changed`, for [`Self::library_version`].
+    fn note_library_change(&self, source_dir: &str, changed: f64) {
+        if let Some(volume) = self.volume_for_root(KIND_SOURCE, source_dir) {
+            let _ = self.db.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                params![
+                    format!("library_changed:{}", volume.id),
+                    format!("{changed} {}", volume.scanned_at)
+                ],
+            );
+        }
     }
 
     pub fn coverage(
@@ -1355,22 +1398,6 @@ mod tests {
         allow(0o755);
         assert_eq!(rows, before);
         assert_eq!(twin_names(&cat, &root), ["Mae / mae"]);
-    }
-
-    #[test]
-    fn a_library_refresh_bumps_the_library_generation() {
-        let dir = std::env::temp_dir().join(format!("mf-libgen-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("lib")).unwrap();
-        let mut cat = Catalog::open(Some(&dir.join("c.sqlite"))).unwrap();
-        let before = library_generation();
-        cat.refresh_source(
-            &dir.join("lib").to_string_lossy(),
-            RefreshOpts::default(),
-            None,
-        );
-        assert!(library_generation() > before);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Without a walk, only the rows that were never read are.

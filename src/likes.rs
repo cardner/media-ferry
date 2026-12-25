@@ -409,7 +409,7 @@ pub struct Entry {
 struct IndexKey {
     source_dir: String,
     generation: u64,
-    scanned_at: f64,
+    changed_at: f64,
     file_count: i64,
 }
 
@@ -439,15 +439,13 @@ impl IndexCache {
 
 impl IndexKey {
     fn now(source_dir: &str) -> Self {
-        let (scanned_at, file_count) = Catalog::open(None)
-            .ok()
-            .and_then(|cat| cat.volume_for_root(catalog::KIND_SOURCE, source_dir))
-            .map(|v| (v.scanned_at, v.file_count))
+        let (changed_at, file_count) = Catalog::open(None)
+            .map(|cat| cat.library_version(source_dir))
             .unwrap_or((0.0, 0));
         Self {
             source_dir: source_dir.to_string(),
             generation: catalog::library_generation(),
-            scanned_at,
+            changed_at,
             file_count,
         }
     }
@@ -3232,7 +3230,7 @@ mod plan_tests {
         let key = |source: &str, generation: u64| IndexKey {
             source_dir: source.into(),
             generation,
-            scanned_at: 1.0,
+            changed_at: 1.0,
             file_count: 10,
         };
         let mut builds = 0;
