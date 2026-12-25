@@ -56,7 +56,7 @@ Converted files are stereo, at 44.1 or 48 kHz (higher rates come down). Apple's 
 - Turning it on also replaces the AAC copies Media Ferry sent, while there is room. The ones that don't fit stay AAC. Turning it off sends them again as AAC.
 - **Checked on a 16 GB Zune HD:** tracks at 586, 1,013 and 1,079 kb/s all play, though the published limit is 768 kb/s. Not tried on a classic Zune yet: send one album first.
 
-Converted files are kept in `.sony-sync/zune-convert/` (up to 4 GB, oldest out first), so a retried upload or a second Zune doesn't convert again. A file already on the Zune and unchanged is never converted again: the plan skips it. Converting stops while the computer's disk has less than 3 GB free.
+Converted files, podcast episodes too, are kept in `.sony-sync/zune-convert/` (up to 4 GB, oldest out first), so a retried upload or a second Zune doesn't convert again. Settings ▸ Player ▸ **Converted music kept, in GB** changes how much, for every Zune; a lower number deletes what is over it at once, and 0 keeps none. It is saved in `sync.json` as `zune_keep_gb`. A file already on the Zune and unchanged is never converted again: the plan skips it. Converting stops while the computer's disk has less than 3 GB free.
 
 For planning, a file still to convert counts at its converted size: AAC 256k comes to about 32 KB a second, so the estimate is the track's length times that (within about 1%). The length is read by a full library index (`I`); a file the index hasn't read yet counts at half its size, on the safe side, and DSD at a twentieth. The budget is the Zune's free space, and what is on it already costs nothing.
 

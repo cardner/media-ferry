@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use super::convert::{Preset, Shape};
+use super::convert::{Preset, Setup, Shape};
 use super::device::{self, Session};
 use super::objects::{format, Link, Track, Writer};
 use super::{keys, library};
@@ -75,6 +75,8 @@ pub struct Converter {
     pub cache: PathBuf,
     /// Lossless files stay so (WMA Lossless) instead of going to AAC.
     pub lossless: bool,
+    /// The most bytes of results to keep.
+    pub keep: u64,
 }
 
 impl Converter {
@@ -245,8 +247,7 @@ const SAVE_EVERY: usize = 20;
 pub fn run(
     on: &Target,
     key_setting: &str,
-    ffmpeg_setting: &str,
-    lossless: bool,
+    setup: &Setup,
     cat: &mut Catalog,
     work: &Work,
     progress: ProgressFn,
@@ -287,7 +288,7 @@ pub fn run(
         ));
         return result;
     }
-    let converter = converter_for(work, ffmpeg_setting, lossless, cat, &mut result, progress);
+    let converter = converter_for(work, setup, cat, &mut result, progress);
     let mut table = cat.zune_objects(&serial);
     let mut w = Writer::new(&mut session, storage_id);
     apply(
@@ -321,8 +322,7 @@ pub fn run(
 /// nothing needs converting.
 fn converter_for(
     work: &Work,
-    setting: &str,
-    lossless: bool,
+    setup: &Setup,
     cat: &Catalog,
     result: &mut SyncResult,
     progress: ProgressFn,
@@ -335,9 +335,9 @@ fn converter_for(
     if !any {
         return None;
     }
-    let found = match super::convert::find(setting) {
+    let found = match super::convert::find(&setup.ffmpeg) {
         Ok(f) => Ok(f),
-        Err(why) if setting.trim().is_empty() && super::convert::can_fetch() => {
+        Err(why) if setup.ffmpeg.trim().is_empty() && super::convert::can_fetch() => {
             result.log(format!(
                 "Zune: {why}; downloading one (LGPL build from github.com/BtbN/FFmpeg-Builds)"
             ));
@@ -349,13 +349,14 @@ fn converter_for(
         Ok(ffmpeg) => {
             result.log(format!(
                 "Zune: converting to {} with {}",
-                Preset::for_ext("", lossless).label(),
-                super::convert::tool(&ffmpeg, lossless)
+                Preset::for_ext("", setup.lossless).label(),
+                super::convert::tool(&ffmpeg, setup.lossless)
             ));
             Some(Converter {
                 ffmpeg,
                 cache: super::convert::cache_dir(),
-                lossless,
+                lossless: setup.lossless,
+                keep: setup.keep,
             })
         }
         Err(why) => {
@@ -543,7 +544,7 @@ impl<L: Link> Sending<'_, '_, '_, L> {
                 }
             }
             if let Some(conv) = self.converter {
-                super::convert::prune(&conv.cache, super::convert::CACHE_CAP);
+                super::convert::prune(&conv.cache, conv.keep);
             }
         }
     }
@@ -1243,15 +1244,16 @@ mod tests {
     /// Runs the ffmpeg on this computer, if there is one.
     #[test]
     fn lossless_files_are_converted_and_sent_as_aac() {
-        sent_converted(Preset::Aac);
+        sent_converted(Preset::Aac, u64::MAX);
+        sent_converted(Preset::Aac, 0);
     }
 
     #[test]
     fn a_player_set_to_lossless_gets_wma_lossless() {
-        sent_converted(Preset::Lossless);
+        sent_converted(Preset::Lossless, u64::MAX);
     }
 
-    fn sent_converted(preset: Preset) {
+    fn sent_converted(preset: Preset, keep: u64) {
         let Ok(ffmpeg) = crate::zune::convert::find("") else {
             eprintln!("no ffmpeg here: skipped");
             return;
@@ -1283,6 +1285,7 @@ mod tests {
             ffmpeg,
             cache: tmp.path().join("cache"),
             lossless: preset == Preset::Lossless,
+            keep,
         };
         let mut cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
         let mut dev = Fake::default();
@@ -1319,11 +1322,15 @@ mod tests {
             Path::new(""),
             preset,
         );
-        assert_eq!(
-            std::fs::read(&cached).unwrap(),
-            dev.objects[&h].data,
-            "the converted file was sent"
-        );
+        assert!(!dev.objects[&h].data.is_empty());
+        match keep {
+            0 => assert!(!cached.exists(), "kept, though none should be"),
+            _ => assert_eq!(
+                std::fs::read(&cached).unwrap(),
+                dev.objects[&h].data,
+                "the converted file was sent"
+            ),
+        }
         let o = table.values().next().unwrap();
         assert_eq!(
             (o.rel.as_str(), o.size, o.format),

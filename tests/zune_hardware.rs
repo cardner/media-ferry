@@ -780,12 +780,13 @@ fn sync_one_folder() {
         uploads,
         ..Work::default()
     };
+    let mut setup = config.zune_setup();
+    setup.lossless |= std::env::var_os("ZUNE_TEST_LOSSLESS").is_some();
     let started = std::time::Instant::now();
     let result = upload::run(
         &checked(&root),
         &config.settings.zune_key_file,
-        &config.settings.zune_ffmpeg,
-        config.zune_lossless() || std::env::var_os("ZUNE_TEST_LOSSLESS").is_some(),
+        &setup,
         &mut cat,
         &work,
         &mut |_, _, _| {},

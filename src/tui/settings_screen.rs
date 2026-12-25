@@ -29,6 +29,7 @@ use crate::ui::widgets;
 use crate::update;
 use crate::util::format::{self, plural};
 use crate::walkman::{self, DeviceProfile};
+use crate::zune::convert;
 
 impl App {
     /// Writes `sync.json`. False (with a toast) when that fails.
@@ -625,8 +626,16 @@ fn typed_value(app: &App, kind: PromptKind) -> String {
         PromptKind::Sd => app.drives.view().mount(&config.sd_drive()),
         PromptKind::ZuneKeys => crate::zune::keys::status(&config.settings.zune_key_file),
         PromptKind::ZuneFfmpeg => {
-            let line = crate::zune::convert::status(&config.settings.zune_ffmpeg);
+            let line = convert::status(&config.settings.zune_ffmpeg);
             line.trim_start_matches("· ").into()
+        }
+        PromptKind::ZuneKeep => {
+            let held = convert::held(&convert::cache_dir());
+            let most = limit_value(config.settings.zune_keep_gb, "none");
+            match held {
+                0 => most,
+                _ => format!("{most}, {} used", format::human_size(held)),
+            }
         }
         PromptKind::Workers => config.settings.copy_workers.to_string(),
         PromptKind::Account(account) => account_value(&config.credentials, account),

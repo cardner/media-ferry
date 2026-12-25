@@ -1,5 +1,7 @@
 //! The box to type an answer in, and where each answer goes.
 
+use std::path::Path;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::Frame;
@@ -13,7 +15,9 @@ use crate::settings::{Account, PromptKind};
 use crate::storage;
 use crate::ui::theme::{AMBER, MUTED};
 use crate::ui::widgets::Form;
+use crate::util::format;
 use crate::walkman;
+use crate::zune::convert;
 
 /// What is asked for, and what is typed so far.
 #[derive(Default)]
@@ -111,11 +115,15 @@ impl App {
             }
             PromptKind::ZuneFfmpeg => {
                 self.config.settings.zune_ffmpeg = unless_cleared(&answer).into();
-                self.toast = crate::zune::convert::status(&self.config.settings.zune_ffmpeg);
+                self.toast = convert::status(&self.config.settings.zune_ffmpeg);
             }
             PromptKind::ZuneKeys => {
                 self.config.settings.zune_key_file = unless_cleared(&answer).into();
                 self.toast = crate::zune::keys::status(&self.config.settings.zune_key_file);
+            }
+            PromptKind::ZuneKeep => {
+                self.screen = back;
+                return self.keep_converted(&answer, &convert::cache_dir());
             }
             PromptKind::Workers => {
                 if let Ok(n) = answer.parse::<u32>() {
@@ -140,6 +148,34 @@ impl App {
             self.toast = "saved".into();
         }
         self.screen = back;
+    }
+
+    /// Saves how many GB of converted music to keep, and deletes what is over
+    /// it. Not while a task runs: a sync may still need those files, and trims
+    /// them itself.
+    fn keep_converted(&mut self, typed: &str, cache: &Path) {
+        let Some(gb) = typed
+            .parse()
+            .ok()
+            .filter(|gb: &f64| gb.is_finite() && *gb >= 0.0)
+        else {
+            self.toast = "use a number of GB, or 0 to keep none".into();
+            return;
+        };
+        self.config.settings.zune_keep_gb = gb;
+        if !self.save_settings() {
+            return;
+        }
+        if self.busy {
+            self.toast = "saved — it applies from the next sync".into();
+            return;
+        }
+        let before = convert::held(cache);
+        let after = convert::prune(cache, self.config.settings.zune_keep());
+        self.toast = match before.saturating_sub(after) {
+            0 => "saved".into(),
+            freed => format!("saved: {} freed", format::human_size(freed)),
+        };
     }
 
     /// Saves an account's address, name or secret, or clears it. What its server
@@ -307,6 +343,7 @@ pub(super) fn prompt_seed(app: &App, kind: PromptKind) -> String {
         PromptKind::Sd => config.sd_drive(),
         PromptKind::ZuneKeys => config.settings.zune_key_file.clone(),
         PromptKind::ZuneFfmpeg => config.settings.zune_ffmpeg.clone(),
+        PromptKind::ZuneKeep => config.settings.zune_keep_gb.to_string(),
         PromptKind::Workers => config.settings.copy_workers.to_string(),
         PromptKind::Account(account) => match account {
             Account::ListenBrainzUrl => config.credentials.listenbrainz_url.clone(),
@@ -362,7 +399,9 @@ pub(super) fn draw_prompt(frame: &mut Frame, area: Rect, app: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::player::PlayerKind;
     use crate::tui::draw;
+    use crate::tui::testing::settings_app;
 
     #[test]
     fn insert_and_backspace_keep_typed_text() {
@@ -370,6 +409,29 @@ mod tests {
         assert_eq!((buf.as_str(), cur), ("abc", 2));
         let (buf, cur) = backspace_at("abc", 2);
         assert_eq!((buf.as_str(), cur), ("ac", 1));
+    }
+
+    #[test]
+    fn keeping_less_converted_music_frees_it_unless_a_task_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let song = tmp.path().join("song-aac256.m4a");
+        let mut app = settings_app(PlayerKind::Zune);
+        for wrong in ["much", "-1", "inf", "NaN"] {
+            app.keep_converted(wrong, tmp.path());
+            assert!(app.toast.contains("number of GB"), "{wrong}: {}", app.toast);
+            assert_eq!(app.config.settings.zune_keep_gb, convert::KEEP_GB);
+        }
+        std::fs::write(&song, vec![0; 2048]).unwrap();
+        app.keep_converted("1.5", tmp.path());
+        assert_eq!((app.toast.as_str(), song.exists()), ("saved", true));
+        app.busy = true;
+        app.keep_converted("0", tmp.path());
+        assert!(song.exists() && app.toast.contains("next sync"));
+        app.busy = false;
+        app.keep_converted("0", tmp.path());
+        assert!(!song.exists());
+        assert_eq!(app.toast, "saved: 2.0 KB freed");
+        assert_eq!(prompt_seed(&app, PromptKind::ZuneKeep), "0");
     }
 
     #[test]

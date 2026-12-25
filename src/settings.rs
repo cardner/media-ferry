@@ -102,6 +102,8 @@ pub enum PromptKind {
     Sd,
     ZuneKeys,
     ZuneFfmpeg,
+    /// How much converted music to keep.
+    ZuneKeep,
     Workers,
     Account(Account),
 }
@@ -327,6 +329,9 @@ pub const ROWS: &[Row] = &[
         .only(|f| f.zune),
     row(Player, "Zune", SettingId::Typed(PromptKind::ZuneFfmpeg), "ffmpeg", Clearable,
         "Converts music a Zune cannot play. Cleared, one is found for you.").only(|f| f.zune),
+    row(Player, "Zune", SettingId::Typed(PromptKind::ZuneKeep), "Converted music kept, in GB", Text,
+        "Kept on this computer so other syncs and Zunes need not convert it again. 0 keeps none.")
+        .only(|f| f.zune),
 
     row(Accounts, "ListenBrainz", SettingId::Typed(PromptKind::Account(Account::ListenBrainzToken)), "Token", Clearable,
         "For likes and plays. Paste it from your ListenBrainz profile page. It is checked, then hidden."),

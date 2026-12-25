@@ -27,7 +27,7 @@ pub(super) struct ZunePlayer {
     /// `zune://<serial>`
     pub uri: String,
     pub key_file: String,
-    pub ffmpeg: String,
+    pub setup: convert::Setup,
 }
 
 impl ZunePlayer {
@@ -241,7 +241,7 @@ impl Job {
                 &mut session,
                 storage,
                 &todo,
-                &zune.ffmpeg,
+                &zune.setup,
                 free,
                 logs,
                 progress,
@@ -261,7 +261,7 @@ impl Job {
         link: &mut L,
         storage: u32,
         todo: &[(&Episode, PathBuf)],
-        ffmpeg: &str,
+        setup: &convert::Setup,
         mut free: Option<u64>,
         logs: &mut Vec<String>,
         progress: ProgressFn,
@@ -293,7 +293,7 @@ impl Job {
                     .flatten()
             });
             // its file is at fault, not the Zune, until it is sent
-            let sent = readied(podcast, e, from, ffmpeg).and_then(|(episode, bytes)| {
+            let sent = readied(podcast, e, from, setup).and_then(|(episode, bytes)| {
                 let size = bytes.len() as u64;
                 if free.is_some_and(|free| free < size + KEEP_FREE) {
                     return Err("the Zune is full".into());
@@ -355,23 +355,25 @@ fn readied(
     podcast: &Podcast,
     e: &Episode,
     from: &Path,
-    ffmpeg: &str,
+    setup: &convert::Setup,
 ) -> Result<(ZuneEpisode, Vec<u8>), String> {
-    let (track, file) = match upload::prepare(from, "", None) {
-        upload::Ready::Track(track) => (track, from.to_path_buf()),
+    let read = |file: &Path| fs::read(file).map_err(|e| e.to_string());
+    let (track, bytes) = match upload::prepare(from, "", None) {
+        upload::Ready::Track(track) => (track, read(from)?),
         upload::Ready::Convert {
             mut track, shape, ..
         } => {
             let preset = convert::Preset::Aac;
             upload::as_preset(&mut track, preset);
-            let ffmpeg = convert::find(ffmpeg)?;
+            let ffmpeg = convert::find(&setup.ffmpeg)?;
             let cache = convert::cache_dir();
             convert::room(&cache)?;
             let file = convert::converted(&ffmpeg, &cache, from, "", shape, preset)?;
-            (track, file)
+            let bytes = read(&file);
+            convert::prune(&cache, setup.keep);
+            (track, bytes?)
         }
     };
-    let bytes = fs::read(&file).map_err(|e| e.to_string())?;
     let length = match track.duration_ms {
         0 => e.length_s.saturating_mul(1000),
         ms => ms,
@@ -466,7 +468,15 @@ mod tests {
         let todo: Vec<(&Episode, PathBuf)> = wanted(&plan, &episodes, Action::Add)
             .map(|e| (e, download::existing(&job.downloads, e).unwrap()))
             .collect();
-        job.send(z, 1, &todo, "", None, &mut logs, &mut |_, _, _| {});
+        job.send(
+            z,
+            1,
+            &todo,
+            &convert::Setup::default(),
+            None,
+            &mut logs,
+            &mut |_, _, _| {},
+        );
         logs
     }
 
