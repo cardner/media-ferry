@@ -633,7 +633,7 @@ pub fn build(
             .cover_dir
             .clone()
             .unwrap_or_else(|| root.join(dir_of(&members[0].path)));
-        let src = match folder_image(&cover_dir) {
+        let src = match folder_image(&crate::storage::on_disk(&cover_dir)) {
             Some(img) => {
                 let rel = img
                     .strip_prefix(root)

@@ -1044,8 +1044,7 @@ pub fn library_source(
                     .by_rel_path(&rel)
                     .map(|e| e.rel_path.clone())
                     .or_else(|| {
-                        Path::new(source_dir)
-                            .join(&rel)
+                        storage::on_disk(&Path::new(source_dir).join(&rel))
                             .is_file()
                             .then(|| rel.clone())
                     });

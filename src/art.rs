@@ -84,6 +84,7 @@ fn downscale_cover(img: DynamicImage) -> RgbaImage {
 }
 
 pub fn load_album_art(path: &Path) -> Option<RgbaImage> {
+    let path = &crate::storage::on_disk(path);
     if let Some(dir) = path.parent() {
         if let Some(sidecar) = find_sidecar(dir) {
             if let Ok(img) = image::open(&sidecar) {

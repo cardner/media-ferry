@@ -119,6 +119,8 @@ ListenBrainz takes seconds to list the loved tracks, so a sync asks for them at 
 
 What is made from the library's catalog rows, such as the index that matches likes to songs, is kept until a row changes (`Catalog::library_version`). A scan that finds nothing new writes no rows.
 
+The catalog writes accented letters one way (NFC), while a network share may hold a name the other way and not find it by ours. So a library file named by the catalog is opened by `storage::on_disk`, which gives the path as its disk spells it. It asks the disk, so it is called just before a file is read, not while planning.
+
 ## What the tests cover
 
 All without live hardware or live servers:

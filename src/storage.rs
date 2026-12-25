@@ -294,6 +294,51 @@ pub fn display_rel(rel: &str) -> String {
         .join("/")
 }
 
+/// A path as its disk spells it, for opening a file by a name the catalog has.
+///
+/// An accented letter can be written as one character or as a letter and its
+/// accent. The catalog has the first ([`display_rel`]). A share, and Windows,
+/// may hold the second, and then not find the file by the first. A path that is
+/// not there comes back as it is.
+pub fn on_disk(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if text.is_ascii() || is_remote(&text) {
+        return path.to_path_buf();
+    }
+    let there = |p: &Path| fs::symlink_metadata(p).is_ok();
+    let names = |dir: &Path| {
+        let listed = fs::read_dir(dir).into_iter().flatten().flatten();
+        listed
+            .filter_map(|item| item.file_name().into_string().ok())
+            .collect()
+    };
+    spelled(path, &there, &names).unwrap_or_else(|| path.to_path_buf())
+}
+
+fn spelled(
+    path: &Path,
+    there: &dyn Fn(&Path) -> bool,
+    names: &dyn Fn(&Path) -> Vec<String>,
+) -> Option<PathBuf> {
+    if there(path) {
+        return Some(path.to_path_buf());
+    }
+    let folder = spelled(path.parent()?, there, names)?;
+    let name = path.file_name()?.to_str()?;
+    let decomposed: String = name.nfd().collect();
+    // both ways first: a listing takes a share longer than two questions
+    let quick = [name, decomposed.as_str()].map(|n| folder.join(n));
+    if let Some(found) = quick.into_iter().find(|p| there(p)) {
+        return Some(found);
+    }
+    if name.is_ascii() {
+        return None;
+    }
+    let mut listed = names(&folder).into_iter();
+    let found = listed.find(|n| n.nfd().eq(decomposed.chars()))?;
+    Some(folder.join(found))
+}
+
 /// Comparison key shared by Windows and macOS.
 pub fn fold_rel(rel: &str) -> String {
     display_rel(rel).to_ascii_lowercase()
@@ -1166,11 +1211,12 @@ fn remove(path: &str) -> io::Result<()> {
     }
 }
 
+/// A file on this computer or a mounted drive, as its disk spells it.
 pub fn local_file(path: &str) -> Option<PathBuf> {
     if is_remote(path) {
         None
     } else {
-        Some(PathBuf::from(path))
+        Some(on_disk(Path::new(path)))
     }
 }
 
@@ -1942,6 +1988,8 @@ fn mtp_walk_windows(root: &str, dest: bool, keep: FileKeep) -> Vec<(String, u64,
 }
 
 fn copy_file_progress(src: &str, dst: &str, progress: &mut dyn FnMut(u64)) -> io::Result<u64> {
+    let found = on_disk(Path::new(src));
+    let src = found.to_str().unwrap_or(src);
     if is_remote(dst) || is_remote(src) {
         if scheme(dst) == Scheme::Adb {
             let (serial, path) = parse_adb(dst).ok_or_else(|| io::Error::other("bad adb"))?;
@@ -2227,6 +2275,57 @@ Filesystem     512-blocks      Used Available Capacity Mounted on
                 .any(|(rel, size, _)| rel.to_ascii_lowercase().contains(".flac") && *size > 1000),
             "expected flacs with sizes under {sample}, got {files:?}"
         );
+    }
+
+    /// A disk that takes a name only as it holds it, like a share.
+    #[test]
+    fn a_name_is_found_however_its_accents_are_written() {
+        // written both ways in one name, as no rule would write it
+        let mixed = "Zye\u{301} \u{e9}t\u{e9}.flac";
+        let held = [
+            "/m",
+            "/m/Bokante\u{301}",
+            "/m/Bokante\u{301}/01.flac",
+            "/m/Bokante\u{301}/03 Le\u{300}.flac",
+            "/m/Bokante\u{301}/04 L\u{e8}.flac",
+            &format!("/m/Bokante\u{301}/{mixed}"),
+        ];
+        let there = |p: &Path| held.iter().any(|h| Path::new(h) == p);
+        let names = |dir: &Path| {
+            let dir = dir.to_string_lossy().replace('\\', "/");
+            let inside = held.iter().filter_map(|h| h.strip_prefix(dir.as_str()));
+            let names = inside.filter_map(|rest| rest.strip_prefix('/'));
+            names.map(str::to_string).collect()
+        };
+        let find = |path: &str| {
+            let found = spelled(Path::new(path), &there, &names);
+            found.map(|p| p.to_string_lossy().replace('\\', "/"))
+        };
+        for want in &held[1..] {
+            let ours: String = want.nfc().collect();
+            assert_eq!(find(&ours).as_deref(), Some(*want), "{ours}");
+        }
+        assert_eq!(find("/m/Bokant\u{e9}/02.flac"), None);
+        assert_eq!(find("/m/Bokant\u{e9}/05 L\u{e8}.flac"), None);
+        assert_eq!(find("/n/\u{e9}.flac"), None);
+    }
+
+    /// Windows tells the two spellings apart; a Mac's own disk does not.
+    #[test]
+    fn a_file_named_with_loose_accents_is_read_and_copied() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Bokante\u{301}");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("Le\u{300}.flac"), b"song").unwrap();
+        let ours = dir.path().join("Bokant\u{e9}").join("L\u{e8}.flac");
+        let ours = ours.to_str().unwrap();
+        assert_eq!(fs::read(local_file(ours).unwrap()).unwrap(), b"song");
+        let copy = dir.path().join("copy.flac");
+        copy_file_progress(ours, copy.to_str().unwrap(), &mut |_| {}).unwrap();
+        assert_eq!(fs::read(copy).unwrap(), b"song");
+        // one that is not there is asked for by the name given
+        let gone = dir.path().join("\u{e9}.flac");
+        assert_eq!(on_disk(&gone), gone);
     }
 
     #[test]
