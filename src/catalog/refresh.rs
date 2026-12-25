@@ -63,292 +63,51 @@ impl Catalog {
             }
             return stats;
         }
+
         let stamp = clock::now().as_secs_f64();
-        // A fast walk only for a local library: device folders are skipped by
+        // Folder times only for a local library: device folders are skipped by
         // the catalog already, and adb/mtp have no folder times to trust.
-        let fast_walk = !dest && !storage::is_remote(root);
-        let mut walked_dirs: Option<Vec<(String, f64, String)>> = None;
-        let mut twins: Vec<storage::CaseTwins> = Vec::new();
-        let live_list = if fast_walk {
-            let prev_dirs = if opts.fast {
-                self.dir_times(volume_id)
-            } else {
-                HashMap::new()
-            };
-            let trust = opts.fast && self.dirs_complete(volume_id);
-            let walk = {
-                let _span = crate::trace::span("catalog.walk_dirs");
-                storage::walk_source_dirs(root, &prev_dirs, trust)
-            };
-            if crate::trace::enabled() {
-                crate::trace::mark(&format!(
-                    "catalog.walk listed={} not_listed={} trusted={trust}",
-                    walk.listed, walk.not_listed
-                ));
-            }
-            let mut list = walk.files;
-            twins = walk.twins;
-            // those in a folder that could not be listed now are still there
-            twins.extend(self.case_twins_in(volume_id).into_iter().filter(|t| {
-                let folded = storage::fold_rel(&t.names[0]);
-                walk.failed.iter().any(|f| is_under(&folded, f))
-            }));
-            // Which of the twins a listing shows is chance. Their songs stay as
-            // the catalog has them: none dropped for being in the other folder,
-            // and none added that the next scan would not find.
-            let mut kept = walk.failed;
-            kept.extend(
-                twins
-                    .iter()
-                    .flat_map(|t| &t.names)
-                    .map(|name| storage::fold_rel(name)),
-            );
-            if !walk.unchanged.is_empty() || !kept.is_empty() || !walk.unreadable.is_empty() {
-                let unchanged: HashSet<String> = walk.unchanged.into_iter().collect();
-                let unreadable: HashSet<String> = walk.unreadable.into_iter().collect();
-                let _span = crate::trace::span("catalog.files_in_dirs");
-                list.extend(self.files_in_dirs(volume_id, &unchanged, &kept, &unreadable));
-            }
-            walked_dirs = Some(walk.dirs);
-            list
+        let found = if !dest && !storage::is_remote(root) {
+            self.walk_library(volume_id, root, opts.fast)
         } else {
-            storage::walk_files(root, dest)
+            Found {
+                files: storage::walk_files(root, dest),
+                ..Found::default()
+            }
         };
-        let mut live_by_fold: HashMap<String, (String, u64, f64)> = HashMap::new();
-        for (rel, size, mtime) in live_list {
-            let file = (storage::display_rel(&rel), size, mtime);
-            // of two files with one key, always the same one
-            live_by_fold
-                .entry(storage::fold_rel(&rel))
-                .and_modify(|held| {
-                    if file.0 < held.0 {
-                        *held = file.clone();
-                    }
-                })
-                .or_insert(file);
-        }
-        let live: Vec<(String, u64, f64)> = live_by_fold.into_values().collect();
+        let live = one_per_path(found.files);
         // A library with nothing in it is far more often a drive that is not
         // mounted than one that was emptied: keep what was read from it.
         if !dest && live.is_empty() {
             stats.nothing_found = true;
-            let _ = save_case_twins(&self.db, volume_id, &twins);
+            let _ = save_case_twins(&self.db, volume_id, &found.twins);
             return stats;
         }
-        let remote = storage::is_network_fs(root);
-        let mut existing: HashMap<String, Existing> = HashMap::new();
-        if let Ok(mut stmt) = self.db.prepare(
-            "SELECT id, rel_fold, size, mtime, content_key, artist, title, album, track_no, \
-             album_artist, genre, year FROM files WHERE volume_id = ?",
-        ) {
-            if let Ok(rows) = stmt.query_map(params![volume_id], |row| {
-                Ok(Existing {
-                    id: row.get(0)?,
-                    rel_fold: row.get(1)?,
-                    size: row.get::<_, i64>(2)? as u64,
-                    mtime: row.get(3)?,
-                    content_key: row.get(4)?,
-                    artist: row.get(5)?,
-                    title: row.get(6)?,
-                    album: row.get(7)?,
-                    track_no: row.get(8)?,
-                    album_artist: row.get(9)?,
-                    genre: row.get(10)?,
-                    year: row.get(11)?,
-                })
-            }) {
-                for row in rows.flatten() {
-                    existing.insert(row.rel_fold.clone(), row);
-                }
-            }
-        }
-        let dest_manifest = if dest {
-            Some(manifest::Manifest::load(root))
+
+        let mut known = self.known_rows(volume_id);
+        let (unchanged, changed) = compare(root, live, &mut known, progress.as_mut());
+        stats.unchanged = unchanged.len() as u32;
+        self.mark_seen(stamp, &unchanged);
+        let read = if opts.enrich {
+            read_files(root, dest, changed, |_, _| {})
         } else {
-            None
+            changed.into_iter().map(keep_as_read).collect()
         };
-        let total = live.len().max(1);
-        let mut unchanged_ids: Vec<(f64, String, i64)> = Vec::new();
-        let mut to_enrich: Vec<EnrichJob> = Vec::new();
-        for (index, (rel, size, mtime)) in live.iter().enumerate() {
-            if let Some(cb) = progress.as_mut() {
-                if index == 0 || (index + 1) % 64 == 0 || index + 1 == live.len() {
-                    let folder = Path::new(rel)
-                        .components()
-                        .next()
-                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                        .unwrap_or_else(|| rel.clone());
-                    cb(&folder, index + 1, total);
-                }
-            }
-            let folded = storage::fold_rel(rel);
-            let suffix = Path::new(rel)
-                .extension()
-                .map(|s| format!(".{}", s.to_string_lossy().to_ascii_lowercase()))
-                .unwrap_or_default();
-            let prev = existing.remove(&folded);
-            let unchanged = prev.as_ref().is_some_and(|p| {
-                p.size == *size && (remote || (p.mtime - mtime).abs() <= MTIME_TOLERANCE)
-            });
-            if unchanged {
-                if let Some(p) = prev {
-                    unchanged_ids.push((stamp, rel.clone(), p.id));
-                    stats.unchanged += 1;
-                }
-                continue;
-            }
-            to_enrich.push(EnrichJob {
-                prev,
-                rel: rel.clone(),
-                folded,
-                size: *size,
-                mtime: *mtime,
-                suffix,
-            });
-        }
-        if !unchanged_ids.is_empty() {
-            let _span = crate::trace::span("catalog.mark_seen");
-            let tx = self.db.transaction().ok();
-            if let Some(tx) = tx {
-                for (stamp, rel, id) in &unchanged_ids {
-                    let _ = tx.execute(
-                        "UPDATE files SET seen_at = ?, rel = ? WHERE id = ?",
-                        params![stamp, rel, id],
-                    );
-                }
+        let scan = Scan {
+            volume_id,
+            stamp,
+            read,
+            tags_v: if opts.enrich { TAGS_VERSION } else { 0 },
+            // no file was found for these
+            gone: known.into_values().map(|row| row.id).collect(),
+            dirs: found.dirs,
+            twins: found.twins,
+        };
+        if let Ok(tx) = self.db.transaction() {
+            // all of it or nothing, so that the next scan finds what this one missed
+            if scan.save(&tx, &mut stats).is_ok() {
                 let _ = tx.commit();
             }
-        }
-
-        let remote_src = storage::is_remote(root) || storage::is_network_fs(root);
-        let use_rayon = opts.enrich && !dest && !remote_src && to_enrich.len() > 4;
-        let enriched: Vec<(EnrichJob, String, keys::Tags)> = if use_rayon {
-            use rayon::prelude::*;
-            to_enrich
-                .into_par_iter()
-                .map(|job| {
-                    let (key, tags) = enrich_one(root, dest, &job, dest_manifest.as_ref());
-                    (job, key, tags)
-                })
-                .collect()
-        } else {
-            to_enrich
-                .into_iter()
-                .map(|job| {
-                    let (key, tags) = if opts.enrich {
-                        enrich_one(root, dest, &job, dest_manifest.as_ref())
-                    } else {
-                        let key = job
-                            .prev
-                            .as_ref()
-                            .map(|p| p.content_key.clone())
-                            .unwrap_or_default();
-                        let tags = prev_tags(&job);
-                        (key, tags)
-                    };
-                    (job, key, tags)
-                })
-                .collect()
-        };
-
-        if let Ok(tx) = self.db.transaction() {
-            for (job, key, tags) in enriched {
-                if !key.is_empty() {
-                    stats.keyed += 1;
-                }
-                if job.prev.is_none() {
-                    let _ = tx.execute(
-                        "INSERT INTO files(volume_id, rel, rel_fold, size, mtime, content_key, \
-                         artist, title, album, track_no, suffix, seen_at, album_artist, genre, year, tags_v, length_ms) \
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
-                         ON CONFLICT(volume_id, rel_fold) DO UPDATE SET \
-                         rel = excluded.rel, size = excluded.size, mtime = excluded.mtime, \
-                         content_key = excluded.content_key, artist = excluded.artist, \
-                         title = excluded.title, album = excluded.album, \
-                         track_no = excluded.track_no, suffix = excluded.suffix, \
-                         seen_at = excluded.seen_at, album_artist = excluded.album_artist, \
-                         genre = excluded.genre, year = excluded.year, tags_v = excluded.tags_v, \
-                         length_ms = excluded.length_ms",
-                        params![
-                            volume_id,
-                            job.rel,
-                            job.folded,
-                            job.size as i64,
-                            job.mtime,
-                            key,
-                            tags.best_artist(),
-                            tags.title,
-                            tags.album,
-                            tags.track_no,
-                            job.suffix,
-                            stamp,
-                            tags.album_artist,
-                            tags.genre,
-                            tags.year,
-                            tags_v(opts.enrich),
-                            tags.length_ms
-                        ],
-                    );
-                    stats.added += 1;
-                } else {
-                    let _ = tx.execute(
-                        "UPDATE files SET rel = ?, size = ?, mtime = ?, content_key = ?, \
-                         artist = ?, title = ?, album = ?, track_no = ?, suffix = ?, seen_at = ?, \
-                         album_artist = ?, genre = ?, year = ?, tags_v = MAX(tags_v, ?), \
-                         length_ms = MAX(length_ms, ?) WHERE id = ?",
-                        params![
-                            job.rel,
-                            job.size as i64,
-                            job.mtime,
-                            key,
-                            tags.best_artist(),
-                            tags.title,
-                            tags.album,
-                            tags.track_no,
-                            job.suffix,
-                            stamp,
-                            tags.album_artist,
-                            tags.genre,
-                            tags.year,
-                            tags_v(opts.enrich),
-                            tags.length_ms,
-                            job.prev.as_ref().unwrap().id
-                        ],
-                    );
-                    stats.updated += 1;
-                }
-            }
-            let leftover: Vec<i64> = existing.values().map(|e| e.id).collect();
-            for id in leftover {
-                let _ = tx.execute("DELETE FROM files WHERE id = ?", params![id]);
-                stats.removed += 1;
-            }
-            let _ = tx.execute(
-                "UPDATE volumes SET scanned_at = ? WHERE id = ?",
-                params![stamp, volume_id],
-            );
-            if let Some(dirs) = &walked_dirs {
-                let _ = tx.execute("DELETE FROM dirs WHERE volume_id = ?", params![volume_id]);
-                let mut saved = true;
-                for (folded, mtime, rel) in dirs {
-                    saved &= tx
-                        .execute(
-                            "INSERT OR REPLACE INTO dirs(volume_id, rel_fold, mtime, rel) \
-                             VALUES (?, ?, ?, ?)",
-                            params![volume_id, folded, mtime, rel],
-                        )
-                        .is_ok();
-                }
-                let _ = tx.execute(
-                    "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
-                    params![
-                        format!("dirs_complete:{volume_id}"),
-                        if saved { "1" } else { "0" }
-                    ],
-                );
-                let _ = save_case_twins(&tx, volume_id, &twins);
-            }
-            let _ = tx.commit();
         }
         // a full library re-index also reads tags the older reader missed
         if !dest && opts.enrich && !opts.fast {
@@ -356,6 +115,83 @@ impl Catalog {
         }
         self.checkpoint();
         stats
+    }
+
+    /// The files in a library. With `fast`, a folder whose time has not changed
+    /// since the last walk is not listed: its files are those the catalog has.
+    fn walk_library(&self, volume_id: i64, root: &str, fast: bool) -> Found {
+        let prev_dirs = if fast {
+            self.dir_times(volume_id)
+        } else {
+            HashMap::new()
+        };
+        let trust = fast && self.dirs_complete(volume_id);
+        let walk = {
+            let _span = crate::trace::span("catalog.walk_dirs");
+            storage::walk_source_dirs(root, &prev_dirs, trust)
+        };
+        if crate::trace::enabled() {
+            crate::trace::mark(&format!(
+                "catalog.walk listed={} not_listed={} trusted={trust}",
+                walk.listed, walk.not_listed
+            ));
+        }
+        let mut files = walk.files;
+        let mut twins = walk.twins;
+        // those in a folder that could not be listed now are still there
+        twins.extend(self.case_twins_in(volume_id).into_iter().filter(|t| {
+            let folded = storage::fold_rel(&t.names[0]);
+            walk.failed.iter().any(|f| is_under(&folded, f))
+        }));
+        // Which of the twins a listing shows is chance. Their songs stay as
+        // the catalog has them: none dropped for being in the other folder,
+        // and none added that the next scan would not find.
+        let mut kept = walk.failed;
+        kept.extend(
+            twins
+                .iter()
+                .flat_map(|t| &t.names)
+                .map(|name| storage::fold_rel(name)),
+        );
+        if !walk.unchanged.is_empty() || !kept.is_empty() || !walk.unreadable.is_empty() {
+            let unchanged: HashSet<String> = walk.unchanged.into_iter().collect();
+            let unreadable: HashSet<String> = walk.unreadable.into_iter().collect();
+            let _span = crate::trace::span("catalog.files_in_dirs");
+            files.extend(self.files_in_dirs(volume_id, &unchanged, &kept, &unreadable));
+        }
+        Found {
+            files,
+            dirs: Some(walk.dirs),
+            twins,
+        }
+    }
+
+    /// The rows of a volume, by folded rel.
+    fn known_rows(&self, volume_id: i64) -> HashMap<String, Existing> {
+        let mut known = HashMap::new();
+        let sql = format!("SELECT {EXISTING} FROM files WHERE volume_id = ?");
+        if let Ok(mut stmt) = self.db.prepare(&sql) {
+            if let Ok(rows) = stmt.query_map(params![volume_id], Existing::from_row) {
+                known.extend(rows.flatten().map(|row| (row.rel_fold.clone(), row)));
+            }
+        }
+        known
+    }
+
+    /// The rows whose file is there as it was: row id, and the path now.
+    fn mark_seen(&mut self, stamp: f64, unchanged: &[(i64, String)]) {
+        if unchanged.is_empty() {
+            return;
+        }
+        let _span = crate::trace::span("catalog.mark_seen");
+        if let Ok(tx) = self.db.transaction() {
+            if let Ok(mut seen) = tx.prepare("UPDATE files SET seen_at = ?, rel = ? WHERE id = ?") {
+                for (id, rel) in unchanged {
+                    let _ = seen.execute(params![stamp, rel, id]);
+                }
+            }
+            let _ = tx.commit();
+        }
     }
 
     fn dir_times(&self, volume_id: i64) -> HashMap<String, storage::PrevDir> {
@@ -439,42 +275,26 @@ impl Catalog {
         stats: &mut RefreshStats,
         mut progress: Option<ProgressFn<'_>>,
     ) {
-        let dest_manifest = if dest {
-            Some(manifest::Manifest::load(root))
-        } else {
-            None
-        };
         let mut jobs = Vec::new();
-        if let Ok(mut stmt) = self.db.prepare(
-            "SELECT id, rel, rel_fold, size, mtime, content_key, artist, title, album, track_no, suffix, \
-             album_artist, genre, year FROM files WHERE volume_id = ? \
+        let sql = format!(
+            "SELECT {EXISTING}, rel, suffix FROM files WHERE volume_id = ?1 \
              AND (content_key = '' OR (artist = '' AND title = '') OR (?2 AND (tags_v < 1 \
-             OR (tags_v < ?3 AND suffix IN (SELECT value FROM json_each(?4))))))",
-        ) {
+             OR (tags_v < ?3 AND suffix IN (SELECT value FROM json_each(?4))))))"
+        );
+        if let Ok(mut stmt) = self.db.prepare(&sql) {
             // versions 2 and 3 read tags and lengths of FLAC, M4A, WAV and the
             // like: only those are read again
             let lofty = serde_json::to_string(crate::keys::CONVERTED).unwrap_or_default();
-            if let Ok(rows) = stmt.query_map(params![volume_id, retag, TAGS_VERSION, lofty], |row| {
+            let wanted = params![volume_id, retag, TAGS_VERSION, lofty];
+            if let Ok(rows) = stmt.query_map(wanted, |row| {
+                let known = Existing::from_row(row)?;
                 Ok(EnrichJob {
-                    prev: Some(Existing {
-                        id: row.get(0)?,
-                        rel_fold: row.get(2)?,
-                        size: row.get::<_, i64>(3)? as u64,
-                        mtime: row.get(4)?,
-                        content_key: row.get(5)?,
-                        artist: row.get(6)?,
-                        title: row.get(7)?,
-                        album: row.get(8)?,
-                        track_no: row.get(9)?,
-                        album_artist: row.get(11)?,
-                        genre: row.get(12)?,
-                        year: row.get(13)?,
-                    }),
-                    rel: row.get(1)?,
-                    folded: row.get(2)?,
-                    size: row.get::<_, i64>(3)? as u64,
-                    mtime: row.get(4)?,
-                    suffix: row.get(10)?,
+                    rel: row.get(12)?,
+                    folded: known.rel_fold.clone(),
+                    size: known.size,
+                    mtime: known.mtime,
+                    suffix: row.get(13)?,
+                    prev: Some(known),
                 })
             }) {
                 jobs.extend(rows.flatten());
@@ -484,65 +304,46 @@ impl Catalog {
         let twins = self.case_twins_in(volume_id);
         jobs.retain(|job| !twins.iter().any(|t| t.holds(&job.folded)));
         let total = jobs.len().max(1);
-        let remote = storage::is_remote(root) || storage::is_network_fs(root);
-        let use_rayon = !dest && !remote && jobs.len() > 4;
-        let enriched: Vec<(EnrichJob, String, keys::Tags)> = if use_rayon {
-            use rayon::prelude::*;
-            jobs.into_par_iter()
-                .map(|job| {
-                    let (key, tags) = enrich_one(root, dest, &job, dest_manifest.as_ref());
-                    (job, key, tags)
-                })
-                .collect()
-        } else {
-            jobs.into_iter()
-                .enumerate()
-                .map(|(index, job)| {
-                    if let Some(cb) = progress.as_mut() {
-                        if index == 0 || (index + 1) % 64 == 0 {
-                            cb(&job.rel, index + 1, total);
-                        }
-                    }
-                    let (key, tags) = enrich_one(root, dest, &job, dest_manifest.as_ref());
-                    (job, key, tags)
-                })
-                .collect()
-        };
-        {
-            if let Ok(tx) = self.db.transaction() {
-                for (job, key, tags) in enriched {
-                    let id = job.prev.as_ref().map(|p| p.id).unwrap_or(0);
-                    if key.is_empty() {
-                        // still mark it read, so a retag does not try it every time
-                        if retag {
-                            let _ = tx.execute(
-                                "UPDATE files SET tags_v = ? WHERE id = ?",
-                                params![TAGS_VERSION, id],
-                            );
-                        }
-                        continue;
-                    }
-                    stats.keyed += 1;
-                    let _ = tx.execute(
-                        "UPDATE files SET content_key = ?, artist = ?, title = ?, album = ?, track_no = ?, \
-                         album_artist = ?, genre = ?, year = ?, tags_v = ?, length_ms = ? WHERE id = ?",
-                        params![
-                            key,
-                            tags.best_artist(),
-                            tags.title,
-                            tags.album,
-                            tags.track_no,
-                            tags.album_artist,
-                            tags.genre,
-                            tags.year,
-                            TAGS_VERSION,
-                            tags.length_ms,
-                            id
-                        ],
-                    );
+        let enriched = read_files(root, dest, jobs, |index, rel| {
+            if let Some(cb) = progress.as_mut() {
+                if index == 0 || (index + 1) % 64 == 0 {
+                    cb(rel, index + 1, total);
                 }
-                let _ = tx.commit();
             }
+        });
+        if let Ok(tx) = self.db.transaction() {
+            for Read { job, key, tags } in enriched {
+                let id = job.prev.as_ref().map(|p| p.id).unwrap_or(0);
+                if key.is_empty() {
+                    // still mark it read, so a retag does not try it every time
+                    if retag {
+                        let _ = tx.execute(
+                            "UPDATE files SET tags_v = ? WHERE id = ?",
+                            params![TAGS_VERSION, id],
+                        );
+                    }
+                    continue;
+                }
+                stats.keyed += 1;
+                let _ = tx.execute(
+                    "UPDATE files SET content_key = ?, artist = ?, title = ?, album = ?, track_no = ?, \
+                     album_artist = ?, genre = ?, year = ?, tags_v = ?, length_ms = ? WHERE id = ?",
+                    params![
+                        key,
+                        tags.best_artist(),
+                        tags.title,
+                        tags.album,
+                        tags.track_no,
+                        tags.album_artist,
+                        tags.genre,
+                        tags.year,
+                        TAGS_VERSION,
+                        tags.length_ms,
+                        id
+                    ],
+                );
+            }
+            let _ = tx.commit();
         }
         self.checkpoint();
     }
@@ -570,6 +371,21 @@ fn is_under(folded: &str, tree: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// What a walk finds.
+#[derive(Default)]
+struct Found {
+    /// Rel, size and time.
+    files: Vec<(String, u64, f64)>,
+    /// A library's folders with their times, for the next fast walk.
+    dirs: Option<Vec<(String, f64, String)>>,
+    twins: Vec<storage::CaseTwins>,
+}
+
+/// The columns of an [`Existing`], in its order.
+const EXISTING: &str = "id, rel_fold, size, mtime, content_key, artist, title, album, track_no, \
+                        album_artist, genre, year";
+
+/// A file as the catalog has it.
 struct Existing {
     id: i64,
     rel_fold: String,
@@ -583,6 +399,253 @@ struct Existing {
     album_artist: String,
     genre: String,
     year: i32,
+}
+
+impl Existing {
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            rel_fold: row.get(1)?,
+            size: row.get::<_, i64>(2)? as u64,
+            mtime: row.get(3)?,
+            content_key: row.get(4)?,
+            artist: row.get(5)?,
+            title: row.get(6)?,
+            album: row.get(7)?,
+            track_no: row.get(8)?,
+            album_artist: row.get(9)?,
+            genre: row.get(10)?,
+            year: row.get(11)?,
+        })
+    }
+}
+
+/// Of files whose paths fold to the same, always the same one.
+fn one_per_path(files: Vec<(String, u64, f64)>) -> Vec<(String, u64, f64)> {
+    let mut by_fold: HashMap<String, (String, u64, f64)> = HashMap::new();
+    for (rel, size, mtime) in files {
+        let file = (storage::display_rel(&rel), size, mtime);
+        by_fold
+            .entry(storage::fold_rel(&rel))
+            .and_modify(|held| {
+                if file.0 < held.0 {
+                    *held = file.clone();
+                }
+            })
+            .or_insert(file);
+    }
+    by_fold.into_values().collect()
+}
+
+/// Splits the files found into those that are as the catalog has them (row id
+/// and path) and those to read. Takes the rows of both out of `known`.
+fn compare(
+    root: &str,
+    live: Vec<(String, u64, f64)>,
+    known: &mut HashMap<String, Existing>,
+    mut progress: Option<&mut ProgressFn<'_>>,
+) -> (Vec<(i64, String)>, Vec<EnrichJob>) {
+    // a share's file times differ from one computer to the next
+    let any_time = storage::is_network_fs(root);
+    let total = live.len();
+    let (mut unchanged, mut changed) = (Vec::new(), Vec::new());
+    for (index, (rel, size, mtime)) in live.into_iter().enumerate() {
+        if let Some(cb) = progress.as_mut() {
+            if index == 0 || (index + 1) % 64 == 0 || index + 1 == total {
+                let folder = Path::new(&rel).components().next();
+                let folder = folder.map(|c| c.as_os_str().to_string_lossy());
+                cb(&folder.unwrap_or_default(), index + 1, total);
+            }
+        }
+        let folded = storage::fold_rel(&rel);
+        let prev = known.remove(&folded);
+        match prev {
+            Some(p)
+                if p.size == size && (any_time || (p.mtime - mtime).abs() <= MTIME_TOLERANCE) =>
+            {
+                unchanged.push((p.id, rel));
+            }
+            prev => changed.push(EnrichJob {
+                prev,
+                suffix: Path::new(&rel)
+                    .extension()
+                    .map(|s| format!(".{}", s.to_string_lossy().to_ascii_lowercase()))
+                    .unwrap_or_default(),
+                rel,
+                folded,
+                size,
+                mtime,
+            }),
+        }
+    }
+    (unchanged, changed)
+}
+
+/// Reads the key and tags of each file: of a library on this computer, many at
+/// once. `reading` is called with each file's place and rel when it is one by one.
+fn read_files(
+    root: &str,
+    dest: bool,
+    jobs: Vec<EnrichJob>,
+    mut reading: impl FnMut(usize, &str),
+) -> Vec<Read> {
+    let on_player = dest.then(|| manifest::Manifest::load(root));
+    let read = |job: EnrichJob| {
+        let (key, tags) = enrich_one(root, dest, &job, on_player.as_ref());
+        Read { job, key, tags }
+    };
+    let far = || storage::is_remote(root) || storage::is_network_fs(root);
+    if jobs.len() > 4 && !dest && !far() {
+        use rayon::prelude::*;
+        return jobs.into_par_iter().map(read).collect();
+    }
+    let mut out = Vec::with_capacity(jobs.len());
+    for (index, job) in jobs.into_iter().enumerate() {
+        reading(index, &job.rel);
+        out.push(read(job));
+    }
+    out
+}
+
+/// A changed file that is not to be read now keeps what its row has.
+fn keep_as_read(job: EnrichJob) -> Read {
+    let prev = job.prev.as_ref();
+    Read {
+        key: prev.map(|p| p.content_key.clone()).unwrap_or_default(),
+        tags: prev_tags(&job),
+        job,
+    }
+}
+
+/// A file with its key and tags.
+struct Read {
+    job: EnrichJob,
+    key: String,
+    tags: keys::Tags,
+}
+
+/// What a walk changes in the catalog.
+struct Scan {
+    volume_id: i64,
+    stamp: f64,
+    read: Vec<Read>,
+    /// The tag reader's version: 0 when the files were not read.
+    tags_v: i32,
+    /// Rows with no file any more.
+    gone: Vec<i64>,
+    dirs: Option<Vec<(String, f64, String)>>,
+    twins: Vec<storage::CaseTwins>,
+}
+
+impl Scan {
+    /// One row that cannot be written does not stop the others.
+    fn save(&self, tx: &Connection, stats: &mut RefreshStats) -> rusqlite::Result<()> {
+        let mut insert = tx.prepare(
+            "INSERT INTO files(volume_id, rel, rel_fold, size, mtime, content_key, \
+             artist, title, album, track_no, suffix, seen_at, album_artist, genre, year, tags_v, length_ms) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(volume_id, rel_fold) DO UPDATE SET \
+             rel = excluded.rel, size = excluded.size, mtime = excluded.mtime, \
+             content_key = excluded.content_key, artist = excluded.artist, \
+             title = excluded.title, album = excluded.album, \
+             track_no = excluded.track_no, suffix = excluded.suffix, \
+             seen_at = excluded.seen_at, album_artist = excluded.album_artist, \
+             genre = excluded.genre, year = excluded.year, tags_v = excluded.tags_v, \
+             length_ms = excluded.length_ms",
+        )?;
+        let mut update = tx.prepare(
+            "UPDATE files SET rel = ?, size = ?, mtime = ?, content_key = ?, \
+             artist = ?, title = ?, album = ?, track_no = ?, suffix = ?, seen_at = ?, \
+             album_artist = ?, genre = ?, year = ?, tags_v = MAX(tags_v, ?), \
+             length_ms = MAX(length_ms, ?) WHERE id = ?",
+        )?;
+        for Read { job, key, tags } in &self.read {
+            if !key.is_empty() {
+                stats.keyed += 1;
+            }
+            if let Some(prev) = &job.prev {
+                let _ = update.execute(params![
+                    job.rel,
+                    job.size as i64,
+                    job.mtime,
+                    key,
+                    tags.best_artist(),
+                    tags.title,
+                    tags.album,
+                    tags.track_no,
+                    job.suffix,
+                    self.stamp,
+                    tags.album_artist,
+                    tags.genre,
+                    tags.year,
+                    self.tags_v,
+                    tags.length_ms,
+                    prev.id
+                ]);
+                stats.updated += 1;
+            } else {
+                let _ = insert.execute(params![
+                    self.volume_id,
+                    job.rel,
+                    job.folded,
+                    job.size as i64,
+                    job.mtime,
+                    key,
+                    tags.best_artist(),
+                    tags.title,
+                    tags.album,
+                    tags.track_no,
+                    job.suffix,
+                    self.stamp,
+                    tags.album_artist,
+                    tags.genre,
+                    tags.year,
+                    self.tags_v,
+                    tags.length_ms
+                ]);
+                stats.added += 1;
+            }
+        }
+        for id in &self.gone {
+            let _ = tx.execute("DELETE FROM files WHERE id = ?", params![id]);
+            stats.removed += 1;
+        }
+        let _ = tx.execute(
+            "UPDATE volumes SET scanned_at = ? WHERE id = ?",
+            params![self.stamp, self.volume_id],
+        );
+        match &self.dirs {
+            Some(dirs) => self.save_dirs(tx, dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// The folders with their times, and whether all of them were saved: a fast
+    /// walk trusts them only then.
+    fn save_dirs(&self, tx: &Connection, dirs: &[(String, f64, String)]) -> rusqlite::Result<()> {
+        let _ = tx.execute(
+            "DELETE FROM dirs WHERE volume_id = ?",
+            params![self.volume_id],
+        );
+        let mut insert = tx.prepare(
+            "INSERT OR REPLACE INTO dirs(volume_id, rel_fold, mtime, rel) VALUES (?, ?, ?, ?)",
+        )?;
+        let mut saved = true;
+        for (folded, mtime, rel) in dirs {
+            saved &= insert
+                .execute(params![self.volume_id, folded, mtime, rel])
+                .is_ok();
+        }
+        let _ = tx.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+            params![
+                format!("dirs_complete:{}", self.volume_id),
+                if saved { "1" } else { "0" }
+            ],
+        );
+        let _ = save_case_twins(tx, self.volume_id, &self.twins);
+        Ok(())
+    }
 }
 
 /// The tags a row has now: kept when its file cannot be read.
@@ -600,15 +663,6 @@ fn prev_tags(job: &EnrichJob) -> keys::Tags {
             length_ms: 0,
         },
         None => keys::Tags::default(),
-    }
-}
-
-/// The tag reader version a written row carries: current when its file was read.
-fn tags_v(enriched: bool) -> i32 {
-    if enriched {
-        TAGS_VERSION
-    } else {
-        0
     }
 }
 
@@ -686,4 +740,25 @@ fn enrich_one(
 
 fn legacy_mp3_key(key: &str) -> bool {
     key.starts_with("mp3-") && !key.starts_with("mp3h-")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A share can list two files that are one to this computer, in any order.
+    #[test]
+    fn of_two_files_with_one_path_it_is_always_the_same_one() {
+        let file = |rel: &str, size| (rel.to_string(), size, 0.0);
+        let (upper, lower) = (file("Art/Song.mp3", 1), file("art/song.mp3", 2));
+        let other = file("Art/Other.mp3", 3);
+        for listed in [
+            vec![upper.clone(), other.clone(), lower.clone()],
+            vec![lower, other.clone(), upper.clone()],
+        ] {
+            let mut kept = one_per_path(listed);
+            kept.sort_by_key(|f| f.1);
+            assert_eq!(kept, [upper.clone(), other.clone()]);
+        }
+    }
 }
