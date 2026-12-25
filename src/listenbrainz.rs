@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::credentials::Credentials;
-use crate::likes::{track_key, TrackMeta};
+use crate::song_key::{track_key, TrackMeta};
 use crate::util::http;
 
 const MIN_INTERVAL: f64 = 0.1;

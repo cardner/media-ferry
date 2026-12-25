@@ -2,9 +2,10 @@
 //! firmware of a Rockbox dual-boot iPod lists the music this app copies.
 //!
 //! A Rust port of morgenman/RepriseOS-Sync-Tool (`ipodsync`) @ 477c54f, GPL-3.0.
-//! This file follows `ipodsync/sync.py` (`sync`, `scan`, `unchanged`, `fits`,
-//! `unify_spellings`, `read_playlists`); album art is in `artwork_write`. Not
-//! ported yet: videos, Genius, and FAT 8.3 short names.
+//! This file and `sync_db` follow `ipodsync/sync.py` (`sync` is `sync_db`; here
+//! are `scan`, `unchanged`, `fits`, `unify_spellings`, `read_playlists`); album
+//! art is in `artwork_write`. Not ported yet: videos, Genius, and FAT 8.3 short
+//! names.
 //!
 //! The music files are not moved: they stay where the copy step put them and
 //! the database points at them. The iPod must already have an iTunesDB signed
@@ -1261,7 +1262,7 @@ pub(crate) mod tests {
         let out = sync_db(&Target::ipod(root), &opts, &mut |_, _, _| {});
         assert!(out.ok, "{:?}", out.logs);
         assert_eq!(out.queued_scrobbles, 2, "{:?}", out.logs);
-        let (header, entries) = crate::likes::parse_scrobbler_log(
+        let (header, entries) = crate::scrobble_log::parse_scrobbler_log(
             &fs::read_to_string(root.join(scrobble::LOG)).unwrap(),
         );
         assert_eq!(header[1], "#CLIENT/RepriseOS");

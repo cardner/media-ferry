@@ -1846,21 +1846,19 @@ mod tests {
     #[test]
     fn untagged_library_files_are_found_by_folder_and_bare_title() {
         assert_eq!(
-            crate::likes::strip_leading_track_no_for_tests("01 Ecruteak City"),
+            crate::song_key::strip_leading_track_no("01 Ecruteak City"),
             Some("Ecruteak City")
         );
         assert_eq!(
-            crate::likes::strip_leading_track_no_for_tests("2-03 Song"),
+            crate::song_key::strip_leading_track_no("2-03 Song"),
             Some("Song")
         );
         assert_eq!(
-            crate::likes::strip_leading_track_no_for_tests(
-                "06_Passenger Seat".replace('_', " ").as_str()
-            ),
+            crate::song_key::strip_leading_track_no("06_Passenger Seat".replace('_', " ").as_str()),
             Some("Passenger Seat")
         );
         assert_eq!(
-            crate::likes::strip_leading_track_no_for_tests("Ecruteak City"),
+            crate::song_key::strip_leading_track_no("Ecruteak City"),
             None
         );
         let untagged = |rel: &str, title: &str| Entry {

@@ -22,7 +22,7 @@ use super::device::{Session, ZuneError};
 use super::objects::Link;
 use super::track::{DeviceTrack, RATING};
 use crate::catalog::Catalog;
-use crate::likes::ScrobbleEntry;
+use crate::scrobble_log::ScrobbleEntry;
 use crate::storage::target::Target;
 use crate::sync::result::SyncResult;
 use crate::util::clock;
