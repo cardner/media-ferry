@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::build::{self, apply_tracks, track_from_tags, Rng, Track};
 use super::cache::{Cache, ContentKey, Row};
-use super::chunk::ITunesDb;
+use super::chunk::{Chunk, ITunesDb};
 use super::{
     artists_by_album_artist, artwork_write, device, fits, hash58, is_short_layout, otg, playcounts,
     ratings, read_playlists, relocate_rows, remote, same_song_key, scan, scrobble, tags, unchanged,
@@ -95,11 +95,6 @@ impl Outcome {
     pub(super) fn log(&mut self, m: impl Into<String>) {
         self.logs.push(m.into());
     }
-    fn fail(mut self, m: impl Into<String>) -> Self {
-        self.log(m);
-        self.ok = false;
-        self
-    }
 }
 
 const REMOTE_SEEN_META: &str = "remote_newest_listen";
@@ -132,6 +127,27 @@ impl Seal {
         }
         Ok(Self::Hash58(fwid))
     }
+
+    /// The bytes of `db`, signed, once they are known to read back the same.
+    fn sign(&self, mut db: ITunesDb) -> Result<Vec<u8>, String> {
+        let bytes = db.to_bytes();
+        let (signed, sealed) = match self {
+            Self::Hash58(fwid) => {
+                let signed =
+                    hash58::sign(&bytes, fwid).map_err(|e| format!("iTunesDB sign: {e}"))?;
+                let sealed = hash58::verify(&signed, fwid);
+                (signed, sealed)
+            }
+            Self::None => (bytes, true),
+        };
+        let round_trip = ITunesDb::from_bytes(&signed).map(|mut db| db.to_bytes() == signed);
+        if !matches!(round_trip, Ok(true)) || !sealed {
+            return Err(
+                "internal error: the new iTunesDB does not round-trip; nothing written".into(),
+            );
+        }
+        Ok(signed)
+    }
 }
 
 fn saved_guid(cache: &Cache) -> Option<String> {
@@ -153,477 +169,623 @@ pub fn refusal(root: &Path, guid: Option<String>) -> Option<String> {
 
 /// Index the music on a mounted iPod and write its iTunesDB.
 pub fn sync_db(on: &Target, opts: &Options, progress: ProgressFn) -> Outcome {
-    let root = &on.root();
     let mut out = Outcome::default();
-    let t0 = std::time::Instant::now();
-    let itunes = root.join(device::ITUNES_DIR);
-    let db_path = itunes.join("iTunesDB");
-    if !db_path.is_file() {
-        return out.fail(format!(
-            "{} not found: restore or set up the iPod once in Finder/iTunes, then sync again.",
-            db_path.display()
-        ));
+    match index_and_write(on, opts, &mut out, progress) {
+        Ok(()) => out.ok = true,
+        Err(why) => out.log(why),
     }
-    // The tag cache is always kept (it only speeds up later runs); a dry run
-    // never touches the iTunesDB or the device's Play Counts.
-    let cache = match Cache::open(&root.join(CACHE_PATH)) {
-        Ok(c) => c,
-        Err(e) => return out.fail(format!("iPod cache: {e}")),
-    };
-    let current = match fs::read(&db_path) {
-        Ok(b) => b,
-        Err(e) => return out.fail(format!("read {}: {e}", db_path.display())),
-    };
-    let guid = opts.guid.clone().or_else(|| saved_guid(&cache));
-    let seal = match Seal::of(root, guid, &current) {
-        Ok(seal) => seal,
-        Err(why) => return out.fail(why),
-    };
-    if let Seal::Hash58(fwid) = &seal {
-        let guid = hex::encode_upper(fwid);
-        let _ = cache.set_meta("guid", serde_json::json!(guid));
-    }
-    let early = matches!(seal, Seal::None);
-    let mut template = match ITunesDb::from_bytes(&current) {
-        Ok(db) => db,
-        Err(e) => return out.fail(format!("iTunesDB: {e}")),
-    };
-    let mut rows = match cache.rows() {
-        Ok(r) => r,
-        Err(e) => return out.fail(format!("iPod cache: {e}")),
-    };
+    out
+}
 
-    // podcasts are carried over, never read as songs
-    let mut podcasts = build::Podcasts::of(&template);
-    let podcast_ids: HashSet<u32> = podcasts.mhits.iter().map(|m| m.get_u32(0x10)).collect();
-    podcasts
-        .mhits
-        .retain(|m| root.join(build::location_of(m)).is_file());
-    let mut podcast_files: HashSet<String> = podcasts
-        .mhits
-        .iter()
-        .map(|m| build::location_of(m).to_lowercase())
-        .collect();
-    let new_episodes: Vec<&build::Episode> = opts
-        .episodes
-        .iter()
-        .filter(|e| root.join(&e.path).is_file())
-        .filter(|e| podcast_files.insert(e.path.to_lowercase()))
-        .collect();
-    if !podcast_files.is_empty() {
-        let known: Vec<String> = rows
-            .keys()
-            .filter(|p| podcast_files.contains(&p.to_lowercase()))
-            .cloned()
-            .collect();
-        for p in known {
-            rows.remove(&p);
-            let _ = cache.delete(&p);
+/// The steps of `sync_db`, in order. Err: why the iTunesDB was not written.
+fn index_and_write(
+    on: &Target,
+    opts: &Options,
+    out: &mut Outcome,
+    progress: ProgressFn,
+) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    let mut rng = Rng::from_entropy();
+    let (mut run, seal, mut db) = Run::open(on, opts, out)?;
+    let early = matches!(seal, Seal::None);
+    let mut episodes = run.take_podcasts(&db);
+
+    // 1. what was played, rated and liked on the device since the last sync.
+    // On-The-Go lists point at positions in the iTunesDB being replaced.
+    let on_the_go = otg::read(&run.itunes, &track_ids(&db));
+    if !opts.dry_run {
+        run.merge_play_counts(&db, &mut episodes);
+        run.apply_queued_ratings(); // after the merge, so Play Counts cannot undo them
+        if opts.otg_likes && !on_the_go.is_empty() {
+            run.like_on_the_go(&on_the_go);
         }
     }
 
-    // 1. merge plays/skips/ratings recorded on the device since the last sync
-    let pc_path = itunes.join("Play Counts");
-    if pc_path.exists() && !opts.dry_run {
-        let entries = fs::read(&pc_path)
+    // 2. scan the disk and work out what changed
+    let files = run.scan_music(&episodes.files, progress);
+    let changed = run.read_changed(&files, progress);
+
+    // 3. update the cache, then match plays counted elsewhere (ListenBrainz)
+    // now that the tags are current
+    run.update_rows(&files, changed, &mut rng)?;
+    let remote = if opts.remote_plays {
+        remote_plays(on, &run.cache, &run.rows, opts, run.out)
+    } else {
+        HashMap::new()
+    };
+    run.out.remote_tracks = remote.values().filter(|v| v.0 > 0).count();
+
+    // 4. build the new iTunesDB
+    let (mut tracks, listed) = run.list_songs(&files, &remote);
+    let mut playlist_folders = vec![PLAYLISTS.to_string()];
+    playlist_folders.extend(opts.folders.iter().cloned());
+    let playlists = read_playlists(&run.root, &playlist_folders, &listed.ids, run.out);
+
+    let episodes_added = run.add_new_episodes(&mut episodes, &db, &mut rng);
+    let mut podcasts = episodes.podcasts;
+    if early {
+        let mine = opts.episodes.iter().map(|e| e.path.to_lowercase());
+        podcasts.by_show(&mine.collect(), opts.all_podcasts_by_show);
+        podcasts.date_by_file(|path| tags::release_time(&run.root.join(path)));
+    }
+    let last_id = tracks.iter().map(|t| t.id).max().unwrap_or(0);
+    podcasts.number_from(last_id.max(999) + 1);
+
+    let artwork_db = if opts.artwork && !early {
+        run.add_artwork(&mut tracks, &listed.ids, &mut podcasts, progress)
+    } else {
+        None
+    };
+
+    progress("iPod: building iTunesDB", 0, 0);
+    run.out.tracks = apply_tracks(
+        &mut db,
+        tracks,
+        &mut rng,
+        playlists.as_deref(),
+        &podcasts,
+        early,
+    )
+    .map_err(|e| format!("iTunesDB build: {e}"))?
+    .len();
+    if early && opts.all_podcasts_by_show {
+        for name in podcasts.drop_repeats(&mut db) {
+            run.out.log(format!(
+                "  playlist \"{name}\" removed: the show's own playlist has the same episodes"
+            ));
+        }
+    }
+    let new_db = seal.sign(db)?;
+
+    // 5. report and write
+    run.report(&listed, podcasts.mhits.len(), episodes_added);
+    if opts.dry_run {
+        let _ = run.cache.close(on);
+        out.log("Dry run: iTunesDB not written.");
+        return Ok(());
+    }
+    run.write(&new_db, artwork_db.as_deref())?;
+    run.clear_merged(&on_the_go, &new_db, &podcasts);
+    let db_path = run.db_path();
+    let _ = run.cache.close(on);
+    out.log(format!(
+        "Wrote {} ({:.1} MB, {:.0} s; previous copy: iTunesDB.prev). Eject the iPod before unplugging.",
+        db_path.display(),
+        new_db.len() as f64 / 1e6,
+        started.elapsed().as_secs_f64()
+    ));
+    Ok(())
+}
+
+fn track_ids(db: &ITunesDb) -> Vec<u32> {
+    db.tracks().iter().map(|m| m.get_u32(0x10)).collect()
+}
+
+/// Music files on the iPod: path -> (size, mtime).
+type Files = BTreeMap<String, (u64, i64)>;
+
+/// The podcasts on the iPod. They are carried over, never read as songs.
+struct Episodes<'a> {
+    podcasts: build::Podcasts,
+    /// The ids of all in the old iTunesDB, the ones whose files are gone too.
+    old_ids: HashSet<u32>,
+    /// Lowercase paths of all, the new ones too.
+    files: HashSet<String>,
+    /// Not in the iTunesDB yet.
+    new: Vec<&'a build::Episode>,
+}
+
+/// What `list_songs` made of the files.
+#[derive(Default)]
+struct Listed {
+    /// Path -> track id. A hidden copy of a song has the id of the one listed.
+    ids: HashMap<String, u32>,
+    /// Extension -> how many the firmware can't play.
+    unplayable: BTreeMap<String, usize>,
+    /// Path and why.
+    unreadable: Vec<(String, String)>,
+    too_long: Vec<String>,
+    by_album_artist: usize,
+    respelled: usize,
+}
+
+/// One run of `sync_db`: the iPod, and the songs known on it.
+struct Run<'a> {
+    on: &'a Target,
+    opts: &'a Options,
+    root: PathBuf,
+    itunes: PathBuf,
+    cache: Cache,
+    /// The songs in the cache, by path. A change goes to both.
+    rows: BTreeMap<String, Row>,
+    out: &'a mut Outcome,
+}
+
+impl<'a> Run<'a> {
+    /// Reads the iPod's cache and iTunesDB, and refuses one that can't be
+    /// replaced.
+    fn open(
+        on: &'a Target,
+        opts: &'a Options,
+        out: &'a mut Outcome,
+    ) -> Result<(Self, Seal, ITunesDb), String> {
+        let root = on.root();
+        let itunes = root.join(device::ITUNES_DIR);
+        let db_path = itunes.join("iTunesDB");
+        if !db_path.is_file() {
+            return Err(format!(
+                "{} not found: restore or set up the iPod once in Finder/iTunes, then sync again.",
+                db_path.display()
+            ));
+        }
+        // The tag cache is always kept (it only speeds up later runs); a dry run
+        // never touches the iTunesDB or the device's Play Counts.
+        let cache_error = |e| format!("iPod cache: {e}");
+        let cache = Cache::open(&root.join(CACHE_PATH)).map_err(cache_error)?;
+        let current = fs::read(&db_path).map_err(|e| format!("read {}: {e}", db_path.display()))?;
+        let guid = opts.guid.clone().or_else(|| saved_guid(&cache));
+        let seal = Seal::of(&root, guid, &current)?;
+        if let Seal::Hash58(fwid) = &seal {
+            let _ = cache.set_meta("guid", serde_json::json!(hex::encode_upper(fwid)));
+        }
+        let db = ITunesDb::from_bytes(&current).map_err(|e| format!("iTunesDB: {e}"))?;
+        let rows = cache.rows().map_err(cache_error)?;
+        let run = Self {
+            on,
+            opts,
+            root,
+            itunes,
+            cache,
+            rows,
+            out,
+        };
+        Ok((run, seal, db))
+    }
+
+    fn db_path(&self) -> PathBuf {
+        self.itunes.join("iTunesDB")
+    }
+
+    /// Where the iPod counts plays since the iTunesDB was written.
+    fn play_counts(&self) -> PathBuf {
+        self.itunes.join("Play Counts")
+    }
+
+    fn paths_by_id(&self) -> HashMap<u32, String> {
+        let rows = self.rows.values();
+        rows.map(|r| (r.id, r.path.clone())).collect()
+    }
+
+    /// The podcasts in `db` and the new ones, which stop being songs.
+    fn take_podcasts(&mut self, db: &ITunesDb) -> Episodes<'a> {
+        let mut podcasts = build::Podcasts::of(db);
+        let old_ids = podcasts.mhits.iter().map(|m| m.get_u32(0x10)).collect();
+        podcasts
+            .mhits
+            .retain(|m| self.root.join(build::location_of(m)).is_file());
+        let mut files: HashSet<String> = podcasts
+            .mhits
+            .iter()
+            .map(|m| build::location_of(m).to_lowercase())
+            .collect();
+        let new = self
+            .opts
+            .episodes
+            .iter()
+            .filter(|e| self.root.join(&e.path).is_file())
+            .filter(|e| files.insert(e.path.to_lowercase()))
+            .collect();
+        if !files.is_empty() {
+            self.rows.retain(|p, _| {
+                let song = !files.contains(&p.to_lowercase());
+                if !song {
+                    let _ = self.cache.delete(p);
+                }
+                song
+            });
+        }
+        Episodes {
+            podcasts,
+            old_ids,
+            files,
+            new,
+        }
+    }
+
+    /// Adds the plays, skips and ratings recorded on the device since `db` was
+    /// written.
+    fn merge_play_counts(&mut self, db: &ITunesDb, episodes: &mut Episodes) {
+        let path = self.play_counts();
+        if !path.exists() {
+            return;
+        }
+        let entries = fs::read(&path)
             .map_err(anyhow::Error::from)
             .and_then(|b| playcounts::parse(&b));
-        match entries {
-            Err(e) => out.log(format!("Play Counts unreadable, ignored: {e}")),
-            Ok(entries) => {
-                let mhits = template.tracks();
-                if entries.len() != mhits.len() {
-                    out.log(format!(
-                        "Play Counts has {} entries but the iTunesDB has {} tracks; ignoring it",
-                        entries.len(),
-                        mhits.len()
-                    ));
-                } else {
-                    let ids: Vec<u32> = mhits.iter().map(|m| m.get_u32(0x10)).collect();
-                    let by_id: HashMap<u32, String> =
-                        rows.values().map(|r| (r.id, r.path.clone())).collect();
-                    let mut device_plays: Vec<(Row, u32, i64)> = Vec::new();
-                    for (pc, id) in entries.iter().zip(ids) {
-                        // one just removed is no song either
-                        if podcasts.played(id, pc) || podcast_ids.contains(&id) {
-                            continue;
-                        }
-                        let Some(row) = by_id.get(&id).and_then(|p| rows.get_mut(p)) else {
-                            continue;
-                        };
-                        if pc.plays > 0 {
-                            device_plays.push((row.clone(), pc.plays, pc.last_played));
-                        }
-                        if pc.plays > 0
-                            || pc.skips > 0
-                            || pc.rating.is_some_and(|r| r != row.rating)
-                        {
-                            out.merged_plays += 1;
-                        }
-                        row.playcount += pc.plays;
-                        row.skipcount += pc.skips;
-                        row.last_played = row.last_played.max(pc.last_played);
-                        row.last_skipped = row.last_skipped.max(pc.last_skipped);
-                        if let Some(r) = pc.rating {
-                            row.rating = r;
-                        }
-                        if pc.bookmark_ms != 0 {
-                            row.bookmark = pc.bookmark_ms;
-                        } else if pc.plays > 0 {
-                            row.bookmark = 0;
-                        }
-                        let _ = cache.put(row);
-                    }
-                    if opts.remote_plays {
-                        queue_device_scrobbles(root, &cache, &device_plays, &mut out);
-                    }
-                }
+        let entries = match entries {
+            Ok(entries) => entries,
+            Err(e) => {
+                self.out
+                    .log(format!("Play Counts unreadable, ignored: {e}"));
+                return;
             }
+        };
+        let ids = track_ids(db);
+        if entries.len() != ids.len() {
+            self.out.log(format!(
+                "Play Counts has {} entries but the iTunesDB has {} tracks; ignoring it",
+                entries.len(),
+                ids.len()
+            ));
+            return;
+        }
+        let by_id = self.paths_by_id();
+        let mut device_plays: Vec<(Row, u32, i64)> = Vec::new();
+        for (pc, id) in entries.iter().zip(ids) {
+            // one just removed is no song either
+            if episodes.podcasts.played(id, pc) || episodes.old_ids.contains(&id) {
+                continue;
+            }
+            let Some(row) = by_id.get(&id).and_then(|p| self.rows.get_mut(p)) else {
+                continue;
+            };
+            if pc.plays > 0 {
+                device_plays.push((row.clone(), pc.plays, pc.last_played));
+            }
+            if pc.plays > 0 || pc.skips > 0 || pc.rating.is_some_and(|r| r != row.rating) {
+                self.out.merged_plays += 1;
+            }
+            row.playcount += pc.plays;
+            row.skipcount += pc.skips;
+            row.last_played = row.last_played.max(pc.last_played);
+            row.last_skipped = row.last_skipped.max(pc.last_skipped);
+            if let Some(r) = pc.rating {
+                row.rating = r;
+            }
+            if pc.bookmark_ms != 0 {
+                row.bookmark = pc.bookmark_ms;
+            } else if pc.plays > 0 {
+                row.bookmark = 0;
+            }
+            let _ = self.cache.put(row);
+        }
+        if self.opts.remote_plays {
+            queue_device_scrobbles(&self.root, &self.cache, &device_plays, self.out);
         }
     }
 
-    // 1b. ratings the likes sync queued; after the merge, so Play Counts cannot undo them
-    if !opts.dry_run {
-        match ratings::apply_intents(&cache, &mut rows) {
+    /// Ratings the likes sync queued.
+    fn apply_queued_ratings(&mut self) {
+        match ratings::apply_intents(&self.cache, &mut self.rows) {
             Ok(0) => {}
-            Ok(n) => out.log(format!("Likes: {n} star rating(s) updated")),
-            Err(e) => out.log(format!("Likes: queued ratings not applied: {e}")),
+            Ok(n) => self.out.log(format!("Likes: {n} star rating(s) updated")),
+            Err(e) => self
+                .out
+                .log(format!("Likes: queued ratings not applied: {e}")),
         }
     }
 
-    // 1c. On-The-Go lists point at positions in the iTunesDB being replaced
-    let old_ids: Vec<u32> = template.tracks().iter().map(|m| m.get_u32(0x10)).collect();
-    let otg_files = otg::read(&itunes, &old_ids);
-    if opts.otg_likes && !opts.dry_run && !otg_files.is_empty() {
-        let by_id: HashMap<u32, String> = rows.values().map(|r| (r.id, r.path.clone())).collect();
+    /// Rates the tracks on the On-The-Go lists 5 stars.
+    fn like_on_the_go(&mut self, lists: &[otg::OtgFile]) {
+        let by_id = self.paths_by_id();
         let mut rated = 0;
-        for id in otg_files.iter().flat_map(|f| f.ids()) {
-            let Some(row) = by_id.get(&id).and_then(|p| rows.get_mut(p)) else {
+        for id in lists.iter().flat_map(|f| f.ids()) {
+            let Some(row) = by_id.get(&id).and_then(|p| self.rows.get_mut(p)) else {
                 continue;
             };
             if row.rating < ratings::LIKED {
                 row.rating = ratings::LIKED;
-                let _ = cache.put(row);
+                let _ = self.cache.put(row);
                 rated += 1;
             }
         }
-        out.log(format!(
+        self.out.log(format!(
             "On-The-Go: {rated} track(s) rated 5 stars (liked); On-The-Go will be cleared"
         ));
     }
 
-    // 2. scan the disk and work out what changed
-    progress("iPod: scanning", 0, 0);
-    let mut found = scan(root, &opts.folders);
-    found.retain(|p, _| !podcast_files.contains(&p.to_lowercase()));
-    out.moved += relocate_rows(&mut rows, &found, &opts.folders, &cache);
-    let todo: Vec<String> = found
-        .iter()
-        .filter(|(p, (s, m))| rows.get(*p).is_none_or(|r| !unchanged(r, *s, *m)))
-        .map(|(p, _)| p.clone())
-        .collect();
-    out.log(format!(
-        "iPod: {} files, {} new or changed",
-        found.len(),
-        todo.len()
-    ));
-    let mut results: HashMap<String, (Option<tags::TagInfo>, Option<String>)> = HashMap::new();
-    for (n, p) in todo.iter().enumerate() {
-        progress(
-            &format!("iPod: reading tags {p}"),
-            n as u64,
-            todo.len() as u64,
-        );
-        let r = match tags::read(&root.join(p)) {
-            Ok(t) => (Some(t), None),
-            Err(e) => (None, Some(e.to_string())),
-        };
-        results.insert(p.clone(), r);
+    /// The music files on the iPod. Songs whose whole folder moved are found
+    /// again here.
+    fn scan_music(&mut self, podcasts: &HashSet<String>, progress: ProgressFn) -> Files {
+        progress("iPod: scanning", 0, 0);
+        let mut files = scan(&self.root, &self.opts.folders);
+        files.retain(|p, _| !podcasts.contains(&p.to_lowercase()));
+        self.out.moved += relocate_rows(&mut self.rows, &files, &self.opts.folders, &self.cache);
+        files
     }
 
-    // 3. update the cache: changed files keep their identity; vanished files may have moved
-    let mut gone: BTreeMap<String, Row> = rows
-        .iter()
-        .filter(|(p, _)| !found.contains_key(*p))
-        .map(|(p, r)| (p.clone(), r.clone()))
-        .collect();
-    // A drive that vanishes or remounts mid-scan looks like mass deletion; never
-    // act on that without being told to.
-    // Files the sync removed on purpose (a narrower selection) are expected.
-    let unexpected = gone
-        .keys()
-        .filter(|p| {
-            !opts
-                .expected_removed
-                .contains(&p.replace('\\', "/").to_lowercase())
-        })
-        .count();
-    if unexpected > 200usize.max(rows.len() / 10) && !opts.allow_mass_removal {
-        out.mass_removal_blocked = true;
-        let _ = cache.close(on);
-        return out.fail(format!(
-            "{} of {} known iPod tracks are missing; refusing to remove them (was the iPod unplugged?).",
-            unexpected,
-            rows.len()
+    /// The new and changed files, and their tags or why they can't be read.
+    fn read_changed(
+        &mut self,
+        files: &Files,
+        progress: ProgressFn,
+    ) -> Vec<(String, Result<tags::TagInfo, String>)> {
+        let todo: Vec<&String> = files
+            .iter()
+            .filter(|(p, (s, m))| self.rows.get(*p).is_none_or(|r| !unchanged(r, *s, *m)))
+            .map(|(p, _)| p)
+            .collect();
+        self.out.log(format!(
+            "iPod: {} files, {} new or changed",
+            files.len(),
+            todo.len()
         ));
+        let total = todo.len() as u64;
+        let read = |(n, p): (usize, &String)| {
+            progress(&format!("iPod: reading tags {p}"), n as u64, total);
+            let tags = tags::read(&self.root.join(p)).map_err(|e| e.to_string());
+            (p.clone(), tags)
+        };
+        todo.into_iter().enumerate().map(read).collect()
     }
-    let mut moved_from: HashMap<ContentKey, String> = gone
-        .values()
-        .filter(|r| r.tags.is_some())
-        .map(|r| (r.content_key(), r.path.clone()))
-        .collect();
-    let meta_next = cache
-        .get_meta("next_id")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(1000) as u32;
-    let mut next_id = rows
-        .values()
-        .map(|r| r.id)
-        .max()
-        .unwrap_or(0)
-        .max(meta_next.saturating_sub(1))
-        + 1;
-    let mut rng = Rng::from_entropy();
-    for p in &todo {
-        let (size, mtime) = found[p];
-        let (t, err) = results.remove(p).unwrap_or((None, None));
-        let mut row = match rows.remove(p) {
-            Some(old) => {
-                out.updated += 1;
+
+    /// Brings the cache in line with the disk: changed files keep their
+    /// identity; vanished files may have moved.
+    fn update_rows(
+        &mut self,
+        files: &Files,
+        changed: Vec<(String, Result<tags::TagInfo, String>)>,
+        rng: &mut Rng,
+    ) -> Result<(), String> {
+        let mut gone = self.gone(files)?;
+        let mut moved_from: HashMap<ContentKey, String> = gone
+            .values()
+            .filter(|r| r.tags.is_some())
+            .map(|r| (r.content_key(), r.path.clone()))
+            .collect();
+        let mut next_id = self.next_id();
+        for (path, read) in changed {
+            let (size, mtime) = files[&path];
+            let (tags, error) = match read {
+                Ok(tags) => (Some(tags), None),
+                Err(e) => (None, Some(e)),
+            };
+            let mut row = if let Some(old) = self.rows.remove(&path) {
+                self.out.updated += 1;
                 old
-            }
-            None => {
-                let probe = Row {
-                    size,
-                    tags: t.clone(),
-                    ..Default::default()
-                };
-                let src = if t.is_some() {
+            } else if let Some(old) = tags
+                .as_ref()
+                .and_then(|tags| {
+                    let probe = Row {
+                        size,
+                        tags: Some(tags.clone()),
+                        ..Default::default()
+                    };
                     moved_from.remove(&probe.content_key())
-                } else {
-                    None
-                };
-                match src.and_then(|path| gone.remove(&path)) {
-                    Some(old) => {
-                        let _ = cache.delete(&old.path);
-                        rows.remove(&old.path);
-                        out.moved += 1;
-                        old
-                    }
-                    None => {
-                        out.added += 1;
-                        let row = Row {
-                            id: next_id,
-                            dbid: rng.id63(),
-                            added: clock::secs(),
-                            ..Default::default()
-                        };
-                        next_id += 1;
-                        row
-                    }
+                })
+                .and_then(|from| gone.remove(&from))
+            {
+                let _ = self.cache.delete(&old.path);
+                self.rows.remove(&old.path);
+                self.out.moved += 1;
+                old
+            } else {
+                self.out.added += 1;
+                next_id += 1;
+                Row {
+                    id: next_id - 1,
+                    dbid: rng.id63(),
+                    added: clock::secs(),
+                    ..Default::default()
+                }
+            };
+            row.path = path.clone();
+            row.size = size;
+            row.mtime = mtime;
+            row.tags = tags;
+            row.error = error;
+            let _ = self.cache.put(&row);
+            self.rows.insert(path, row);
+        }
+        for path in gone.keys() {
+            self.rows.remove(path);
+            let _ = self.cache.delete(path);
+            self.out.removed += 1;
+        }
+        let _ = self.cache.set_meta("next_id", serde_json::json!(next_id));
+        let _ = self.cache.commit(self.on);
+        Ok(())
+    }
+
+    /// Known songs with no file. A drive that vanishes or remounts mid-scan
+    /// looks like mass deletion; never act on that without being told to. Files
+    /// the sync removed on purpose (a narrower selection) are expected.
+    fn gone(&mut self, files: &Files) -> Result<BTreeMap<String, Row>, String> {
+        let gone: BTreeMap<String, Row> = self
+            .rows
+            .iter()
+            .filter(|(p, _)| !files.contains_key(*p))
+            .map(|(p, r)| (p.clone(), r.clone()))
+            .collect();
+        let expected = &self.opts.expected_removed;
+        let unexpected = gone
+            .keys()
+            .filter(|p| !expected.contains(&p.replace('\\', "/").to_lowercase()))
+            .count();
+        let known = self.rows.len();
+        if unexpected > 200usize.max(known / 10) && !self.opts.allow_mass_removal {
+            self.out.mass_removal_blocked = true;
+            let _ = self.cache.commit(self.on);
+            return Err(format!(
+                "{unexpected} of {known} known iPod tracks are missing; refusing to remove them (was the iPod unplugged?)."
+            ));
+        }
+        Ok(gone)
+    }
+
+    /// A track id no song has had.
+    fn next_id(&self) -> u32 {
+        let saved = self.cache.get_meta("next_id").and_then(|v| v.as_u64());
+        let highest = self.rows.values().map(|r| r.id).max().unwrap_or(0);
+        highest.max((saved.unwrap_or(1000) as u32).saturating_sub(1)) + 1
+    }
+
+    /// The tracks to list, with the plays counted elsewhere (`remote`).
+    fn list_songs(
+        &mut self,
+        files: &Files,
+        remote: &HashMap<u32, (u32, i64)>,
+    ) -> (Vec<Track>, Listed) {
+        let mut tracks: Vec<Track> = Vec::new();
+        let mut listed = Listed::default();
+        let keep = self.copies_to_keep(files);
+        let mut hidden: Vec<(&String, &String)> = Vec::new();
+        for p in files.keys() {
+            let r = &self.rows[p];
+            if let Some((_, kept)) = r
+                .tags
+                .as_ref()
+                .and_then(same_song_key)
+                .and_then(|k| keep.get(&k))
+            {
+                if *kept != p && fits(kept) {
+                    hidden.push((p, kept));
+                    continue;
                 }
             }
-        };
-        row.path = p.clone();
-        row.size = size;
-        row.mtime = mtime;
-        row.tags = t;
-        row.error = err;
-        let _ = cache.put(&row);
-        rows.insert(p.clone(), row);
-    }
-    for p in gone.keys() {
-        rows.remove(p);
-        let _ = cache.delete(p);
-        out.removed += 1;
-    }
-    let _ = cache.set_meta("next_id", serde_json::json!(next_id));
-    let _ = cache.commit(on);
-
-    // 3b. plays counted elsewhere (ListenBrainz), matched now that tags are current
-    let remote = if opts.remote_plays {
-        remote_plays(on, &cache, &rows, opts, &mut out)
-    } else {
-        HashMap::new()
-    };
-    out.remote_tracks = remote.values().filter(|v| v.0 > 0).count();
-
-    // 4. build the track list
-    let mut tracks: Vec<Track> = Vec::new();
-    let mut skipped_fmt: BTreeMap<String, usize> = BTreeMap::new();
-    let mut errors: Vec<(String, String)> = Vec::new();
-    let mut too_long: Vec<String> = Vec::new();
-    let mut included: HashMap<String, u32> = HashMap::new();
-    // the same song under two names (copied by two tools) is listed once: the
-    // copy with the oldest track id; playlists naming the other still find it
-    let mut keep_copy: HashMap<String, (u32, String)> = HashMap::new();
-    for p in found.keys() {
-        let r = &rows[p];
-        if let Some(key) = r
-            .tags
-            .as_ref()
-            .filter(|tg| tags::playable(&tags::ext_of(p), tg, opts.firmware))
-            .and_then(same_song_key)
-        {
-            let e = keep_copy.entry(key).or_insert((r.id, p.clone()));
-            if r.id < e.0 {
-                *e = (r.id, p.clone());
-            }
-        }
-    }
-    let mut aliases: Vec<(String, String)> = Vec::new();
-    for p in found.keys() {
-        let r = &rows[p];
-        if let Some((_, kept)) = r
-            .tags
-            .as_ref()
-            .and_then(same_song_key)
-            .and_then(|k| keep_copy.get(&k))
-        {
-            if kept != p && fits(kept) {
-                aliases.push((p.clone(), kept.clone()));
+            let Some(tg) = &r.tags else {
+                let why = r.error.clone().unwrap_or_default();
+                listed.unreadable.push((p.clone(), why));
+                continue;
+            };
+            let ext = tags::ext_of(p);
+            if !tags::playable(&ext, tg, self.opts.firmware) {
+                *listed.unplayable.entry(ext).or_default() += 1;
                 continue;
             }
+            if !fits(p) {
+                listed.too_long.push(p.clone());
+                continue;
+            }
+            listed.ids.insert(p.clone(), r.id);
+            let elsewhere = remote.get(&r.id).copied().unwrap_or_default();
+            tracks.push(self.track(r, tg, elsewhere));
         }
-        let Some(tg) = &r.tags else {
-            errors.push((p.clone(), r.error.clone().unwrap_or_default()));
-            continue;
-        };
-        let ext = tags::ext_of(p);
-        if !tags::playable(&ext, tg, opts.firmware) {
-            *skipped_fmt.entry(ext).or_default() += 1;
-            continue;
+        for (p, kept) in &hidden {
+            if let Some(id) = listed.ids.get(*kept).copied() {
+                listed.ids.insert(p.to_string(), id);
+            }
         }
-        if !fits(p) {
-            too_long.push(p.clone());
-            continue;
+        if !hidden.is_empty() {
+            self.out.log(format!(
+                "  {} duplicate track(s) hidden: same song stored twice",
+                hidden.len()
+            ));
         }
-        let mut t = track_from_tags(p, tg, r.size, r.mtime);
+        if self.opts.album_artists {
+            listed.by_album_artist = artists_by_album_artist(&mut tracks);
+        }
+        listed.respelled = unify_spellings(&mut tracks);
+        (tracks, listed)
+    }
+
+    /// The same song under two names (copied by two tools) is listed once: the
+    /// copy with the oldest track id; playlists naming the other still find it.
+    /// Song -> the id and path of that copy.
+    fn copies_to_keep<'f>(&self, files: &'f Files) -> HashMap<String, (u32, &'f String)> {
+        let mut keep: HashMap<String, (u32, &String)> = HashMap::new();
+        for p in files.keys() {
+            let r = &self.rows[p];
+            if let Some(key) = r
+                .tags
+                .as_ref()
+                .filter(|tg| tags::playable(&tags::ext_of(p), tg, self.opts.firmware))
+                .and_then(same_song_key)
+            {
+                let e = keep.entry(key).or_insert((r.id, p));
+                if r.id < e.0 {
+                    *e = (r.id, p);
+                }
+            }
+        }
+        keep
+    }
+
+    fn track(&self, r: &Row, tg: &tags::TagInfo, (plays, last_played): (u32, i64)) -> Track {
+        let mut t = track_from_tags(&r.path, tg, r.size, r.mtime);
         t.id = r.id;
         t.dbid = r.dbid;
         t.added = r.added;
-        let (remote_count, remote_last) = remote.get(&r.id).copied().unwrap_or_default();
-        t.playcount = r.playcount.max(remote_count);
+        t.playcount = r.playcount.max(plays);
         t.skipcount = r.skipcount;
         t.rating = r.rating;
-        t.last_played = r.last_played.max(remote_last);
+        t.last_played = r.last_played.max(last_played);
         t.last_skipped = r.last_skipped;
         t.bookmark_ms = r.bookmark;
-        if matches!(opts.firmware, Firmware::Stock | Firmware::Rockbox) {
+        if matches!(self.opts.firmware, Firmware::Stock | Firmware::Rockbox) {
             t.stream_rate = 0;
             t.stream_channels = 0;
         }
-        included.insert(p.clone(), r.id);
-        tracks.push(t);
-    }
-    for (p, kept) in &aliases {
-        if let Some(id) = included.get(kept).copied() {
-            included.insert(p.clone(), id);
-        }
-    }
-    if !aliases.is_empty() {
-        out.log(format!(
-            "  {} duplicate track(s) hidden: same song stored twice",
-            aliases.len()
-        ));
-    }
-    let by_album_artist = if opts.album_artists {
-        artists_by_album_artist(&mut tracks)
-    } else {
-        0
-    };
-    let respelled = unify_spellings(&mut tracks);
-    let mut pl_folders = vec![PLAYLISTS.to_string()];
-    pl_folders.extend(opts.folders.iter().cloned());
-    let playlists = read_playlists(root, &pl_folders, &included, &mut out);
-
-    let id_0x24 = template.root.header.get(0x24..0x2C).unwrap_or(&[0; 8]);
-    let mut episodes_added = 0;
-    for e in new_episodes {
-        let file = root.join(&e.path);
-        let read = tags::read(&file).and_then(|t| Ok((t, fs::metadata(&file)?)));
-        match read {
-            Ok((t, _)) if !tags::playable(&tags::ext_of(&e.path), &t, opts.firmware) => {
-                out.log(format!(
-                    "  podcast left out, {} can't play it: {}",
-                    opts.firmware.label(),
-                    e.title
-                ));
-            }
-            Ok((t, md)) => {
-                let mut track = e.track(&t, md.len(), clock::modified(&md).as_secs() as i64);
-                track.dbid = rng.id63();
-                track.added = clock::secs();
-                podcasts.add(&track, id_0x24);
-                episodes_added += 1;
-            }
-            Err(err) => out.log(format!(
-                "  podcast left out, unreadable: {}: {err}",
-                e.title
-            )),
-        }
+        t
     }
 
-    let last_id = tracks.iter().map(|t| t.id).max().unwrap_or(0);
-    if early {
-        let mine = opts.episodes.iter().map(|e| e.path.to_lowercase());
-        podcasts.by_show(&mine.collect(), opts.all_podcasts_by_show);
-        podcasts.date_by_file(|path| tags::release_time(&root.join(path)));
-    }
-    podcasts.number_from(last_id.max(999) + 1);
-
-    // album art: .ithmb data is appended (and synced) here; the ArtworkDB is
-    // written just before the iTunesDB, so a link never points at a missing image
-    let mut artwork_db: Option<Vec<u8>> = None;
-    if opts.artwork && !early {
-        let dbids: HashMap<u32, u64> = tracks.iter().map(|t| (t.id, t.dbid)).collect();
-        let listed: HashMap<u32, &String> = included
-            .iter()
-            .filter(|(p, id)| rows.get(*p).is_some_and(|r| r.id == **id))
-            .map(|(p, id)| (*id, p))
-            .collect();
-        let mut art_tracks: Vec<artwork_write::ArtTrack> = listed
-            .iter()
-            .filter_map(|(id, p)| {
-                let mut a = artwork_write::ArtTrack::new(*id, *dbids.get(id)?, p);
-                let inner = opts
-                    .folders
-                    .iter()
-                    .find_map(|f| p.strip_prefix(&format!("{f}/")));
-                if inner.is_some_and(is_short_layout) {
-                    // many albums share an Fnn folder: group by album tags
-                    if let Some(tg) = &rows[*p].tags {
-                        let artist = if tg.album_artist.is_empty() {
-                            &tg.artist
-                        } else {
-                            &tg.album_artist
-                        };
-                        a.group = format!(
-                            "album:{}|{}",
-                            artist.to_lowercase(),
-                            tg.album.to_lowercase()
-                        );
-                    }
-                    a.cover_dir = opts.cover_dirs.get(&p.to_lowercase()).cloned();
+    /// Adds the new episodes to the podcasts in `db`. Returns how many.
+    fn add_new_episodes(&mut self, episodes: &mut Episodes, db: &ITunesDb, rng: &mut Rng) -> usize {
+        let id_0x24 = db.root.header.get(0x24..0x2C).unwrap_or(&[0; 8]);
+        let firmware = self.opts.firmware;
+        let mut added = 0;
+        for e in &episodes.new {
+            let file = self.root.join(&e.path);
+            let read = tags::read(&file).and_then(|t| Ok((t, fs::metadata(&file)?)));
+            match read {
+                Ok((t, _)) if !tags::playable(&tags::ext_of(&e.path), &t, firmware) => {
+                    self.out.log(format!(
+                        "  podcast left out, {} can't play it: {}",
+                        firmware.label(),
+                        e.title
+                    ));
                 }
-                Some(a)
-            })
-            .collect();
-        let covers: HashMap<String, &PathBuf> = opts
-            .episodes
-            .iter()
-            .filter_map(|e| Some((e.show.to_lowercase(), e.cover_dir.as_ref()?)))
-            .collect();
-        art_tracks.extend(podcasts.mhits.iter().map(|m| {
-            let dbid = u64::from(m.get_u32(0x74)) << 32 | u64::from(m.get_u32(0x70));
-            let path = build::location_of(m);
-            let mut a = artwork_write::ArtTrack::new(m.get_u32(0x10), dbid, &path);
-            let show = build::Podcasts::show_of(m).to_lowercase();
-            a.cover_dir = covers.get(&show).map(|dir| dir.to_path_buf());
-            a.group = format!("podcast:{show}");
-            a
-        }));
-        match artwork_write::build(root, &art_tracks, cache.conn(), !opts.dry_run, progress) {
+                Ok((t, md)) => {
+                    let mut track = e.track(&t, md.len(), clock::modified(&md).as_secs() as i64);
+                    track.dbid = rng.id63();
+                    track.added = clock::secs();
+                    episodes.podcasts.add(&track, id_0x24);
+                    added += 1;
+                }
+                Err(err) => self.out.log(format!(
+                    "  podcast left out, unreadable: {}: {err}",
+                    e.title
+                )),
+            }
+        }
+        added
+    }
+
+    /// Links tracks and podcasts to their covers. The .ithmb data is appended
+    /// (and synced) here; the ArtworkDB returned is to be written just before
+    /// the iTunesDB, so a link never points at a missing image.
+    fn add_artwork(
+        &mut self,
+        tracks: &mut [Track],
+        ids: &HashMap<String, u32>,
+        podcasts: &mut build::Podcasts,
+        progress: ProgressFn,
+    ) -> Option<Vec<u8>> {
+        let mut covered = self.songs_to_cover(tracks, ids);
+        covered.extend(self.podcasts_to_cover(podcasts));
+        let write = !self.opts.dry_run;
+        let art = artwork_write::build(&self.root, &covered, self.cache.conn(), write, progress);
+        let artwork_db = match art {
             Ok(art) => {
                 for t in tracks.iter_mut() {
                     if let Some((id, size)) = art.links.get(&t.id) {
@@ -635,167 +797,189 @@ pub fn sync_db(on: &Target, opts: &Options, progress: ProgressFn) -> Outcome {
                     let link = art.links.get(&m.get_u32(0x10)).copied();
                     build::Podcasts::set_art(m, link);
                 }
-                out.logs.extend(art.logs);
+                self.out.logs.extend(art.logs);
                 for d in art.without_art.iter().take(20) {
-                    out.log(format!("    no art: {d}"));
+                    self.out.log(format!("    no art: {d}"));
                 }
                 if art.without_art.len() > 20 {
-                    out.log(format!(
+                    self.out.log(format!(
                         "    ... and {} more albums without art",
                         art.without_art.len() - 20
                     ));
                 }
-                artwork_db = art.artwork_db;
+                art.artwork_db
             }
-            Err(e) => out.log(format!("  artwork skipped: {e}")),
-        }
-        let _ = cache.commit(on);
+            Err(e) => {
+                self.out.log(format!("  artwork skipped: {e}"));
+                None
+            }
+        };
+        let _ = self.cache.commit(self.on);
+        artwork_db
     }
 
-    progress("iPod: building iTunesDB", 0, 0);
-    let tracks = match apply_tracks(
-        &mut template,
-        tracks,
-        &mut rng,
-        playlists.as_deref(),
-        &podcasts,
-        early,
-    ) {
-        Ok(t) => t,
-        Err(e) => return out.fail(format!("iTunesDB build: {e}")),
-    };
-    if early && opts.all_podcasts_by_show {
-        for name in podcasts.drop_repeats(&mut template) {
+    fn songs_to_cover(
+        &self,
+        tracks: &[Track],
+        ids: &HashMap<String, u32>,
+    ) -> Vec<artwork_write::ArtTrack> {
+        let dbids: HashMap<u32, u64> = tracks.iter().map(|t| (t.id, t.dbid)).collect();
+        let cover = |(p, id): (&String, &u32)| {
+            let row = self.rows.get(p).filter(|r| r.id == *id)?;
+            let mut a = artwork_write::ArtTrack::new(*id, *dbids.get(id)?, p);
+            let inner = self
+                .opts
+                .folders
+                .iter()
+                .find_map(|f| p.strip_prefix(&format!("{f}/")));
+            if inner.is_some_and(is_short_layout) {
+                // many albums share an Fnn folder: group by album tags
+                if let Some(tg) = &row.tags {
+                    let artist = if tg.album_artist.is_empty() {
+                        &tg.artist
+                    } else {
+                        &tg.album_artist
+                    };
+                    a.group = format!(
+                        "album:{}|{}",
+                        artist.to_lowercase(),
+                        tg.album.to_lowercase()
+                    );
+                }
+                a.cover_dir = self.opts.cover_dirs.get(&p.to_lowercase()).cloned();
+            }
+            Some(a)
+        };
+        ids.iter().filter_map(cover).collect()
+    }
+
+    fn podcasts_to_cover(&self, podcasts: &build::Podcasts) -> Vec<artwork_write::ArtTrack> {
+        let covers: HashMap<String, &PathBuf> = self
+            .opts
+            .episodes
+            .iter()
+            .filter_map(|e| Some((e.show.to_lowercase(), e.cover_dir.as_ref()?)))
+            .collect();
+        let cover = |m: &Chunk| {
+            let dbid = u64::from(m.get_u32(0x74)) << 32 | u64::from(m.get_u32(0x70));
+            let path = build::location_of(m);
+            let mut a = artwork_write::ArtTrack::new(m.get_u32(0x10), dbid, &path);
+            let show = build::Podcasts::show_of(m).to_lowercase();
+            a.cover_dir = covers.get(&show).map(|dir| dir.to_path_buf());
+            a.group = format!("podcast:{show}");
+            a
+        };
+        podcasts.mhits.iter().map(cover).collect()
+    }
+
+    fn report(&mut self, listed: &Listed, episodes: usize, episodes_added: usize) {
+        let firmware = self.opts.firmware;
+        let out = &mut *self.out;
+        out.log(format!(
+            "iPod database: {} tracks (added {}, moved {}, re-read {}, removed {}; play stats merged for {})",
+            out.tracks, out.added, out.moved, out.updated, out.removed, out.merged_plays
+        ));
+        if episodes > 0 {
             out.log(format!(
-                "  playlist \"{name}\" removed: the show's own playlist has the same episodes"
+                "  {episodes} podcast episode(s), {episodes_added} new"
             ));
         }
-    }
-    let bytes = template.to_bytes();
-    let signed = match &seal {
-        Seal::Hash58(fwid) => match hash58::sign(&bytes, fwid) {
-            Ok(s) => s,
-            Err(e) => return out.fail(format!("iTunesDB sign: {e}")),
-        },
-        Seal::None => bytes,
-    };
-    let sealed = match &seal {
-        Seal::Hash58(fwid) => hash58::verify(&signed, fwid),
-        Seal::None => true,
-    };
-    let round_trip = ITunesDb::from_bytes(&signed).map(|mut db| db.to_bytes() == signed);
-    if !matches!(round_trip, Ok(true)) || !sealed {
-        return out.fail("internal error: the new iTunesDB does not round-trip; nothing written");
-    }
-    out.tracks = tracks.len();
-
-    // 5. report and write
-    out.log(format!(
-        "iPod database: {} tracks (added {}, moved {}, re-read {}, removed {}; play stats merged for {})",
-        out.tracks, out.added, out.moved, out.updated, out.removed, out.merged_plays
-    ));
-    if !podcasts.mhits.is_empty() {
-        out.log(format!(
-            "  {} podcast episode(s), {episodes_added} new",
-            podcasts.mhits.len()
-        ));
-    }
-    if by_album_artist > 0 {
-        out.log(format!(
-            "  {by_album_artist} tracks listed under their album artist (credit moved into the title)"
-        ));
-    }
-    if respelled > 0 {
-        out.log(format!(
-            "  {respelled} tracks use another spelling of their artist, album or genre (names that differ only in case)"
-        ));
-    }
-    if !skipped_fmt.is_empty() {
-        let list: Vec<String> = skipped_fmt
-            .iter()
-            .map(|(e, n)| format!("{n} {e}"))
-            .collect();
-        out.log(format!(
-            "  not playable on {} firmware, left out of the iPod menus (Rockbox still plays them): {}",
-            opts.firmware.name(),
-            list.join(", ")
-        ));
-    }
-    for (p, e) in errors.iter().take(20) {
-        out.log(format!("  unreadable: {p}: {e}"));
-    }
-    if errors.len() > 20 {
-        out.log(format!(
-            "  ... and {} more unreadable files",
-            errors.len() - 20
-        ));
-    }
-    for p in &too_long {
-        out.log(format!("  path too long for the iPod, left out: {p}"));
+        if listed.by_album_artist > 0 {
+            out.log(format!(
+                "  {} tracks listed under their album artist (credit moved into the title)",
+                listed.by_album_artist
+            ));
+        }
+        if listed.respelled > 0 {
+            out.log(format!(
+                "  {} tracks use another spelling of their artist, album or genre (names that differ only in case)",
+                listed.respelled
+            ));
+        }
+        if !listed.unplayable.is_empty() {
+            let list: Vec<String> = listed
+                .unplayable
+                .iter()
+                .map(|(e, n)| format!("{n} {e}"))
+                .collect();
+            out.log(format!(
+                "  not playable on {} firmware, left out of the iPod menus (Rockbox still plays them): {}",
+                firmware.name(),
+                list.join(", ")
+            ));
+        }
+        for (p, e) in listed.unreadable.iter().take(20) {
+            out.log(format!("  unreadable: {p}: {e}"));
+        }
+        if listed.unreadable.len() > 20 {
+            out.log(format!(
+                "  ... and {} more unreadable files",
+                listed.unreadable.len() - 20
+            ));
+        }
+        for p in &listed.too_long {
+            out.log(format!("  path too long for the iPod, left out: {p}"));
+        }
     }
 
-    if opts.dry_run {
-        let _ = cache.close(on);
-        out.log("Dry run: iTunesDB not written.");
-        out.ok = true;
-        return out;
-    }
-    if !itunes.is_dir() {
-        return out.fail(format!(
-            "{} is no longer mounted; nothing written",
-            root.display()
-        ));
-    }
-    let bak = itunes.join("iTunesDB.bak");
-    if !bak.exists() {
-        if let Err(e) = fs::copy(&db_path, &bak) {
-            return out.fail(format!("backup {}: {e}", bak.display()));
+    /// Writes the ArtworkDB and the iTunesDB, keeping copies of the old one.
+    fn write(&self, new_db: &[u8], artwork_db: Option<&[u8]>) -> Result<(), String> {
+        if !self.itunes.is_dir() {
+            return Err(format!(
+                "{} is no longer mounted; nothing written",
+                self.root.display()
+            ));
         }
-    }
-    if let Err(e) = fs::copy(&db_path, itunes.join("iTunesDB.prev")) {
-        return out.fail(format!("backup iTunesDB.prev: {e}"));
-    }
-    if let Some(art) = &artwork_db {
-        if let Err(e) = artwork_write::write_artwork_db(root, art) {
-            return out.fail(format!("write ArtworkDB: {e}"));
+        let db_path = self.db_path();
+        let bak = self.itunes.join("iTunesDB.bak");
+        if !bak.exists() {
+            fs::copy(&db_path, &bak).map_err(|e| format!("backup {}: {e}", bak.display()))?;
         }
-    }
-    if let Err(e) = atomic::write(&db_path, &signed) {
-        return out.fail(format!("write {}: {e}", db_path.display()));
-    }
-    if pc_path.exists() {
-        let _ = fs::remove_file(&pc_path); // merged above; the device starts a fresh one
-    }
-    if opts.otg_likes {
-        for f in &otg_files {
-            let _ = fs::remove_file(&f.path);
+        fs::copy(&db_path, self.itunes.join("iTunesDB.prev"))
+            .map_err(|e| format!("backup iTunesDB.prev: {e}"))?;
+        if let Some(art) = artwork_db {
+            artwork_write::write_artwork_db(&self.root, art)
+                .map_err(|e| format!("write ArtworkDB: {e}"))?;
         }
-    } else if !otg_files.is_empty() {
-        let new_ids: Vec<u32> = ITunesDb::from_bytes(&signed)
-            .map(|db| db.tracks().iter().map(|m| m.get_u32(0x10)).collect())
-            .unwrap_or_default();
-        for f in &otg_files {
-            if let Err(e) = atomic::write(&f.path, &f.remapped(&new_ids, |id| podcasts.id_now(id)))
-            {
-                out.log(format!(
-                    "On-The-Go: could not update {}: {e}",
-                    f.path.display()
-                ));
+        atomic::write(&db_path, new_db).map_err(|e| format!("write {}: {e}", db_path.display()))
+    }
+
+    /// Once the iTunesDB is written: clears what was merged into it, and points
+    /// the On-The-Go lists that stay at the new track order.
+    fn clear_merged(
+        &mut self,
+        on_the_go: &[otg::OtgFile],
+        new_db: &[u8],
+        podcasts: &build::Podcasts,
+    ) {
+        let play_counts = self.play_counts();
+        if play_counts.exists() {
+            let _ = fs::remove_file(play_counts); // the device starts a fresh one
+        }
+        if self.opts.otg_likes {
+            for f in on_the_go {
+                let _ = fs::remove_file(&f.path);
+            }
+        } else if !on_the_go.is_empty() {
+            let new_ids = ITunesDb::from_bytes(new_db)
+                .map(|db| track_ids(&db))
+                .unwrap_or_default();
+            for f in on_the_go {
+                let list = f.remapped(&new_ids, |id| podcasts.id_now(id));
+                if let Err(e) = atomic::write(&f.path, &list) {
+                    self.out.log(format!(
+                        "On-The-Go: could not update {}: {e}",
+                        f.path.display()
+                    ));
+                }
             }
         }
+        // the next Play Counts only holds plays after this write
+        let _ = self
+            .cache
+            .set_meta(LAST_WRITE_META, serde_json::json!(clock::secs()));
+        let _ = fs::remove_file(self.root.join(scrobble::SENT_LOG));
     }
-    // the next Play Counts only holds plays after this write
-    let _ = cache.set_meta(LAST_WRITE_META, serde_json::json!(clock::secs()));
-    let _ = fs::remove_file(root.join(scrobble::SENT_LOG));
-    let _ = cache.close(on);
-    out.log(format!(
-        "Wrote {} ({:.1} MB, {:.0} s; previous copy: iTunesDB.prev). Eject the iPod before unplugging.",
-        db_path.display(),
-        signed.len() as f64 / 1e6,
-        t0.elapsed().as_secs_f64()
-    ));
-    out.ok = true;
-    out
 }
 
 /// Queue `Play Counts` plays as scrobbles for tracks ListenBrainz has plays of
