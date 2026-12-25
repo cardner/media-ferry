@@ -380,7 +380,7 @@ From the Last.fm version: likes and scrobbles now go to ListenBrainz.
 - `LASTFM_*` in `.env` and `lastfm_*` in `listen_sources.conf` are ignored. `lastfm_enabled` in `likesync.json` is read as `listenbrainz_enabled`.
 - On the first run, AudioMuse settings from `.env`, and the ListenBrainz token and AudioMuse settings from a player's `listen_sources.conf`, are copied into the credentials file once. After that the player is never read for credentials.
 
-MusicBee likes stay Windows-only. The scripts `audit_scrobbles.py`, `paste_lastfm.py` and `tracklist_scrobbler.py` are still Python, still use Last.fm, and are not part of the app.
+MusicBee likes stay Windows-only. The scripts `audit_scrobbles.py`, `paste_lastfm.py` and `tracklist_scrobbler.py` are still Python, still use Last.fm, and are not part of the app. They share `lastfm_common.py`, which must be in the same folder.
 
 ## Development
 

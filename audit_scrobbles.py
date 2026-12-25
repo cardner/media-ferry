@@ -6,27 +6,14 @@ import json
 import os
 import re
 import sys
-from pathlib import Path
 from urllib import parse, request
+
+from lastfm_common import LASTFM_API_URL, load_local_env
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
     pass
-
-LASTFM_API_URL = "https://ws.audioscrobbler.com/2.0/"
-
-
-def load_env(path: str = ".env") -> None:
-    p = Path(path)
-    if not p.exists():
-        return
-    for line in p.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
 
 
 def fetch_page(api_key: str, user: str, from_ts: int, to_ts: int, page: int) -> dict:
@@ -96,7 +83,7 @@ def audit_track(artist: str, title: str) -> list[str]:
 
 
 def main() -> int:
-    load_env()
+    load_local_env()
     api_key = os.environ.get("LASTFM_API_KEY", "").strip()
     user = os.environ.get("LASTFM_USERNAME", "").strip()
     if not api_key or not user:
