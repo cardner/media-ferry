@@ -266,7 +266,7 @@ fn rockwheel_file(id: u32, mtime: i32) -> u32 {
     fnv(id, &mtime.to_le_bytes())
 }
 
-fn fnv(start: u32, bytes: &[u8]) -> u32 {
+pub(crate) fn fnv(start: u32, bytes: &[u8]) -> u32 {
     bytes
         .iter()
         .fold(start, |h, b| (h ^ u32::from(*b)).wrapping_mul(0x0100_0193))

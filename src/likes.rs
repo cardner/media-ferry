@@ -11,6 +11,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::catalog::{self, Catalog};
 use crate::credentials::{self, Credentials};
+use crate::ipod::ratings::fnv;
 use crate::keys as audio_keys;
 use crate::listenbrainz::{self, LbError, Listen, ListenBrainz};
 use crate::paths;
@@ -242,14 +243,14 @@ pub struct State {
     /// was saved, so a heart is only taken as removed from that same object.
     #[serde(default)]
     pub zune_handles: BTreeMap<String, BTreeMap<String, u32>>,
-    /// For each iPod's device snapshot: the files of each like that had 5 stars
-    /// when it was saved (`Rated::file`), so stars only count as taken off when
-    /// one of those files has lost them.
-    #[serde(default)]
-    pub ipod_files: BTreeMap<String, SongFiles>,
+    /// For each iPod's and Walkman's device snapshot: the files of each song that
+    /// was liked there when it was saved, so a like only counts as taken off when
+    /// one of those files has lost it. (`Rated::file`, [`walkman_file`])
+    #[serde(default, rename = "ipod_files")]
+    pub liked_files: BTreeMap<String, SongFiles>,
 }
 
-/// The files on an iPod that hold a song, by like key.
+/// The files on a player that hold a song, by like key.
 pub type SongFiles = BTreeMap<String, Vec<u32>>;
 
 /// How long a like ListenBrainz couldn't match waits before it is tried
@@ -271,7 +272,7 @@ impl Default for State {
             stock_playlist_paths: BTreeMap::new(),
             unmatched: BTreeMap::new(),
             zune_handles: BTreeMap::new(),
-            ipod_files: BTreeMap::new(),
+            liked_files: BTreeMap::new(),
         }
     }
 }
@@ -349,7 +350,7 @@ impl State {
         state.stock_playlist_paths = data.stock_playlist_paths;
         state.unmatched = data.unmatched;
         state.zune_handles = data.zune_handles;
-        state.ipod_files = data.ipod_files;
+        state.liked_files = data.liked_files;
         drop_numbered_twins(&mut state);
         state
     }
@@ -942,7 +943,41 @@ fn checked_volumes(config: &LikesConfig) -> Vec<(DeviceVolume, Target)> {
         .collect()
 }
 
-fn read_loved(volume: &DeviceVolume) -> BTreeMap<String, TrackMeta> {
+/// Which file this is, of those that hold a song on a Walkman: another number
+/// when a sync puts another file there, as a like stays with the file it was
+/// given to. `None` when it is not there.
+fn walkman_file(music_dir: &str, rel: &str) -> Option<u32> {
+    let path = storage::join(music_dir, &[rel]);
+    let size = match storage::local_file(&path) {
+        Some(file) => fs::metadata(file).ok()?.len(),
+        // told apart by name only
+        None => storage::exists(&path).then_some(0)?,
+    };
+    let name = fnv(0x811c_9dc5, storage::fold_rel(rel).as_bytes());
+    Some(fnv(name, &size.to_le_bytes()))
+}
+
+/// The files on a Walkman of these songs, given as like key and library file.
+fn walkman_files<'a>(
+    vols: &[DeviceVolume],
+    songs: impl Iterator<Item = (&'a String, &'a Entry)>,
+) -> SongFiles {
+    let dirs: Vec<String> = vols.iter().map(DeviceVolume::music_dir).collect();
+    let mut out = SongFiles::new();
+    for (key, entry) in songs {
+        let files: Vec<u32> = dirs
+            .iter()
+            .filter_map(|dir| walkman_file(dir, &entry.rel_path))
+            .collect();
+        if !files.is_empty() {
+            out.insert(key.clone(), files);
+        }
+    }
+    out
+}
+
+/// The songs Cinder lists as liked, if it has a list on this volume.
+fn read_loved(volume: &DeviceVolume) -> std::io::Result<Option<BTreeMap<String, TrackMeta>>> {
     let mut result = BTreeMap::new();
     for candidate in [
         volume.loved_path(),
@@ -951,9 +986,7 @@ fn read_loved(volume: &DeviceVolume) -> BTreeMap<String, TrackMeta> {
         if !storage::exists(&candidate) {
             continue;
         }
-        let Ok(body) = storage::read_text(&candidate) else {
-            continue;
-        };
+        let body = storage::read_text(&candidate)?;
         for line in body.lines() {
             if line.trim().is_empty() || line.starts_with('#') {
                 continue;
@@ -974,19 +1007,27 @@ fn read_loved(volume: &DeviceVolume) -> BTreeMap<String, TrackMeta> {
                 );
             }
         }
-        break;
+        return Ok(Some(result));
     }
-    result
+    Ok(None)
 }
 
-fn read_all_loved(vols: &[DeviceVolume]) -> BTreeMap<String, TrackMeta> {
-    let mut merged = BTreeMap::new();
-    for volume in vols {
-        if volume.present() {
-            merged.append(&mut read_loved(volume));
-        }
-    }
-    merged
+/// [`read_loved`] of every volume. `None` when none has a list, or one cannot be
+/// read: that says nothing about what was unliked.
+fn read_all_loved(vols: &[DeviceVolume]) -> Option<BTreeMap<String, TrackMeta>> {
+    let lists: std::io::Result<Vec<_>> = vols
+        .iter()
+        .filter(|v| v.present())
+        .map(read_loved)
+        .collect();
+    lists
+        .ok()?
+        .into_iter()
+        .flatten()
+        .reduce(|mut all, mut one| {
+            all.append(&mut one);
+            all
+        })
 }
 
 fn write_import(on: &Target, volume: &DeviceVolume, tracks: &[TrackMeta], dry_run: bool) -> usize {
@@ -1501,10 +1542,11 @@ pub struct SourceView {
     /// (`State::zune_handles`) can count as un-hearted: a track deleted or
     /// sent again (a new object, no rating) is not one you took the heart off.
     pub handles: Option<BTreeMap<String, u32>>,
-    /// An iPod: the files of every song on it, liked or not. A song only counts
-    /// as unliked there when a file that had 5 stars (`State::ipod_files`) is
-    /// still on it without them: you did not lower the stars of a file a sync
-    /// took off, or of another copy it put in its place.
+    /// An iPod: the files of every song on it, liked or not. A Walkman: those of
+    /// the songs that were liked on it and are not now. A song only counts as
+    /// unliked there when a file that was liked (`State::liked_files`) is still
+    /// on it: you did not unlike a file a sync took off, or another copy it put
+    /// in its place.
     pub files: Option<SongFiles>,
 }
 
@@ -1602,6 +1644,23 @@ impl ApplyResult {
     }
 }
 
+/// The files on a Walkman of the songs that were liked on it at the last likes
+/// sync and are not in `liked` now.
+fn no_longer_liked(
+    config: &LikesConfig,
+    vols: &[DeviceVolume],
+    index: &LibraryIndex,
+    state: &State,
+    liked: &BTreeMap<String, TrackMeta>,
+) -> SongFiles {
+    let before = state.snapshot(&config.device_snapshot_key()).keys;
+    let gone = before.iter().filter(|(key, _)| !liked.contains_key(*key));
+    walkman_files(
+        vols,
+        gone.filter_map(|(key, m)| Some((key, index.resolve(&m.artist, &m.title)?))),
+    )
+}
+
 pub fn gather(
     config: &LikesConfig,
     index: &LibraryIndex,
@@ -1642,13 +1701,19 @@ pub fn gather(
     } else if !vols.is_empty() && config.device_import {
         let view = views.get_mut("device").unwrap();
         view.available = true;
-        view.tracks = read_all_loved(&vols);
+        let loved = read_all_loved(&vols);
+        let no_list = loved.is_none();
+        view.tracks = loved.unwrap_or_default();
+        view.files = Some(no_longer_liked(config, &vols, index, state, &view.tracks));
         if vols.iter().any(|v| v.import_is_foreign()) {
             view.additive_only = true;
             view.note = "foreign liked import — additive only".into();
         } else if vols.iter().any(|v| v.import_pending()) {
             view.additive_only = true;
             view.note = "import still pending on the device".into();
+        } else if no_list {
+            view.additive_only = true;
+            view.note = "no list of likes to read on the device".into();
         } else {
             view.note = crate::util::format::plural(vols.len(), "volume");
         }
@@ -1658,6 +1723,7 @@ pub fn gather(
             None => view.note = "no Liked Songs.m3u".into(),
             Some(read) => {
                 view.available = true;
+                view.files = Some(no_longer_liked(config, &vols, index, state, &read.tracks));
                 view.tracks = read.tracks;
                 view.note = if read.matched_last_write {
                     "playlist matches last write".into()
@@ -1782,11 +1848,11 @@ pub fn build_plan(
                 .and_then(|then| then.get(key))
                 .is_some_and(|h| now.get(key) == Some(h)),
         };
-        // an iPod: only stars lowered on a file that had them
+        // an iPod or a Walkman: only a file that was liked, and is still there
         let same_file = |key: &str| match &view.files {
             None => true,
             Some(now) => state
-                .ipod_files
+                .liked_files
                 .get(&snap_name)
                 .and_then(|then| then.get(key))
                 .zip(now.get(key))
@@ -2105,7 +2171,9 @@ pub fn apply_plan(
     {
         write_ipod_ratings(on, config.ipod_otg_likes, plan, dry_run, &mut result).map(
             |(songs, files)| {
-                state.ipod_files.insert(config.device_snapshot_key(), files);
+                state
+                    .liked_files
+                    .insert(config.device_snapshot_key(), files);
                 songs
             },
         )
@@ -2154,6 +2222,14 @@ pub fn apply_plan(
                 state
                     .zune_handles
                     .insert(config.device_snapshot_key(), saved);
+            }
+            if config.device_import || config.is_stock() {
+                let liked = plan.views["device"].tracks.keys();
+                let files =
+                    walkman_files(&vols, liked.filter_map(|k| plan.matched.get_key_value(k)));
+                state
+                    .liked_files
+                    .insert(config.device_snapshot_key(), files);
             }
             state.set_snapshot(&config.device_snapshot_key(), keys);
         }
@@ -2704,11 +2780,170 @@ mod stock_tests {
             stock_playlist_key(&config.device_id, "internal"),
             vec!["Artist/01.flac".into(), "Artist/02.flac".into()],
         );
+        fs::create_dir_all(music.join("Artist")).unwrap();
+        for name in ["01.flac", "02.flac"] {
+            fs::write(music.join("Artist").join(name), name).unwrap();
+        }
+        let vols = config_volumes(&config);
+        let on_it = |key: &String| {
+            index
+                .entries
+                .iter()
+                .find(|e| track_key(&e.artist, &e.title) == *key)
+        };
+        let files = walkman_files(
+            &vols,
+            state.liked.keys().filter_map(|k| Some((k, on_it(k)?))),
+        );
+        assert_eq!(files.len(), 2);
+        state
+            .liked_files
+            .insert(config.device_snapshot_key(), files);
         let views = gather(&config, &index, None, &state);
         assert_eq!(views["device"].note, "Liked Songs.m3u");
         let plan = build_plan(&config, &index, views, &state);
         assert!(plan.desired.contains_key(&keep));
         assert!(!plan.desired.contains_key(&drop));
+    }
+
+    /// A Cinder Walkman with `songs` (`Artist/<title>.flac`) and these in Cinder's
+    /// own list of likes.
+    fn cinder(root: &Path, songs: &[&str], loved: &[&str]) {
+        let _ = fs::remove_dir_all(root.join("MUSIC"));
+        fs::create_dir_all(root.join("MUSIC/Artist")).unwrap();
+        for title in songs {
+            fs::write(root.join(format!("MUSIC/Artist/{title}.flac")), title).unwrap();
+        }
+        let rows: String = loved.iter().map(|t| format!("Queen\t{t}\n")).collect();
+        fs::write(root.join(DEVICE_LOVED_TSV), rows).unwrap();
+        // Cinder took the import at its start
+        let _ = fs::remove_file(root.join(DEVICE_IMPORT_TSV));
+    }
+
+    fn cinder_config(root: &Path) -> LikesConfig {
+        LikesConfig {
+            device_kind: Some(PlayerKind::Cinder),
+            device_import: true,
+            ..stock_config(&root.to_string_lossy())
+        }
+    }
+
+    fn queen(titles: &[&str]) -> LibraryIndex {
+        let mut index = LibraryIndex::default();
+        for title in titles {
+            index.add(Entry {
+                rel_path: format!("Artist/{title}.flac"),
+                artist: "Queen".into(),
+                title: (*title).to_string(),
+                album: String::new(),
+                track_no: 1,
+            });
+        }
+        index
+    }
+
+    /// A likes sync of a player with these songs in the library, and the titles
+    /// that are liked after it.
+    fn liked_after(config: &LikesConfig, index: &LibraryIndex, state: &mut State) -> Vec<String> {
+        // saved and read back, as between two runs of the app
+        *state = State::load(&state.path);
+        let views = gather(config, index, None, state);
+        let plan = build_plan(config, index, views, state);
+        apply_plan(config, &plan, state, None, false);
+        state.liked.values().map(|m| m.title.clone()).collect()
+    }
+
+    fn state_with(root: &Path, liked: &[&str]) -> State {
+        let state = State {
+            path: root.join("state.json"),
+            liked: liked.iter().map(|title| meta("Queen", title)).collect(),
+            ..State::default()
+        };
+        state.save().unwrap();
+        state
+    }
+
+    /// Cinder's import keeps only the songs it finds, so its own list then lacks
+    /// the likes that are not on the Walkman. Those were not unliked. Nor was a
+    /// song that a sync took off, or swapped for another copy.
+    #[test]
+    fn only_a_song_still_on_a_walkman_can_be_unliked_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let config = cinder_config(root);
+        let all = ["Elsewhere", "Here", "Swapped", "Taken"];
+        let index = queen(&all);
+        let mut state = state_with(root, &all);
+        let mut sync = || liked_after(&config, &index, &mut state);
+
+        cinder(root, &["Here", "Swapped", "Taken"], &[]);
+        assert_eq!(sync(), all);
+        let import = fs::read_to_string(root.join(DEVICE_IMPORT_TSV)).unwrap();
+        assert!(all.iter().all(|t| import.contains(t)), "{import}");
+        cinder(
+            root,
+            &["Here", "Swapped", "Taken"],
+            &["Here", "Swapped", "Taken"],
+        );
+        assert_eq!(sync(), all);
+
+        // a sync took one off and put another copy of one there
+        cinder(root, &["Here", "Swapped"], &["Here"]);
+        fs::write(root.join("MUSIC/Artist/Swapped.flac"), "another copy").unwrap();
+        assert_eq!(sync(), all);
+
+        // the heart taken off a song that is there
+        cinder(root, &["Here", "Swapped"], &["Swapped"]);
+        fs::write(root.join("MUSIC/Artist/Swapped.flac"), "another copy").unwrap();
+        assert_eq!(sync(), ["Elsewhere", "Swapped", "Taken"]);
+        cinder(root, &["Here", "Swapped"], &[]);
+        fs::write(root.join("MUSIC/Artist/Swapped.flac"), "another copy").unwrap();
+        assert_eq!(sync(), ["Elsewhere", "Taken"]);
+    }
+
+    /// Without Cinder's list there is nothing to read an unlike from. An empty
+    /// one says that everything was unliked.
+    #[test]
+    fn a_walkman_without_a_list_of_likes_unlikes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let config = cinder_config(root);
+        let index = queen(&["Night"]);
+        let mut state = state_with(root, &["Night"]);
+        cinder(root, &["Night"], &["Night"]);
+        assert_eq!(liked_after(&config, &index, &mut state), ["Night"]);
+        let before = fs::read(&state.path).unwrap();
+        fs::remove_file(root.join(DEVICE_LOVED_TSV)).unwrap();
+        assert_eq!(liked_after(&config, &index, &mut state), ["Night"]);
+
+        fs::write(&state.path, before).unwrap();
+        cinder(root, &["Night"], &[]);
+        assert!(liked_after(&config, &index, &mut state).is_empty());
+    }
+
+    /// Editing a stock Walkman's list unlikes what was taken out of it, and not a
+    /// song that a sync had taken off.
+    #[test]
+    fn a_song_off_a_stock_walkman_stays_liked_when_its_list_is_edited() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let config = stock_config(&root.to_string_lossy());
+        let all = ["Day", "Night", "Taken"];
+        let index = queen(&all);
+        let mut state = state_with(root, &all);
+        let mut sync = || liked_after(&config, &index, &mut state);
+        cinder(root, &all, &[]);
+        assert_eq!(sync(), all);
+        assert_eq!(sync(), all);
+        fs::remove_file(root.join("MUSIC/Artist/Taken.flac")).unwrap();
+        assert_eq!(sync(), all);
+        let list = root.join("MUSIC/Liked Songs.m3u");
+        assert_eq!(
+            fs::read_to_string(&list).unwrap(),
+            "#EXTM3U\nArtist/Day.flac\nArtist/Night.flac\n"
+        );
+        fs::write(&list, "#EXTM3U\nArtist/Day.flac\n").unwrap();
+        assert_eq!(sync(), ["Day", "Taken"]);
     }
 
     /// A synced fixture iPod whose three tracks are tagged Queen / Song 0..2 with
@@ -2891,7 +3126,7 @@ mod stock_tests {
             .files
             .clone();
         state
-            .ipod_files
+            .liked_files
             .insert(config.device_snapshot_key(), files.unwrap());
         let views = gather(&config, &index, None, &state);
         let plan = build_plan(&config, &index, views, &state);
