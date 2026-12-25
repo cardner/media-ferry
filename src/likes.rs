@@ -3457,7 +3457,7 @@ mod zune_tests {
 
 #[cfg(test)]
 mod unmatched_tests {
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -3470,6 +3470,22 @@ mod unmatched_tests {
         server("{}")
     }
 
+    /// Reads all of it: a client whose words are left unread sees a broken
+    /// connection, and asks again.
+    fn read_request(conn: &mut std::net::TcpStream) {
+        let mut lines = BufReader::new(conn);
+        let (mut line, mut length) = (String::new(), 0);
+        while lines.read_line(&mut line).is_ok_and(|n| n > 0) && !line.trim().is_empty() {
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            line.clear();
+        }
+        let _ = lines.read_exact(&mut vec![0; length]);
+    }
+
     /// One that gives this answer to every request.
     fn server(answer: &'static str) -> (String, Arc<AtomicUsize>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3478,8 +3494,7 @@ mod unmatched_tests {
         let counted = Arc::clone(&hits);
         std::thread::spawn(move || {
             for mut conn in listener.incoming().flatten() {
-                let mut buf = [0u8; 8192];
-                let _ = conn.read(&mut buf);
+                read_request(&mut conn);
                 counted.fetch_add(1, Ordering::SeqCst);
                 let _ = write!(
                     conn,
