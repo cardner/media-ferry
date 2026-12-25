@@ -1005,6 +1005,57 @@ fn a_player_nothing_was_chosen_for() {
     );
 }
 
+/// `sample_gb` in its settings: whole albums, the same ones every time, and
+/// not used once music is chosen. Here on the card of a Walkman.
+#[test]
+fn a_walkman_with_a_sample_of_albums_on_its_card() {
+    let size = song("Gone/Album/1.mp3", 1).len() as f64;
+    let gb = |songs: f64| songs * size / 1024f64.powi(3);
+    let profile = json!({
+        "device_kind": "cinder", "dest": "sd", "sd_max_gb": 1.0,
+        "sample_gb": gb(2.5), "sample_seed": 7,
+    });
+    let mut t = Trial::new("today-sample", "MUSIC", profile);
+    t.put("card/.sony-sync-serial", "today-sample-sd");
+    fs::create_dir_all(t.at("card/MUSIC")).unwrap();
+    let card = t.at("card/MUSIC").to_string_lossy().into_owned();
+    t.config.settings.active_profile_mut().sd_drive = card;
+    t.first_library();
+    t.index();
+    let logged = |t: &mut Trial, line: &str| {
+        let logs = t.look().report.result.logs;
+        assert!(logs.iter().any(|l| l.contains(line)), "{logs:#?}");
+    };
+    // the three songs of Keep are too much for it
+    assert_eq!(
+        t.preview(),
+        "add Gone/Album/1.mp3\nadd Moves/Old Name/1.mp3\n"
+    );
+    logged(&mut t, "Sample: 2 of 3 albums");
+    t.sync();
+    // the room on the card is a limit too
+    t.config.settings.active_profile_mut().sd_max_gb = gb(1.5);
+    logged(&mut t, "Sample: 1 of 3 albums");
+    t.config.settings.active_profile_mut().sd_max_gb = 1.0;
+
+    t.config.settings.active_profile_mut().selection = serde_json::from_value(json!({
+        "mode": "chosen", "include": [{ "artist": "Gone" }],
+    }))
+    .unwrap();
+    assert_eq!(t.preview(), "remove Moves/Old Name/1.mp3\n");
+    logged(&mut t, "sample_gb is not used while music is chosen");
+
+    // neither: all of it
+    let profile = t.config.settings.active_profile_mut();
+    profile.selection = Default::default();
+    profile.sample_gb = 0.0;
+    assert_eq!(
+        t.preview(),
+        "add Keep/Album/1.mp3\nadd Keep/Album/2.mp3\nadd Keep/Album/3.mp3\n"
+    );
+    logged(&mut t, "Keep -> SD Card");
+}
+
 /// Set to only add and update: nothing is removed, and a renamed song is
 /// copied again instead of moved.
 #[test]
@@ -1032,6 +1083,26 @@ playlist Mix.m3u8: Keep/Album/1.mp3, New/Album/1.mp3
         gone,
         ["MUSIC/Dropped.m3u8", "cinder_playlists/Dropped.m3u8"]
     );
+}
+
+/// A library that is away, or with nothing left to sync, plans nothing: that
+/// would clear the player.
+#[test]
+fn without_music_there_is_no_plan() {
+    let mut t = Trial::new("today-none", "MUSIC", json!({ "device_kind": "cinder" }));
+    t.first_library();
+    t.index();
+    t.sync();
+    let before = files(&t.at("player"));
+    t.config.settings.excluded_albums = "Keep; Moves; Gone".into();
+    let nothing_left = t.preview();
+    assert!(nothing_left.starts_with("no plan: "), "{nothing_left}");
+    t.config.settings.excluded_albums.clear();
+    fs::rename(t.at("library"), t.at("elsewhere")).unwrap();
+    let away = t.preview();
+    assert!(away.starts_with("no plan: "), "{away}");
+    assert_ne!(away, nothing_left);
+    assert!(before == files(&t.at("player")));
 }
 
 /// Whatever kind of player it is: a folder in the library is not one. The

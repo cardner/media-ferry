@@ -795,6 +795,105 @@ mod tests {
         assert_eq!(table.len(), 6);
     }
 
+    /// The catalog is saved now and then, so a computer that goes off in the
+    /// middle of a sync knows most of what it sent.
+    #[test]
+    fn the_catalog_is_saved_during_a_long_sync() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        std::fs::create_dir_all(lib.join("Art/Alb")).unwrap();
+        let uploads: Vec<Upload> = (1..=SAVE_EVERY + 1)
+            .map(|i| {
+                let rel = format!("Art/Alb/{i:02} Song.mp3");
+                std::fs::write(lib.join(&rel), b"abc").unwrap();
+                up(&lib, &rel)
+            })
+            .collect();
+        let mut cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
+        let (mut dev, mut table) = (Fake::default(), HashMap::new());
+        let result = send(&mut dev, &mut table, &mut cat, uploads);
+        assert_eq!((result.copied, result.failed), (21, 0), "{:?}", result.logs);
+        assert_eq!(table.len(), 21);
+        assert_eq!(cat.zune_objects("s").len(), SAVE_EVERY);
+    }
+
+    /// A song renamed in the library that is not on the Zune after all.
+    #[test]
+    fn a_renamed_song_that_is_not_on_the_zune_is_sent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        let mut songs = six_tracks(&lib);
+        let work = Work {
+            moves: vec![("Art/Alb/before.mp3".into(), songs.remove(5))],
+            uploads: vec![songs.remove(0)],
+            removals: Vec::new(),
+        };
+        let mut cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
+        let (mut dev, mut table) = (Fake::default(), HashMap::new());
+        let mut result = SyncResult::default();
+        let mut shown = Vec::new();
+        apply(
+            "s",
+            &mut Writer::new(&mut dev, 1),
+            &mut table,
+            &work,
+            None,
+            &mut cat,
+            &mut result,
+            &mut |what, done, total| shown.push(format!("{what} {done}/{total}")),
+        );
+        assert_eq!(
+            result.logs,
+            ["+ Art/Alb/06 Song.mp3", "+ Art/Alb/01 Song.mp3"]
+        );
+        // counted by the size of the library's files
+        shown.dedup();
+        assert_eq!(
+            shown,
+            [
+                "+ Art/Alb/06 Song.mp3 0/6",
+                "+ Art/Alb/06 Song.mp3 3/6",
+                "+ Art/Alb/01 Song.mp3 3/6",
+                "+ Art/Alb/01 Song.mp3 6/6",
+                "Zune: sent 6/6",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_track_the_zune_keeps_stays_in_the_catalog() {
+        let tmp = tempfile::tempdir().unwrap();
+        let songs = six_tracks(&tmp.path().join("lib"));
+        let rels: Vec<String> = songs[..2].iter().map(|u| u.rel.clone()).collect();
+        let mut cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
+        let (mut dev, mut table) = (Fake::default(), HashMap::new());
+        send(&mut dev, &mut table, &mut cat, songs[..2].to_vec());
+        let kept = table.values().find(|o| o.rel == rels[0]).unwrap().handle;
+        dev.undeletable.push(kept);
+        let mut result = SyncResult::default();
+        let work = Work {
+            removals: rels.clone(),
+            ..Work::default()
+        };
+        apply(
+            "s",
+            &mut Writer::new(&mut dev, 1),
+            &mut table,
+            &work,
+            None,
+            &mut cat,
+            &mut result,
+            &mut |_, _, _| {},
+        );
+        let expected = [
+            format!("! {}: not removed", rels[0]),
+            format!("- {}", rels[1]),
+        ];
+        assert_eq!(result.logs, expected);
+        assert_eq!(result.failed, 1);
+        assert_eq!(table.keys().collect::<Vec<_>>(), [&kept]);
+    }
+
     #[test]
     fn one_failed_send_does_not_count_toward_giving_up() {
         let tmp = tempfile::tempdir().unwrap();

@@ -2047,6 +2047,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Without a walk, only the rows that were never read are.
+    #[test]
+    fn a_refresh_can_only_read_the_files_it_knows() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = dir.path().join("lib");
+        let root = lib.to_string_lossy().into_owned();
+        std::fs::create_dir_all(lib.join("Art/Alb")).unwrap();
+        for name in ["01 One.mp3", "02 Two.mp3"] {
+            let frame = [&[0xff, 0xfb, 0x90, 0x00][..], &[name.as_bytes()[1]; 413]].concat();
+            std::fs::write(lib.join("Art/Alb").join(name), frame.repeat(4)).unwrap();
+        }
+        let mut cat = Catalog::open(Some(&dir.path().join("cat.sqlite"))).unwrap();
+        assert_eq!(scan(&mut cat, &root, false).len(), 2);
+        std::fs::write(lib.join("Art/Alb/03 New.mp3"), b"new").unwrap();
+        let read = RefreshOpts {
+            walk: false,
+            ..RefreshOpts::default()
+        };
+        let stats = cat.refresh_source(&root, read, None);
+        assert_eq!((stats.keyed, stats.added, stats.removed), (2, 0, 0));
+        let mut rows = cat.files_for(KIND_SOURCE, Some(&root));
+        rows.sort_by(|a, b| a.rel.cmp(&b.rel));
+        let titles: Vec<&str> = rows.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(titles, ["01 One", "02 Two"]);
+        assert!(rows.iter().all(|r| !r.content_key.is_empty()));
+
+        // nothing asked, or nothing there
+        let none = RefreshOpts {
+            enrich: false,
+            ..read
+        };
+        for (root, opts) in [(root.as_str(), none), ("", read), ("/not/here", read)] {
+            let stats = cat.refresh_source(root, opts, None);
+            assert_eq!((stats.keyed, stats.unchanged), (0, 0), "{root}");
+        }
+        assert_eq!(cat.files_for(KIND_SOURCE, Some(&root)).len(), 2);
+    }
+
     #[test]
     fn length_ms_lookup_uses_the_content_key_index() {
         let dir = std::env::temp_dir().join(format!("mf-lenidx-{}", std::process::id()));

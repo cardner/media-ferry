@@ -1009,6 +1009,8 @@ pub mod fake {
         pub gone: bool,
         /// How each SetObjectReferences goes, in turn, as `send_script`.
         pub link_script: std::collections::VecDeque<Option<u16>>,
+        /// Objects it will not delete.
+        pub undeletable: Vec<u32>,
     }
 
     impl Fake {
@@ -1177,6 +1179,9 @@ pub mod fake {
         }
         fn delete(&mut self, h: u32) -> Result<(), ZuneError> {
             self.plugged()?;
+            if self.undeletable.contains(&h) {
+                return Err(ZuneError::Protocol("response 0x2002".into()));
+            }
             self.objects.remove(&h).map(|_| ()).ok_or_else(missing)
         }
     }
