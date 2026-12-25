@@ -201,6 +201,48 @@ pub(super) fn keep_zune_matched(
     }
 }
 
+/// How many of the copies are converted first and with what, for the Preview.
+pub(super) fn conversion_line(
+    config: &AppConfig,
+    jobs: &[CopyJob],
+    progress: ProgressFn,
+) -> Option<String> {
+    let cat = Catalog::open(None).ok();
+    let total = jobs.len() as u64;
+    let mut convert = 0;
+    for (i, j) in jobs.iter().enumerate() {
+        if i % 64 == 0 {
+            progress("Zune: checking formats", i as u64, total);
+        }
+        let path = Path::new(&j.src);
+        let needs = match &cat {
+            Some(cat) => crate::zune::upload::needs_converting(cat, path, &j.content_key),
+            None => crate::zune::upload::zune_format(&crate::ipod::tags::ext_of(&j.src), "aac")
+                .is_none(),
+        };
+        convert += usize::from(needs);
+    }
+    if convert == 0 {
+        return None;
+    }
+    use crate::zune::convert;
+    let setting = &config.settings.zune_ffmpeg;
+    let lossless = config.zune_lossless();
+    let to = convert::Preset::for_ext("", lossless).label();
+    Some(match convert::find(setting) {
+        Ok(ff) => format!(
+            "Zune: {convert} of these (FLAC, ALAC and the like) are converted to {to} first, with {}; converted files are kept for next time",
+            convert::tool(&ff, lossless)
+        ),
+        Err(why) if setting.trim().is_empty() && convert::can_fetch() => format!(
+            "Zune: {convert} of these (FLAC, ALAC and the like) are converted to {to} first; {why}, so the sync downloads one"
+        ),
+        Err(why) => format!(
+            "Zune: {convert} of these (FLAC, ALAC and the like) need converting, and will be skipped: {why}"
+        ),
+    })
+}
+
 /// Zune: the tracks no longer planned, removed over MTP (`zune::upload`).
 pub(super) fn cleanup_zune(
     config: &AppConfig,
@@ -255,7 +297,7 @@ fn run_on_zune(
 }
 
 /// Zune: the copy plan carried out over MTP (`zune::upload`).
-pub(super) fn sync_zune(
+pub(super) fn send_music(
     config: &AppConfig,
     report: &ScanReport,
     jobs: &[CopyJob],
@@ -263,6 +305,62 @@ pub(super) fn sync_zune(
 ) -> SyncResult {
     let work = zune_work(&config.dest_drive(), report, jobs);
     run_on_zune(config, &work, progress)
+}
+
+/// Zune: the playlists of the plan, and none that is no longer chosen.
+pub(super) fn write_zune_playlists(
+    config: &AppConfig,
+    plan: &LibraryPlan,
+    result: &mut SyncResult,
+) {
+    if let (Ok(on), Ok(mut cat)) = (config.checked_target(), Catalog::open(None)) {
+        let (playlists, all) = plan.zune_playlists();
+        crate::zune::playlists::sync(
+            &on,
+            &config.settings.zune_key_file,
+            &playlists,
+            all,
+            &mut cat,
+            result,
+        );
+    }
+}
+
+/// Zune: pictures for the artists on it, found online when that is switched on.
+pub(super) fn send_artist_pictures(
+    config: &AppConfig,
+    result: &mut SyncResult,
+    progress: ProgressFn,
+) {
+    let Ok(mut cat) = Catalog::open(None) else {
+        return;
+    };
+    let finder = config.settings.sync_steps.artist_pictures.then(|| {
+        let key = config.credentials.secret("fanart_key").unwrap_or_else(|e| {
+            result.log(format!("fanart.tv key: {e}; looking without it"));
+            String::new()
+        });
+        crate::zune::artist_find::Finder::new(&key)
+    });
+    let sent = config.checked_target().and_then(|on| {
+        crate::zune::artists::sync(
+            &on,
+            &config.settings.zune_key_file,
+            Path::new(&config.source_dir()),
+            finder.as_ref(),
+            &mut cat,
+            progress,
+        )
+    });
+    match sent {
+        Ok(report) => {
+            let lines = [report.download_summary(), report.summary()];
+            for line in lines.into_iter().flatten() {
+                result.log(line);
+            }
+        }
+        Err(e) => result.log(format!("Zune: artist pictures not sent: {e}")),
+    }
 }
 
 /// The copy plan as what to send, move and remove on the Zune at `dest`. A

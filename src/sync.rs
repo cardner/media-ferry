@@ -2,10 +2,9 @@
 //! step is in a file of its own in `src/sync`.
 
 use std::borrow::Cow;
-use std::path::Path;
 
-use crate::catalog::Catalog;
-use crate::storage::{self, target};
+use crate::player::PlayerKind;
+use crate::storage;
 use crate::util::ProgressFn;
 
 pub(crate) mod config;
@@ -18,6 +17,7 @@ mod jobs;
 mod library_plan;
 pub(crate) mod plan;
 mod playlists;
+mod preview;
 pub(crate) mod result;
 mod scan;
 #[cfg(test)]
@@ -44,12 +44,10 @@ use jobs::{dest_adopt_held, partition_stale};
 pub use library_plan::build_library_plan;
 pub use plan::{CopyJob, CopyOp, DeviceScan, FileEntry, LibraryPlan, RemotePlaylist, ScanReport};
 pub use playlists::{write_playlist_files, CHOSEN_PLAYLISTS, LIBRARY_PLAYLISTS};
+use preview::preview_sync;
 pub use result::{is_file_line, SyncResult};
 pub use scan::{build_scan_report, unconfirmed_removals, ScanOpts};
-use zune::{cleanup_zune, sync_zune};
-
-/// Files that a sync preview lists of its removals, and of its copies.
-const PREVIEW_CAP: usize = 80;
+use zune::{cleanup_zune, send_artist_pictures, send_music, write_zune_playlists};
 
 pub fn cleanup_stale(
     config: &AppConfig,
@@ -77,13 +75,16 @@ pub fn sync_library(
     sync_library_with(config, report, dry_run, &mut |_| {}, progress)
 }
 
-/// `sync_library`, running `before_ipod_db` (the likes sync) after the copy and
-/// just before an iPod's iTunesDB is written, so one write carries both.
+/// Syncs likes, and says how it went in the log it is given.
+type LikesStep<'a> = &'a mut dyn FnMut(&mut SyncResult);
+
+/// [`sync_library`] with the likes, at the point that suits the player. Not for
+/// a Walkman: its likes are synced from the Likes screen.
 pub fn sync_library_with(
     config: &AppConfig,
     report: &ScanReport,
     dry_run: bool,
-    before_ipod_db: &mut dyn FnMut(&mut SyncResult),
+    likes: LikesStep,
     progress: ProgressFn,
 ) -> SyncResult {
     let _span = crate::trace::span("sync.sync_library");
@@ -108,156 +109,104 @@ pub fn sync_library_with(
         return r;
     }
     let jobs = build_copy_jobs(config, plan, &report.device_scans);
-    let modify = jobs.iter().filter(|j| j.op != CopyOp::Add).count();
-    let add = jobs.len().saturating_sub(modify);
     if dry_run {
-        let mut r = SyncResult::default();
-        if let Some(why) = &refused {
-            r.log(format!("A sync would stop here: {why}"));
-        }
-        r.log(format!("Writes to {}", config.target_line()));
-        for line in target::synced_copy_warnings(&config.source_dir()) {
-            r.log(line);
-        }
-        for line in &report.twin_warnings {
-            r.log(line);
-        }
-        if !report.kept_twins.is_empty() {
-            r.log(format!(
-                "  {} file(s) on the player may be from them and are not indexed: left as they are",
-                report.kept_twins.len()
-            ));
-        }
-        r.log(format!(
-            "{} file(s) would remove, {} would modify, {} would add",
-            report.stale_files.len(),
-            modify,
-            add
-        ));
-        if config.is_zune() {
-            let cat = Catalog::open(None).ok();
-            let total = jobs.len() as u64;
-            let mut convert = 0;
-            for (i, j) in jobs.iter().enumerate() {
-                if i % 64 == 0 {
-                    progress("Zune: checking formats", i as u64, total);
-                }
-                let path = Path::new(&j.src);
-                let needs = match &cat {
-                    Some(cat) => crate::zune::upload::needs_converting(cat, path, &j.content_key),
-                    None => {
-                        crate::zune::upload::zune_format(&crate::ipod::tags::ext_of(&j.src), "aac")
-                            .is_none()
-                    }
-                };
-                convert += usize::from(needs);
-            }
-            if convert > 0 {
-                use crate::zune::convert;
-                let setting = &config.settings.zune_ffmpeg;
-                let lossless = config.zune_lossless();
-                let to = convert::Preset::for_ext("", lossless).label();
-                r.log(match convert::find(setting) {
-                    Ok(ff) => format!(
-                        "Zune: {convert} of these (FLAC, ALAC and the like) are converted to {to} first, with {}; converted files are kept for next time",
-                        convert::tool(&ff, lossless)
-                    ),
-                    Err(why) if setting.trim().is_empty() && convert::can_fetch() => format!(
-                        "Zune: {convert} of these (FLAC, ALAC and the like) are converted to {to} first; {why}, so the sync downloads one"
-                    ),
-                    Err(why) => format!(
-                        "Zune: {convert} of these (FLAC, ALAC and the like) need converting, and will be skipped: {why}"
-                    ),
-                });
-            }
-        }
-        // the last ones, as in the log of the sync itself
-        let more = report.stale_files.len().saturating_sub(PREVIEW_CAP);
-        if more > 0 {
-            r.log(format!("... {more} more removals"));
-        }
-        for rel in &report.stale_files[more..] {
-            r.log(format!("- {rel}"));
-        }
-        let more = jobs.len().saturating_sub(PREVIEW_CAP);
-        if more > 0 {
-            r.log(format!("... {more} more copies"));
-        }
-        for j in &jobs[more..] {
-            r.log(j.progress_label());
-        }
-        return r;
+        return preview_sync(config, report, &jobs, refused.as_deref(), progress);
     }
-    if config.is_zune() {
-        // worked out first, as the music was planned around it
-        let podcasts = crate::podcast::sync::Room::of(config, 0);
-        let removed = crate::podcast::sync::remove(config, podcasts);
-        let mut result = sync_zune(config, report, &jobs, progress);
-        for line in removed {
-            result.log(line);
+    match config.kind() {
+        PlayerKind::Zune => sync_zune(config, report, plan, &jobs, likes, progress),
+        PlayerKind::Ipod => sync_ipod(config, report, plan, jobs, likes, progress),
+        PlayerKind::Cinder | PlayerKind::Android | PlayerKind::Stock => {
+            sync_walkman(config, report, plan, &jobs, progress)
         }
-        for line in crate::podcast::sync::copy(config, podcasts, progress) {
-            result.log(line);
-        }
-        progress("Zune: writing playlists", 0, 0);
-        if let (Ok(on), Ok(mut cat)) = (config.checked_target(), Catalog::open(None)) {
-            let (playlists, all) = plan.zune_playlists();
-            crate::zune::playlists::sync(
-                &on,
-                &config.settings.zune_key_file,
-                &playlists,
-                all,
-                &mut cat,
-                &mut result,
-            );
-        }
-        // likes after the uploads, so hearts can go on the tracks just sent
-        progress("Zune: syncing likes", 0, 0);
-        before_ipod_db(&mut result);
-        if let Ok(mut cat) = Catalog::open(None) {
-            let finder = config.settings.sync_steps.artist_pictures.then(|| {
-                let key = config.credentials.secret("fanart_key").unwrap_or_else(|e| {
-                    result.log(format!("fanart.tv key: {e}; looking without it"));
-                    String::new()
-                });
-                crate::zune::artist_find::Finder::new(&key)
-            });
-            let sent = config.checked_target().and_then(|on| {
-                crate::zune::artists::sync(
-                    &on,
-                    &config.settings.zune_key_file,
-                    Path::new(&config.source_dir()),
-                    finder.as_ref(),
-                    &mut cat,
-                    progress,
-                )
-            });
-            match sent {
-                Ok(report) => {
-                    let lines = [report.download_summary(), report.summary()];
-                    for line in lines.into_iter().flatten() {
-                        result.log(line);
-                    }
-                }
-                Err(e) => result.log(format!("Zune: artist pictures not sent: {e}")),
-            }
-        }
-        return result;
     }
+}
+
+/// A Walkman, whichever software it has: only files.
+fn sync_walkman(
+    config: &AppConfig,
+    report: &ScanReport,
+    plan: &LibraryPlan,
+    jobs: &[CopyJob],
+    progress: ProgressFn,
+) -> SyncResult {
+    let stale = &report.stale_files;
+    let result = sync_files(config, report, plan, jobs, stale, Vec::new(), progress);
+    refresh_dest_usage(config);
+    result
+}
+
+/// An iPod: its music is put where its software looks, and after the files come
+/// the likes, then the iTunesDB, so that one write carries both.
+fn sync_ipod(
+    config: &AppConfig,
+    report: &ScanReport,
+    plan: &LibraryPlan,
+    mut jobs: Vec<CopyJob>,
+    likes: LikesStep,
+    progress: ProgressFn,
+) -> SyncResult {
     let dest = config.dest_drive();
-    let mut jobs = jobs;
     let mut pre = SyncResult::default();
     let mut stale = Cow::Borrowed(&report.stale_files);
-    if config.is_ipod() {
-        let moved = migrate_ipod_layout(config, &dest, &mut pre);
-        if !moved.is_empty() {
-            let scan = report.device_scans.get(&dest);
-            stale = Cow::Owned(follow_moved_songs(&moved, &dest, scan, &mut jobs, &stale));
-        }
+    let moved = migrate_ipod_layout(config, &dest, &mut pre);
+    if !moved.is_empty() {
+        let scan = report.device_scans.get(&dest);
+        stale = Cow::Owned(follow_moved_songs(&moved, &dest, scan, &mut jobs, &stale));
     }
-    let held = dest_adopt_held(&jobs, &dest);
+    let mut result = sync_files(config, report, plan, &jobs, &stale, pre.logs, progress);
+    progress("iPod: syncing likes", 0, 0);
+    likes(&mut result);
+    write_ipod_database(config, &mut result, &stale, progress);
+    write_rockwheel_covers(config, &jobs, &mut result, progress);
+    clean_ipod_apple_double(config, &mut result);
+    refresh_dest_usage(config);
+    result
+}
+
+/// A Zune: everything goes over MTP. Podcasts come off before the music goes
+/// on, and the likes wait for the uploads, so hearts can go on the tracks just
+/// sent.
+fn sync_zune(
+    config: &AppConfig,
+    report: &ScanReport,
+    plan: &LibraryPlan,
+    jobs: &[CopyJob],
+    likes: LikesStep,
+    progress: ProgressFn,
+) -> SyncResult {
+    // worked out first, as the music was planned around it
+    let podcasts = crate::podcast::sync::Room::of(config, 0);
+    let removed = crate::podcast::sync::remove(config, podcasts);
+    let mut result = send_music(config, report, jobs, progress);
+    for line in removed {
+        result.log(line);
+    }
+    for line in crate::podcast::sync::copy(config, podcasts, progress) {
+        result.log(line);
+    }
+    progress("Zune: writing playlists", 0, 0);
+    write_zune_playlists(config, plan, &mut result);
+    progress("Zune: syncing likes", 0, 0);
+    likes(&mut result);
+    send_artist_pictures(config, &mut result, progress);
+    result
+}
+
+/// The files of a player that is a drive: what is `stale` comes off, the copies
+/// go on, then podcasts and playlists. `before` is the log so far.
+fn sync_files(
+    config: &AppConfig,
+    report: &ScanReport,
+    plan: &LibraryPlan,
+    jobs: &[CopyJob],
+    stale: &[String],
+    mut before: Vec<String>,
+    progress: ProgressFn,
+) -> SyncResult {
+    let dest = config.dest_drive();
+    let held = dest_adopt_held(jobs, &dest);
     let (ready, deferred): (Vec<String>, Vec<String>) = {
-        let (ready, deferred) = partition_stale(&stale, &held);
+        let (ready, deferred) = partition_stale(stale, &held);
         (
             ready.into_iter().cloned().collect(),
             deferred.into_iter().cloned().collect(),
@@ -271,13 +220,12 @@ pub fn sync_library_with(
     } else {
         cleanup_stale_files(config, &ready, false, true, progress)
     };
-    let mut early = std::mem::take(&mut pre.logs);
-    early.append(&mut result.logs);
-    result.logs = early;
+    before.append(&mut result.logs);
+    result.logs = before;
     for line in crate::podcast::sync::remove(config, podcasts) {
         result.log(line);
     }
-    let copies = execute_copies_ordered(config, &jobs, progress);
+    let copies = execute_copies_ordered(config, jobs, progress);
     result.copied += copies.copied;
     result.skipped += copies.skipped;
     result.failed += copies.failed;
@@ -299,14 +247,6 @@ pub fn sync_library_with(
     for line in write_playlist_files(config, plan) {
         result.log(line);
     }
-    if config.is_ipod() {
-        progress("iPod: syncing likes", 0, 0);
-        before_ipod_db(&mut result);
-        write_ipod_database(config, &mut result, &stale, progress);
-        write_rockwheel_covers(config, &jobs, &mut result, progress);
-        clean_ipod_apple_double(config, &mut result);
-    }
-    refresh_dest_usage(config);
     result
 }
 
@@ -355,6 +295,7 @@ pub fn sync_playlist_tracks(config: &AppConfig, progress: ProgressFn) -> SyncRes
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::Catalog;
     use crate::credentials::Credentials;
     use crate::likes::{list_scrobble_files, missing_scrobble_message};
     use crate::player::PlayerKind;
@@ -374,98 +315,6 @@ mod tests {
             op,
             ..CopyJob::default()
         }
-    }
-
-    #[test]
-    fn sync_preview_lists_removals_before_copies() {
-        let dest = "MUSIC".to_string();
-        let mut plan = LibraryPlan::default();
-        plan.assignments.insert("Keep".into(), dest.clone());
-        plan.source_files.insert(
-            "Keep".into(),
-            vec![
-                FileEntry {
-                    rel_path: sep(&["Keep", "old.flac"]),
-                    size: 10,
-                    mtime: 9.0,
-                    content_key: String::new(),
-                },
-                FileEntry {
-                    rel_path: sep(&["Keep", "new.flac"]),
-                    size: 4,
-                    mtime: 9.0,
-                    content_key: String::new(),
-                },
-            ],
-        );
-        let mut scan = DeviceScan::default();
-        scan.files
-            .insert(storage::fold_rel(&sep(&["Keep", "old.flac"])), (3, 0.0));
-        scan.files
-            .insert(storage::fold_rel(&sep(&["Gone", "x.flac"])), (8, 0.0));
-        let mut report = ScanReport {
-            plan: Some(plan),
-            stale_files: vec![sep(&["Gone", "x.flac"])],
-            ..ScanReport::default()
-        };
-        report.device_scans.insert(dest.clone(), scan);
-
-        let mut settings = crate::walkman::SyncSettings {
-            auto_detect_drives: false,
-            active_device: "test".into(),
-            ..crate::walkman::SyncSettings::default()
-        };
-        settings.devices.insert(
-            "test".into(),
-            crate::walkman::DeviceProfile {
-                name: "test".into(),
-                allow_same_volume: true,
-                internal_drive: dest,
-                dest: "internal".into(),
-                ..crate::walkman::DeviceProfile::default()
-            },
-        );
-        let config = AppConfig {
-            settings,
-            credentials: Credentials::default(),
-            detected: Vec::new(),
-            new_walkman: String::new(),
-        };
-        let preview = sync_library(&config, &report, true, &mut |_, _, _| {});
-        let logs = preview.logs.join("\n");
-        let remove_at = logs.find("- ").expect(&logs);
-        let replace_at = logs.find("~ ").expect(&logs);
-        let add_at = logs.find("+ ").expect(&logs);
-        assert!(remove_at < replace_at && replace_at < add_at, "{logs}");
-        assert!(logs.contains("would remove"));
-        assert!(logs.contains("would modify"));
-        assert!(logs.contains("would add"));
-    }
-
-    #[test]
-    fn a_long_preview_lists_the_last_files() {
-        let config = AppConfig {
-            settings: crate::walkman::SyncSettings {
-                auto_detect_drives: false,
-                ..Default::default()
-            },
-            credentials: Credentials::default(),
-            detected: Vec::new(),
-            new_walkman: String::new(),
-        };
-        let report = ScanReport {
-            plan: Some(LibraryPlan::default()),
-            stale_files: (0..200).map(|i| format!("{i}.flac")).collect(),
-            ..ScanReport::default()
-        };
-        let logs = sync_library(&config, &report, true, &mut |_, _, _| {}).logs;
-        let at = logs
-            .iter()
-            .position(|l| l == "... 120 more removals")
-            .expect("the files left out");
-        assert_eq!(logs[at + 1], "- 120.flac");
-        assert_eq!(logs[at + PREVIEW_CAP], "- 199.flac");
-        assert_eq!(logs.len(), at + PREVIEW_CAP + 1);
     }
 
     #[test]
