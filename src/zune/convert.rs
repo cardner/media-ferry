@@ -12,7 +12,7 @@
 //!   and [`super::asf`] encodes (no ffmpeg release can). 16-bit stereo; a
 //!   16-bit source at 44.1 or 48 kHz comes out bit for bit.
 //! - **Cache:** `<data>/.sony-sync/zune-convert/<content key>-aac256.m4a`,
-//!   kept to [`CACHE_CAP`] (oldest out first), so a retried upload or a second
+//!   kept to [`Setup::keep`] (oldest out first), so a retried upload or a second
 //!   Zune needn't convert again. An unchanged file already on the Zune is never
 //!   converted again anyway: the plan skips it. Converting stops while the
 //!   disk has less than [`MIN_FREE`] left.
@@ -123,8 +123,8 @@ const PCM_BYTES_PER_SEC: u64 = 192_000;
 /// DSD runs 2.8 Mb/s a channel or more, so 256k AAC is under 5% of it.
 pub const DSD_SIZE_RATIO: f64 = 0.05;
 
-/// The most the conversion cache keeps.
-pub const CACHE_CAP: u64 = 4 << 30;
+/// The most GB the conversion cache keeps, unless Settings says otherwise.
+pub const KEEP_GB: f64 = 4.0;
 /// Converting stops when the disk holding the cache has less free than this.
 pub const MIN_FREE: u64 = 3 << 30;
 
@@ -147,6 +147,17 @@ fn exe_name() -> &'static str {
     } else {
         "ffmpeg"
     }
+}
+
+/// How Settings has music converted.
+#[derive(Debug, Clone, Default)]
+pub struct Setup {
+    /// The ffmpeg to use; empty = find one.
+    pub ffmpeg: String,
+    /// Lossless files stay so (WMA Lossless) instead of going to AAC.
+    pub lossless: bool,
+    /// The most bytes of converted files to keep.
+    pub keep: u64,
 }
 
 /// Where a fetched ffmpeg lives.
@@ -449,13 +460,12 @@ pub fn cache_path(dir: &Path, content_key: &str, src: &Path, preset: Preset) -> 
     dir.join(format!("{key}-{}.{}", preset.name(), preset.extension()))
 }
 
-/// Deletes the oldest files in the cache until it holds at most `cap` bytes.
-/// Returns the bytes it holds after.
-pub fn prune(dir: &Path, cap: u64) -> u64 {
+/// The files in the cache: when each was made, and its size.
+fn cached(dir: &Path) -> Vec<(std::time::SystemTime, u64, PathBuf)> {
     let Ok(entries) = fs::read_dir(dir) else {
-        return 0;
+        return Vec::new();
     };
-    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = entries
+    entries
         .flatten()
         .filter_map(|e| {
             let m = e.metadata().ok()?;
@@ -467,7 +477,18 @@ pub fn prune(dir: &Path, cap: u64) -> u64 {
                 )
             })
         })
-        .collect();
+        .collect()
+}
+
+/// The bytes the cache holds.
+pub fn held(dir: &Path) -> u64 {
+    cached(dir).iter().map(|f| f.1).sum()
+}
+
+/// Deletes the oldest files in the cache until it holds at most `cap` bytes.
+/// Returns the bytes it holds after.
+pub fn prune(dir: &Path, cap: u64) -> u64 {
+    let mut files = cached(dir);
     files.sort();
     let mut held: u64 = files.iter().map(|f| f.1).sum();
     for (_, len, path) in files {
@@ -752,6 +773,9 @@ mod tests {
         assert!(!tmp.path().join("old").exists());
         assert!(tmp.path().join("mid").exists() && tmp.path().join("new").exists());
         assert_eq!(prune(tmp.path(), 1_000), 200, "under the cap: nothing goes");
+        assert_eq!(held(tmp.path()), 200);
+        assert_eq!(prune(tmp.path(), 0), 0, "a cap of 0 keeps none");
+        assert_eq!(held(tmp.path()), 0);
         assert!(
             room(tmp.path()).is_ok()
                 || crate::storage::disk_usage(&tmp.path().to_string_lossy()).is_some()

@@ -233,6 +233,10 @@ pub struct SyncSettings {
     /// `zune::convert`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub zune_ffmpeg: String,
+    /// The most GB of converted music to keep for other syncs and Zunes; 0
+    /// keeps none. Shared by every Zune.
+    #[serde(default = "default_keep_gb", skip_serializing_if = "is_default_keep")]
+    pub zune_keep_gb: f64,
     /// Look for a new version of the app when it opens. See `update`.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub update_check: bool,
@@ -290,6 +294,12 @@ fn default_workers() -> u32 {
 fn default_true() -> bool {
     true
 }
+fn default_keep_gb() -> f64 {
+    crate::zune::convert::KEEP_GB
+}
+fn is_default_keep(gb: &f64) -> bool {
+    *gb == default_keep_gb()
+}
 
 impl Default for SyncSettings {
     fn default() -> Self {
@@ -304,6 +314,7 @@ impl Default for SyncSettings {
             sync_steps: SyncSteps::default(),
             zune_key_file: String::new(),
             zune_ffmpeg: String::new(),
+            zune_keep_gb: default_keep_gb(),
             update_check: true,
             problem: String::new(),
             notices: Vec::new(),
@@ -479,6 +490,10 @@ impl SyncSettings {
         if let Some(s) = data.get("zune_ffmpeg").and_then(|v| v.as_str()) {
             settings.zune_ffmpeg = s.to_string();
         }
+        let keep = data.get("zune_keep_gb").and_then(|v| v.as_f64());
+        if let Some(gb) = keep.filter(|gb| *gb >= 0.0) {
+            settings.zune_keep_gb = gb;
+        }
         if let Some(b) = data.get("update_check").and_then(|v| v.as_bool()) {
             settings.update_check = b;
         }
@@ -580,6 +595,11 @@ impl SyncSettings {
         }
         let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
         crate::private_file::write(path, (text + "\n").as_bytes())
+    }
+
+    /// The most bytes of converted music to keep.
+    pub fn zune_keep(&self) -> u64 {
+        (self.zune_keep_gb * 1024.0 * 1024.0 * 1024.0) as u64
     }
 
     pub fn active_profile(&self) -> Option<&DeviceProfile> {
@@ -2046,6 +2066,26 @@ mod kind_tests {
         if cfg!(target_os = "macos") {
             let drive = "/Volumes/no such drive/Music";
             assert_eq!(check(drive), Ok((drive.into(), false)));
+        }
+    }
+
+    #[test]
+    fn converted_music_is_kept_to_what_was_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sync.json");
+        let mut settings = SyncSettings::default();
+        settings.save_to(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("zune_keep_gb"), "the usual 4 GB: {text}");
+        assert_eq!(SyncSettings::load_from(&path).zune_keep(), 4 << 30);
+        for (gb, bytes) in [(0.0, 0), (1.5, 3 << 29)] {
+            settings.zune_keep_gb = gb;
+            settings.save_to(&path).unwrap();
+            assert_eq!(SyncSettings::load_from(&path).zune_keep(), bytes);
+        }
+        for wrong in [r#"{"zune_keep_gb": -2}"#, r#"{"zune_keep_gb": "lots"}"#] {
+            fs::write(&path, wrong).unwrap();
+            assert_eq!(SyncSettings::load_from(&path).zune_keep(), 4 << 30);
         }
     }
 

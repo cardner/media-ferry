@@ -226,15 +226,18 @@ pub(super) fn conversion_line(
         return None;
     }
     use crate::zune::convert;
-    let setting = &config.settings.zune_ffmpeg;
-    let lossless = config.zune_lossless();
-    let to = convert::Preset::for_ext("", lossless).label();
-    Some(match convert::find(setting) {
+    let setup = config.zune_setup();
+    let to = convert::Preset::for_ext("", setup.lossless).label();
+    Some(match convert::find(&setup.ffmpeg) {
         Ok(ff) => format!(
-            "Zune: {convert} of these (FLAC, ALAC and the like) are converted to {to} first, with {}; converted files are kept for next time",
-            convert::tool(&ff, lossless)
+            "Zune: {convert} of these (FLAC, ALAC and the like) are converted to {to} first, with {}{}",
+            convert::tool(&ff, setup.lossless),
+            match setup.keep {
+                0 => "",
+                _ => "; converted files are kept for next time",
+            }
         ),
-        Err(why) if setting.trim().is_empty() && convert::can_fetch() => format!(
+        Err(why) if setup.ffmpeg.trim().is_empty() && convert::can_fetch() => format!(
             "Zune: {convert} of these (FLAC, ALAC and the like) are converted to {to} first; {why}, so the sync downloads one"
         ),
         Err(why) => format!(
@@ -286,8 +289,7 @@ fn run_on_zune(
     let result = crate::zune::upload::run(
         &on,
         &config.settings.zune_key_file,
-        &config.settings.zune_ffmpeg,
-        config.zune_lossless(),
+        &config.zune_setup(),
         &mut cat,
         work,
         progress,

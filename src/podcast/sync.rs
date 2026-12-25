@@ -103,7 +103,7 @@ impl Job {
         let zune = config.is_zune().then(|| zune::ZunePlayer {
             uri: on.folder().to_string(),
             key_file: config.settings.zune_key_file.clone(),
-            ffmpeg: config.settings.zune_ffmpeg.clone(),
+            setup: config.zune_setup(),
         });
         let (root, music) = match crate::ipod::device::ipod_layout(&config.dest_drive()) {
             _ if zune.is_some() => Default::default(),

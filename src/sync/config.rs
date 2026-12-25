@@ -146,6 +146,14 @@ impl AppConfig {
                 .active_profile()
                 .is_some_and(|p| p.zune_lossless)
     }
+    /// Zune: how its music is converted.
+    pub fn zune_setup(&self) -> crate::zune::convert::Setup {
+        crate::zune::convert::Setup {
+            ffmpeg: self.settings.zune_ffmpeg.clone(),
+            lossless: self.zune_lossless(),
+            keep: self.settings.zune_keep(),
+        }
+    }
     pub fn is_zune(&self) -> bool {
         self.kind() == PlayerKind::Zune
     }
