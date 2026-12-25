@@ -23,7 +23,6 @@ base64 = "0.22"
 ring = "0.17"
 sha1 = { version = "0.10", features = ["std"] }
 sha2 = "0.10"
-thiserror = "1"
 unicode-normalization = "0.1"
 ureq = { version = "2", default-features = false, features = ["tls", "json"] }
 walkdir = "2"
