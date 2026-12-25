@@ -96,11 +96,17 @@ fn bus() -> Vec<FoundZune> {
     zunes
 }
 
+/// What macOS says of a Zune it shows on the bus but has not set up, as can
+/// happen when it is plugged in again.
+const NO_INTERFACE: &str = "interface not found";
+
 /// The Zune is on the bus but its USB link doesn't answer: what a reset fixes.
 fn not_answering(e: &ZuneError) -> bool {
     match e {
         ZuneError::Open(m) | ZuneError::Protocol(m) => {
-            m.contains("0xe00002ed") || m.contains("timeout waiting for read")
+            ["0xe00002ed", "timeout waiting for read", NO_INTERFACE]
+                .iter()
+                .any(|sign| m.contains(sign))
         }
         _ => false,
     }
@@ -196,6 +202,10 @@ impl std::fmt::Display for ZuneError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ZuneError::NotPlugged => write!(f, "the Zune is not plugged in"),
+            ZuneError::Open(e) if e.contains(NO_INTERFACE) => write!(
+                f,
+                "the computer sees the Zune but can't connect to it: unplug it and plug it back in ({e})"
+            ),
             ZuneError::Open(e) => write!(f, "could not open the Zune ({e}). {}", open_hint()),
             ZuneError::Driver(d) => {
                 let now = if d.is_empty() {
@@ -846,6 +856,11 @@ mod reset_tests {
         assert!(not_answering(&p(
             "GetObjectPropList: io: timeout waiting for read"
         )));
+        let not_set_up = ZuneError::Open("usb: interface not found".into());
+        assert!(not_answering(&not_set_up));
+        let said = not_set_up.to_string();
+        assert!(said.contains("plug it back in"), "{said}");
+        assert!(!said.contains("Image Capture"), "{said}");
         assert!(!not_answering(&p("SendObjectPropList: response 0x2002")));
         assert!(!not_answering(&ZuneError::NotPlugged));
         assert!(!not_answering(&ZuneError::Open(

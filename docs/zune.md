@@ -110,6 +110,7 @@ The iPod database (`b`), AudioMuse mixes (written as files on the player), and e
 | N file(s) skipped — they need converting: there's no ffmpeg | Install ffmpeg, or set Settings ▸ Player ▸ ffmpeg |
 | stopped after 3 failures in a row | The Zune stopped taking files: unplug it, plug it back in and sync again. What was sent is kept. |
 | its songs could not be listed | Media Ferry can't tell what is on the Zune, so it plans and changes nothing. Do what the rest of the message says, then preview again. |
+| the computer sees the Zune but can't connect to it | It was plugged in, but the computer did not set up its connection. Media Ferry resets it on USB and tries again by itself; this message means that didn't help. Unplug it and plug it back in. |
 | the Zune stopped answering on USB, even after a reset | A Zune HD left plugged in for a while can stop answering (macOS error 0xe00002ed). Media Ferry resets it on USB and tries again by itself, as a replug would; this message means the reset didn't help. Unplug it and plug it back in. |
 
 ## For developers
