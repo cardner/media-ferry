@@ -16,8 +16,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use super::convert::{Preset, Shape};
-use super::device::{self, Session, ZuneError};
-use super::objects::{format, Track, Writer};
+use super::device::{self, Session};
+use super::objects::{format, Link, Track, Writer};
 use super::{keys, library};
 use crate::catalog::{self, Catalog, FileRow, ZuneObject};
 use crate::ipod::tags;
@@ -369,11 +369,11 @@ fn batch_size() -> usize {
         .clamp(2, 12)
 }
 
-/// The sync itself, on any [`Link`](super::objects::Link). `table` is the
+/// The sync itself, on any [`Link`]. `table` is the
 /// catalog's `zune_objects` for this Zune and is kept up to date; it is saved
 /// to `cat` now and then, so an interrupted sync loses little.
 #[allow(clippy::too_many_arguments)]
-pub fn apply<L: super::objects::Link>(
+pub fn apply<L: Link>(
     serial: &str,
     w: &mut Writer<'_, L>,
     table: &mut HashMap<u32, ZuneObject>,
@@ -383,18 +383,44 @@ pub fn apply<L: super::objects::Link>(
     result: &mut SyncResult,
     progress: ProgressFn,
 ) {
-    let handle_of = |table: &HashMap<u32, ZuneObject>, rel: &str| {
-        let key = storage::fold_rel(rel);
-        table
-            .values()
-            .find(|o| storage::fold_rel(&o.rel) == key)
-            .map(|o| o.handle)
+    let mut uploads = follow_renames(table, &work.moves, result);
+    remove(w, table, &work.removals, result, progress);
+    uploads.extend(&work.uploads);
+    let mut sending = Sending {
+        w,
+        table,
+        converter,
+        result,
+        progress,
+        total: uploads.iter().map(|u| u.size).sum(),
+        done: 0,
+        covers: HashMap::new(),
+        converted: [(Preset::Lossless, 0), (Preset::Aac, 0)],
+        skipped: HashMap::new(),
+        no_room: None,
     };
+    sending.send_all(serial, cat, &uploads);
+    sending.sum_up();
+}
 
-    // 1. moves: the catalog follows the library's new name
+/// The track on the Zune that a library file is.
+fn handle_of(table: &HashMap<u32, ZuneObject>, rel: &str) -> Option<u32> {
+    let key = storage::fold_rel(rel);
+    let mut tracks = table.values();
+    let found = tracks.find(|o| storage::fold_rel(&o.rel) == key);
+    found.map(|o| o.handle)
+}
+
+/// Moves: the catalog follows the library's new name. Returns those that are
+/// not on the Zune, to be sent.
+fn follow_renames<'a>(
+    table: &mut HashMap<u32, ZuneObject>,
+    moves: &'a [(String, Upload)],
+    result: &mut SyncResult,
+) -> Vec<&'a Upload> {
     let mut moved = 0;
-    let mut uploads: Vec<&Upload> = Vec::new();
-    for (old, now) in &work.moves {
+    let mut absent = Vec::new();
+    for (old, now) in moves {
         match handle_of(table, old).and_then(|h| table.get_mut(&h)) {
             Some(o) => {
                 o.rel = now.rel.clone();
@@ -402,7 +428,7 @@ pub fn apply<L: super::objects::Link>(
                 o.size = now.size;
                 moved += 1;
             }
-            None => uploads.push(now),
+            None => absent.push(now),
         }
     }
     if moved > 0 {
@@ -410,227 +436,277 @@ pub fn apply<L: super::objects::Link>(
             "Zune: {moved} renamed in the library, kept on the Zune"
         ));
     }
+    absent
+}
 
-    // 2. removals
-    let doomed: Vec<(u32, &String)> = work
-        .removals
+fn remove<L: Link>(
+    w: &mut Writer<'_, L>,
+    table: &mut HashMap<u32, ZuneObject>,
+    removals: &[String],
+    result: &mut SyncResult,
+    progress: ProgressFn,
+) {
+    let doomed: Vec<(u32, &String)> = removals
         .iter()
         .filter_map(|rel| handle_of(table, rel).map(|h| (h, rel)))
         .collect();
-    if !doomed.is_empty() {
-        progress("Zune: removing", 0, doomed.len() as u64);
-        let handles: Vec<u32> = doomed.iter().map(|(h, _)| *h).collect();
-        let mut span = crate::trace::span("zune.delete_tracks");
-        span.rows(handles.len());
-        let deleted = w.delete_tracks(&handles);
-        drop(span);
-        for (h, rel) in &doomed {
-            if deleted.contains(h) {
-                table.remove(h);
-                result.log(format!("- {rel}"));
-            } else {
-                result.failed += 1;
-                result.log(format!("! {rel}: not removed"));
-            }
-        }
-        progress("Zune: removing", doomed.len() as u64, doomed.len() as u64);
+    if doomed.is_empty() {
+        return;
     }
+    progress("Zune: removing", 0, doomed.len() as u64);
+    let handles: Vec<u32> = doomed.iter().map(|(h, _)| *h).collect();
+    let mut span = crate::trace::span("zune.delete_tracks");
+    span.rows(handles.len());
+    let deleted = w.delete_tracks(&handles);
+    drop(span);
+    for (h, rel) in &doomed {
+        if deleted.contains(h) {
+            table.remove(h);
+            result.log(format!("- {rel}"));
+        } else {
+            result.failed += 1;
+            result.log(format!("! {rel}: not removed"));
+        }
+    }
+    progress("Zune: removing", doomed.len() as u64, doomed.len() as u64);
+}
 
-    // 3. uploads, in batches: the batch's lossless files are converted at
-    // once (in parallel), then its files are sent one by one
-    uploads.extend(&work.uploads);
-    let total: u64 = uploads.iter().map(|u| u.size).sum();
-    let mut done = 0u64;
-    let mut skipped: HashMap<String, usize> = HashMap::new();
-    let mut converted_n: [(Preset, usize); 2] = [(Preset::Lossless, 0), (Preset::Aac, 0)];
-    let mut covers: HashMap<PathBuf, Option<Vec<u8>>> = HashMap::new();
-    let lib: HashMap<String, FileRow> = cat
-        .files_for(catalog::KIND_SOURCE, None)
-        .into_iter()
-        .map(|r| (storage::fold_rel(&r.rel), r))
-        .collect();
-    let (mut in_a_row, mut since_save, mut processed) = (0usize, 0usize, 0usize);
-    // set when the disk runs short: no more converting this sync
-    let mut no_room: Option<String> = None;
-    'batches: for batch in uploads.chunks(batch_size()) {
-        let span = crate::trace::span("zune.read_tags");
-        let ready: Vec<Ready> = batch
-            .iter()
-            .map(|up| {
-                prepare(
-                    Path::new(&up.src),
-                    &up.rel,
-                    lib.get(&storage::fold_rel(&up.rel)),
-                )
-            })
+/// The uploads of a sync while they are sent.
+struct Sending<'a, 'w, 'p, L: Link> {
+    w: &'a mut Writer<'w, L>,
+    table: &'a mut HashMap<u32, ZuneObject>,
+    converter: Option<&'a Converter>,
+    result: &'a mut SyncResult,
+    progress: ProgressFn<'p>,
+    /// Bytes, as the library's files are, which is how the plan counts.
+    total: u64,
+    done: u64,
+    /// By library folder.
+    covers: HashMap<PathBuf, Option<Vec<u8>>>,
+    converted: [(Preset, usize); 2],
+    /// Files not sent as they need converting, by kind.
+    skipped: HashMap<String, usize>,
+    /// Set when the disk runs short: no more converting this sync.
+    no_room: Option<String>,
+}
+
+impl<L: Link> Sending<'_, '_, '_, L> {
+    /// In batches: the batch's lossless files are converted at once (in
+    /// parallel), then its files are sent one by one.
+    fn send_all(&mut self, serial: &str, cat: &mut Catalog, uploads: &[&Upload]) {
+        let library: HashMap<String, FileRow> = cat
+            .files_for(catalog::KIND_SOURCE, None)
+            .into_iter()
+            .map(|r| (storage::fold_rel(&r.rel), r))
             .collect();
-        drop(span);
-        let mut to_convert: Vec<usize> = (0..batch.len())
-            .filter(|&i| converter.is_some() && matches!(ready[i], Ready::Convert { .. }))
-            .collect();
-        if let (Some(conv), false, None) = (converter, to_convert.is_empty(), &no_room) {
-            if let Err(why) = super::convert::room(&conv.cache) {
-                result.log(format!("Zune: converting stopped — {why}"));
-                no_room = Some(why);
-            }
-        }
-        if no_room.is_some() {
-            to_convert.clear();
-        }
-        let mut files: HashMap<usize, Result<PathBuf, String>> = HashMap::new();
-        if let (Some(conv), false) = (converter, to_convert.is_empty()) {
-            progress(
-                &format!("Converting {} file(s)", to_convert.len()),
-                done,
-                total,
-            );
-            use rayon::prelude::*;
-            let mut span = crate::trace::span("zune.convert_batch");
-            span.rows(to_convert.len());
-            files = to_convert
-                .par_iter()
-                .map(|&i| {
-                    let Ready::Convert { shape, .. } = &ready[i] else {
-                        unreachable!()
-                    };
-                    let up = batch[i];
-                    let out = super::convert::converted(
-                        &conv.ffmpeg,
-                        &conv.cache,
-                        Path::new(&up.src),
-                        &up.content_key,
-                        *shape,
-                        conv.preset(&up.src),
-                    );
-                    (i, out)
+        let (mut in_a_row, mut since_save, mut processed) = (0usize, 0usize, 0usize);
+        for batch in uploads.chunks(batch_size()) {
+            let span = crate::trace::span("zune.read_tags");
+            let ready: Vec<Ready> = batch
+                .iter()
+                .map(|up| {
+                    let row = library.get(&storage::fold_rel(&up.rel));
+                    prepare(Path::new(&up.src), &up.rel, row)
                 })
                 .collect();
+            drop(span);
+            let mut converted = self.convert(batch, &ready);
+            for (i, (up, ready)) in batch.iter().zip(ready).enumerate() {
+                processed += 1;
+                (self.progress)(&up.label, self.done, self.total);
+                let file = self.file_to_send(up, ready, converted.remove(&i));
+                let sent = file.map(|(track, bytes)| self.send(up, &track, &bytes));
+                self.done += up.size;
+                match sent {
+                    Some(true) => in_a_row = 0,
+                    Some(false) => in_a_row += 1,
+                    None => continue,
+                }
+                if in_a_row >= GIVE_UP_AFTER {
+                    let left = uploads.len() - processed;
+                    self.result.log(format!(
+                        "Zune: stopped after {GIVE_UP_AFTER} failures in a row; {left} not sent"
+                    ));
+                    return;
+                }
+                since_save += 1;
+                if since_save >= SAVE_EVERY {
+                    since_save = 0;
+                    let tracks: Vec<ZuneObject> = self.table.values().cloned().collect();
+                    let _ = cat.set_zune_objects(serial, &tracks);
+                }
+            }
+            if let Some(conv) = self.converter {
+                super::convert::prune(&conv.cache, super::convert::CACHE_CAP);
+            }
         }
-        for (i, (up, ready)) in batch.iter().zip(ready).enumerate() {
-            processed += 1;
-            progress(&up.label, done, total);
-            let src = PathBuf::from(&up.src);
-            let (track, file) = match ready {
-                Ready::Track(t) => (t, Ok(src.clone())),
-                Ready::Convert {
-                    mut track, what, ..
-                } => match files.remove(&i) {
-                    Some(f) => {
-                        if let Some(conv) = converter {
-                            let preset = conv.preset(&up.src);
-                            as_preset(&mut track, preset);
-                            if f.is_ok() {
-                                converted_n
-                                    .iter_mut()
-                                    .filter(|(p, _)| *p == preset)
-                                    .for_each(|(_, n)| *n += 1);
-                            }
+    }
+
+    /// The converted copies of a batch, by their place in it. Files without one
+    /// here are not converted: there is no ffmpeg, or no room for them.
+    fn convert(
+        &mut self,
+        batch: &[&Upload],
+        ready: &[Ready],
+    ) -> HashMap<usize, Result<PathBuf, String>> {
+        let to_convert: Vec<(usize, Shape)> = (ready.iter().enumerate())
+            .filter_map(|(i, r)| match r {
+                Ready::Convert { shape, .. } => Some((i, *shape)),
+                Ready::Track(_) => None,
+            })
+            .collect();
+        let Some(conv) = self.converter else {
+            return HashMap::new();
+        };
+        if to_convert.is_empty() || self.no_room.is_some() {
+            return HashMap::new();
+        }
+        if let Err(why) = super::convert::room(&conv.cache) {
+            self.result.log(format!("Zune: converting stopped — {why}"));
+            self.no_room = Some(why);
+            return HashMap::new();
+        }
+        (self.progress)(
+            &format!("Converting {} file(s)", to_convert.len()),
+            self.done,
+            self.total,
+        );
+        use rayon::prelude::*;
+        let mut span = crate::trace::span("zune.convert_batch");
+        span.rows(to_convert.len());
+        to_convert
+            .par_iter()
+            .map(|&(i, shape)| {
+                let up = batch[i];
+                let out = super::convert::converted(
+                    &conv.ffmpeg,
+                    &conv.cache,
+                    Path::new(&up.src),
+                    &up.content_key,
+                    shape,
+                    conv.preset(&up.src),
+                );
+                (i, out)
+            })
+            .collect()
+    }
+
+    /// The track and its bytes. None when it is left out, or cannot be read or
+    /// converted: that is the file's problem, not the Zune's. It counts as
+    /// failed, but doesn't stop the sync.
+    fn file_to_send(
+        &mut self,
+        up: &Upload,
+        ready: Ready,
+        converted: Option<Result<PathBuf, String>>,
+    ) -> Option<(Track, Vec<u8>)> {
+        let (track, file) = match (ready, converted) {
+            (Ready::Track(track), _) => (track, Ok(PathBuf::from(&up.src))),
+            (Ready::Convert { mut track, .. }, Some(file)) => {
+                if let Some(conv) = self.converter {
+                    let preset = conv.preset(&up.src);
+                    as_preset(&mut track, preset);
+                    if file.is_ok() {
+                        let mut counts = self.converted.iter_mut();
+                        if let Some((_, n)) = counts.find(|(p, _)| *p == preset) {
+                            *n += 1;
                         }
-                        (track, f)
-                    }
-                    None => {
-                        *skipped.entry(what).or_default() += 1;
-                        result.skipped += 1;
-                        done += up.size;
-                        continue;
-                    }
-                },
-            };
-            // a file that can't be read or converted is that file's problem,
-            // not the Zune's: it counts as failed, but doesn't stop the sync
-            let bytes = file.and_then(|file| {
-                let _span = crate::trace::span("zune.read_file");
-                std::fs::read(&file).map_err(|e| format!("could not read {}: {e}", file.display()))
-            });
-            let bytes = match bytes {
-                Ok(b) => b,
-                Err(e) => {
-                    done += up.size;
-                    result.failed += 1;
-                    result.log(format!("! {}: {e}", up.rel));
-                    continue;
-                }
-            };
-            let outcome = Ok::<_, ZuneError>(bytes).and_then(|bytes| {
-                let dir = src.parent().map(Path::to_path_buf).unwrap_or_default();
-                let cover = covers.entry(dir).or_insert_with(|| {
-                    let _span = crate::trace::span("zune.cover");
-                    cover_jpeg(&src)
-                });
-                let _span = crate::trace::span("zune.send_track");
-                let base = done;
-                let size = up.size;
-                let sending = bytes.len().max(1) as u64;
-                // progress counts the library file's size, as the plan does
-                w.push(&track, &bytes, cover.as_deref(), &mut |sent| {
-                    progress(
-                        &up.label,
-                        base + (sent as u64).min(sending) * size / sending,
-                        total,
-                    )
-                })
-            });
-            done += up.size;
-            match outcome {
-                Ok(p) => {
-                    in_a_row = 0;
-                    // a changed file: the old track goes once the new one is on
-                    if let Some(old) = handle_of(table, &up.rel) {
-                        w.delete_tracks(&[old]);
-                        table.remove(&old);
-                    }
-                    table.insert(
-                        p.handle,
-                        ZuneObject {
-                            handle: p.handle,
-                            rel: up.rel.clone(),
-                            content_key: up.content_key.clone(),
-                            size: up.size,
-                            adopted: false,
-                            title: track.title.clone(),
-                            track_no: track.device_track_no(),
-                            format: track.format,
-                        },
-                    );
-                    result.copied += 1;
-                    result.log(format!("+ {}", up.rel));
-                }
-                Err(e) => {
-                    in_a_row += 1;
-                    result.failed += 1;
-                    result.log(format!("! {}: {e}", up.rel));
-                    if in_a_row >= GIVE_UP_AFTER {
-                        let left = uploads.len() - processed;
-                        result.log(format!("Zune: stopped after {GIVE_UP_AFTER} failures in a row; {left} not sent"));
-                        break 'batches;
                     }
                 }
+                (track, file)
             }
-            since_save += 1;
-            if since_save >= SAVE_EVERY {
-                since_save = 0;
-                let _ = cat.set_zune_objects(serial, &table.values().cloned().collect::<Vec<_>>());
+            (Ready::Convert { what, .. }, None) => {
+                *self.skipped.entry(what).or_default() += 1;
+                self.result.skipped += 1;
+                return None;
+            }
+        };
+        let bytes = file.and_then(|file| {
+            let _span = crate::trace::span("zune.read_file");
+            std::fs::read(&file).map_err(|e| format!("could not read {}: {e}", file.display()))
+        });
+        match bytes {
+            Ok(bytes) => Some((track, bytes)),
+            Err(e) => {
+                self.result.failed += 1;
+                self.result.log(format!("! {}: {e}", up.rel));
+                None
             }
         }
-        if let Some(conv) = converter {
-            super::convert::prune(&conv.cache, super::convert::CACHE_CAP);
+    }
+
+    /// Puts one track on the Zune, and whether it took it.
+    fn send(&mut self, up: &Upload, track: &Track, bytes: &[u8]) -> bool {
+        let src = PathBuf::from(&up.src);
+        let dir = src.parent().map(Path::to_path_buf).unwrap_or_default();
+        let cover = self.covers.entry(dir).or_insert_with(|| {
+            let _span = crate::trace::span("zune.cover");
+            cover_jpeg(&src)
+        });
+        let span = crate::trace::span("zune.send_track");
+        let (base, total, size) = (self.done, self.total, up.size);
+        let sending = bytes.len().max(1) as u64;
+        let progress = &mut self.progress;
+        // progress counts the library file's size, as the plan does
+        let pushed = self.w.push(track, bytes, cover.as_deref(), &mut |sent| {
+            progress(
+                &up.label,
+                base + (sent as u64).min(sending) * size / sending,
+                total,
+            )
+        });
+        drop(span);
+        let on_zune = match pushed {
+            Ok(p) => p.handle,
+            Err(e) => {
+                self.result.failed += 1;
+                self.result.log(format!("! {}: {e}", up.rel));
+                return false;
+            }
+        };
+        // a changed file: the old track goes once the new one is on
+        if let Some(old) = handle_of(self.table, &up.rel) {
+            self.w.delete_tracks(&[old]);
+            self.table.remove(&old);
         }
+        self.table.insert(
+            on_zune,
+            ZuneObject {
+                handle: on_zune,
+                rel: up.rel.clone(),
+                content_key: up.content_key.clone(),
+                size: up.size,
+                adopted: false,
+                title: track.title.clone(),
+                track_no: track.device_track_no(),
+                format: track.format,
+            },
+        );
+        self.result.copied += 1;
+        self.result.log(format!("+ {}", up.rel));
+        true
     }
-    progress("Zune: sent", total, total.max(1));
-    for (preset, n) in converted_n.into_iter().filter(|(_, n)| *n > 0) {
-        result.log(format!("Zune: {n} file(s) converted to {}", preset.label()));
-    }
-    let mut what: Vec<_> = skipped.into_iter().collect();
-    what.sort();
-    if !what.is_empty() {
+
+    /// The last lines of the log: what was converted, and what was left out.
+    fn sum_up(self) {
+        (self.progress)("Zune: sent", self.total, self.total.max(1));
+        for (preset, n) in self.converted.into_iter().filter(|(_, n)| *n > 0) {
+            self.result
+                .log(format!("Zune: {n} file(s) converted to {}", preset.label()));
+        }
+        if self.skipped.is_empty() {
+            return;
+        }
+        let mut what: Vec<_> = self.skipped.into_iter().collect();
+        what.sort();
         let n: usize = what.iter().map(|(_, n)| n).sum();
         let kinds: Vec<String> = what.iter().map(|(k, n)| format!("{n} {k}")).collect();
-        let why = match (&no_room, converter) {
-            (Some(why), _) => why.clone(),
+        let why = match (self.no_room, self.converter) {
+            (Some(why), _) => why,
             (None, Some(_)) => "not converted".into(),
             (None, None) => "there's no ffmpeg".into(),
         };
-        result.log(format!(
+        self.result.log(format!(
             "Zune: {n} file(s) skipped — they need converting: {why} ({})",
             kinds.join(", ")
         ));
