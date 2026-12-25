@@ -523,7 +523,7 @@ mod tests {
 
     use super::*;
     use crate::player::PlayerKind;
-    use crate::tui::testing::{devices_app, found, render, settings_app};
+    use crate::tui::testing::{devices_app, found, render, settings_app, sync_preview};
 
     /// `draw` panics in tests when a screen asks a drive (`storage::Drawing`),
     /// so this only has to give each screen something to show.
@@ -631,7 +631,7 @@ mod tests {
         assert_eq!(app.changes().unwrap().diff.remove_files(), 1);
 
         let logs = || vec!["Nothing written".to_string()];
-        let preview = TaskResult::sync_preview(logs(), config.clone(), report());
+        let preview = sync_preview(logs(), config.clone(), report());
         finish(&mut app, preview);
         assert!(app.screen == Screen::Confirm);
         let folder = music.to_string_lossy();
@@ -664,7 +664,7 @@ mod tests {
             ..Default::default()
         };
         let planned = ["2 files", "+ B/New.flac", "- A/Gone.flac"];
-        let sync = TaskResult::sync_preview(logs().into(), config.clone(), report());
+        let sync = sync_preview(logs().into(), config.clone(), report());
         assert_eq!(rows_after(sync), planned);
         let cleanup = TaskResult::cleanup_preview(logs().into(), config, report());
         assert_eq!(rows_after(cleanup), planned);
@@ -717,7 +717,7 @@ mod tests {
                     .collect(),
                 ..Default::default()
             };
-            let result = TaskResult::sync_preview(Vec::new(), app.config.clone(), report);
+            let result = sync_preview(Vec::new(), app.config.clone(), report);
             app.busy = true;
             app.task = Some(std::thread::spawn(move || result));
             while app.task.is_some() {
@@ -734,6 +734,35 @@ mod tests {
         assert_eq!(preview(0), "Run the real sync now?");
     }
 
+    /// A sync that stops at a removal nobody was shown asks once more, and the
+    /// question says why.
+    #[test]
+    fn a_stopped_sync_says_why_it_asks_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = settings_app(PlayerKind::Ipod);
+        app.config.set_internal_drive(&dir.path().to_string_lossy());
+        let why = "Stopped: 1 file you were not shown would be removed too, such as A/1.mp3.";
+        let preview = crate::sync::confirmed::Preview {
+            logs: vec![why.into()],
+            report: crate::sync::ScanReport {
+                plan: Some(Default::default()),
+                ..Default::default()
+            },
+            playlists: None,
+        };
+        let result = TaskResult::sync_preview(app.config.clone(), preview, Some(why.into()));
+        app.busy = true;
+        app.task = Some(std::thread::spawn(move || result));
+        while app.task.is_some() {
+            app.poll_task();
+        }
+        assert_eq!(app.confirm.question, "Sync with these removals too?");
+        assert!(app.confirm.note.contains(why), "{}", app.confirm.note);
+        let body = render(&app, 120, 34);
+        assert!(body.contains("1 file you were not shown"), "{body}");
+        assert!(!body.contains("Run the real sync now?"), "{body}");
+    }
+
     /// With no folder on a player the preview says why, and asks nothing.
     #[test]
     fn a_sync_to_nowhere_is_not_offered() {
@@ -746,7 +775,7 @@ mod tests {
             ..Default::default()
         };
         let shown = vec!["A sync would stop here".to_string()];
-        let result = TaskResult::sync_preview(shown, app.config.clone(), report);
+        let result = sync_preview(shown, app.config.clone(), report);
         app.busy = true;
         app.task = Some(std::thread::spawn(move || result));
         while app.task.is_some() {

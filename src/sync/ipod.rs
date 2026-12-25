@@ -11,6 +11,7 @@ use super::plan::{CopyJob, CopyOp, DeviceScan};
 use super::result::SyncResult;
 use crate::catalog::{self, Catalog};
 use crate::ipod::device::ipod_layout;
+use crate::playlists::IpodPlan;
 use crate::storage::target::Target;
 use crate::storage::{self, volume};
 use crate::util::{atomic, ProgressFn};
@@ -50,22 +51,30 @@ fn ipod_entry_rel(line: &str, folder: &str, base: &str) -> Option<String> {
     None
 }
 
-/// Tracks the playlists already on an iPod reference, relative to its music folder.
+/// Tracks the playlists on an iPod reference, relative to its music folder:
+/// those there now, or once `planned` is written.
 pub(super) fn device_playlist_refs(
     root: &Path,
     folder: &str,
+    planned: Option<&IpodPlan>,
     skip: &dyn Fn(&Path) -> bool,
 ) -> Vec<String> {
     let mut refs = Vec::new();
+    let mut add = |base: &str, file: &Path, text: &str| {
+        if !skip(file) {
+            refs.extend(text.lines().filter_map(|l| ipod_entry_rel(l, folder, base)));
+        }
+    };
     for base in [crate::ipod::PLAYLISTS, folder] {
+        if let Some(plan) = planned.filter(|p| p.root == root && p.dir == base) {
+            for (file, text) in plan.files_after() {
+                add(base, &file, &text);
+            }
+            continue;
+        }
         for file in storage::playlist_files(&root.join(base)) {
-            if skip(&file) {
-                continue;
-            }
             let raw = fs::read(&file).unwrap_or_default();
-            for line in String::from_utf8_lossy(&raw).lines() {
-                refs.extend(ipod_entry_rel(line, folder, base));
-            }
+            add(base, &file, &String::from_utf8_lossy(&raw));
         }
     }
     refs

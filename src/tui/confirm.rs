@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::Frame;
 
 use super::{App, Screen};
-use crate::playlists::IpodPlan;
+use crate::playlists::{IpodPlan, SyncPlaylists};
 use crate::secrets::Place;
 use crate::storage;
 use crate::sync::ScanReport;
@@ -54,6 +54,8 @@ pub(super) struct ConfirmState {
     pub(super) action: ConfirmAction,
     /// The removals the last sync or cleanup preview showed (folded paths).
     pub(super) removals: Arc<HashSet<String>>,
+    /// The iPod playlists the last sync preview showed.
+    pub(super) sync_playlists: Option<SyncPlaylists>,
     /// A previewed iPod playlist plan.
     pub(super) playlists: Option<IpodPlan>,
     /// Where secrets are to be moved (`parse_store`).

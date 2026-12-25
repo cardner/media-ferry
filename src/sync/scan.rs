@@ -12,6 +12,7 @@ use super::result::SyncResult;
 use crate::catalog::{self, Catalog, FileRow, RefreshOpts};
 use crate::ipod::device::ipod_layout;
 use crate::manifest::Manifest;
+use crate::playlists::IpodPlan;
 use crate::storage;
 use crate::util::ProgressFn;
 
@@ -109,6 +110,16 @@ fn scan_zune(
 }
 
 pub fn build_scan_report(config: &AppConfig, opts: ScanOpts, progress: ProgressFn) -> ScanReport {
+    build_scan_report_with(config, None, opts, progress)
+}
+
+/// [`build_scan_report`] for an iPod that gets `playlists` before its music.
+pub(super) fn build_scan_report_with(
+    config: &AppConfig,
+    playlists: Option<&IpodPlan>,
+    opts: ScanOpts,
+    progress: ProgressFn,
+) -> ScanReport {
     let _span = crate::trace::span("sync.build_scan_report");
     let dest_walk = opts.dest;
     let mut report = ScanReport::default();
@@ -213,6 +224,7 @@ pub fn build_scan_report(config: &AppConfig, opts: ScanOpts, progress: ProgressF
     progress("Planning from catalog...", 0, 0);
     report.plan = build_library_plan(
         config,
+        playlists,
         &mut report.result,
         &report.device_scans,
         &cat,

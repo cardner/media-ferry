@@ -147,7 +147,7 @@ Greyed-out menu items do not apply to the active player.
 Sync and Clean up remove music that is not in the library or not chosen for the player, after showing you what goes. Two checks guard this:
 
 - If the library folder is missing or has no music in it (a drive that is not connected, say), nothing is planned and nothing is removed. The same goes for the playlist folder when playlists from it are chosen.
-- If a file you were not shown would be removed, the run stops and shows a new preview.
+- If a file you were not shown would be removed, the run stops, says which, and asks again with a new preview.
 
 ## Supported players
 

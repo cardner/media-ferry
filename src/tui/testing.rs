@@ -1,7 +1,10 @@
 //! What the tests of several screens share.
 
+use super::task::TaskResult;
 use super::{draw, App, Screen};
 use crate::player::PlayerKind;
+use crate::sync::confirmed::Preview;
+use crate::sync::{AppConfig, ScanReport};
 
 /// What a task hands over for `report`, with these settings.
 pub(super) fn found(
@@ -86,4 +89,14 @@ pub(super) fn settings_app(kind: PlayerKind) -> App {
     app.config.credentials = Default::default();
     app.config.set_device_kind(kind);
     app
+}
+
+/// How the preview of a sync ends.
+pub(super) fn sync_preview(logs: Vec<String>, config: AppConfig, report: ScanReport) -> TaskResult {
+    let preview = Preview {
+        logs,
+        report,
+        playlists: None,
+    };
+    TaskResult::sync_preview(config, preview, None)
 }

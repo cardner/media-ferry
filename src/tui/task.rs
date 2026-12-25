@@ -11,7 +11,7 @@ use ratatui::style::Color;
 
 use super::dashboard::volume_used;
 use super::drives::DriveView;
-use super::scanned::{PlayerNotes, Scanned, Target};
+use super::scanned::{PlayerNotes, Scanned, SyncPreview, Target};
 use super::{drives, space, App, Screen};
 use crate::audiomuse;
 use crate::credentials::{Credentials, Moved};
@@ -35,7 +35,7 @@ pub(super) enum TaskResult {
         logs: Vec<String>,
         rescan: bool,
     },
-    SyncPreview(Vec<String>, Scanned, Target),
+    SyncPreview(SyncPreview),
     CleanupPreview(Vec<String>, Scanned, Target),
     AudioMuse(audiomuse::PullResult),
     /// The Playlists screen, and which services it can pull from now.
@@ -343,9 +343,7 @@ impl App {
                 logs,
                 rescan,
             } => self.finish_logs(&title, logs, rescan),
-            TaskResult::SyncPreview(logs, scanned, target) => {
-                self.finish_sync_preview(logs, scanned, target);
-            }
+            TaskResult::SyncPreview(preview) => self.finish_sync_preview(preview),
             TaskResult::CleanupPreview(logs, scanned, target) => {
                 self.finish_cleanup_preview(logs, scanned, target);
             }
