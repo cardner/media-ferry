@@ -397,9 +397,9 @@ A build keeps its settings and catalog in this repo, apart from an installed cop
 
 `target/release/media-ferry --install-shortcut` adds Media Ferry Dev icons for your build to the Desktop, and to the Start Menu or `~/Applications`. On Windows they open in Windows Terminal when `wt.exe` is on PATH, otherwise in a plain console.
 
-To release, set the version in `Cargo.toml` and push a matching tag (`v0.3.1`). [`release.yml`](.github/workflows/release.yml) builds both systems, tests the installers and leaves a draft release to publish by hand.
+To release, set the version in `Cargo.toml` and push a matching tag (`v0.4.0`). [`release.yml`](.github/workflows/release.yml) builds both systems, tests the installers and leaves a draft release to publish by hand.
 
-Then run `scripts/sign-release.sh v0.3.1` on your own computer, and publish the draft. It checks that GitHub built the files from that tag, then signs their checksums with a key kept in 1Password. Installed copies only accept an update signed by a key in [`src/release-keys.pub`](src/release-keys.pub), and a tag without both keys there does not build.
+Then run `scripts/sign-release.sh v0.4.0` on your own computer, and publish the draft. It checks that GitHub built the files from that tag, then signs their checksums with a key kept in 1Password. Installed copies only accept an update signed by a key in [`src/release-keys.pub`](src/release-keys.pub), and a tag without both keys there does not build.
 
 ```
 cargo test
