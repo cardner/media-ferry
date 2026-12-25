@@ -373,7 +373,9 @@ pub(super) fn zune_work(
 ) -> crate::zune::upload::Work {
     use crate::zune::upload::{Upload, Work};
     let upload = |j: &CopyJob| Upload {
-        src: j.src.clone(),
+        src: storage::on_disk(Path::new(&j.src))
+            .to_string_lossy()
+            .into_owned(),
         rel: j.library_rel().to_string(),
         content_key: j.content_key.clone(),
         size: j.transfer_bytes,

@@ -721,7 +721,9 @@ fn source_entry(src: &str, rel: &str) -> Option<FileEntry> {
     if !storage::is_audio(name) {
         return None;
     }
-    let md = fs::metadata(&path).ok().filter(|m| m.is_file())?;
+    let md = fs::metadata(storage::on_disk(&path))
+        .ok()
+        .filter(|m| m.is_file())?;
     let mtime = clock::modified(&md).as_secs_f64();
     Some(FileEntry {
         // as the catalog writes it

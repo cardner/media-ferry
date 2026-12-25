@@ -321,13 +321,14 @@ fn find<T>(
     rels: &[String],
     read: impl Fn(&Path) -> Option<T>,
 ) -> Option<T> {
+    let read = |dir: &Path| read(&crate::storage::on_disk(&library.join(dir)));
     if !name.contains(['/', '\\']) {
-        if let Some(s) = read(&library.join(name)) {
+        if let Some(s) = read(Path::new(name)) {
             return Some(s);
         }
     }
     let safe = super::objects::safe_name(name);
-    read(&library.join(&safe)).or_else(|| {
+    read(Path::new(&safe)).or_else(|| {
         rels.iter()
             .flat_map(|r| Path::new(r).ancestors().skip(1))
             .find(|dir| {
@@ -336,7 +337,7 @@ fn find<T>(
                     f.eq_ignore_ascii_case(name) || f.eq_ignore_ascii_case(&safe)
                 })
             })
-            .and_then(|dir| read(&library.join(dir)))
+            .and_then(read)
     })
 }
 
@@ -355,7 +356,7 @@ fn tagged_id(library: &Path, name: &str, rows: &[FileRow]) -> Option<String> {
         .filter(|r| is(&r.album_artist) || is(&r.artist))
         .take(3)
         .find_map(|r| {
-            let path = library.join(r.rel.replace('\\', "/"));
+            let path = crate::storage::on_disk(&library.join(r.rel.replace('\\', "/")));
             let (album_artist, artist) = crate::ipod::tags::artist_ids(&path);
             let by_album = album_artist.filter(|_| is(&r.album_artist));
             by_album.or(artist.filter(|_| is(&r.artist)))

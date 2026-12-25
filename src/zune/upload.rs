@@ -123,7 +123,7 @@ pub fn needs_converting(cat: &Catalog, path: &Path, content_key: &str) -> bool {
     let codec = match cat.codec(content_key) {
         Some(c) => c,
         None => {
-            let c = mp4_codec(path);
+            let c = mp4_codec(&storage::on_disk(path));
             if !c.is_empty() {
                 cat.set_codec(content_key, &c);
             }

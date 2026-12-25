@@ -345,7 +345,7 @@ pub(super) fn write_rockwheel_covers(
                 .map(|m| m.len() == j.transfer_bytes)
                 .unwrap_or(false)
         })
-        .map(|j| PathBuf::from(&j.src))
+        .map(|j| storage::on_disk(Path::new(&j.src)))
         .collect();
     if songs.is_empty() {
         return;
