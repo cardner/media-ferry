@@ -93,27 +93,22 @@ pub fn new_plays(
     out
 }
 
-/// Queues the plays since the last sync and records today's counts.
+/// Queues the plays since the last sync and records today's counts. Fails when
+/// the Zune's tracks could not be read; anything else is only logged.
 pub fn record_plays(
     session: &mut Session,
     cat: &mut Catalog,
     serial: &str,
     result: &mut SyncResult,
-) {
-    let tracks = match session.tracks(&mut |_| {}) {
-        Ok(t) => t,
-        Err(e) => {
-            result.log(format!("Zune: plays not read — {e}"));
-            return;
-        }
-    };
+) -> Result<(), ZuneError> {
+    let tracks = session.tracks(&mut |_| {})?;
     let seen = cat.zune_plays(serial);
     let entries = new_plays(&tracks, seen.as_ref(), clock::secs());
     let path = log_path(serial);
     if let Err(e) = crate::ipod::scrobble::append(&path, LOG_HEADER, &entries) {
         // keep the old counts, so these plays are found again next time
         result.log(format!("Zune: {} play(s) not queued — {e}", entries.len()));
-        return;
+        return Ok(());
     }
     let counts: HashMap<u32, u32> = tracks.iter().map(|t| (t.handle, t.plays)).collect();
     if let Err(e) = cat.set_zune_plays(serial, &counts) {
@@ -128,6 +123,7 @@ pub fn record_plays(
             "Zune: {n} play(s) queued for ListenBrainz (Upload scrobbles sends them)"
         )),
     }
+    Ok(())
 }
 
 /// The Zune's music tracks, read without the handshake.

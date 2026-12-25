@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use super::device::{AnyValue, Session, ZuneError};
+use super::listing::{Props, EVERY_OBJECT};
 
 /// Audio formats a Zune keeps music in.
 pub const MUSIC_FORMATS: [(u16, &str); 4] = [
@@ -21,7 +22,7 @@ pub const RATING: u16 = 0xDC8A;
 /// Set on podcast episodes (it refers to the series).
 pub const PODCAST_REF: u16 = 0xDA9E;
 
-mod prop {
+pub(super) mod prop {
     pub const OBJECT_SIZE: u16 = 0xDC04;
     pub const OBJECT_FILE_NAME: u16 = 0xDC07;
     pub const NAME: u16 = 0xDC44;
@@ -53,41 +54,59 @@ pub struct DeviceTrack {
 }
 
 impl Session {
-    /// Every music track on the Zune, with its tags: a GetObjectPropList per
-    /// format and property ([`TRACK_PROPS`]), as all properties at once can
-    /// outlast the read timeout. `progress` hears each format as it starts.
+    /// Every music track on the Zune, with its tags. `progress` hears each
+    /// format as it starts, and how far the sizes are.
     pub fn music_tracks(
         &mut self,
         progress: &mut dyn FnMut(&str),
     ) -> Result<Vec<DeviceTrack>, ZuneError> {
         let _span = crate::trace::span("zune.music_tracks");
-        let mut out = Vec::new();
-        for (format, name) in MUSIC_FORMATS {
-            progress(&format!("reading {name} tracks"));
-            let mut props: HashMap<u32, HashMap<u16, AnyValue>> = HashMap::new();
-            for (i, &code) in TRACK_PROPS.iter().enumerate() {
-                let raw = self.prop_list_of(0xFFFF_FFFF, format, code as u32, 0)?;
-                let got = super::device::parse_prop_list(&raw)
-                    .ok_or_else(|| ZuneError::Protocol("ObjectPropList was cut short".into()))?;
-                if i == 0 && got.is_empty() {
-                    break; // no tracks of this format
-                }
-                for (h, p) in got {
-                    props.entry(h).or_default().extend(p);
-                }
-            }
-            out.extend(
-                props
-                    .into_iter()
-                    .map(|(handle, p)| track_from_props(handle, format, &p)),
-            );
-        }
-        out.sort_by_key(|t| t.handle);
-        Ok(out)
+        read_all(self, progress)
     }
 }
 
-/// The track properties a sync reads (`track_from_props`); the file name first,
+/// [`Session::music_tracks`]: a GetObjectPropList per format and property
+/// ([`TRACK_PROPS`]), as all properties at once can outlast the read timeout.
+/// The sizes are asked track by track. A Zune looks each one up on its drive:
+/// a first generation one with 3,354 tracks takes 29 s for all of them, and
+/// the read gives up after 10.
+pub(super) fn read_all<P: Props>(
+    dev: &mut P,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Vec<DeviceTrack>, ZuneError> {
+    let mut out = Vec::new();
+    for (format, name) in MUSIC_FORMATS {
+        progress(&format!("reading {name} tracks"));
+        let mut props: HashMap<u32, HashMap<u16, AnyValue>> = HashMap::new();
+        for (i, &code) in TRACK_PROPS.iter().enumerate() {
+            let got = dev.props(EVERY_OBJECT, format, code as u32)?;
+            if i == 0 && got.is_empty() {
+                break; // no tracks of this format
+            }
+            for (h, p) in got {
+                props.entry(h).or_default().extend(p);
+            }
+        }
+        let total = props.len();
+        for (done, (&handle, p)) in props.iter_mut().enumerate() {
+            if done > 0 && done % 100 == 0 {
+                progress(&format!("reading {name} tracks, size {done} of {total}"));
+            }
+            let mut got = dev.props(handle, 0, prop::OBJECT_SIZE as u32)?;
+            p.extend(got.remove(&handle).unwrap_or_default());
+        }
+        out.extend(
+            props
+                .into_iter()
+                .map(|(handle, p)| track_from_props(handle, format, &p)),
+        );
+    }
+    out.sort_by_key(|t| t.handle);
+    Ok(out)
+}
+
+/// The track properties a sync reads (`track_from_props`), but for the size
+/// ([`read_all`]); the file name first,
 /// which every track has, so a format with none is known after one request.
 const TRACK_PROPS: &[u16] = &[
     prop::OBJECT_FILE_NAME,
@@ -96,7 +115,6 @@ const TRACK_PROPS: &[u16] = &[
     prop::ALBUM_NAME,
     prop::ALBUM_ARTIST,
     prop::TRACK,
-    prop::OBJECT_SIZE,
     USE_COUNT,
     RATING,
     super::objects::zprop::DURATION,

@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use super::device::{self, AnyValue, Session, ZuneError};
 use super::track::{track_from_props, DeviceTrack, MUSIC_FORMATS, RATING, USE_COUNT};
 
-const EVERY_OBJECT: u32 = 0xFFFF_FFFF;
+pub(super) const EVERY_OBJECT: u32 = 0xFFFF_FFFF;
 const EVERY_PROP: u32 = 0xFFFF_FFFF;
 /// More new tracks than this are read with a full listing, not one by one.
 const MAX_SINGLE_READS: usize = 200;
@@ -50,8 +50,8 @@ pub(super) fn forget(serial: &str, handle: u32) {
     });
 }
 
-/// GetObjectPropList, as [`refresh`] needs it.
-trait Props {
+/// GetObjectPropList, as reading the tracks needs it.
+pub(super) trait Props {
     fn props(
         &mut self,
         handle: u32,
@@ -168,13 +168,15 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::super::objects::zprop;
-    use super::super::track::{classic_tracks, CLASSIC_FIXTURE};
+    use super::super::track::{classic_tracks, prop, read_all, CLASSIC_FIXTURE};
     use super::*;
 
     /// The recorded Zune, answering property lists and counting single reads.
     struct Replay {
         objects: HashMap<u32, HashMap<u16, AnyValue>>,
         singles: Vec<u32>,
+        /// Properties asked of every track at once.
+        of_all: HashSet<u32>,
     }
 
     impl Replay {
@@ -182,6 +184,7 @@ mod tests {
             Replay {
                 objects: device::parse_prop_list(CLASSIC_FIXTURE).unwrap(),
                 singles: Vec::new(),
+                of_all: HashSet::new(),
             }
         }
         fn set(&mut self, handle: u32, code: u16, v: i64) {
@@ -199,6 +202,8 @@ mod tests {
         ) -> Result<HashMap<u32, HashMap<u16, AnyValue>>, ZuneError> {
             if handle != EVERY_OBJECT {
                 self.singles.push(handle);
+            } else {
+                self.of_all.insert(code);
             }
             let is = |p: &HashMap<u16, AnyValue>| matches!(p.get(&zprop::OBJECT_FORMAT), Some(AnyValue::Int(f)) if *f as u16 == format);
             Ok(self
@@ -222,6 +227,18 @@ mod tests {
             .into_iter()
             .map(|t| (t.handle, t))
             .collect()
+    }
+
+    #[test]
+    fn a_full_listing_asks_each_track_for_its_size() {
+        let mut dev = Replay::new();
+        let got = read_all(&mut dev, &mut |_| {}).unwrap();
+        assert_eq!(got, classic_tracks());
+        assert!(got.iter().all(|t| t.size > 0));
+        // all at once takes a slow Zune longer than the read waits
+        assert!(!dev.of_all.contains(&(prop::OBJECT_SIZE as u32)));
+        assert!(!dev.of_all.contains(&EVERY_PROP));
+        assert_eq!(dev.singles.len(), got.len());
     }
 
     #[test]
