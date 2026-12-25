@@ -10,9 +10,10 @@ use std::collections::{BTreeMap, HashMap};
 use super::preview::{shrink_note, PreviewRow};
 use super::task::{ProgressUnit, TaskKind};
 use crate::credentials::Credentials;
-use crate::likes::{self, SinkPlan, SourceView, TrackMeta};
+use crate::likes::{self, SinkPlan, SourceView};
 use crate::player::PlayerKind;
 use crate::selection::{Mode, Rule, Selection};
+use crate::song_key::TrackMeta;
 use crate::sync::{
     AlbumChange, Changes, DeviceScan, FileEntry, LibraryPlan, NewFile, PlanDiff, RemovedFile,
 };

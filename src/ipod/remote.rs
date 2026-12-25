@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use super::cache::Row;
-use crate::likes::{loose_key, norm_title, track_key};
+use crate::song_key::{loose_key, norm_title, track_key};
 
 /// One recording's plays, as the source names it.
 #[derive(Clone, Debug, Default, PartialEq)]

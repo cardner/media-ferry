@@ -106,6 +106,10 @@ Every screen is drawn from the same pieces, in `src/ui`, which knows nothing abo
 - `copy` copies and removes files on a player that is a drive, and `playlists` writes a Walkman's playlists.
 - `ipod` and `zune` have what only those players need.
 
+The iTunesDB of an iPod is written by `ipod::sync_db` (`src/ipod/sync_db.rs`). `index_and_write` lists its steps in order: merge what was played, rated and liked on the device; scan the disk; update the cache; build the new database and its artwork; report and write. Each step is a method of `Run`, which holds the cache and the songs known on the iPod.
+
+What tells that two songs are the same (`song_key`) and the format of `.scrobbler.log` (`scrobble_log`) have files of their own, as likes, ListenBrainz, iPods and Zunes all need them.
+
 What a yes to a sync, a cleanup or new playlists then does is in `src/sync/confirmed.rs`, without any screen. It scans again first, and removes nothing that the preview did not show.
 
 ## What the tests cover
