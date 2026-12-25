@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 use serde::{Deserialize, Serialize};
 
@@ -1490,7 +1491,6 @@ fn no_longer_liked(
 pub fn gather(
     config: &LikesConfig,
     index: &LibraryIndex,
-    listenbrainz: Option<&mut ListenBrainz>,
     state: &State,
 ) -> BTreeMap<String, SourceView> {
     let _span = crate::trace::span("likes.gather");
@@ -1586,23 +1586,11 @@ pub fn gather(
     }
 
     let view = views.get_mut("listenbrainz").unwrap();
-    if !config.listenbrainz_enabled {
-        view.note = "disabled in settings".into();
-    } else if let Some(lb) = listenbrainz {
-        let span = crate::trace::span("likes.listenbrainz_loved");
-        let loved = lb.loved_tracks();
-        drop(span);
-        match loved {
-            Ok(tracks) => {
-                view.tracks = tracks;
-                view.available = true;
-                view.note = format!("as {}", lb.username);
-            }
-            Err(err) => view.note = err.to_string(),
-        }
+    view.note = if config.listenbrainz_enabled {
+        "no token — set it in Settings".into()
     } else {
-        view.note = "no token — set it in Settings".into();
-    }
+        "disabled in settings".into()
+    };
 
     let view = views.get_mut("musicbee").unwrap();
     #[cfg(windows)]
@@ -2095,11 +2083,63 @@ fn dest_volume_root(config: &LikesConfig, vols: &[DeviceVolume], plan: &Plan) ->
 
 // ── session ────────────────────────────────────────────────────
 
+/// The loved tracks, asked of ListenBrainz on a thread of their own. That takes
+/// seconds (they come in pages), while the player is read or songs are copied.
+///
+/// They may be as old as the sync is long. One loved or unloved meanwhile is
+/// left for the next sync, which sees it as a change.
+pub struct AskedLoves(JoinHandle<(ListenBrainz, Loves)>);
+
+type Loves = Result<BTreeMap<String, TrackMeta>, LbError>;
+
+impl AskedLoves {
+    /// Asks with the saved token. None when there is none, or ListenBrainz is
+    /// switched off.
+    pub fn ask() -> Option<Self> {
+        crate::credentials::load_dotenv();
+        if !LikesConfig::load().listenbrainz_enabled {
+            return None;
+        }
+        ListenBrainz::new(&Credentials::load()).map(Self::ask_with)
+    }
+
+    fn ask_with(mut client: ListenBrainz) -> Self {
+        Self(std::thread::spawn(move || {
+            let _span = crate::trace::span("likes.listenbrainz_loved");
+            let loved = client.loved_tracks();
+            (client, loved)
+        }))
+    }
+
+    /// Waits for the answer. The client knows the loved tracks' ids now.
+    fn answer(self) -> (Option<ListenBrainz>, SourceView) {
+        let mut view = SourceView {
+            name: "listenbrainz".into(),
+            ..SourceView::default()
+        };
+        let Ok((client, loved)) = self.0.join() else {
+            view.note = "asking for the loved tracks failed".into();
+            return (None, view);
+        };
+        match loved {
+            Ok(tracks) => {
+                view.tracks = tracks;
+                view.available = true;
+                view.note = format!("as {}", client.username);
+            }
+            Err(err) => view.note = err.to_string(),
+        }
+        (Some(client), view)
+    }
+}
+
 pub struct Session {
     pub config: LikesConfig,
     pub state: State,
     pub index: Option<Arc<LibraryIndex>>,
     pub listenbrainz: Option<ListenBrainz>,
+    /// Asked before the session began.
+    asked: Option<AskedLoves>,
     pub plan: Option<Plan>,
 }
 
@@ -2118,7 +2158,16 @@ impl Session {
             state,
             index: None,
             listenbrainz,
+            asked: None,
             plan: None,
+        }
+    }
+
+    /// With the loved tracks that were asked for earlier.
+    pub fn with_loves(asked: Option<AskedLoves>) -> Self {
+        Self {
+            asked,
+            ..Self::new()
         }
     }
 
@@ -2129,12 +2178,17 @@ impl Session {
             self.index = Some(LibraryIndex::from_catalog(&self.config.source_dir));
         }
         status("Reading likes from device, ListenBrainz and MusicBee");
-        let views = gather(
-            &self.config,
-            self.index.as_ref().unwrap(),
-            self.listenbrainz.as_mut(),
-            &self.state,
-        );
+        let asked = self.asked.take().or_else(|| {
+            let wanted = self.config.listenbrainz_enabled;
+            let client = self.listenbrainz.take_if(|_| wanted)?;
+            Some(AskedLoves::ask_with(client))
+        });
+        let mut views = gather(&self.config, self.index.as_ref().unwrap(), &self.state);
+        if let Some(asked) = asked {
+            let (client, view) = asked.answer();
+            self.listenbrainz = client.or_else(|| ListenBrainz::new(&Credentials::load()));
+            views.insert("listenbrainz".into(), view);
+        }
         let plan = build_plan(
             &self.config,
             self.index.as_ref().unwrap(),
@@ -2434,7 +2488,7 @@ mod stock_tests {
         let mut state = State::default();
         state.liked.insert(key.clone(), track.clone());
         state.set_snapshot(&config.device_snapshot_key(), state.liked.clone());
-        let views = gather(&config, &index, None, &state);
+        let views = gather(&config, &index, &state);
         assert!(!views["device"].available);
         let plan = build_plan(&config, &index, views, &state);
         assert!(plan.desired.contains_key(&key));
@@ -2458,7 +2512,7 @@ mod stock_tests {
             stock_playlist_key(&config.device_id, "internal"),
             vec!["Artist/01.flac".into()],
         );
-        let views = gather(&config, &index, None, &state);
+        let views = gather(&config, &index, &state);
         assert!(views["device"].available);
         assert_eq!(views["device"].note, "playlist matches last write");
         let plan = build_plan(&config, &index, views, &state);
@@ -2518,7 +2572,7 @@ mod stock_tests {
         state
             .liked_files
             .insert(config.device_snapshot_key(), files);
-        let views = gather(&config, &index, None, &state);
+        let views = gather(&config, &index, &state);
         assert_eq!(views["device"].note, "Liked Songs.m3u");
         let plan = build_plan(&config, &index, views, &state);
         assert!(plan.desired.contains_key(&keep));
@@ -2566,7 +2620,7 @@ mod stock_tests {
     fn liked_after(config: &LikesConfig, index: &LibraryIndex, state: &mut State) -> Vec<String> {
         // saved and read back, as between two runs of the app
         *state = State::load(&state.path);
-        let views = gather(config, index, None, state);
+        let views = gather(config, index, state);
         let plan = build_plan(config, index, views, state);
         apply_plan(config, &plan, state, None, false);
         state.liked.values().map(|m| m.title.clone()).collect()
@@ -2733,7 +2787,7 @@ mod stock_tests {
         };
 
         // first run: Song 1 is loved on ListenBrainz
-        let mut views = gather(&config, &index, None, &state);
+        let mut views = gather(&config, &index, &state);
         assert_eq!(views["device"].note, "5-star ratings");
         assert_eq!(
             views["device"].tracks.keys().cloned().collect::<Vec<_>>(),
@@ -2758,7 +2812,7 @@ mod stock_tests {
 
         // Song 1 unloved on ListenBrainz: back to 2 stars. Song 0 unloved too, but
         // its 5 stars were given on the iPod and stay.
-        let mut views = gather(&config, &index, None, &state);
+        let mut views = gather(&config, &index, &state);
         views.insert("listenbrainz".into(), lb(&[]));
         state.set_snapshot(
             "listenbrainz",
@@ -2841,13 +2895,11 @@ mod stock_tests {
         }
         // all three were liked on the iPod; a sync has since removed Gone
         state.set_snapshot(&config.device_snapshot_key(), state.liked.clone());
-        let files = gather(&config, &index, None, &state)["device"]
-            .files
-            .clone();
+        let files = gather(&config, &index, &state)["device"].files.clone();
         state
             .liked_files
             .insert(config.device_snapshot_key(), files.unwrap());
-        let views = gather(&config, &index, None, &state);
+        let views = gather(&config, &index, &state);
         let plan = build_plan(&config, &index, views, &state);
         let liked = |title: &str| plan.desired.contains_key(&meta("Queen", title).0);
         assert!(liked("Song 0"));
@@ -2897,7 +2949,7 @@ mod stock_tests {
             ],
         );
         let sync = |state: &mut State| {
-            let views = gather(&config, &index, None, state);
+            let views = gather(&config, &index, state);
             let plan = build_plan(&config, &index, views, state);
             apply_plan(&config, &plan, state, None, false);
         };
@@ -2951,7 +3003,7 @@ mod stock_tests {
         let (key, m) = meta("Queen", "Night");
         state.liked.insert(key.clone(), m);
         state.set_snapshot(&config.device_snapshot_key(), state.liked.clone());
-        let views = gather(&config, &index, None, &state);
+        let views = gather(&config, &index, &state);
         assert!(build_plan(&config, &index, views, &state)
             .desired
             .contains_key(&key));
@@ -3024,7 +3076,7 @@ mod stock_tests {
             let (key, m) = meta(artist, title);
             state.liked.insert(key, m);
         }
-        let views = gather(&config, &index, None, &state);
+        let views = gather(&config, &index, &state);
         let plan = build_plan(&config, &index, views.clone(), &state);
         // 02 is not on the iPod, and nothing puts it there
         assert_eq!(plan.playlist[&root_s], std::slice::from_ref(&on_ipod));
@@ -3415,6 +3467,11 @@ mod unmatched_tests {
     /// A ListenBrainz on localhost that knows no recording: `{}` to every
     /// request. Returns its address and how many requests it has had.
     fn no_match_server() -> (String, Arc<AtomicUsize>) {
+        server("{}")
+    }
+
+    /// One that gives this answer to every request.
+    fn server(answer: &'static str) -> (String, Arc<AtomicUsize>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = format!("http://{}", listener.local_addr().unwrap());
         let hits = Arc::new(AtomicUsize::new(0));
@@ -3424,8 +3481,10 @@ mod unmatched_tests {
                 let mut buf = [0u8; 8192];
                 let _ = conn.read(&mut buf);
                 counted.fetch_add(1, Ordering::SeqCst);
-                let _ = conn.write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                let _ = write!(
+                    conn,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
                 );
             }
         });
@@ -3467,6 +3526,63 @@ mod unmatched_tests {
             },
         );
         plan
+    }
+
+    /// The answer to a question asked before the session is used, and
+    /// ListenBrainz is not asked twice. Without one, the session asks.
+    #[test]
+    fn loves_asked_for_ahead_are_the_ones_used() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (api, hits) = server(
+            r#"{"total_count": 1, "feedback": [{"score": 1, "recording_mbid": "m-1",
+                "track_metadata": {"artist_name": "CHEWIE", "track_name": "Language"}}]}"#,
+        );
+        let client = || {
+            ListenBrainz::new(&Credentials {
+                listenbrainz_token: "t".into(),
+                listenbrainz_user: "u".into(),
+                listenbrainz_url: api.clone(),
+                ..Credentials::default()
+            })
+        };
+        let session = |on: bool, asked: Option<AskedLoves>| Session {
+            config: LikesConfig {
+                listenbrainz_enabled: on,
+                device_playlist: false,
+                device_import: false,
+                internal_root: tmp.path().to_string_lossy().into_owned(),
+                ..LikesConfig::default()
+            },
+            state: State {
+                path: tmp.path().join("state.json"),
+                ..State::default()
+            },
+            index: Some(Arc::new(LibraryIndex::default())),
+            listenbrainz: client(),
+            asked,
+            plan: None,
+        };
+        let key = track_key("CHEWIE", "Language");
+        let asked_so_far = || hits.load(Ordering::SeqCst);
+
+        let mut s = session(true, client().map(AskedLoves::ask_with));
+        for asked in [1, 2] {
+            let view = &s.refresh(&mut |_| {}).views["listenbrainz"];
+            assert!(view.available && view.tracks.contains_key(&key));
+            assert_eq!(view.note, "as u");
+            // the second refresh is a new question
+            assert_eq!(asked_so_far(), asked);
+        }
+        // the client came back, and knows the song: no lookup before this
+        let mut lb = s.listenbrainz.take().unwrap();
+        lb.unlove("CHEWIE", "Language").unwrap();
+        assert_eq!(asked_so_far(), 3);
+
+        let mut off = session(false, None);
+        let view = &off.refresh(&mut |_| {}).views["listenbrainz"];
+        assert_eq!(view.note, "disabled in settings");
+        assert!(off.listenbrainz.is_some());
+        assert_eq!(asked_so_far(), 3);
     }
 
     #[test]
