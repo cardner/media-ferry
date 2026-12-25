@@ -46,6 +46,7 @@ pub use plan::{CopyJob, CopyOp, DeviceScan, FileEntry, LibraryPlan, RemotePlayli
 pub use playlists::{write_playlist_files, CHOSEN_PLAYLISTS, LIBRARY_PLAYLISTS};
 use preview::preview_sync;
 pub use result::{is_file_line, SyncResult};
+use scan::build_scan_report_with;
 pub use scan::{build_scan_report, unconfirmed_removals, ScanOpts};
 use zune::{cleanup_zune, send_artist_pictures, send_music, write_zune_playlists};
 
@@ -640,7 +641,8 @@ mod tests {
         };
         let cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
         let mut result = SyncResult::default();
-        let plan = build_library_plan(&config, &mut result, &HashMap::new(), &cat, None).unwrap();
+        let plan =
+            build_library_plan(&config, None, &mut result, &HashMap::new(), &cat, None).unwrap();
 
         let mut chosen: Vec<String> = plan
             .desired_files
@@ -764,7 +766,8 @@ mod tests {
         };
         let cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
         let mut result = SyncResult::default();
-        let plan = build_library_plan(&config, &mut result, &HashMap::new(), &cat, None).unwrap();
+        let plan =
+            build_library_plan(&config, None, &mut result, &HashMap::new(), &cat, None).unwrap();
         TEST_CACHE.with(|c| *c.borrow_mut() = None);
         let mut library: Vec<&str> = plan.playlist.keys().map(String::as_str).collect();
         library.sort();
@@ -844,7 +847,8 @@ mod tests {
         );
         let cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
         let mut result = SyncResult::default();
-        let plan = build_library_plan(&config, &mut result, &HashMap::new(), &cat, None).unwrap();
+        let plan =
+            build_library_plan(&config, None, &mut result, &HashMap::new(), &cat, None).unwrap();
         let mut chosen: Vec<String> = plan
             .desired_files
             .iter()
@@ -899,7 +903,8 @@ mod tests {
             ],
         );
         let mut result = SyncResult::default();
-        let plan = build_library_plan(&config, &mut result, &HashMap::new(), &cat, None).unwrap();
+        let plan =
+            build_library_plan(&config, None, &mut result, &HashMap::new(), &cat, None).unwrap();
         write_playlist_files(&config, &plan);
         assert!(dest.join("Gym.m3u8").is_file());
         assert!(
@@ -940,7 +945,7 @@ mod tests {
         let cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
         let planned = |config: &AppConfig| {
             let mut r = SyncResult::default();
-            build_library_plan(config, &mut r, &HashMap::new(), &cat, None).unwrap()
+            build_library_plan(config, None, &mut r, &HashMap::new(), &cat, None).unwrap()
         };
         let plan = planned(&config);
         assert!(plan.desired_files.is_empty(), "{:?}", plan.desired_files);
@@ -1013,7 +1018,8 @@ mod tests {
             }];
         let cat = Catalog::open(Some(&tmp.path().join("cat.sqlite"))).unwrap();
         let mut result = SyncResult::default();
-        let plan = build_library_plan(&config, &mut result, &HashMap::new(), &cat, None).unwrap();
+        let plan =
+            build_library_plan(&config, None, &mut result, &HashMap::new(), &cat, None).unwrap();
 
         let mut extra: Vec<String> = plan
             .extra_files
@@ -1079,7 +1085,8 @@ mod tests {
         );
         // a playlist naming a short path resolves back to the library file
         let mut result = SyncResult::default();
-        let again = build_library_plan(&config, &mut result, &HashMap::new(), &cat, None).unwrap();
+        let again =
+            build_library_plan(&config, None, &mut result, &HashMap::new(), &cat, None).unwrap();
         assert!(again.playlist_refs.contains(&storage::fold_rel(&short3)));
 
         // a device file only a playlist names is not stale

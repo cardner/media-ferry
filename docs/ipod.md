@@ -44,7 +44,7 @@ The Apple menus list artists by album artist, so `Drake feat. Rihanna` does not 
 
 ## Playlists
 
-Library playlists, AudioMuse mixes and Navidrome playlists are planned together and written to **`/Playlists/<name>.m3u8`** with absolute `/iPod_Control/Music/...` paths, so Rockbox opens them and the iTunesDB lists them.
+Library playlists, AudioMuse mixes and Navidrome playlists are planned together and written to **`/Playlists/<name>.m3u8`** with absolute `/iPod_Control/Music/...` paths, so Rockbox opens them and the iTunesDB lists them. The preview of a sync reads them all first, so it shows the songs that come and go with a playlist that changed; the sync then writes the playlists it showed.
 
 - Every `.m3u8` in `/Playlists/` becomes an iPod playlist. Lines other tools wrote for the old `/Music/` folder are pointed at `/iPod_Control/Music/` on each sync.
 - `Liked Songs.m3u8` stays in `iPod_Control/Music/` (the likes sync writes it). It lists the liked tracks on the iPod and never brings tracks by itself: a liked song goes on when you choose it, when a chosen playlist has it, or with *liked songs always on* (`L` in Choose music).

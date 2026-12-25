@@ -16,7 +16,7 @@ use ratatui::Frame;
 use super::dashboard::player_kind_label;
 use super::drives::Places;
 use super::podcasts::PodcastNote;
-use super::scanned::{music_held, Scanned, Target};
+use super::scanned::{music_held, Scanned, SyncPreview, Target};
 use super::task::{TaskKind, TaskResult};
 use super::text::preview_order;
 use super::{App, Screen};
@@ -81,19 +81,8 @@ impl App {
         let mut config = self.config.clone();
         let held = music_held(&self.config, self.report.as_ref());
         self.spawn(TaskKind::SyncPreview, move |p| {
-            let _ = config.refresh_drives();
-            let podcasts = crate::podcast::sync::preview(&config, held, p);
-            let report = sync::confirmed::scan(&mut config, p);
-            let mut preview = sync::sync_library(&config, &report, true, p);
-            // episodes are copied after the music
-            preview.logs.extend(podcasts);
-            if config.is_ipod() {
-                preview.logs.insert(
-                    0,
-                    "iPod playlists (library, plus the services switched on under Settings ▸ Sync) are planned when the sync runs; tracks only new playlists add are not listed here.".into(),
-                );
-            }
-            TaskResult::sync_preview(preview.logs, config, report)
+            let preview = confirmed::preview(&mut config, held, p);
+            TaskResult::sync_preview(config, preview, None)
         });
     }
 
@@ -169,19 +158,26 @@ impl App {
     }
 
     /// Asks for a yes to what a sync would do.
-    pub(super) fn finish_sync_preview(
-        &mut self,
-        logs: Vec<String>,
-        scanned: Scanned,
-        target: Target,
-    ) {
+    pub(super) fn finish_sync_preview(&mut self, preview: SyncPreview) {
+        let SyncPreview {
+            logs,
+            scanned,
+            target,
+            playlists,
+            stopped,
+        } = preview;
         let held = target.songs;
         let removing = scanned.changes.diff.remove_songs();
         let planned = scanned.report.plan.is_some();
         self.confirm.removals = shown_removals(&scanned.report);
+        self.confirm.sync_playlists = playlists;
         self.apply_dest_report(scanned);
         self.show_notices();
-        self.show_text("Sync preview — nothing written yet", preview_order(logs));
+        let title = match stopped {
+            None => "Sync preview — nothing written yet",
+            Some(_) => "Sync stopped — the new preview",
+        };
+        self.show_text(title, preview_order(logs));
         // no plan, or nowhere to carry it out: the page says why
         if !planned || self.config.target_refusal().is_some() {
             return;
@@ -196,7 +192,16 @@ impl App {
                 );
                 self.confirm.note = shrink_note(self.config.is_ipod());
             }
-            None => self.ask("Run the real sync now?", ConfirmAction::Sync),
+            None => {
+                let question = match stopped {
+                    None => "Run the real sync now?",
+                    Some(_) => "Sync with these removals too?",
+                };
+                self.ask(question, ConfirmAction::Sync);
+            }
+        }
+        if let Some(why) = stopped {
+            self.confirm.note = format!("{why} {}", self.confirm.note);
         }
         if target.is_new {
             let first = format!("First sync to {}.", target.line);
@@ -211,12 +216,13 @@ impl App {
         self.likes.forget();
         let progress = Arc::clone(&self.progress);
         let shown = Arc::clone(&self.confirm.removals);
+        let playlists = self.confirm.sync_playlists.take();
         let held = music_held(&self.config, self.report.as_ref());
         self.spawn(TaskKind::Sync, move |p| {
             let mut rain = |jobs: &[CopyJob]| {
                 progress.lock().unwrap().copy_plan = Arc::new(rain::CopyPlan::from_jobs(jobs));
             };
-            match confirmed::sync(&mut config, &shown, held, &mut rain, p) {
+            match confirmed::sync(&mut config, &shown, playlists, held, &mut rain, p) {
                 Outcome::Done(logs) => TaskResult::Logs {
                     title: "Sync complete".into(),
                     logs,
@@ -227,8 +233,8 @@ impl App {
                     logs: vec![why, "Nothing was changed.".into()],
                     rescan: true,
                 },
-                Outcome::NotAsShown(NotAsShown(logs, report)) => {
-                    TaskResult::sync_preview(logs, config, *report)
+                Outcome::NotAsShown(now) => {
+                    TaskResult::sync_preview(config, *now.preview, Some(now.why))
                 }
             }
         });
@@ -266,7 +272,9 @@ impl App {
                     logs,
                     rescan: true,
                 },
-                Err(NotAsShown(logs, report)) => TaskResult::cleanup_preview(logs, config, *report),
+                Err(NotAsShown { preview, .. }) => {
+                    TaskResult::cleanup_preview(preview.logs, config, preview.report)
+                }
             }
         });
     }

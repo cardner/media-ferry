@@ -217,6 +217,39 @@ impl IpodPlan {
     pub fn folder(&self) -> PathBuf {
         self.root.join(&self.dir)
     }
+
+    /// Those that are not on the player as planned.
+    pub fn changed(&self) -> impl Iterator<Item = &PlannedFile> {
+        let dir = self.folder();
+        self.write.iter().filter(move |f| {
+            fs::read_to_string(dir.join(&f.file_name)).ok().as_deref() != Some(f.body.as_str())
+        })
+    }
+
+    /// The playlists in `/Playlists` once this is written, by name, with what
+    /// is in them. Those of other tools too.
+    pub(crate) fn files_after(&self) -> Vec<(PathBuf, String)> {
+        let dir = self.folder();
+        let lower = |f: &str| f.to_lowercase();
+        let replaced: HashSet<String> = (self.write.iter().map(|f| lower(&f.file_name)))
+            .chain(self.remove.iter().map(|f| lower(f)))
+            .collect();
+        let mut files: Vec<(PathBuf, String)> = storage::playlist_files(&dir)
+            .into_iter()
+            .filter(|p| {
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                !replaced.contains(&lower(&name))
+            })
+            .map(|p| {
+                let raw = fs::read(&p).unwrap_or_default();
+                (p, String::from_utf8_lossy(&raw).into_owned())
+            })
+            .collect();
+        let new = self.write.iter();
+        files.extend(new.map(|f| (dir.join(&f.file_name), f.body.clone())));
+        files.sort();
+        files
+    }
 }
 
 // ── names and tracks ───────────────────────────────────────────
@@ -682,16 +715,7 @@ pub fn listing_rows(plan: &IpodPlan) -> Vec<String> {
             rows.push(format!("  {path}  {n} track(s)"));
         }
     }
-    let changed: Vec<&PlannedFile> = plan
-        .write
-        .iter()
-        .filter(|f| {
-            fs::read_to_string(plan.root.join(&plan.dir).join(&f.file_name))
-                .ok()
-                .as_deref()
-                != Some(f.body.as_str())
-        })
-        .collect();
+    let changed: Vec<&PlannedFile> = plan.changed().collect();
     if !changed.is_empty() || !plan.remove.is_empty() {
         rows.push(String::new());
         rows.push("Next sync changes".into());
@@ -1127,27 +1151,37 @@ pub fn ipod_target(config: &AppConfig) -> Option<(PathBuf, String)> {
     crate::ipod::device::ipod_layout(&dest)
 }
 
-/// Sync library, before the plan is made: library playlists and (when set
+/// The playlists a sync puts on an iPod. Its preview reads them, and the sync
+/// writes those same ones: a playlist that changes in between waits for the
+/// next sync, as its songs were not shown.
+#[derive(Clone, Debug)]
+pub struct SyncPlaylists {
+    pub plan: IpodPlan,
+    /// The iPod's music folder.
+    target: String,
+    notes: Vec<String>,
+}
+
+/// Sync library, before the music is planned: library playlists and (when set
 /// up) Navidrome playlists, so their tracks join the copy. AudioMuse mixes
-/// already on the iPod are kept as they are.
-pub fn sync_step(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Vec<String> {
-    let _span = crate::trace::span("playlists.sync_step");
-    let Some((root, folder)) = ipod_target(config) else {
-        return Vec::new();
-    };
-    let mut logs = vec!["Playlists:".to_string()];
+/// already on the iPod are kept as they are. Err: why its playlists stay as
+/// they are, for the log. That is nothing for a player that is no iPod.
+pub fn plan_sync(
+    config: &AppConfig,
+    progress: &mut dyn FnMut(&str),
+) -> Result<SyncPlaylists, Vec<String>> {
+    let _span = crate::trace::span("playlists.plan_sync");
+    let (root, folder) = ipod_target(config).ok_or_else(Vec::new)?;
+    let kept = |why: &str| vec!["Playlists:".to_string(), format!("  {why}")];
     let index = LibraryIndex::from_catalog(&config.source_dir());
     if index.entries.is_empty() {
-        logs.push(
-            "  the library is not indexed yet (Index library first); playlists on the iPod kept"
-                .into(),
-        );
-        return logs;
+        return Err(kept(
+            "the library is not indexed yet (Index library first); playlists on the iPod kept",
+        ));
     }
     let target = root.join(&folder).to_string_lossy().into_owned();
     if let Some(why) = config.refusal_for(&target) {
-        logs.push(format!("  {why}"));
-        return logs;
+        return Err(kept(&why));
     }
     let mut notes = Vec::new();
     let mut sources = Vec::new();
@@ -1192,31 +1226,58 @@ pub fn sync_step(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Vec<Stri
     }
     remember(config, &sources, &mut notes);
     let plan = plan_chosen(config, &Device::ipod(&root, &folder), sources, &mut notes);
-    // the services took a while to answer
-    let done = config
-        .checked(&target)
-        .and_then(|on| apply_changes(&on, &plan));
-    match done {
-        Ok((written, removed)) => {
-            logs.push(format!(
-                "  {} playlist(s): {} written, {} unchanged, {removed} removed",
-                plan.owned.len(),
-                written.len(),
-                plan.owned.len() - written.len()
-            ));
-            logs.extend(notes.into_iter().map(|l| format!("  {l}")));
-            logs.extend(
-                changed_summary(&plan, &written)
-                    .into_iter()
-                    .map(|l| format!("  {l}")),
-            );
-        }
-        Err(e) => {
-            logs.push(format!("  {e}"));
-            logs.extend(notes.into_iter().map(|l| format!("  {l}")));
+    Ok(SyncPlaylists {
+        plan,
+        target,
+        notes,
+    })
+}
+
+impl SyncPlaylists {
+    /// Whether they are for the iPod plugged in now.
+    pub fn are_for(&self, config: &AppConfig) -> bool {
+        ipod_target(config).is_some_and(|(root, folder)| {
+            root == self.plan.root && root.join(folder).to_string_lossy() == self.target
+        })
+    }
+
+    /// Writes them, and says what changed.
+    pub fn write(&self, config: &AppConfig) -> Vec<String> {
+        let done = config
+            .checked(&self.target)
+            .and_then(|on| apply_changes(&on, &self.plan));
+        match done {
+            Ok((written, removed)) => {
+                self.log(&written, format!("{} written", written.len()), removed)
+            }
+            Err(e) => {
+                let notes = self.notes.iter();
+                let lines = std::iter::once(&e).chain(notes).map(|l| format!("  {l}"));
+                std::iter::once("Playlists:".into()).chain(lines).collect()
+            }
         }
     }
-    logs
+
+    /// What [`Self::write`] would do.
+    pub fn preview(&self) -> Vec<String> {
+        let changed: Vec<String> = self.plan.changed().map(|f| f.file_name.clone()).collect();
+        let written = format!("{} to be written", changed.len());
+        self.log(&changed, written, self.plan.remove.len())
+    }
+
+    fn log(&self, changed: &[String], written: String, removed: usize) -> Vec<String> {
+        let owned = self.plan.owned.len();
+        let mut logs = vec![
+            "Playlists:".to_string(),
+            format!(
+                "  {owned} playlist(s): {written}, {} unchanged, {removed} removed",
+                owned - changed.len()
+            ),
+        ];
+        let changes = changed_summary(&self.plan, changed);
+        logs.extend(self.notes.iter().chain(&changes).map(|l| format!("  {l}")));
+        logs
+    }
 }
 
 /// A cached playlist of `cached`, by id, else by name.

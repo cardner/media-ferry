@@ -11,7 +11,10 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
@@ -215,15 +218,26 @@ impl Trial {
     }
 
     /// The whole plan as text, in the order it is carried out.
-    fn preview(&self) -> String {
-        plan_text(&self.config, &self.scan())
+    fn preview(&mut self) -> String {
+        let preview = self.look();
+        plan_text(&self.config, &preview.report)
+    }
+
+    fn look(&mut self) -> confirmed::Preview {
+        confirmed::preview(&mut self.config, 0, &mut |_, _, _| {})
     }
 
     /// Previews, says yes, and syncs, as the app does.
     fn confirm(&mut self) -> Outcome {
-        let stale = self.scan().stale_files;
-        let shown: HashSet<String> = stale.iter().map(|r| storage::fold_rel(r)).collect();
-        confirmed::sync(&mut self.config, &shown, 0, &mut |_| {}, &mut |_, _, _| {})
+        let preview = self.look();
+        self.say_yes(preview)
+    }
+
+    fn say_yes(&mut self, preview: confirmed::Preview) -> Outcome {
+        let stale = preview.report.stale_files.iter();
+        let shown: HashSet<String> = stale.map(|r| storage::fold_rel(r)).collect();
+        let (config, lists) = (&mut self.config, preview.playlists);
+        confirmed::sync(config, &shown, lists, 0, &mut |_| {}, &mut |_, _, _| {})
     }
 
     /// The songs that the next sync moves: which file it is, and where to.
@@ -675,10 +689,9 @@ Playlists/Mix.m3u8
     );
 }
 
-/// An iPod whose playlist is deleted from the library's folder. The preview
-/// still counts the song that only this playlist names, and the sync removes
-/// the playlist first. So it stops at a removal that was not shown, and does
-/// it once that is.
+/// An iPod whose playlist is deleted from the library's folder. The sync removes
+/// the playlist before it plans the music, so the preview shows that the song
+/// only this playlist named goes too.
 #[test]
 fn an_ipod_playlist_that_is_deleted() {
     let mut t = Trial::new("today-deleted", "Music", with_playlists("ipod"));
@@ -691,24 +704,91 @@ fn an_ipod_playlist_that_is_deleted() {
     fs::remove_file(t.at("playlists/Dropped.m3u8")).unwrap();
     t.playlist("Mix.m3u8", &["Keep/Album/1.mp3"]);
     t.index();
-    assert_eq!(t.preview(), "playlist Mix.m3u8: Keep/Album/1.mp3\n");
-    let Outcome::NotAsShown(now) = t.confirm() else {
-        panic!("a removal nobody was shown")
-    };
-    assert!(
-        slashes(&now.0[0]).contains("Gone/Album/1.mp3"),
-        "{:?}",
-        now.0
-    );
-    assert!(t.at("player/Music/Gone/Album/1.mp3").exists());
-    assert!(!t.at("player/Playlists/Dropped.m3u8").exists());
-
     assert_eq!(
         t.preview(),
         "remove Gone/Album/1.mp3\nplaylist Mix.m3u8: Keep/Album/1.mp3\n"
     );
+    assert!(t.at("player/Playlists/Dropped.m3u8").exists(), "only shown");
     t.sync();
+    assert!(!t.at("player/Playlists/Dropped.m3u8").exists());
     assert!(!t.at("player/Music/Gone").join("Album/1.mp3").exists());
+}
+
+/// A Navidrome on localhost with one playlist, "Radio": the songs in the list
+/// given back. Returns its address.
+fn navidrome(songs: &[&str]) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let songs = Arc::new(Mutex::new(songs.iter().map(|s| s.to_string()).collect()));
+    let served: Arc<Mutex<Vec<String>>> = Arc::clone(&songs);
+    std::thread::spawn(move || {
+        for mut conn in listener.incoming().flatten() {
+            let mut request = String::new();
+            let _ = BufReader::new(&conn).read_line(&mut request);
+            let answer = if request.contains("getPlaylists") {
+                json!({ "playlists": { "playlist": [{ "id": "r", "name": "Radio" }] } })
+            } else {
+                let songs = served.lock().unwrap();
+                let entry: Vec<Value> = songs.iter().map(|s| json!({ "path": s })).collect();
+                json!({ "playlist": { "id": "r", "name": "Radio", "entry": entry } })
+            };
+            let mut body = answer;
+            body["status"] = json!("ok");
+            let body = json!({ "subsonic-response": body }).to_string();
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n", body.len());
+            let _ = write!(conn, "{head}Connection: close\r\n\r\n{body}");
+        }
+    });
+    (url, songs)
+}
+
+/// An iPod that gets only a Navidrome playlist, which has other songs since
+/// the last sync. The preview shows what leaves the iPod with it, so one yes is
+/// enough.
+#[test]
+fn an_ipod_playlist_that_changed_on_the_server() {
+    let mut t = Trial::new(
+        "today-radio",
+        "Music",
+        json!({
+            "device_kind": "ipod",
+            "ipod_firmware": "rockwheel",
+            "selection": {
+                "mode": "chosen",
+                "include": [{ "playlist": "navidrome", "name": "Radio", "id": "r" }],
+            },
+        }),
+    );
+    let cache = t.at("remote.json");
+    crate::playlists::TEST_CACHE.with(|c| *c.borrow_mut() = Some(cache));
+    fs::create_dir_all(t.at("player/iPod_Control")).unwrap();
+    let (url, songs) = navidrome(&["Keep/Album/1.mp3", "Gone/Album/1.mp3"]);
+    t.config.settings.sync_steps.navidrome = true;
+    t.config.credentials.navidrome_url = url;
+    t.config.credentials.navidrome_user = "me".into();
+    t.config.credentials.navidrome_password = "made up".into();
+    t.first_library();
+    t.index();
+    t.sync();
+    assert!(t.at("player/Music/Gone/Album/1.mp3").exists());
+    assert!(
+        !t.at("player/Music/Moves").exists(),
+        "nothing else is chosen"
+    );
+
+    *songs.lock().unwrap() = vec!["Keep/Album/1.mp3".into(), "Keep/Album/2.mp3".into()];
+    t.sync();
+    assert!(!t.at("player/Music/Gone/Album/1.mp3").exists());
+    assert!(t.at("player/Music/Keep/Album/2.mp3").exists());
+
+    // changed again between the preview and the yes: what was shown is what
+    // is done, and the rest waits for the next sync
+    let preview = t.look();
+    *songs.lock().unwrap() = vec!["Keep/Album/1.mp3".into()];
+    assert!(matches!(t.say_yes(preview), Outcome::Done(_)));
+    assert!(t.at("player/Music/Keep/Album/2.mp3").exists());
+    t.sync();
+    assert!(!t.at("player/Music/Keep/Album/2.mp3").exists());
 }
 
 /// Music under long names on an iPod's Apple side is moved to short names

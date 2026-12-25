@@ -7,8 +7,10 @@
 use super::dashboard::{action_enabled, source_planned_bytes};
 use super::podcasts::PodcastNote;
 use super::task::TaskResult;
+use crate::playlists::SyncPlaylists;
 use crate::podcast::screen::{Player, PodcastScreen};
 use crate::podcast::store::Store;
+use crate::sync::confirmed::Preview;
 use crate::sync::{self, AppConfig, ScanReport};
 
 /// A report, the settings it was made with, and what a sync by it would change.
@@ -64,6 +66,17 @@ impl Target {
     }
 }
 
+/// A sync to ask about.
+pub(super) struct SyncPreview {
+    pub logs: Vec<String>,
+    pub scanned: Scanned,
+    pub target: Target,
+    /// The playlists the sync is to put on an iPod.
+    pub playlists: Option<SyncPlaylists>,
+    /// Why the sync that was said yes to stopped, when this asks again.
+    pub stopped: Option<String>,
+}
+
 /// How a task that scanned ends.
 impl TaskResult {
     pub fn scan(config: AppConfig, report: ScanReport) -> Self {
@@ -71,9 +84,16 @@ impl TaskResult {
         Self::Scan(Scanned::new(config, report), notes)
     }
 
-    pub fn sync_preview(logs: Vec<String>, config: AppConfig, report: ScanReport) -> Self {
-        let target = Target::of(&config, &report);
-        Self::SyncPreview(logs, Scanned::new(config, report), target)
+    /// `stopped` is why the sync that was said yes to asks again.
+    pub fn sync_preview(config: AppConfig, preview: Preview, stopped: Option<String>) -> Self {
+        let target = Target::of(&config, &preview.report);
+        Self::SyncPreview(SyncPreview {
+            logs: preview.logs,
+            scanned: Scanned::new(config, preview.report),
+            target,
+            playlists: preview.playlists,
+            stopped,
+        })
     }
 
     pub fn cleanup_preview(logs: Vec<String>, config: AppConfig, report: ScanReport) -> Self {

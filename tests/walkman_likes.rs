@@ -22,10 +22,10 @@ fn mp3(frames: usize) -> Vec<u8> {
 fn sync(removals: &[&str]) -> Vec<String> {
     let mut config = AppConfig::load_without_detect();
     let shown: HashSet<String> = removals.iter().map(|r| r.to_lowercase()).collect();
-    match confirmed::sync(&mut config, &shown, 0, &mut |_| {}, &mut |_, _, _| {}) {
+    match confirmed::sync(&mut config, &shown, None, 0, &mut |_| {}, &mut |_, _, _| {}) {
         Outcome::Done(logs) => logs,
         Outcome::Stopped(why) => panic!("{why}"),
-        Outcome::NotAsShown(new) => panic!("{:#?}", new.0),
+        Outcome::NotAsShown(new) => panic!("{:#?}", new.preview.logs),
     }
 }
 

@@ -181,7 +181,7 @@ pub(super) fn draw_welcome(frame: &mut Frame, area: Rect, app: &App) {
 mod tests {
     use super::*;
     use crate::tui::draw;
-    use crate::tui::testing::render;
+    use crate::tui::testing::{render, sync_preview};
 
     #[test]
     fn a_first_run_asks_for_the_music_folder() {
@@ -247,7 +247,7 @@ mod tests {
         let config = App::new().config;
         let said = vec!["The library folder is not there".into()];
         for result in [
-            TaskResult::sync_preview(said, config.clone(), report()),
+            sync_preview(said, config.clone(), report()),
             TaskResult::cleanup_preview(Vec::new(), config.clone(), report()),
         ] {
             let app = poll(result);

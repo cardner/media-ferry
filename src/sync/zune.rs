@@ -438,7 +438,7 @@ mod tests {
         let scans = HashMap::from([("zune://test-serial".to_string(), on_zune)]);
         let plan_now = |config: &AppConfig, cat: &Catalog| {
             let mut result = SyncResult::default();
-            let plan = build_library_plan(config, &mut result, &scans, cat, None).unwrap();
+            let plan = build_library_plan(config, None, &mut result, &scans, cat, None).unwrap();
             let mut wanted: Vec<String> = plan
                 .desired_files
                 .iter()
@@ -499,7 +499,7 @@ mod tests {
         let scans = HashMap::from([("zune://test-serial".to_string(), on_zune)]);
         let plan_now = |config: &AppConfig, cat: &Catalog| {
             let mut result = SyncResult::default();
-            let plan = build_library_plan(config, &mut result, &scans, cat, None).unwrap();
+            let plan = build_library_plan(config, None, &mut result, &scans, cat, None).unwrap();
             let jobs: Vec<(String, CopyOp)> = build_copy_jobs(config, &plan, &scans)
                 .into_iter()
                 .map(|j| (j.rel_path.replace('\\', "/"), j.op))

@@ -108,6 +108,8 @@ Every screen is drawn from the same pieces, in `src/ui`, which knows nothing abo
 
 What a yes to a sync, a cleanup or new playlists then does is in `src/sync/confirmed.rs`, without any screen. It scans again first, and removes nothing that the preview did not show.
 
+The preview of a sync is there too (`preview`). On an iPod it reads the playlists first, from Navidrome and AudioMuse as well when they are on in Settings, and plans the music for the iPod as it will be with them (`playlists::SyncPlaylists`). A yes then writes those same playlists, so one that changes on its server in between does not make the sync ask again.
+
 ## What the tests cover
 
 All without live hardware or live servers:

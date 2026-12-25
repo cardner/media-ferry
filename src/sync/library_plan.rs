@@ -12,12 +12,15 @@ use super::result::SyncResult;
 use super::zune::{keep_zune_matched, zune_cost, zune_reconvert};
 use crate::catalog::Catalog;
 use crate::ipod::device::ipod_layout;
-use crate::playlists::{library_playlist_files, playlist_tracks, MANAGED_PLAYLISTS};
+use crate::playlists::{library_playlist_files, playlist_tracks, IpodPlan, MANAGED_PLAYLISTS};
 use crate::storage;
 use crate::util::{clock, format, ProgressFn};
 
+/// `playlists_first` are those an iPod gets before its music, when they are not on it
+/// yet: the plan is for the iPod with them.
 pub fn build_library_plan(
     config: &AppConfig,
+    playlists_first: Option<&IpodPlan>,
     result: &mut SyncResult,
     device_scans: &HashMap<String, DeviceScan>,
     cat: &Catalog,
@@ -217,6 +220,7 @@ pub fn build_library_plan(
             cat,
             &src,
             &playlists,
+            playlists_first,
             &dest_drive,
             budget,
             &mut used,
@@ -572,6 +576,7 @@ fn add_playlist_tracks(
     cat: &Catalog,
     src: &str,
     playlist_dir: &str,
+    playlists_first: Option<&IpodPlan>,
     dest: &str,
     budget: u64,
     used: &mut u64,
@@ -604,7 +609,7 @@ fn add_playlist_tracks(
             MANAGED_PLAYLISTS.contains(&name.to_lowercase().as_str())
                 || left_out.contains(&playlist_stem(&name))
         };
-        refs.extend(device_playlist_refs(&root, &folder, &skip));
+        refs.extend(device_playlist_refs(&root, &folder, playlists_first, &skip));
     }
     if refs.is_empty() {
         return;
@@ -772,6 +777,7 @@ mod tests {
                 &cat,
                 &share.root(),
                 &lists.to_string_lossy(),
+                None,
                 "",
                 0,
                 &mut 0,
