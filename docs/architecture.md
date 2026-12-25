@@ -30,6 +30,7 @@ The first index is slow if every MP3 is hashed end to end, and the dashboard is 
   - Indexing the library and Preview name the folders and say how many of their songs are indexed. A sync does too when a copy failed, as a song in the folder not shown cannot be opened. Renaming or merging them on the server ends it at the next scan.
 - **An empty library is not believed:** when a walk finds no audio at all, the catalog keeps its rows, and no plan is made (`library_problem` in `src/sync/index.rs`, `build_library_plan` in `src/sync/library_plan.rs`), so Sync and Cleanup remove nothing. A drive that is not mounted often leaves an empty folder behind.
 - **Removals are held to the preview:** a run scans again after the yes. If it would remove a file the preview did not list (`unconfirmed_removals`), it stops and shows the new preview.
+- A walk is saved whole or not at all (`src/catalog/refresh.rs`), so the next one finds what a failed one missed.
 - A folder that cannot be listed (a share refusing a request) keeps its catalog rows instead of reading as deleted.
 - **Tags:** besides artist, title, album and track number, the catalog keeps album artist, genre and year (FLAC/Ogg Vorbis comments, MP3 ID3). An older catalog gains the columns on start; `I` fills them in.
 

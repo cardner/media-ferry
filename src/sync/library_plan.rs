@@ -13,6 +13,7 @@ use super::zune::{keep_zune_matched, zune_cost, zune_reconvert};
 use crate::catalog::Catalog;
 use crate::ipod::device::ipod_layout;
 use crate::playlists::{library_playlist_files, playlist_tracks, IpodPlan, MANAGED_PLAYLISTS};
+use crate::selection::{resolve, LibraryPlaylist, Reason, Selection};
 use crate::storage;
 use crate::util::{clock, format, ProgressFn};
 
@@ -27,8 +28,6 @@ pub fn build_library_plan(
     mut progress: Option<ProgressFn<'_>>,
 ) -> Option<LibraryPlan> {
     let _span = crate::trace::span("sync.build_library_plan");
-    let src = config.source_dir();
-    let playlists = config.playlist_dir();
     if let Some(why) = library_problem(config) {
         result.log(why);
         return None;
@@ -36,207 +35,258 @@ pub fn build_library_plan(
     if let Some(cb) = progress.as_mut() {
         cb("Planning: listing albums…", 0, 0);
     }
-    let mut source_artists = resolve_source_folders(&src);
-    let excluded = config.excluded_albums();
-    source_artists.retain(|f| {
-        !excluded
-            .iter()
-            .any(|e| storage::fold_rel(e) == storage::fold_rel(f))
-    });
-    let mut source_files = source_files_from_catalog(cat, &src, &source_artists);
-    if source_artists
-        .iter()
-        .any(|f| source_files.get(f).map(|v| v.is_empty()).unwrap_or(true))
-        && source_files.values().all(|v| v.is_empty())
-    {
-        // empty catalog: walk folders
-        let twins = cat.case_twins(&src);
-        let known = |f: &&String| !twins.iter().any(|t| t.holds(&storage::fold_rel(f)));
-        for folder in source_artists.iter().filter(known) {
-            let tree = storage::walk_files(&storage::join(&src, &[folder]), false);
-            source_files.insert(
-                folder.clone(),
-                tree.into_iter()
-                    .map(|(rel, size, mtime)| FileEntry {
-                        rel_path: storage::join(folder, &[&rel]),
-                        size,
-                        mtime,
-                        content_key: String::new(),
-                    })
-                    .collect(),
-            );
-        }
-    }
-    source_artists.retain(|f| source_files.get(f).is_some_and(|v| !v.is_empty()));
+    let src = config.source_dir();
+    let library = library_music(config, cat, &src);
     // whatever is chosen, a library without music would clear the player
-    if source_artists.is_empty() {
+    if library.is_empty() {
         result.log(no_music(&src));
         return None;
     }
-    let dest_drive = config.dest_drive();
-    let dest_label = if config.dest_is_internal() {
-        "Internal"
-    } else {
-        "SD Card"
-    };
-    // Zune: its free space is the budget, and what is on it costs nothing (it
-    // stores converted files, whose sizes the catalog doesn't know)
-    let held = if config.is_zune() {
-        0
-    } else {
-        device_scans
-            .get(&dest_drive)
-            .map(|s| s.total_size())
-            .unwrap_or(0)
-    };
-    // podcasts have their space first
-    let budget = crate::podcast::sync::music_budget(config, config.dest_budget_bytes(held));
-    let lossless = config.zune_lossless();
-    result.log(format!(
-        "Destination: {dest_label} ({dest_drive}), budget {}",
-        format::human_size(budget)
-    ));
-    let mut used = 0u64;
-    let mut plan = LibraryPlan {
-        source_artists: source_artists.clone(),
-        source_files: source_files.clone(),
-        short_names: config.ipod_short_names(),
-        ..LibraryPlan::default()
-    };
-    let mut folder_sizes: Vec<(String, u64)> = source_artists
-        .iter()
-        .map(|f| {
-            (
-                f.clone(),
-                source_files
-                    .get(f)
-                    .map(|v| v.iter().map(|e| e.size).sum())
-                    .unwrap_or(0),
-            )
-        })
-        .collect();
+
+    let on_player = device_scans.get(&config.dest_drive());
+    let mut planning = Planning::new(config, cat, &src, &library, on_player, result);
+    planning.choose_music();
     if config.is_zune() {
-        let _span = crate::trace::span("sync.zune_cost_folders");
-        let on_zune = device_scans.get(&dest_drive);
-        for (folder, size) in folder_sizes.iter_mut() {
-            *size = source_files
-                .get(folder)
-                .map(|v| {
-                    v.iter()
-                        .map(|e| zune_cost(cat, &src, e, on_zune, lossless))
-                        .sum()
-                })
-                .unwrap_or(0);
-        }
-    }
-    folder_sizes.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
-    let sample = config.sample_bytes();
-    let selection = config.selection();
-    let selecting = !selection.is_default();
-    if selecting {
-        if sample > 0 {
-            result.log("sample_gb is not used while music is chosen for this player");
-        }
-        let on_zune = device_scans.get(&dest_drive);
-        let zune = config.is_zune();
-        let cost = |e: &FileEntry| {
-            if zune {
-                zune_cost(cat, &src, e, on_zune, lossless)
-            } else {
-                e.size
-            }
-        };
-        add_selection(
-            &selection,
-            &source_files,
-            &playlists,
-            &src,
-            config.is_ipod(),
-            budget,
-            &cost,
-            &mut used,
-            &mut plan,
-            result,
-        );
-    } else if sample > 0 {
-        let cap = if budget > 0 {
-            sample.min(budget)
-        } else {
-            sample
-        };
-        add_album_sample(
-            &source_files,
-            cap,
-            config.sample_seed(),
-            &mut used,
-            &mut plan,
-            result,
-        );
-    }
-    if config.is_zune() && !selecting {
-        // on the Zune already, so they cost nothing (`zune_cost`)
-        keep_zune_matched(config, cat, &source_files, &mut plan, result);
-    }
-    for (folder, size) in folder_sizes
-        .into_iter()
-        .filter(|_| sample == 0 && !selecting)
-    {
-        if used + size > budget && budget > 0 {
-            result.artists_skipped += 1;
-            result.log(format!(
-                "Skipping {folder}: {} exceeds remaining {dest_label} capacity.",
-                format::human_size(size)
-            ));
-            continue;
-        }
-        used += size;
-        plan.assignments.insert(folder.clone(), dest_drive.clone());
-        if config.dest_is_internal() {
-            result.artists_internal += 1;
-        } else {
-            result.artists_sd += 1;
-        }
-        result.log(format!(
-            "{folder} -> {dest_label} ({})",
-            format::human_size(size)
-        ));
-        if let Some(files) = source_files.get(&folder) {
-            for e in files {
-                plan.desired_files.insert(e.rel_path.clone());
-            }
-        }
-    }
-    if config.is_zune() {
-        let room = if budget > 0 {
-            budget.saturating_sub(used)
-        } else {
-            u64::MAX
-        };
-        plan.reconvert = zune_reconvert(config, cat, &src, &plan, room, result);
+        planning.convert_again();
     }
     if config.is_ipod() {
-        add_playlist_tracks(
-            &selection,
+        planning.add_playlist_tracks(playlists_first);
+    }
+    let planned = planning.planned();
+    planning.match_library_playlists(&planned, progress);
+    let Planning {
+        selection,
+        mut plan,
+        result,
+        ..
+    } = planning;
+    if !config.is_ipod() {
+        add_remote_playlists(&selection, &src, &planned, &mut plan, result);
+    }
+    Some(plan)
+}
+
+/// The library's music by its top folders, without those left out in Settings
+/// and those with no music in them. From the catalog, or when that has nothing
+/// yet, from the disk.
+fn library_music(config: &AppConfig, cat: &Catalog, src: &str) -> HashMap<String, Vec<FileEntry>> {
+    let excluded: HashSet<String> = (config.excluded_albums().iter())
+        .map(|e| storage::fold_rel(e))
+        .collect();
+    let mut folders = resolve_source_folders(src);
+    folders.retain(|f| !excluded.contains(&storage::fold_rel(f)));
+    let mut music = source_files_from_catalog(cat, src, &folders);
+    if music.values().all(|files| files.is_empty()) {
+        let twins = cat.case_twins(src);
+        let known = |f: &&String| !twins.iter().any(|t| t.holds(&storage::fold_rel(f)));
+        for folder in folders.iter().filter(known) {
+            let tree = storage::walk_files(&storage::join(src, &[folder]), false);
+            let entry = |(rel, size, mtime): (String, u64, f64)| FileEntry {
+                rel_path: storage::join(folder, &[&rel]),
+                size,
+                mtime,
+                content_key: String::new(),
+            };
+            music.insert(folder.clone(), tree.into_iter().map(entry).collect());
+        }
+    }
+    music.retain(|_, files| !files.is_empty());
+    music
+}
+
+/// A plan while it is made: each step adds music while there is room.
+struct Planning<'a> {
+    config: &'a AppConfig,
+    cat: &'a Catalog,
+    src: &'a str,
+    /// The library's music, by its top folders.
+    library: &'a HashMap<String, Vec<FileEntry>>,
+    selection: Selection,
+    /// Where the music goes: the drive, and what to call it.
+    dest: String,
+    dest_label: &'static str,
+    on_player: Option<&'a DeviceScan>,
+    /// On a Zune, whether it gets lossless music as WMA Lossless.
+    zune_lossless: Option<bool>,
+    /// The room for music in bytes. 0: no limit.
+    budget: u64,
+    used: u64,
+    plan: LibraryPlan,
+    result: &'a mut SyncResult,
+}
+
+impl<'a> Planning<'a> {
+    fn new(
+        config: &'a AppConfig,
+        cat: &'a Catalog,
+        src: &'a str,
+        library: &'a HashMap<String, Vec<FileEntry>>,
+        on_player: Option<&'a DeviceScan>,
+        result: &'a mut SyncResult,
+    ) -> Self {
+        let dest = config.dest_drive();
+        let dest_label = if config.dest_is_internal() {
+            "Internal"
+        } else {
+            "SD Card"
+        };
+        // Zune: its free space is the budget, and what is on it costs nothing (it
+        // stores converted files, whose sizes the catalog doesn't know)
+        let held = match on_player {
+            Some(scan) if !config.is_zune() => scan.total_size(),
+            _ => 0,
+        };
+        // podcasts have their space first
+        let budget = crate::podcast::sync::music_budget(config, config.dest_budget_bytes(held));
+        result.log(format!(
+            "Destination: {dest_label} ({dest}), budget {}",
+            format::human_size(budget)
+        ));
+        Self {
+            config,
             cat,
-            &src,
-            &playlists,
-            playlists_first,
-            &dest_drive,
+            src,
+            library,
+            selection: config.selection(),
+            dest,
+            dest_label,
+            on_player,
+            zune_lossless: config.is_zune().then(|| config.zune_lossless()),
             budget,
-            &mut used,
-            &mut plan,
+            used: 0,
+            plan: LibraryPlan {
+                source_artists: library.keys().cloned().collect(),
+                source_files: library.clone(),
+                short_names: config.ipod_short_names(),
+                ..LibraryPlan::default()
+            },
             result,
+        }
+    }
+
+    /// What a file takes on the player (a Zune's converted files are smaller).
+    fn cost(&self, file: &FileEntry) -> u64 {
+        match self.zune_lossless {
+            Some(lossless) => zune_cost(self.cat, self.src, file, self.on_player, lossless),
+            None => file.size,
+        }
+    }
+
+    fn fits(&self, size: u64) -> bool {
+        self.budget == 0 || self.used + size <= self.budget
+    }
+
+    /// The files planned so far (folded rels).
+    fn planned(&self) -> HashSet<String> {
+        let files = self.plan.desired_files.iter();
+        files.map(|d| storage::fold_rel(d)).collect()
+    }
+
+    /// The music chosen for this player, else a sample of the library, else
+    /// all of it.
+    fn choose_music(&mut self) {
+        let sample = self.config.sample_bytes();
+        if !self.selection.is_default() {
+            if sample > 0 {
+                self.result
+                    .log("sample_gb is not used while music is chosen for this player");
+            }
+            self.add_selection();
+            return;
+        }
+        if sample > 0 {
+            let cap = match self.budget {
+                0 => sample,
+                budget => sample.min(budget),
+            };
+            add_album_sample(
+                self.library,
+                cap,
+                self.config.sample_seed(),
+                &mut self.used,
+                &mut self.plan,
+                self.result,
+            );
+        }
+        if self.config.is_zune() {
+            // on the Zune already, so they cost nothing (`zune_cost`)
+            keep_zune_matched(
+                self.config,
+                self.cat,
+                self.library,
+                &mut self.plan,
+                self.result,
+            );
+        }
+        if sample == 0 {
+            self.add_whole_library();
+        }
+    }
+
+    /// The library by its top folders (artists), each whole or not at all.
+    fn add_whole_library(&mut self) {
+        let _span = crate::trace::span("sync.add_whole_library");
+        let mut folders: Vec<(&String, &Vec<FileEntry>)> = self.library.iter().collect();
+        folders.sort_by_cached_key(|(folder, _)| folder.to_ascii_lowercase());
+        let label = self.dest_label;
+        for (folder, files) in folders {
+            let size: u64 = files.iter().map(|e| self.cost(e)).sum();
+            if !self.fits(size) {
+                self.result.artists_skipped += 1;
+                self.result.log(format!(
+                    "Skipping {folder}: {} exceeds remaining {label} capacity.",
+                    format::human_size(size)
+                ));
+                continue;
+            }
+            self.used += size;
+            self.plan
+                .assignments
+                .insert(folder.clone(), self.dest.clone());
+            if self.config.dest_is_internal() {
+                self.result.artists_internal += 1;
+            } else {
+                self.result.artists_sd += 1;
+            }
+            self.result.log(format!(
+                "{folder} -> {label} ({})",
+                format::human_size(size)
+            ));
+            let rels = files.iter().map(|e| e.rel_path.clone());
+            self.plan.desired_files.extend(rels);
+        }
+    }
+
+    /// Zune: what is on it in the other format than it is set to now.
+    fn convert_again(&mut self) {
+        let room = match self.budget {
+            0 => u64::MAX,
+            budget => budget.saturating_sub(self.used),
+        };
+        self.plan.reconvert = zune_reconvert(
+            self.config,
+            self.cat,
+            self.src,
+            &self.plan,
+            room,
+            self.result,
         );
     }
-    let desired_fold: HashSet<String> = plan
-        .desired_files
-        .iter()
-        .map(|d| storage::fold_rel(d))
-        .collect();
-    if Path::new(&playlists).is_dir() {
+
+    /// The library playlists chosen for the player, with the songs `planned`
+    /// for it (folded rels).
+    fn match_library_playlists(
+        &mut self,
+        planned: &HashSet<String>,
+        mut progress: Option<ProgressFn<'_>>,
+    ) {
+        let dir = self.config.playlist_dir();
+        if !Path::new(&dir).is_dir() {
+            return;
+        }
         // an empty folder may be a drive that is not mounted: forget nothing
-        plan.library_playlists_read = !library_playlist_files(&playlists).is_empty();
-        let playlist_files: Vec<_> = fs::read_dir(&playlists)
+        self.plan.library_playlists_read = !library_playlist_files(&dir).is_empty();
+        let lists: Vec<_> = fs::read_dir(&dir)
             .ok()
             .into_iter()
             .flatten()
@@ -246,46 +296,261 @@ pub fn build_library_plan(
                 let lower = name.to_string_lossy().to_ascii_lowercase();
                 storage::is_playlist(&lower)
                     && !MANAGED_PLAYLISTS.contains(&lower.as_str())
-                    && selection.wants_library_playlist(&name.to_string_lossy())
+                    && self
+                        .selection
+                        .wants_library_playlist(&name.to_string_lossy())
             })
             .collect();
-        let total = playlist_files.len() as u64;
-        if let Some(cb) = progress.as_mut() {
-            cb("Planning: matching playlists", 0, total.max(1));
-        }
-        for (index, entry) in playlist_files.iter().enumerate() {
+        let total = lists.len() as u64;
+        let mut show = |done: u64| {
             if let Some(cb) = progress.as_mut() {
-                if index == 0 || (index + 1) % 8 == 0 || index + 1 == playlist_files.len() {
-                    cb(
-                        "Planning: matching playlists",
-                        (index + 1) as u64,
-                        total.max(1),
-                    );
-                }
+                cb("Planning: matching playlists", done, total.max(1));
             }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let tracks = playlist_tracks(&entry.path(), &src);
-            let kept: Vec<String> = tracks
-                .into_iter()
-                .filter(|t| desired_fold.contains(&storage::fold_rel(t)))
-                .collect();
-            if kept.is_empty() {
+        };
+        show(0);
+        for (done, entry) in (1..).zip(&lists) {
+            if done == 1 || done % 8 == 0 || done == total {
+                show(done);
+            }
+            let mut tracks = playlist_tracks(&entry.path(), self.src);
+            tracks.retain(|t| planned.contains(&storage::fold_rel(t)));
+            if tracks.is_empty() {
                 continue;
             }
-            plan.playlist.insert(name.clone(), kept);
-            plan.playlist_drive.insert(name, dest_drive.clone());
+            let name = entry.file_name().to_string_lossy().into_owned();
+            self.plan
+                .playlist_drive
+                .insert(name.clone(), self.dest.clone());
+            self.plan.playlist.insert(name, tracks);
         }
     }
-    if !config.is_ipod() {
-        add_remote_playlists(&selection, &src, &desired_fold, &mut plan, result);
+
+    /// The music chosen for this player (`selection` in its profile), most specific
+    /// choices first so a budget cuts whole-artist choices before single tracks.
+    fn add_selection(&mut self) {
+        let _span = crate::trace::span("sync.add_selection");
+        let (sel, src, ipod) = (&self.selection, self.src, self.config.is_ipod());
+        let library: Vec<FileEntry> = self.library.values().flatten().cloned().collect();
+        let playlist_dir = self.config.playlist_dir();
+        let mut lists: Vec<LibraryPlaylist> = if Path::new(&playlist_dir).is_dir() {
+            library_playlist_files(&playlist_dir)
+                .into_iter()
+                .map(|f| LibraryPlaylist {
+                    name: f
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    tracks: playlist_tracks(&f, src),
+                    ..LibraryPlaylist::default()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        lists.extend(crate::playlists::RemoteCache::load_matched(src).resolver_lists());
+        let mut liked: HashSet<String> = HashSet::new();
+        if sel.likes {
+            let index = crate::likes::LibraryIndex::from_catalog(src);
+            let state = crate::likes::State::load(&crate::paths::likes_state_path());
+            let tracks = index.liked_tracks(&state);
+            self.result.log(format!(
+                "Liked songs: {} of {} found in the library",
+                tracks.len(),
+                state.liked.len()
+            ));
+            liked.extend(tracks.iter().map(|t| storage::fold_rel(t)));
+            lists.push(LibraryPlaylist {
+                origin: crate::selection::LIKES.into(),
+                name: "Liked Songs".into(),
+                tracks,
+                ..LibraryPlaylist::default()
+            });
+        }
+        let resolved = resolve(sel, &library, &lists);
+        let (mut files, mut bytes) = (0usize, 0u64);
+        let mut cut: Vec<(String, usize)> = Vec::new();
+        for (entry, reason) in resolved.files {
+            let size = self.cost(&entry);
+            if !self.fits(size) {
+                let label = reason.describe();
+                match cut.iter_mut().find(|(l, _)| *l == label) {
+                    Some((_, n)) => *n += 1,
+                    None => cut.push((label, 1)),
+                }
+                continue;
+            }
+            self.used += size;
+            bytes += size;
+            files += 1;
+            if reason != Reason::Library {
+                self.plan
+                    .why
+                    .insert(storage::fold_rel(&entry.rel_path), reason.describe());
+            }
+            if ipod && liked.contains(&storage::fold_rel(&entry.rel_path)) {
+                // the iPod's Liked Songs names it: a likes apply copies it at once
+                let device = self.plan.device_rel(&entry.rel_path);
+                self.plan.playlist_refs.insert(storage::fold_rel(&device));
+            }
+            self.plan.desired_files.insert(entry.rel_path.clone());
+            self.plan.extra_files.push(entry);
+        }
+        self.result.log(format!(
+            "Music on this player: {} — {files} file(s), {}",
+            sel.summary(),
+            format::human_size(bytes)
+        ));
+        for (rule, n) in &resolved.counts {
+            if *n > 0 {
+                self.result
+                    .log(format!("  + {}: {n} file(s)", rule.describe()));
+            }
+        }
+        for rule in &resolved.unresolved {
+            self.result.log(format!(
+                "  ! {}: matches nothing in the library (moved or deleted?)",
+                rule.describe()
+            ));
+        }
+        for rule in &resolved.deferred {
+            self.result.log(format!(
+                "  ~ {}: nothing cached from that source yet — press p in Choose music{}",
+                rule.describe(),
+                if ipod {
+                    " (the iPod's playlist step still writes it when it reads the source)"
+                } else {
+                    ""
+                }
+            ));
+        }
+        for (label, n) in &cut {
+            self.result.artists_skipped += 1;
+            self.result
+                .log(format!("  over budget: {n} file(s) from {label} left out"));
+        }
     }
-    Some(plan)
+
+    /// iPod: the library tracks that playlists will reference on the device (the
+    /// library playlists, `/Playlists`, and playlists in the music folder such as
+    /// AudioMuse mixes) join the plan even when their folder was excluded or did
+    /// not fit, so no playlist points at a missing file. Not Liked Songs: the likes
+    /// sync writes it unasked, so liked tracks go on only when something else
+    /// chooses them or the selection's `likes` is on (`add_selection`).
+    fn add_playlist_tracks(&mut self, playlists_first: Option<&IpodPlan>) {
+        let playlist_dir = self.config.playlist_dir();
+        let mut refs: Vec<String> = Vec::new();
+        // library playlists left out of this player's selection, by name: their
+        // tracks are not pulled in, and their old copy on the iPod is removed
+        let mut left_out: HashSet<String> = HashSet::new();
+        if Path::new(&playlist_dir).is_dir() {
+            for file in library_playlist_files(&playlist_dir) {
+                let name = file
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if self.selection.wants_library_playlist(&name) {
+                    refs.extend(playlist_tracks(&file, self.src));
+                } else {
+                    left_out.insert(playlist_stem(&name));
+                }
+            }
+        }
+        if let Some((root, folder)) = ipod_layout(&self.dest) {
+            let skip = |file: &Path| {
+                let name = file
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                MANAGED_PLAYLISTS.contains(&name.to_lowercase().as_str())
+                    || left_out.contains(&playlist_stem(&name))
+            };
+            refs.extend(device_playlist_refs(&root, &folder, playlists_first, &skip));
+        }
+        if refs.is_empty() {
+            return;
+        }
+        let twins = self.cat.case_twins(self.src);
+        // library files by path, and by the short name they get on an iPod
+        let all: Vec<FileEntry> =
+            source_files_from_catalog(self.cat, self.src, &resolve_source_folders(self.src))
+                .into_values()
+                .flatten()
+                .collect();
+        let by_fold: HashMap<String, &FileEntry> = all
+            .iter()
+            .map(|e| (storage::fold_rel(&e.rel_path), e))
+            .collect();
+        let by_short: HashMap<String, &FileEntry> = if self.plan.short_names {
+            all.iter()
+                .map(|e| (storage::fold_rel(&self.plan.device_rel(&e.rel_path)), e))
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        let desired = self.planned();
+        let mut seen = HashSet::new();
+        let (mut added, mut absent, mut over) = (0usize, 0usize, 0usize);
+        for r in &refs {
+            let key = storage::fold_rel(r);
+            let entry = by_fold
+                .get(&key)
+                .or_else(|| by_short.get(&key))
+                .map(|e| (*e).clone())
+                .or_else(|| {
+                    // whether the disk has it now is chance in one of two twins
+                    let known = !twins.iter().any(|t| t.holds(&key));
+                    known.then(|| source_entry(self.src, r)).flatten()
+                });
+            // the path a playlist will name on the device
+            let device = match &entry {
+                Some(e) => self.plan.device_rel(&e.rel_path),
+                None if self.plan.short_names && !crate::ipod::is_short_layout(r) => {
+                    crate::ipod::short_path(r)
+                }
+                None => r.clone(),
+            };
+            self.plan.playlist_refs.insert(storage::fold_rel(&device));
+            if !seen.insert(key) {
+                continue;
+            }
+            let Some(entry) = entry else {
+                absent += 1;
+                continue;
+            };
+            if desired.contains(&storage::fold_rel(&entry.rel_path)) {
+                continue;
+            }
+            if !self.fits(entry.size) {
+                over += 1;
+                continue;
+            }
+            self.used += entry.size;
+            self.plan.desired_files.insert(entry.rel_path.clone());
+            self.plan.extra_files.push(entry);
+            added += 1;
+        }
+        if added > 0 {
+            self.result.log(format!(
+                "Playlists: {added} track(s) from outside the synced folders"
+            ));
+        }
+        if over > 0 {
+            self.result.log(format!(
+                "Playlists: {over} track(s) skipped, over the iPod's budget"
+            ));
+        }
+        if absent > 0 {
+            self.result.log(format!(
+                "Playlists: {absent} track(s) are not in the library (kept as they are)"
+            ));
+        }
+    }
 }
 
 /// Walkman: the Navidrome playlists its selection chose, from the playlist
 /// cache, with only the tracks this sync puts on the player.
 fn add_remote_playlists(
-    selection: &crate::selection::Selection,
+    selection: &Selection,
     src: &str,
     desired_fold: &HashSet<String>,
     plan: &mut LibraryPlan,
@@ -439,121 +704,6 @@ fn add_album_sample(
     ));
 }
 
-/// The music chosen for this player (`selection` in its profile), most specific
-/// choices first so a budget cuts whole-artist choices before single tracks.
-#[allow(clippy::too_many_arguments)]
-fn add_selection(
-    sel: &crate::selection::Selection,
-    source_files: &HashMap<String, Vec<FileEntry>>,
-    playlist_dir: &str,
-    src: &str,
-    ipod: bool,
-    budget: u64,
-    // what a file takes on the player (a Zune's converted files are smaller)
-    cost: &dyn Fn(&FileEntry) -> u64,
-    used: &mut u64,
-    plan: &mut LibraryPlan,
-    result: &mut SyncResult,
-) {
-    let _span = crate::trace::span("sync.add_selection");
-    use crate::selection::{resolve, LibraryPlaylist, Reason};
-    let library: Vec<FileEntry> = source_files.values().flatten().cloned().collect();
-    let lists: Vec<LibraryPlaylist> = if Path::new(playlist_dir).is_dir() {
-        library_playlist_files(playlist_dir)
-            .into_iter()
-            .map(|f| LibraryPlaylist {
-                name: f
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                tracks: playlist_tracks(&f, src),
-                ..LibraryPlaylist::default()
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let mut lists = lists;
-    lists.extend(crate::playlists::RemoteCache::load_matched(src).resolver_lists());
-    let mut liked: HashSet<String> = HashSet::new();
-    if sel.likes {
-        let index = crate::likes::LibraryIndex::from_catalog(src);
-        let state = crate::likes::State::load(&crate::paths::likes_state_path());
-        let tracks = index.liked_tracks(&state);
-        result.log(format!(
-            "Liked songs: {} of {} found in the library",
-            tracks.len(),
-            state.liked.len()
-        ));
-        liked.extend(tracks.iter().map(|t| storage::fold_rel(t)));
-        lists.push(LibraryPlaylist {
-            origin: crate::selection::LIKES.into(),
-            name: "Liked Songs".into(),
-            tracks,
-            ..LibraryPlaylist::default()
-        });
-    }
-    let resolved = resolve(sel, &library, &lists);
-    let (mut files, mut bytes) = (0usize, 0u64);
-    let mut cut: Vec<(String, usize)> = Vec::new();
-    for (entry, reason) in resolved.files {
-        let size = cost(&entry);
-        if budget > 0 && *used + size > budget {
-            let label = reason.describe();
-            match cut.iter_mut().find(|(l, _)| *l == label) {
-                Some((_, n)) => *n += 1,
-                None => cut.push((label, 1)),
-            }
-            continue;
-        }
-        *used += size;
-        bytes += size;
-        files += 1;
-        if reason != Reason::Library {
-            plan.why
-                .insert(storage::fold_rel(&entry.rel_path), reason.describe());
-        }
-        if ipod && liked.contains(&storage::fold_rel(&entry.rel_path)) {
-            // the iPod's Liked Songs names it: a likes apply copies it at once
-            let device = plan.device_rel(&entry.rel_path);
-            plan.playlist_refs.insert(storage::fold_rel(&device));
-        }
-        plan.desired_files.insert(entry.rel_path.clone());
-        plan.extra_files.push(entry);
-    }
-    result.log(format!(
-        "Music on this player: {} — {files} file(s), {}",
-        sel.summary(),
-        format::human_size(bytes)
-    ));
-    for (rule, n) in &resolved.counts {
-        if *n > 0 {
-            result.log(format!("  + {}: {n} file(s)", rule.describe()));
-        }
-    }
-    for rule in &resolved.unresolved {
-        result.log(format!(
-            "  ! {}: matches nothing in the library (moved or deleted?)",
-            rule.describe()
-        ));
-    }
-    for rule in &resolved.deferred {
-        result.log(format!(
-            "  ~ {}: nothing cached from that source yet — press p in Choose music{}",
-            rule.describe(),
-            if ipod {
-                " (the iPod's playlist step still writes it when it reads the source)"
-            } else {
-                ""
-            }
-        ));
-    }
-    for (label, n) in &cut {
-        result.artists_skipped += 1;
-        result.log(format!("  over budget: {n} file(s) from {label} left out"));
-    }
-}
-
 /// A playlist file name without its extension, case folded.
 fn playlist_stem(name: &str) -> String {
     let lower = name.to_lowercase();
@@ -562,136 +712,6 @@ fn playlist_stem(name: &str) -> String {
         .or_else(|| lower.strip_suffix(".m3u"))
         .unwrap_or(&lower)
         .to_string()
-}
-
-/// iPod: the library tracks that playlists will reference on the device (the
-/// library playlists, `/Playlists`, and playlists in the music folder such as
-/// AudioMuse mixes) join the plan even when their folder was excluded or did
-/// not fit, so no playlist points at a missing file. Not Liked Songs: the likes
-/// sync writes it unasked, so liked tracks go on only when something else
-/// chooses them or the selection's `likes` is on (`add_selection`).
-#[allow(clippy::too_many_arguments)]
-fn add_playlist_tracks(
-    selection: &crate::selection::Selection,
-    cat: &Catalog,
-    src: &str,
-    playlist_dir: &str,
-    playlists_first: Option<&IpodPlan>,
-    dest: &str,
-    budget: u64,
-    used: &mut u64,
-    plan: &mut LibraryPlan,
-    result: &mut SyncResult,
-) {
-    let mut refs: Vec<String> = Vec::new();
-    // library playlists left out of this player's selection, by name: their
-    // tracks are not pulled in, and their old copy on the iPod is removed
-    let mut left_out: HashSet<String> = HashSet::new();
-    if Path::new(playlist_dir).is_dir() {
-        for file in library_playlist_files(playlist_dir) {
-            let name = file
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            if selection.wants_library_playlist(&name) {
-                refs.extend(playlist_tracks(&file, src));
-            } else {
-                left_out.insert(playlist_stem(&name));
-            }
-        }
-    }
-    if let Some((root, folder)) = ipod_layout(dest) {
-        let skip = |file: &Path| {
-            let name = file
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            MANAGED_PLAYLISTS.contains(&name.to_lowercase().as_str())
-                || left_out.contains(&playlist_stem(&name))
-        };
-        refs.extend(device_playlist_refs(&root, &folder, playlists_first, &skip));
-    }
-    if refs.is_empty() {
-        return;
-    }
-    let twins = cat.case_twins(src);
-    // library files by path, and by the short name they get on an iPod
-    let all: Vec<FileEntry> = source_files_from_catalog(cat, src, &resolve_source_folders(src))
-        .into_values()
-        .flatten()
-        .collect();
-    let by_fold: HashMap<String, &FileEntry> = all
-        .iter()
-        .map(|e| (storage::fold_rel(&e.rel_path), e))
-        .collect();
-    let by_short: HashMap<String, &FileEntry> = if plan.short_names {
-        all.iter()
-            .map(|e| (storage::fold_rel(&plan.device_rel(&e.rel_path)), e))
-            .collect()
-    } else {
-        HashMap::new()
-    };
-    let desired: HashSet<String> = plan
-        .desired_files
-        .iter()
-        .map(|d| storage::fold_rel(d))
-        .collect();
-    let mut seen = HashSet::new();
-    let (mut added, mut absent, mut over) = (0usize, 0usize, 0usize);
-    for r in &refs {
-        let key = storage::fold_rel(r);
-        let entry = by_fold
-            .get(&key)
-            .or_else(|| by_short.get(&key))
-            .map(|e| (*e).clone())
-            .or_else(|| {
-                // whether the disk has it now is chance in one of two twins
-                let known = !twins.iter().any(|t| t.holds(&key));
-                known.then(|| source_entry(src, r)).flatten()
-            });
-        // the path a playlist will name on the device
-        let device = match &entry {
-            Some(e) => plan.device_rel(&e.rel_path),
-            None if plan.short_names && !crate::ipod::is_short_layout(r) => {
-                crate::ipod::short_path(r)
-            }
-            None => r.clone(),
-        };
-        plan.playlist_refs.insert(storage::fold_rel(&device));
-        if !seen.insert(key) {
-            continue;
-        }
-        let Some(entry) = entry else {
-            absent += 1;
-            continue;
-        };
-        if desired.contains(&storage::fold_rel(&entry.rel_path)) {
-            continue;
-        }
-        if budget > 0 && *used + entry.size > budget {
-            over += 1;
-            continue;
-        }
-        *used += entry.size;
-        plan.desired_files.insert(entry.rel_path.clone());
-        plan.extra_files.push(entry);
-        added += 1;
-    }
-    if added > 0 {
-        result.log(format!(
-            "Playlists: {added} track(s) from outside the synced folders"
-        ));
-    }
-    if over > 0 {
-        result.log(format!(
-            "Playlists: {over} track(s) skipped, over the iPod's budget"
-        ));
-    }
-    if absent > 0 {
-        result.log(format!(
-            "Playlists: {absent} track(s) are not in the library (kept as they are)"
-        ));
-    }
 }
 
 /// A library file found on disk (the catalog has not indexed it yet).
@@ -761,30 +781,29 @@ mod tests {
             "Mae/Morning/1.flac\nOther/Album/1.flac\n",
         )
         .unwrap();
-        let mut selection = crate::selection::Selection::default();
-        selection.include = vec![crate::selection::Rule::Playlist {
-            playlist: "library".into(),
-            name: "Mix".into(),
-            id: String::new(),
-        }];
+        let mut config = AppConfig {
+            settings: Default::default(),
+            credentials: Default::default(),
+            new_walkman: String::new(),
+            detected: Vec::new(),
+        };
+        config.settings.playlist_dir = lists.to_string_lossy().into_owned();
         let mut cat = Catalog::open(Some(&share.path("cat.sqlite"))).unwrap();
         cat.refresh_source(&share.root(), RefreshOpts::default(), None);
         for shown in ["one", "two"] {
             share.show(shown);
-            let mut plan = LibraryPlan::default();
-            add_playlist_tracks(
-                &selection,
-                &cat,
-                &share.root(),
-                &lists.to_string_lossy(),
-                None,
-                "",
-                0,
-                &mut 0,
-                &mut plan,
-                &mut SyncResult::default(),
-            );
-            let added: Vec<_> = plan.extra_files.iter().map(|e| &e.rel_path).collect();
+            let (src, mut result) = (share.root(), SyncResult::default());
+            let library = HashMap::new();
+            let mut planning = Planning::new(&config, &cat, &src, &library, None, &mut result);
+            planning.selection.include = vec![crate::selection::Rule::Playlist {
+                playlist: "library".into(),
+                name: "Mix".into(),
+                id: String::new(),
+            }];
+            planning.budget = 0;
+            planning.add_playlist_tracks(None);
+            let added = planning.plan.extra_files.iter().map(|e| &e.rel_path);
+            let added: Vec<_> = added.collect();
             assert_eq!(added, ["Other/Album/1.flac"], "{shown}");
         }
     }
