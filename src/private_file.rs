@@ -2,12 +2,16 @@
 
 use std::io::Write;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 /// Replaces `path` with `bytes` in one step, so a crash leaves the old file
 /// or the new one. The file is `0600` from the moment it exists, and folders
 /// made for it (and the app's own folder) are `0700`. Windows keeps the
 /// per-user rights of the folder.
 pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    // one at a time: two saves of a file would share its temporary one
+    static SAVING: Mutex<()> = Mutex::new(());
+    let _saving = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
     // a link (say, to a synced folder) stays one: its target is replaced
     let target = std::fs::canonicalize(path);
     let path = target.as_deref().unwrap_or(path);
@@ -124,6 +128,18 @@ mod tests {
         // the temporary file itself, before it is renamed
         write_new(&left, b"x").unwrap();
         assert_eq!(mode(&left), 0o600);
+    }
+
+    #[test]
+    fn saves_of_one_file_at_once_all_work() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.json");
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| (0..20).for_each(|_| write(&path, b"whole").unwrap()));
+            }
+        });
+        assert_eq!(std::fs::read(&path).unwrap(), b"whole");
     }
 
     #[test]
