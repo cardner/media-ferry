@@ -948,7 +948,8 @@ fn send_to_zune(
     let report = t.scan();
     let plan = report.plan.as_ref().unwrap();
     let jobs = build_copy_jobs(&t.config, plan, &report.device_scans);
-    let work = zune_work("zune://today", &report, &jobs);
+    let mut work = zune_work("zune://today", &report, &jobs);
+    work.library = t.config.library();
     for (old, _) in &work.moves {
         let taken_off = work.removals.iter().any(|r| r.eq_ignore_ascii_case(old));
         assert!(!taken_off, "{old} is moved, not removed");
@@ -1316,4 +1317,194 @@ fn liked_songs_go_on_an_ipod_only_when_chosen() {
     t.config.settings.active_profile_mut().selection =
         serde_json::from_value(json!({ "mode": "chosen", "include": [artist("Keep")] })).unwrap();
     assert_eq!(t.preview(), "remove Gone/Album/1.mp3\n");
+}
+
+/// A library of two folders: `library` and `more`.
+fn two_folders(name: &str, music: &str, profile: Value) -> Trial {
+    let mut t = Trial::new(name, music, profile);
+    t.first_library();
+    t.put("more/Keep/Second/1.mp3", song("Keep/Second/1.mp3", 401));
+    t.put("more/Other/Album/1.mp3", song("Other/Album/1.mp3", 402));
+    let more = t.at("more").to_string_lossy().into_owned();
+    // by an absolute path in one folder, and one inside the library
+    t.playlist(
+        "Mix.m3u8",
+        &["Gone/Album/1.mp3", &format!("{more}/Other/Album/1.mp3")],
+    );
+    t.config.settings.extra_source_dirs = vec![more];
+    t
+}
+
+const BOTH: &str = "\
+Gone/Album/1.mp3
+Keep/Album/1.mp3
+Keep/Album/2.mp3
+Keep/Album/3.mp3
+Keep/Second/1.mp3
+Moves/Old Name/1.mp3
+Other/Album/1.mp3
+";
+
+fn songs_on(t: &Trial) -> String {
+    let mut out = String::new();
+    for line in t.on_player().lines().filter(|l| l.ends_with(".mp3")) {
+        out += line.trim_start_matches("MUSIC/");
+        out.push('\n');
+    }
+    out
+}
+
+#[test]
+fn two_folders_are_one_library() {
+    let mut t = two_folders("two-one", "MUSIC", with_playlists("cinder"));
+    t.index();
+    let first = t.preview();
+    assert!(
+        first.contains("playlist Mix.m3u8: Gone/Album/1.mp3, Other/Album/1.mp3\n"),
+        "{first}"
+    );
+    let Outcome::Done(logs) = t.confirm() else {
+        panic!("the sync did not run")
+    };
+    assert!(!logs.iter().any(|l| l.contains("fail")), "{logs:#?}");
+    assert_eq!(songs_on(&t), BOTH);
+    for (on_player, from) in [
+        ("Keep/Album/1.mp3", "library"),
+        ("Keep/Second/1.mp3", "more"),
+        ("Other/Album/1.mp3", "more"),
+    ] {
+        let read = |rel: String| fs::read(t.at(&rel)).unwrap();
+        assert!(
+            read(format!("player/MUSIC/{on_player}")) == read(format!("{from}/{on_player}")),
+            "{on_player}"
+        );
+    }
+    let again = t.preview();
+    assert!(again.lines().all(|l| l.starts_with("playlist ")), "{again}");
+
+    // an artist chosen is the artist in both
+    let chosen = json!({ "mode": "chosen", "include": [{ "artist": "Keep" }] });
+    t.config.settings.active_profile_mut().selection = serde_json::from_value(chosen).unwrap();
+    let plan = t.preview();
+    assert!(!plan.contains("remove Keep/"), "{plan}");
+    assert!(plan.contains("remove Other/Album/1.mp3"), "{plan}");
+}
+
+/// The songs of the folder that is away are not deleted ones.
+#[test]
+fn neither_folder_may_be_away() {
+    let mut t = two_folders("two-away", "MUSIC", with_playlists("cinder"));
+    t.index();
+    assert!(matches!(t.confirm(), Outcome::Done(_)));
+    assert_eq!(songs_on(&t), BOTH);
+    for folder in ["library", "more"] {
+        let away = t.at("away");
+        let stays = |t: &mut Trial, why: &str| {
+            let preview = t.look();
+            assert!(preview.report.plan.is_none(), "{folder} {why}");
+            assert!(preview.report.stale_files.is_empty(), "{folder} {why}");
+            assert!(
+                matches!(t.say_yes(preview), Outcome::Stopped(_)),
+                "{folder} {why}"
+            );
+            cleanup_stale(&t.config, &t.scan(), false, &mut |_, _, _| {});
+            assert_eq!(songs_on(t), BOTH, "{folder} {why}");
+        };
+        fs::rename(t.at(folder), &away).unwrap();
+        stays(&mut t, "missing");
+        fs::create_dir(t.at(folder)).unwrap();
+        stays(&mut t, "an empty mount point");
+        fs::create_dir_all(t.at(folder).join("Keep/Album")).unwrap();
+        fs::remove_dir_all(t.at(folder)).unwrap();
+        fs::rename(&away, t.at(folder)).unwrap();
+        let back = t.preview();
+        assert!(back.lines().all(|l| l.starts_with("playlist ")), "{back}");
+    }
+    // never indexed, and with nothing in it: no part of the plan goes ahead
+    t.config.settings.extra_source_dirs = vec![t.at("hollow").to_string_lossy().into_owned()];
+    fs::create_dir_all(t.at("hollow/Artist/Album")).unwrap();
+    assert!(t.preview().starts_with("no plan: "));
+}
+
+#[test]
+fn a_folder_is_added_and_taken_out() {
+    let mut t = two_folders("two-changed", "MUSIC", with_playlists("cinder"));
+    let more = std::mem::take(&mut t.config.settings.extra_source_dirs);
+    t.index();
+    assert!(matches!(t.confirm(), Outcome::Done(_)));
+    assert!(!songs_on(&t).contains("Other/"));
+    // not indexed by hand: the preview does it
+    t.config.settings.extra_source_dirs = more;
+    let plan = t.preview();
+    assert!(!plan.contains("remove "), "{plan}");
+    assert!(plan.contains("Other/Album/1.mp3"), "{plan}");
+    assert!(matches!(t.confirm(), Outcome::Done(_)));
+    assert_eq!(songs_on(&t), BOTH);
+    t.config.settings.extra_source_dirs.clear();
+    let plan = t.preview();
+    let removed: Vec<&str> = plan.lines().filter(|l| l.starts_with("remove ")).collect();
+    assert_eq!(
+        removed,
+        ["remove Keep/Second/1.mp3", "remove Other/Album/1.mp3"]
+    );
+}
+
+#[test]
+fn a_path_in_both_folders_is_the_first_ones() {
+    let mut t = two_folders("two-doubles", "MUSIC", with_playlists("cinder"));
+    // the same path but for its capitals
+    t.put("more/keep/album/1.mp3", song("Keep/Album/1.mp3", 999));
+    t.index();
+    let report = t.scan();
+    assert_eq!(report.doubles.len(), 1, "{:?}", report.doubles);
+    let shown = t.look().logs.join("\n");
+    assert!(shown.contains("1 song(s) are at the same path"), "{shown}");
+    assert!(matches!(t.confirm(), Outcome::Done(_)));
+    assert!(
+        fs::read(t.at("player/MUSIC/Keep/Album/1.mp3")).unwrap()
+            == fs::read(t.at("library/Keep/Album/1.mp3")).unwrap()
+    );
+    let again = t.preview();
+    assert!(again.lines().all(|l| l.starts_with("playlist ")), "{again}");
+}
+
+#[test]
+fn folders_in_each_other_and_players_in_them_are_refused() {
+    let mut t = two_folders("two-inside", "MUSIC", with_playlists("cinder"));
+    t.config.settings.extra_source_dirs = vec![t.at("library/Keep").to_string_lossy().into()];
+    let plan = t.preview();
+    assert!(plan.contains("one in the other"), "{plan}");
+    // a player's folder in the second music folder
+    t.config.settings.extra_source_dirs = vec![t.at("player").to_string_lossy().into()];
+    assert!(t.config.target_refusal().is_some());
+}
+
+/// The Zune gets both folders' songs, and knows them all again.
+#[test]
+fn a_zune_and_two_folders() {
+    let mut t = two_folders("zune-two", "none", with_playlists("zune"));
+    t.config.settings.active_profile_mut().internal_drive = "zune://today-two".into();
+    t.index();
+    let report = t.scan();
+    let plan = report.plan.as_ref().unwrap();
+    let jobs = build_copy_jobs(&t.config, plan, &report.device_scans);
+    assert_eq!(jobs.len(), 7);
+    assert!(jobs.iter().all(|j| Path::new(&j.src).is_file()));
+
+    // its tracks, listed by their tags alone, are matched to both folders
+    let cat = Catalog::open(None).unwrap();
+    let rows = t.config.library().rows(&cat);
+    let tracks: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| crate::zune::library::DeviceTrack {
+            handle: i as u32 + 1,
+            title: r.title.clone(),
+            artist: r.artist.clone(),
+            album: r.album.clone(),
+            ..Default::default()
+        })
+        .collect();
+    let matched = crate::zune::library::match_tracks(&tracks, &HashMap::new(), &rows);
+    assert_eq!((matched.adopted.len(), matched.foreign.len()), (7, 0));
 }

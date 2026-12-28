@@ -22,7 +22,7 @@ The **Choose music** screen (`4`) saves its choice in the device's `sync.json` e
 ## Rules
 
 - `"mode": "all"` is the whole library minus `exclude`. `"chosen"` is only what `include` names.
-- An **artist** is a top-level library folder and an **album** is a track's folder, both relative to the library root. A **track** is a path under the library root; give its content `key` too and a moved file is found again.
+- An **artist** is a top-level library folder and an **album** is a track's folder, both relative to the library root. With two music folders, an artist in both is one artist, and a rule covers both. A **track** is a path under the library root; give its content `key` too and a moved file is found again.
 - Rules stay live: a new album by a chosen artist is synced next time.
 - The most specific rule wins (track › playlist › album › artist). On a tie, `exclude` wins. A chosen playlist brings its tracks even from an excluded artist, so it never points at a missing file.
 - `playlist` is `library`, `navidrome` or `audiomuse`. A Navidrome `id` finds the playlist again after it is renamed. Only the chosen library playlists are written (in `"all"` mode, all but the excluded ones).

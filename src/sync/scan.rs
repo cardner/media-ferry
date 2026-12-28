@@ -108,7 +108,7 @@ fn scan_zune(
         progress("Zune: using catalog", 0, 0);
         return Ok(false);
     }
-    index_zune(cat, &root, result, progress).map(|()| true)
+    index_zune(cat, &config.library(), &root, result, progress).map(|()| true)
 }
 
 pub fn build_scan_report(config: &AppConfig, opts: ScanOpts, progress: ProgressFn) -> ScanReport {
@@ -132,28 +132,31 @@ pub(super) fn build_scan_report_with(
             return report;
         }
     };
-    let src = config.source_dir();
-    let library_known = cat
-        .volume_for_root(catalog::KIND_SOURCE, &src)
-        .is_some_and(|v| v.file_count > 0);
+    let library = config.library();
+    let library_known = library.is_indexed(&cat);
     if opts.library || !library_known {
         progress("Indexing library...", 0, 0);
-        let _ = cat.refresh_source(
-            &src,
+        let _ = library.refresh(
+            &mut cat,
             RefreshOpts {
                 walk: true,
-                enrich: false,
+                // a folder just added: without tags, its songs that are on a
+                // Zune already would not be known there, and be sent again
+                enrich: !library_known && library.folders().len() > 1,
                 fast: true,
             },
-            Some(&mut |folder, i, t| {
+            &mut |folder, i, t| {
                 progress(&format!("library: {folder}"), i as u64, t as u64);
-            }),
+            },
         );
         report.library_walked = true;
     } else {
         progress("library: using catalog", 0, 0);
     }
-    report.twin_warnings = case_twin_warnings(&cat, &src);
+    for src in library.folders() {
+        report.twin_warnings.extend(case_twin_warnings(&cat, src));
+    }
+    report.doubles = library.doubles(&cat);
 
     let mut dest_walked = false;
     let mut dest_refreshed = false;
@@ -218,6 +221,9 @@ pub(super) fn build_scan_report_with(
     }
     report.dest_walked = dest_walked || (dest_walk && unlisted.is_none());
     report.catalog_coverage = cat.coverage(&config.internal_drive(), &config.sd_drive());
+    report
+        .catalog_coverage
+        .insert(catalog::KIND_SOURCE.to_string(), library.volume(&cat));
     report.device_scans.insert(
         config.internal_drive(),
         device_scan_from_catalog(&cat, catalog::KIND_INTERNAL, &config.internal_drive()),
@@ -257,8 +263,8 @@ pub(super) fn build_scan_report_with(
             // iPod: a short-named file is this app's when the manifest records
             // copying it, or it is the short name of a library file
             let (manifest, short_names) = if config.ipod_short_names() {
-                let shorts: HashMap<String, String> = cat
-                    .files_for(catalog::KIND_SOURCE, Some(&src))
+                let shorts: HashMap<String, String> = library
+                    .rows(&cat)
                     .into_iter()
                     .map(|r| (storage::fold_rel(&crate::ipod::short_path(&r.rel)), r.rel))
                     .collect();
@@ -270,8 +276,8 @@ pub(super) fn build_scan_report_with(
                 short_names.contains_key(folded) || manifest.lookup(folded).is_some()
             };
             collect_stale_files(plan, scan, &owned, &mut report.stale_files, progress);
-            let library: HashMap<String, FileRow> = cat
-                .files_for(catalog::KIND_SOURCE, Some(&src))
+            let in_library: HashMap<String, FileRow> = library
+                .rows(&cat)
                 .into_iter()
                 .map(|r| (storage::fold_rel(&r.rel), r))
                 .collect();
@@ -288,9 +294,9 @@ pub(super) fn build_scan_report_with(
             let mut song_names = report.device_names.clone();
             song_names.extend(short_names.clone());
             report.kept_twins = keep_case_twins(
-                &cat.case_twins(&src),
+                &library.case_twins(&cat),
                 config,
-                &library.keys().cloned().collect(),
+                &in_library.keys().cloned().collect(),
                 &song_names,
                 &mut report.stale_files,
             );
@@ -302,7 +308,7 @@ pub(super) fn build_scan_report_with(
                     &report.stale_files,
                     &short_names,
                     &tags,
-                    &library,
+                    &in_library,
                     &manifest,
                 );
                 report.device_names.extend(short_names);

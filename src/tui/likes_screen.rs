@@ -84,7 +84,7 @@ impl App {
             }
             if let Some(plan) = &session.plan {
                 status("Finding album covers");
-                let covers = liked_covers(&config.source_dir(), plan);
+                let covers = liked_covers(&config.library(), plan);
                 progress.lock().unwrap().covers = Arc::new(covers);
             }
             let result = session.apply(dry_run, &mut status);

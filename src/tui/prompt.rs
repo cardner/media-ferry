@@ -7,10 +7,12 @@ use ratatui::layout::Rect;
 use ratatui::Frame;
 
 use super::accounts::is_reference;
+use super::confirm::ConfirmAction;
 use super::settings_screen::limit;
 use super::task::{SettingResult, TaskResult};
 use super::{App, Screen};
 use crate::credentials::Credentials;
+use crate::library::Library;
 use crate::settings::{Account, PromptKind};
 use crate::storage;
 use crate::ui::theme::{AMBER, MUTED};
@@ -84,6 +86,10 @@ impl App {
             PromptKind::MusicFolder | PromptKind::PlaylistFolder => {
                 self.screen = back;
                 return self.set_folder(kind == PromptKind::MusicFolder, &answer);
+            }
+            PromptKind::SecondFolder => {
+                self.screen = back;
+                return self.set_second_folder(&answer);
             }
             PromptKind::Account(account) => return self.set_account(account, &answer, back),
             PromptKind::Name => self.config.set_device_name(&answer),
@@ -249,6 +255,17 @@ impl App {
                 return;
             }
         };
+        if library {
+            let mut folders = self.config.library().folders().to_vec();
+            if !self.config.source_dir().is_empty() {
+                folders.remove(0);
+            }
+            folders.insert(0, walkman::resolve_library_path(&path));
+            if Library::new(folders).overlap().is_some() {
+                self.toast = OVERLAP.into();
+                return;
+            }
+        }
         let settings = &mut self.config.settings;
         let field = if library {
             &mut settings.source_dir
@@ -278,6 +295,110 @@ impl App {
         } else {
             self.toast = "saved".into();
         }
+    }
+
+    /// Looks into a folder before it becomes part of the library: one without
+    /// music would keep everything from syncing.
+    fn set_second_folder(&mut self, typed: &str) {
+        if self.busy {
+            self.toast = "wait for the current task to finish".into();
+            return;
+        }
+        if typed == CLEAR {
+            let Some(folder) = self.config.settings.extra_source_dirs.first() else {
+                self.toast = "there is no second music folder".into();
+                return;
+            };
+            let question = format!(
+                "Take {folder} out of your library? The next sync removes its songs from your player. The folder itself is not changed."
+            );
+            self.ask(&question, ConfirmAction::DropSecondFolder);
+            return;
+        }
+        if self.config.source_dir().is_empty() {
+            self.toast = "set the music folder first".into();
+            return;
+        }
+        let players = [self.config.internal_drive(), self.config.sd_drive()];
+        let (path, there) = match walkman::check_folder(typed, &players) {
+            Ok(found) => found,
+            Err(why) => {
+                self.toast = format!("not saved: {why}");
+                return;
+            }
+        };
+        let folder = walkman::resolve_library_path(&path);
+        let mut folders = self.config.library().folders().to_vec();
+        if folders.len() > 1 {
+            folders.remove(1);
+        }
+        folders.push(folder.clone());
+        if Library::new(folders).overlap().is_some() {
+            self.toast = OVERLAP.into();
+            return;
+        }
+        if !there {
+            if self.save_second_folder(path) {
+                self.toast = "saved, but not connected now: nothing syncs until it is".into();
+            }
+            return;
+        }
+        self.spawn("Checking the music folder", move |p| {
+            p("Counting songs...", 0, 0);
+            let time = std::time::Duration::from_secs(5);
+            let (songs, all) = storage::count_audio(&folder, 100_000, time);
+            let found = if songs == 0 && all {
+                Err("not saved: there are no songs in that folder".into())
+            } else if crate::sync::resolve_source_folders(&folder).is_empty() {
+                Err("not saved: its songs are not in folders, one for each artist".into())
+            } else {
+                Ok((songs, all))
+            };
+            TaskResult::Setting(SettingResult::SecondFolder(path, found))
+        });
+    }
+
+    /// Saves the folder looked into, and indexes it.
+    pub(super) fn finish_second_folder(
+        &mut self,
+        folder: String,
+        found: Result<(usize, bool), String>,
+    ) {
+        match found {
+            Err(why) => self.toast = why,
+            Ok((songs, all)) => {
+                if self.save_second_folder(folder) {
+                    let more = if all { "" } else { "more than " };
+                    self.toast = format!("saved: {more}{} found", format::plural(songs, "song"));
+                    self.do_index_library(false);
+                }
+            }
+        }
+    }
+
+    pub(super) fn drop_second_folder(&mut self) {
+        let before = self.config.settings.extra_source_dirs.clone();
+        if !before.is_empty() {
+            self.config.settings.extra_source_dirs.remove(0);
+        }
+        if self.save_settings() {
+            self.toast = "saved: the second music folder is out of the library".into();
+        } else {
+            self.config.settings.extra_source_dirs = before;
+        }
+    }
+
+    fn save_second_folder(&mut self, folder: String) -> bool {
+        let before = self.config.settings.extra_source_dirs.clone();
+        match self.config.settings.extra_source_dirs.first_mut() {
+            Some(first) => *first = folder,
+            None => self.config.settings.extra_source_dirs.push(folder),
+        }
+        let saved = self.save_settings();
+        if !saved {
+            self.config.settings.extra_source_dirs = before;
+        }
+        saved
     }
 
     pub(super) fn handle_prompt(&mut self, key: KeyEvent) {
@@ -333,6 +454,10 @@ pub(super) fn prompt_seed(app: &App, kind: PromptKind) -> String {
     match kind {
         PromptKind::FirstFolder | PromptKind::Vault => String::new(),
         PromptKind::MusicFolder => config.source_dir(),
+        PromptKind::SecondFolder => {
+            let folder = config.settings.extra_source_dirs.first();
+            folder.map_or_else(String::new, |f| walkman::resolve_library_path(f))
+        }
         PromptKind::PlaylistFolder => config.playlist_dir(),
         PromptKind::Excluded => config.settings.excluded_albums.clone(),
         PromptKind::Name => config.device_name(),
@@ -364,6 +489,9 @@ pub(super) fn prompt_seed(app: &App, kind: PromptKind) -> String {
 
 /// Typed into a prompt to clear the saved value.
 pub(super) const CLEAR: &str = "-";
+
+const OVERLAP: &str =
+    "not saved: the two music folders may not be the same one, or one in the other";
 
 fn unless_cleared(answer: &str) -> &str {
     match answer {
@@ -432,6 +560,38 @@ mod tests {
         assert!(!song.exists());
         assert_eq!(app.toast, "saved: 2.0 KB freed");
         assert_eq!(prompt_seed(&app, PromptKind::ZuneKeep), "0");
+    }
+
+    #[test]
+    fn a_second_music_folder_is_looked_into_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |p: &str| tmp.path().join(p).to_string_lossy().into_owned();
+        for dir in ["one/A/x", "two/B/y", "one two"] {
+            std::fs::create_dir_all(tmp.path().join(dir)).unwrap();
+        }
+        let mut app = App::new();
+        app.config.settings = crate::walkman::SyncSettings::default();
+        app.set_second_folder(&at("two"));
+        assert_eq!(app.toast, "set the music folder first");
+        app.config.settings.source_dir = at("one");
+        for inside in ["one", "one/A", ""] {
+            app.set_second_folder(&at(inside));
+            assert_eq!(app.toast, OVERLAP, "{inside}");
+        }
+        app.finish_second_folder(at("two"), Err("not saved: why".into()));
+        assert!(app.config.settings.extra_source_dirs.is_empty());
+        assert!(app.save_second_folder(at("two")));
+        assert_eq!(prompt_seed(&app, PromptKind::SecondFolder), at("two"));
+        // the first may not become one that holds the second
+        app.set_folder(true, &at(""));
+        assert_eq!(app.toast, OVERLAP);
+        assert_eq!(app.config.settings.source_dir, at("one"));
+        // cleared only after a yes
+        app.set_second_folder(CLEAR);
+        assert!(app.screen == Screen::Confirm);
+        assert_eq!(app.config.settings.extra_source_dirs, [at("two")]);
+        app.drop_second_folder();
+        assert!(app.config.settings.extra_source_dirs.is_empty());
     }
 
     #[test]

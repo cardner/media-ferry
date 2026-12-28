@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::config::AppConfig;
 use super::copy::refresh_dest_usage;
@@ -11,6 +11,7 @@ use super::jobs::dest_relative;
 use super::plan::{CopyJob, CopyOp, DeviceScan, FileEntry, LibraryPlan, ScanReport};
 use super::result::SyncResult;
 use crate::catalog::Catalog;
+use crate::library::Library;
 use crate::storage;
 use crate::util::ProgressFn;
 
@@ -36,12 +37,12 @@ fn zune_preset(
 /// (read by a full index), else an estimate on the safe side.
 fn zune_converted_size(
     cat: &Catalog,
-    src_root: &str,
+    library: &Library,
     e: &FileEntry,
     preset: crate::zune::convert::Preset,
 ) -> u64 {
     use crate::zune::convert::{self, Preset, DSD_SIZE_RATIO, SIZE_RATIO};
-    let src = Path::new(src_root).join(&e.rel_path);
+    let src = PathBuf::from(library.path(e.folder, &e.rel_path));
     let cached = convert::cache_path(&convert::cache_dir(), &e.content_key, &src, preset);
     if let Ok(m) = fs::metadata(&cached) {
         if m.len() > 0 {
@@ -68,7 +69,7 @@ fn zune_converted_size(
 /// when it is there already: the budget is the Zune's free space.
 pub(super) fn zune_cost(
     cat: &Catalog,
-    src_root: &str,
+    library: &Library,
     e: &FileEntry,
     on_zune: Option<&DeviceScan>,
     lossless: bool,
@@ -83,7 +84,7 @@ pub(super) fn zune_cost(
         return 0;
     }
     match zune_preset(cat, e, lossless) {
-        Some(preset) => zune_converted_size(cat, src_root, e, preset),
+        Some(preset) => zune_converted_size(cat, library, e, preset),
         None => e.size,
     }
 }
@@ -95,7 +96,7 @@ pub(super) fn zune_cost(
 pub(super) fn zune_reconvert(
     config: &AppConfig,
     cat: &Catalog,
-    src_root: &str,
+    library: &Library,
     plan: &LibraryPlan,
     mut room: u64,
     result: &mut SyncResult,
@@ -136,7 +137,7 @@ pub(super) fn zune_reconvert(
         }
         if preset == Preset::Lossless {
             let now = cat.length_ms(&e.content_key).map_or(0, estimated_size);
-            let more = zune_converted_size(cat, src_root, e, preset).saturating_sub(now);
+            let more = zune_converted_size(cat, library, e, preset).saturating_sub(now);
             if more > room {
                 kept += 1;
                 continue;
@@ -263,6 +264,7 @@ pub(super) fn cleanup_zune(
     }
     let work = crate::zune::upload::Work {
         removals: stale.to_vec(),
+        library: config.library(),
         ..Default::default()
     };
     run_on_zune(config, &work, progress)
@@ -305,7 +307,8 @@ pub(super) fn send_music(
     jobs: &[CopyJob],
     progress: ProgressFn,
 ) -> SyncResult {
-    let work = zune_work(&config.dest_drive(), report, jobs);
+    let mut work = zune_work(&config.dest_drive(), report, jobs);
+    work.library = config.library();
     run_on_zune(config, &work, progress)
 }
 
@@ -348,7 +351,7 @@ pub(super) fn send_artist_pictures(
         crate::zune::artists::sync(
             &on,
             &config.settings.zune_key_file,
-            Path::new(&config.source_dir()),
+            &config.library(),
             finder.as_ref(),
             &mut cat,
             progress,

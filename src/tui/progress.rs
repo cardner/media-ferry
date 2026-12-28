@@ -18,6 +18,7 @@ use super::task::{
 use super::App;
 use crate::art::{self, ArtRaster};
 use crate::ferry;
+use crate::library::Library;
 use crate::likes;
 use crate::night;
 use crate::rain;
@@ -29,6 +30,8 @@ use crate::util::{clock, format};
 
 #[derive(Default)]
 pub(super) struct ArtCache {
+    /// The last message, and the song it names.
+    song: (String, Option<PathBuf>),
     pub(super) key: Option<(String, u16, u16)>,
     pub(super) raster: Option<ArtRaster>,
     /// The last album's cover, falling away just after the album changed.
@@ -112,10 +115,10 @@ const FERRY_ALBUMS: usize = 24;
 
 /// The covers of the albums with likes to write in `plan`, shrunk for the
 /// ferry's barge. Albums without art are left out.
-pub(super) fn liked_covers(source_dir: &str, plan: &likes::Plan) -> Vec<ferry::Cover> {
+pub(super) fn liked_covers(library: &Library, plan: &likes::Plan) -> Vec<ferry::Cover> {
     plan.liked_albums(FERRY_ALBUMS)
         .iter()
-        .filter_map(|rel| art::load_album_art(Path::new(&storage::join(source_dir, &[rel]))))
+        .filter_map(|rel| art::load_album_art(&library.locate(rel)))
         .map(|img| ferry::cover_from(&img))
         .collect()
 }
@@ -144,20 +147,18 @@ fn meter_stack_height(show_dest: bool) -> u16 {
 }
 
 fn current_audio_path(drives: &DriveView, message: &str) -> Option<PathBuf> {
-    let (root, rel) = if let Some(rel) = message.strip_prefix("+ ") {
-        (&drives.source, rel)
-    } else if let Some(rel) = message.strip_prefix("~ ") {
-        (&drives.source, rel)
-    } else if let Some(rel) = message.strip_prefix("- ") {
-        (&drives.dest, rel)
-    } else {
-        return None;
-    };
+    let sent = message
+        .strip_prefix("+ ")
+        .or_else(|| message.strip_prefix("~ "));
+    let rel = sent.or_else(|| message.strip_prefix("- "))?;
     let name = Path::new(rel).file_name().and_then(|s| s.to_str())?;
     if !storage::is_audio(name) {
         return None;
     }
-    Some(PathBuf::from(storage::join(root, &[rel])))
+    Some(match sent {
+        Some(rel) => drives.source.locate(rel),
+        None => PathBuf::from(storage::join(&drives.dest, &[rel])),
+    })
 }
 
 fn prepare_art(app: &App, path: &Path, width: u16, height: u16) {
@@ -407,7 +408,15 @@ fn draw_ferry(frame: &mut Frame, area: Rect, p: &Progress) {
 
 /// Album art while files go by; night music for anything else.
 fn draw_art(frame: &mut Frame, area: Rect, app: &App, p: &Progress) {
-    let path = current_audio_path(app.drives.view(), &p.message);
+    let path = {
+        // a library of two folders is asked which has it: once for each song
+        let mut cache = app.caches.art.lock().unwrap();
+        if cache.song.0 != p.message {
+            let path = current_audio_path(app.drives.view(), &p.message);
+            cache.song = (p.message.clone(), path);
+        }
+        cache.song.1.clone()
+    };
     let block = widgets::border(LINE);
     let block = if path.is_some() {
         block.title(" art ")

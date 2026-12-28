@@ -54,7 +54,7 @@ impl App {
                 self.spawn("Pulling playlists", move |progress| {
                     let mut status = |msg: &str| progress(msg, 0, 0);
                     let notes = crate::playlists::refresh_remote(&config, &mut status);
-                    let cache = crate::playlists::RemoteCache::load_matched(&config.source_dir());
+                    let cache = crate::playlists::RemoteCache::load_matched(&config.library());
                     TaskResult::PickerPlaylists { notes, cache }
                 });
             }

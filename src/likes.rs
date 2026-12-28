@@ -12,6 +12,7 @@ use crate::catalog::{self, Catalog};
 use crate::credentials::{self, Credentials};
 use crate::ipod::ratings::fnv;
 use crate::keys as audio_keys;
+use crate::library::Library;
 use crate::listenbrainz::{self, LbError, Listen, ListenBrainz};
 use crate::paths;
 use crate::player::PlayerKind;
@@ -221,6 +222,9 @@ pub struct LikesConfig {
     /// Empty: the one in `sync.json`.
     #[serde(default)]
     pub source_dir: String,
+    /// The library's other folders, copied in from `sync.json` at load.
+    #[serde(skip)]
+    pub extra_source_dirs: Vec<String>,
     #[serde(default)]
     pub playlist_dir: String,
     #[serde(default)]
@@ -281,6 +285,7 @@ impl Default for LikesConfig {
     fn default() -> Self {
         Self {
             source_dir: String::new(),
+            extra_source_dirs: Vec::new(),
             playlist_dir: String::new(),
             internal_root: String::new(),
             sd_root: String::new(),
@@ -307,9 +312,19 @@ impl LikesConfig {
     /// What the player's folders are checked against before a write.
     fn guard(&self) -> Guard {
         Guard {
-            library: vec![self.source_dir.clone(), self.playlist_dir.clone()],
+            library: [
+                self.library().folders(),
+                std::slice::from_ref(&self.playlist_dir),
+            ]
+            .concat(),
             allow_same_volume: self.allow_same_volume,
         }
+    }
+
+    /// The library whose songs are liked.
+    pub fn library(&self) -> Library {
+        let more = self.extra_source_dirs.iter().cloned();
+        Library::new(std::iter::once(self.source_dir.clone()).chain(more))
     }
 
     pub fn load() -> Self {
@@ -327,6 +342,12 @@ impl LikesConfig {
             config.playlist_dir = settings.playlist_dir.clone();
         }
         config.source_dir = walkman::resolve_library_path(&config.source_dir);
+        // a library named here that is another one has no more folders
+        let shared = walkman::resolve_library_path(&settings.source_dir);
+        if storage::fold_path(&config.source_dir) == storage::fold_path(&shared) {
+            let more = settings.extra_source_dirs.iter();
+            config.extra_source_dirs = more.map(|d| walkman::resolve_library_path(d)).collect();
+        }
         config.playlist_dir = walkman::resolve_library_path(&config.playlist_dir);
         let kind = settings.device_kind();
         config.device_kind = Some(kind);
@@ -403,12 +424,14 @@ pub struct Entry {
     pub title: String,
     pub album: String,
     pub track_no: i32,
+    /// Which of the library's folders it is in.
+    pub folder: usize,
 }
 
 /// What a shared [`LibraryIndex`] was built from.
 #[derive(Clone, Debug, PartialEq)]
 struct IndexKey {
-    source_dir: String,
+    library: Library,
     generation: u64,
     changed_at: f64,
     file_count: i64,
@@ -439,12 +462,12 @@ impl IndexCache {
 }
 
 impl IndexKey {
-    fn now(source_dir: &str) -> Self {
+    fn now(library: &Library) -> Self {
         let (changed_at, file_count) = Catalog::open(None)
-            .map(|cat| cat.library_version(source_dir))
+            .map(|cat| library.version(&cat))
             .unwrap_or((0.0, 0));
         Self {
-            source_dir: source_dir.to_string(),
+            library: library.clone(),
             generation: catalog::library_generation(),
             changed_at,
             file_count,
@@ -454,7 +477,6 @@ impl IndexKey {
 
 #[derive(Clone, Debug, Default)]
 pub struct LibraryIndex {
-    pub source_dir: String,
     pub entries: Vec<Entry>,
     by_key: HashMap<String, usize>,
     by_loose: HashMap<String, usize>,
@@ -478,25 +500,22 @@ impl LibraryIndex {
     /// The library's index, shared: built once and reused until the
     /// library's catalog rows change (or another library is asked for). The
     /// plan, Choose music, likes and playlist matching all read the same one.
-    pub fn from_catalog(source_dir: &str) -> Arc<Self> {
+    pub fn from_catalog(library: &Library) -> Arc<Self> {
         static SHARED: IndexCache = IndexCache::new();
-        SHARED.get(IndexKey::now(source_dir), || {
+        SHARED.get(IndexKey::now(library), || {
             let mut span = crate::trace::span("likes.library_index_from_catalog");
-            let index = Self::from_catalog_inner(source_dir);
+            let index = Self::from_catalog_inner(library);
             span.rows(index.entries.len());
             index
         })
     }
 
-    fn from_catalog_inner(source_dir: &str) -> Self {
-        let mut index = Self {
-            source_dir: source_dir.to_string(),
-            ..Self::default()
-        };
+    fn from_catalog_inner(library: &Library) -> Self {
+        let mut index = Self::default();
         let Ok(cat) = Catalog::open(None) else {
             return index;
         };
-        for row in cat.files_for(catalog::KIND_SOURCE, Some(source_dir)) {
+        for row in library.rows(&cat) {
             let suffix = Path::new(&row.rel)
                 .extension()
                 .map(|s| format!(".{}", s.to_string_lossy().to_ascii_lowercase()))
@@ -521,17 +540,15 @@ impl LibraryIndex {
                 title,
                 album: row.album,
                 track_no: row.track_no,
+                folder: row.folder,
             });
         }
         index
     }
 
     /// An index over the given library files (tests, and callers that already hold them).
-    pub fn from_entries(source_dir: &str, entries: Vec<Entry>) -> Self {
-        let mut index = Self {
-            source_dir: source_dir.to_string(),
-            ..Self::default()
-        };
+    pub fn from_entries(entries: Vec<Entry>) -> Self {
+        let mut index = Self::default();
         for entry in entries {
             index.add(entry);
         }
@@ -1260,14 +1277,13 @@ fn find_loved_playlist(playlist_dir: &str) -> String {
 #[cfg(any(windows, test))]
 fn read_loved_playlist(
     path: &str,
-    source_dir: &str,
+    library: &Library,
     index: &LibraryIndex,
 ) -> BTreeMap<String, TrackMeta> {
     let Ok(body) = fs::read_to_string(path) else {
         return BTreeMap::new();
     };
     let playlist_dir = Path::new(path).parent().unwrap_or(Path::new("."));
-    let source = PathBuf::from(source_dir);
     let mut loved = BTreeMap::new();
     for raw in body.lines() {
         let line = raw.trim().trim_matches('"');
@@ -1280,7 +1296,9 @@ fn read_loved_playlist(
         } else {
             playlist_dir.join(&candidate)
         };
-        if let Ok(rel) = without_dots(&resolved).strip_prefix(&source) {
+        let resolved = without_dots(&resolved);
+        let mut folders = library.folders().iter();
+        if let Some(rel) = folders.find_map(|f| resolved.strip_prefix(f).ok()) {
             let rel_s = rel.to_string_lossy();
             if let Some(entry) = index
                 .entries
@@ -1318,7 +1336,7 @@ fn without_dots(path: &Path) -> PathBuf {
 fn write_musicbee_playlist(
     path: &Path,
     entries: &[&Entry],
-    source_dir: &str,
+    library: &Library,
     dry_run: bool,
 ) -> std::io::Result<()> {
     if dry_run {
@@ -1328,14 +1346,18 @@ fn write_musicbee_playlist(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    // the library folder as seen from the playlist's, worked out once: asking
+    // the library folders as seen from the playlist's, worked out once: asking
     // about each track is slow when the library is on a network share
-    let base = path
-        .parent()
-        .and_then(|p| seen_from(p, Path::new(source_dir)))
-        .unwrap_or_else(|| PathBuf::from(source_dir));
+    let seen = |folder: &String| {
+        let seen = path.parent().and_then(|p| seen_from(p, Path::new(folder)));
+        seen.unwrap_or_else(|| PathBuf::from(folder))
+    };
+    let bases: Vec<PathBuf> = library.folders().iter().map(seen).collect();
     let mut lines = vec!["#EXTM3U".to_string()];
     for entry in entries {
+        let Some(base) = bases.get(entry.folder) else {
+            continue;
+        };
         let track = base.join(&entry.rel_path);
         lines.push(track.to_string_lossy().replace('/', "\\"));
     }
@@ -1601,7 +1623,7 @@ pub fn gather(
             config.musicbee_loved_playlist.clone()
         };
         if !playlist_path.is_empty() && Path::new(&playlist_path).is_file() {
-            view.tracks = read_loved_playlist(&playlist_path, &config.source_dir, index);
+            view.tracks = read_loved_playlist(&playlist_path, &config.library(), index);
             view.available = true;
             view.note = Path::new(&playlist_path)
                 .file_name()
@@ -2003,7 +2025,7 @@ pub fn apply_plan(
             .collect();
         let to = target.display();
         result.log(
-            match write_musicbee_playlist(&target, &entries, &config.source_dir, dry_run) {
+            match write_musicbee_playlist(&target, &entries, &config.library(), dry_run) {
                 Ok(()) => format!("MusicBee: {to} — {} track(s)", entries.len()),
                 Err(e) => format!("MusicBee: {to} not written: {e}"),
             },
@@ -2175,7 +2197,7 @@ impl Session {
         let _span = crate::trace::span("likes.session_refresh");
         status("Indexing library for likes");
         if self.index.is_none() {
-            self.index = Some(LibraryIndex::from_catalog(&self.config.source_dir));
+            self.index = Some(LibraryIndex::from_catalog(&self.config.library()));
         }
         status("Reading likes from device, ListenBrainz and MusicBee");
         let asked = self.asked.take().or_else(|| {
@@ -2443,6 +2465,7 @@ mod stock_tests {
     fn index_with(rel: &str, artist: &str, title: &str) -> LibraryIndex {
         let mut index = LibraryIndex::default();
         index.add(Entry {
+            folder: 0,
             rel_path: rel.to_string(),
             artist: artist.to_string(),
             title: title.to_string(),
@@ -2533,6 +2556,7 @@ mod stock_tests {
         let config = stock_config(&root_s);
         let mut index = index_with("Artist/01.flac", "Queen", "Night");
         index.add(Entry {
+            folder: 0,
             rel_path: "Artist/02.flac".into(),
             artist: "Queen".into(),
             title: "Day".into(),
@@ -2605,6 +2629,7 @@ mod stock_tests {
         let mut index = LibraryIndex::default();
         for title in titles {
             index.add(Entry {
+                folder: 0,
                 rel_path: format!("Artist/{title}.flac"),
                 artist: "Queen".into(),
                 title: (*title).to_string(),
@@ -3012,6 +3037,34 @@ mod stock_tests {
     /// The list in a folder beside the music, as `_Playlists` is: its songs are
     /// written from there (`..`), so another computer finds them too, and nothing
     /// of a longer list stays behind it.
+    /// Each song is named in the folder it is in, and known again by it.
+    #[test]
+    fn liked_songs_of_two_folders_go_to_the_playlist_and_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |p: &str| tmp.path().join(p).to_string_lossy().into_owned();
+        for dir in ["one", "two", "lists"] {
+            std::fs::create_dir_all(tmp.path().join(dir)).unwrap();
+        }
+        let library = Library::new([at("one"), at("two")]);
+        let entry = |artist: &str, folder| Entry {
+            rel_path: format!("{artist}/Album/1.flac"),
+            artist: artist.into(),
+            title: "Song".into(),
+            album: "Album".into(),
+            track_no: 1,
+            folder,
+        };
+        let (a, b) = (entry("A", 0), entry("B", 1));
+        let list = tmp.path().join("lists").join(LIKED_PLAYLIST);
+        write_musicbee_playlist(&list, &[&a, &b], &library, false).unwrap();
+        let text = std::fs::read_to_string(&list).unwrap().replace('\\', "/");
+        assert!(text.contains("one/A/Album/1.flac"), "{text}");
+        assert!(text.contains("two/B/Album/1.flac"), "{text}");
+        let index = LibraryIndex::from_entries(vec![a, b]);
+        let loved = read_loved_playlist(&list.to_string_lossy(), &library, &index);
+        assert_eq!(loved.len(), 2);
+    }
+
     #[test]
     fn the_liked_list_reaches_music_beside_its_folder() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3021,6 +3074,7 @@ mod stock_tests {
         let source = library.to_string_lossy().into_owned();
         let index = index_with("Artist/01.flac", "Queen", "Night");
         let entry = Entry {
+            folder: 0,
             rel_path: "Artist/01.flac".into(),
             artist: "Queen".into(),
             title: "Night".into(),
@@ -3034,12 +3088,12 @@ mod stock_tests {
         ] {
             let list = library.join(list);
             fs::write(&list, "x".repeat(9000)).unwrap();
-            write_musicbee_playlist(&list, &[&entry], &source, false).unwrap();
+            write_musicbee_playlist(&list, &[&entry], &Library::one(&source), false).unwrap();
             assert_eq!(
                 fs::read_to_string(&list).unwrap(),
                 format!("#EXTM3U\n{want}\n")
             );
-            let read = read_loved_playlist(&list.to_string_lossy(), &source, &index);
+            let read = read_loved_playlist(&list.to_string_lossy(), &Library::one(&source), &index);
             assert!(read.contains_key(&meta("Queen", "Night").0), "{want}");
         }
     }
@@ -3065,6 +3119,7 @@ mod stock_tests {
 
         let mut index = index_with("Artist/01.flac", "Queen", "Night");
         index.add(Entry {
+            folder: 0,
             rel_path: "Artist/02.flac".into(),
             artist: "Queen".into(),
             title: "Day".into(),
@@ -3280,7 +3335,7 @@ mod plan_tests {
     fn shared_index_is_reused_until_the_library_changes() {
         let cache = IndexCache::new();
         let key = |source: &str, generation: u64| IndexKey {
-            source_dir: source.into(),
+            library: Library::one(source),
             generation,
             changed_at: 1.0,
             file_count: 10,
@@ -3308,6 +3363,7 @@ mod plan_tests {
     #[test]
     fn liked_albums_takes_one_track_per_album_device_first() {
         let entry = |rel: &str| Entry {
+            folder: 0,
             rel_path: rel.into(),
             artist: String::new(),
             title: String::new(),
@@ -3856,6 +3912,7 @@ mod musicbee_playlist_tests {
         fs::create_dir_all(&music).unwrap();
         // no such file: the paths come from the catalog alone
         let entry = Entry {
+            folder: 0,
             rel_path: "AFI/Sing the Sorrow/01 Miseria Cantare.flac".into(),
             artist: "AFI".into(),
             title: "Miseria Cantare".into(),
@@ -3865,7 +3922,7 @@ mod musicbee_playlist_tests {
         let source = music.to_string_lossy().into_owned();
         let track = "AFI\\Sing the Sorrow\\01 Miseria Cantare.flac";
         let line = |list: PathBuf| {
-            write_musicbee_playlist(&list, &[&entry], &source, false).unwrap();
+            write_musicbee_playlist(&list, &[&entry], &Library::one(&source), false).unwrap();
             fs::read_to_string(list)
                 .unwrap()
                 .lines()

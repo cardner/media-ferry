@@ -121,7 +121,9 @@ impl Job {
             return Ok(None);
         }
         let downloads = download::default_dir();
-        download::check_dir(&downloads, Path::new(&config.source_dir()))?;
+        for folder in config.library().folders() {
+            download::check_dir(&downloads, Path::new(folder))?;
+        }
         let firmware =
             crate::walkman::ipod_firmware_for(&profile.internal_drive, &profile.ipod_firmware);
         Ok(Some(Self {

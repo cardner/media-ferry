@@ -6,6 +6,7 @@
 │ ▸ Music folder                   /Volumes/MEDIA/Music                        │
 │   Your music library: the folder with a folder for each artist. A  ⏎ change  │
 │   sync copies from it and never changes the music in it.                     │
+│   Second music folder            none                                        │
 │   Playlist folder                /Volumes/MEDIA/Playlists                    │
 │                                                                              │
 │ What is left out                                                             │
@@ -14,7 +15,6 @@
 │ Index                                                                        │
 │   Update the index               never                                       │
 │   Read everything again                                                      │
-│                                                                              │
 │                                                                              │
 │                                                                              │
 │                                                                              │
@@ -32,14 +32,14 @@ styles, where not on ink
  6: 0 line, 2 on cursor, 4 muted on cursor, 69 amber on cursor, 78 blank, 79 line
  7: 0 line, 2 on cursor, 4 muted on cursor, 78 blank, 79 line
  8: 0 line, 4 muted, 35 text, 79 line
- 9: 0 line
-10: 0 line, 2 group bold, 79 line
-11: 0 line, 4 muted, 35 text, 79 line
-12: 0 line
-13: 0 line, 2 group bold, 79 line
-14: 0 line, 4 muted, 35 text, 79 line
-15: 0 line, 4 muted, 79 line
-16: 0 line
+ 9: 0 line, 4 muted, 35 text, 79 line
+10: 0 line
+11: 0 line, 2 group bold, 79 line
+12: 0 line, 4 muted, 35 text, 79 line
+13: 0 line
+14: 0 line, 2 group bold, 79 line
+15: 0 line, 4 muted, 35 text, 79 line
+16: 0 line, 4 muted, 79 line
 17: 0 line
 18: 0 line
 19: 0 line

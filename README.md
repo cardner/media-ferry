@@ -146,7 +146,7 @@ Greyed-out menu items do not apply to the active player.
 
 Sync and Clean up remove music that is not in the library or not chosen for the player, after showing you what goes. Two checks guard this:
 
-- If the library folder is missing or has no music in it (a drive that is not connected, say), nothing is planned and nothing is removed. The same goes for the playlist folder when playlists from it are chosen.
+- If a music folder is missing or has no music in it (a drive that is not connected, say), nothing is planned and nothing is removed. With [two music folders](#two-music-folders), both must be there. The same goes for the playlist folder when playlists from it are chosen.
 - If a file you were not shown would be removed, the run stops, says which, and asks again with a new preview.
 
 ## Supported players
@@ -309,6 +309,18 @@ Press `6` to upload plays from the player's `.scrobbler.log` to ListenBrainz, in
 ### AudioMuse mixes
 
 **Playlists** (`3`) pulls them when AudioMuse is set up. On a Cinder Walkman it writes `cinder_playlist_import.tsv` (mixes) and `cinder_audiomuse_import.tsv` (Channels scores) at the volume root; unplug and let Cinder boot to apply them. If AudioMuse is down, or takes longer than a minute over an answer, the previous files stay. On Walkmans, Navidrome playlists come from listen_pull; on an iPod, Media Ferry pulls them.
+
+## Two music folders
+
+Settings ▸ Library ▸ **Second music folder** adds music from another folder, such as one on another drive. It has a folder for each artist, like the first, and the two are one library for every player:
+
+- An artist with music in both is one artist in **Choose music** and on the player.
+- If both have a song at the same path, the first folder's is used. Indexing the library and Preview list these.
+- While either folder is missing or empty, nothing is synced or removed.
+- One folder may not be in the other.
+- Type `-` to take the second folder out again. The next sync then removes its songs from the player.
+
+It is saved in `sync.json` as `extra_source_dirs`, a list that can hold more folders if you edit it by hand. Versions of Media Ferry before this one do not know it: they see the first folder only, so a sync with one would remove the other folder's songs.
 
 ## Several players
 

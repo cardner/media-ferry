@@ -9,6 +9,7 @@ use super::config::AppConfig;
 use super::plan::{DeviceScan, FileEntry, ScanReport};
 use super::result::SyncResult;
 use crate::catalog::{self, Catalog, FileRow, RefreshOpts};
+use crate::library::Library;
 use crate::playlists::{library_playlist_files, MANAGED_PLAYLISTS};
 use crate::storage::{self, target};
 use crate::util::{clock, format, ProgressFn};
@@ -99,6 +100,7 @@ pub fn source_files_from_catalog(
             size: row.size,
             mtime: row.mtime,
             content_key: row.content_key,
+            folder: 0,
         });
     }
     grouped
@@ -135,13 +137,22 @@ pub fn library_problem(config: &AppConfig) -> Option<String> {
     if src.is_empty() {
         return Some("No library folder yet: set Music folder in Settings ▸ Library.".into());
     }
-    if !Path::new(&src).is_dir() {
-        return Some(format!(
-            "The library folder is not there: {src}. Is the drive connected?"
-        ));
+    // without one of its folders, all the music in it would look deleted
+    let library = config.library();
+    for src in library.folders() {
+        if !Path::new(src).is_dir() {
+            return Some(format!(
+                "The library folder is not there: {src}. Is the drive connected?"
+            ));
+        }
+        if resolve_source_folders(src).is_empty() {
+            return Some(no_music(src));
+        }
     }
-    if resolve_source_folders(&src).is_empty() {
-        return Some(no_music(&src));
+    if let Some((a, b)) = library.overlap() {
+        return Some(format!(
+            "Two music folders may not be the same one, or one in the other: {a} and {b}. Change one in Settings ▸ Library."
+        ));
     }
     let lists = config.playlist_dir();
     if config.selection().needs_library_playlists() && library_playlist_files(&lists).is_empty() {
@@ -155,6 +166,24 @@ pub fn library_problem(config: &AppConfig) -> Option<String> {
 
 pub(super) fn no_music(src: &str) -> String {
     format!("The library folder has no music folders in it: {src}. Is the drive connected?")
+}
+
+/// What to say about songs that two of the library's folders have at the same
+/// path (`Library::doubles`).
+pub fn doubles_note(doubles: &[String]) -> Vec<String> {
+    const SHOWN: usize = 5;
+    if doubles.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec![format!(
+        "{} song(s) are at the same path in two of your music folders: the first folder's are used.",
+        doubles.len()
+    )];
+    lines.extend(doubles.iter().take(SHOWN).map(|rel| format!("  {rel}")));
+    if doubles.len() > SHOWN {
+        lines.push(format!("  and {} more", doubles.len() - SHOWN));
+    }
+    lines
 }
 
 /// What to say about library folders this computer cannot tell apart.
@@ -187,14 +216,35 @@ pub(super) fn case_twin_warnings(cat: &Catalog, src: &str) -> Vec<String> {
 /// in folders whose modified time changed since the last walk.
 pub fn index_library(config: &AppConfig, full: bool, progress: ProgressFn) -> SyncResult {
     let mut result = SyncResult::default();
-    let src = config.source_dir();
     if let Some(why) = library_problem(config) {
         result.log(why);
         return result;
     }
     let mut cat = Catalog::open(None).expect("catalog");
+    let library = config.library();
+    for src in library.folders() {
+        let name = match library.folders().len() {
+            1 => String::new(),
+            _ => format!(" of {src}"),
+        };
+        index_folder(&mut cat, src, &name, full, &mut result, progress);
+    }
+    for line in doubles_note(&library.doubles(&cat)) {
+        result.log(line);
+    }
+    result
+}
+
+fn index_folder(
+    cat: &mut Catalog,
+    src: &str,
+    name: &str,
+    full: bool,
+    result: &mut SyncResult,
+    progress: ProgressFn,
+) {
     let stats = cat.refresh_source(
-        &src,
+        src,
         RefreshOpts {
             walk: true,
             enrich: true,
@@ -205,21 +255,21 @@ pub fn index_library(config: &AppConfig, full: bool, progress: ProgressFn) -> Sy
         }),
     );
     if stats.nothing_found {
-        result.log(no_music(&src));
+        result.log(no_music(src));
         result.log("What was indexed before is kept.");
-        for line in case_twin_warnings(&cat, &src) {
+        for line in case_twin_warnings(cat, src) {
             result.log(line);
         }
-        return result;
+        return;
     }
-    for line in target::synced_copy_warnings(&src) {
+    for line in target::synced_copy_warnings(src) {
         result.log(line);
     }
-    for line in case_twin_warnings(&cat, &src) {
+    for line in case_twin_warnings(cat, src) {
         result.log(line);
     }
     result.log(format!(
-        "Library index{}: +{} updated {} unchanged {} removed {} keyed {}",
+        "Library index{name}{}: +{} updated {} unchanged {} removed {} keyed {}",
         if full { " (full)" } else { "" },
         stats.added,
         stats.updated,
@@ -227,7 +277,6 @@ pub fn index_library(config: &AppConfig, full: bool, progress: ProgressFn) -> Sy
         stats.removed,
         stats.keyed
     ));
-    result
 }
 
 pub fn index_walkman(config: &AppConfig, progress: ProgressFn) -> SyncResult {
@@ -239,7 +288,7 @@ pub fn index_walkman(config: &AppConfig, progress: ProgressFn) -> SyncResult {
             result.log("Zune not connected — plug it in and try again.");
         } else {
             // what went wrong is in the log
-            let _ = index_zune(&mut cat, &root, &mut result, progress);
+            let _ = index_zune(&mut cat, &config.library(), &root, &mut result, progress);
         }
         return result;
     }
@@ -293,13 +342,14 @@ pub(super) fn mark_drive(config: &AppConfig, root: &str) {
 
 pub(super) fn index_zune(
     cat: &mut Catalog,
+    library: &Library,
     root: &str,
     result: &mut SyncResult,
     progress: ProgressFn,
 ) -> Result<(), String> {
     let _span = crate::trace::span("sync.index_zune");
     progress("Indexing the Zune...", 0, 0);
-    match crate::zune::library::index(cat, root, &mut |step| {
+    match crate::zune::library::index(cat, library, root, &mut |step| {
         progress(&format!("Zune: {step}"), 0, 0)
     }) {
         Ok(stats) => {
@@ -372,5 +422,6 @@ pub fn file_row_to_entry(row: FileRow) -> FileEntry {
         size: row.size,
         mtime: row.mtime,
         content_key: row.content_key,
+        folder: row.folder,
     }
 }

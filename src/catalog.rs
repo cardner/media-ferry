@@ -230,6 +230,8 @@ pub struct FileRow {
     pub album_artist: String,
     pub genre: String,
     pub year: i32,
+    /// Which of the library's folders it is in (`library::Library`).
+    pub folder: usize,
 }
 
 /// Rows read with an older tag reader are read again on a full library
@@ -546,6 +548,7 @@ impl Catalog {
                 album_artist: row.get(9)?,
                 genre: row.get(10)?,
                 year: row.get(11)?,
+                folder: 0,
             })
         })
         .unwrap()

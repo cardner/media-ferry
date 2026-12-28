@@ -22,7 +22,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-use crate::catalog::{self, Catalog, FileRow};
+use crate::catalog::{Catalog, FileRow};
 use crate::playlists::{Hidden, Origin, RemoteCache};
 use crate::selection::{self, LibraryPlaylist, Mode, Rule, Selection};
 use crate::storage;
@@ -269,6 +269,7 @@ impl Tree {
                     size: r.size,
                     mtime: r.mtime,
                     content_key: r.content_key,
+                    folder: r.folder,
                 },
                 name,
                 album: al,
@@ -375,14 +376,14 @@ impl Tree {
     /// The active player's library, from the catalog; `held` is [`Tree::held`].
     pub fn load(config: &AppConfig, held: &HashSet<String>) -> Self {
         let _span = crate::trace::span("picker.tree_load");
-        let src = config.source_dir();
+        let library = config.library();
         let excluded: Vec<String> = config
             .excluded_albums()
             .iter()
             .map(|e| storage::fold_rel(e))
             .collect();
         let rows: Vec<FileRow> = Catalog::open(None)
-            .map(|cat| cat.files_for(catalog::KIND_SOURCE, Some(&src)))
+            .map(|cat| library.rows(&cat))
             .unwrap_or_default()
             .into_iter()
             .filter(|r| {
@@ -400,7 +401,7 @@ impl Tree {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    (name, crate::playlists::playlist_tracks(&f, &src))
+                    (name, crate::playlists::playlist_tracks(&f, &library))
                 })
                 .collect()
         } else {
@@ -409,10 +410,10 @@ impl Tree {
         let mut tree = Tree::from_rows(rows, lists, &|rel| {
             held.contains(&storage::fold_rel(&config.device_rel(rel)))
         });
-        tree.add_remote(&RemoteCache::load_matched(&src));
+        tree.add_remote(&RemoteCache::load_matched(&library));
         let state = crate::likes::State::load(&crate::paths::likes_state_path());
         if !state.liked.is_empty() {
-            let index = crate::likes::LibraryIndex::from_catalog(&src);
+            let index = crate::likes::LibraryIndex::from_catalog(&library);
             tree.set_liked(&index.liked_tracks(&state));
         }
         tree

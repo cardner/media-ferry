@@ -210,6 +210,9 @@ pub struct SyncSettings {
     /// Empty until it is set in Settings.
     #[serde(default)]
     pub source_dir: String,
+    /// More folders of the same library, after `source_dir` (`library`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_source_dirs: Vec<String>,
     #[serde(default)]
     pub playlist_dir: String,
     #[serde(default)]
@@ -305,6 +308,7 @@ impl Default for SyncSettings {
     fn default() -> Self {
         Self {
             source_dir: String::new(),
+            extra_source_dirs: Vec::new(),
             playlist_dir: String::new(),
             excluded_albums: String::new(),
             copy_workers: 1,
@@ -356,6 +360,12 @@ fn read_settings(path: &Path) -> Result<serde_json::Value, (serde_json::Value, S
     .find(|k| data.get(*k).is_some_and(|v| !v.is_string()))
     {
         Some(bad(key))
+    } else if data.get("extra_source_dirs").is_some_and(|v| {
+        // a folder missed would look like music taken out of the library
+        !v.as_array()
+            .is_some_and(|l| l.iter().all(|f| f.is_string()))
+    }) {
+        Some(bad("extra_source_dirs"))
     } else if data
         .get("sync_steps")
         .is_some_and(|v| serde_json::from_value::<SyncSteps>(v.clone()).is_err())
@@ -468,6 +478,11 @@ impl SyncSettings {
         });
         if let Some(s) = data.get("source_dir").and_then(|v| v.as_str()) {
             settings.source_dir = s.to_string();
+        }
+        if let Some(list) = data.get("extra_source_dirs").and_then(|v| v.as_array()) {
+            let folders = list.iter().filter_map(|v| v.as_str());
+            let folders = folders.filter(|f| !f.trim().is_empty());
+            settings.extra_source_dirs = folders.map(str::to_string).collect();
         }
         if let Some(s) = data.get("playlist_dir").and_then(|v| v.as_str()) {
             settings.playlist_dir = s.to_string();
@@ -1944,6 +1959,8 @@ mod kind_tests {
             "{\"source_dir\": \"/m\",}",
             "[]",
             r#"{"source_dir": 5}"#,
+            r#"{"extra_source_dirs": "/m"}"#,
+            r#"{"extra_source_dirs": ["/m", 5]}"#,
             r#"{"sync_steps": {"likes": "no"}}"#,
             r#"{"devices": []}"#,
             r#"{"active_device": "a", "devices": {"a": {"name": "A"}, "b": {"selection": 7}}}"#,

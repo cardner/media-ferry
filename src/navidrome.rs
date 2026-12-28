@@ -343,6 +343,7 @@ mod tests {
 
     fn entry(rel: &str, artist: &str, title: &str) -> Entry {
         Entry {
+            folder: 0,
             rel_path: rel.into(),
             artist: artist.into(),
             title: title.into(),
@@ -464,13 +465,10 @@ mod tests {
 
     #[test]
     fn matches_by_path_then_by_tags() {
-        let index = LibraryIndex::from_entries(
-            "/lib",
-            vec![
-                entry("Pink Floyd/Animals/02 Dogs.flac", "Pink Floyd", "Dogs"),
-                entry("Pink Floyd/DSOTM/04 Time.flac", "Pink Floyd", "Time"),
-            ],
-        );
+        let index = LibraryIndex::from_entries(vec![
+            entry("Pink Floyd/Animals/02 Dogs.flac", "Pink Floyd", "Dogs"),
+            entry("Pink Floyd/DSOTM/04 Time.flac", "Pink Floyd", "Time"),
+        ]);
         // a real path under a server folder
         let hit = match_song(
             &index,

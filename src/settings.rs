@@ -91,6 +91,8 @@ pub enum PromptKind {
     /// The 1Password vault to move secrets to, no row either.
     Vault,
     MusicFolder,
+    /// Another folder of the same library.
+    SecondFolder,
     PlaylistFolder,
     Excluded,
     Name,
@@ -277,6 +279,8 @@ use Section::{About, Accounts, Library, Player, Sync};
 pub const ROWS: &[Row] = &[
     row(Library, "Folders", SettingId::Typed(PromptKind::MusicFolder), "Music folder", Text,
         "Your music library: the folder with a folder for each artist. A sync copies from it and never changes the music in it."),
+    row(Library, "Folders", SettingId::Typed(PromptKind::SecondFolder), "Second music folder", Clearable,
+        "More music, in a folder like the first. Both are one library. Nothing syncs while either is not connected."),
     row(Library, "Folders", SettingId::Typed(PromptKind::PlaylistFolder), "Playlist folder", Text,
         "Where your .m3u and .m3u8 playlists are. It can be the same folder as your music."),
     row(Library, "What is left out", SettingId::Typed(PromptKind::Excluded), "Excluded albums", Text,

@@ -271,6 +271,7 @@ impl App {
                     Err(why) => format!("the item is still in 1Password: {why}"),
                 };
             }
+            SettingResult::SecondFolder(folder, found) => self.finish_second_folder(folder, found),
             SettingResult::LibraryCounted(songs, all) => {
                 self.toast = match (songs, all) {
                     (0, true) => "saved, but there are no songs in that folder".into(),
@@ -400,8 +401,15 @@ fn library_status(app: &App) -> settings::Status {
         "sync.json is damaged"
     } else if folder.is_empty() {
         "no music folder yet"
-    } else if !Path::new(&folder).is_dir() {
+    } else if config
+        .library()
+        .folders()
+        .iter()
+        .any(|f| !Path::new(f).is_dir())
+    {
         "folder not connected"
+    } else if config.library().overlap().is_some() {
+        "one music folder is in the other"
     } else if sync::library_problem(config).is_some() {
         "no music or playlists there"
     } else {
@@ -613,6 +621,16 @@ fn typed_value(app: &App, kind: PromptKind) -> String {
         // no rows of Settings
         PromptKind::FirstFolder | PromptKind::Vault => String::new(),
         PromptKind::MusicFolder => folder_value(config.source_dir()),
+        PromptKind::SecondFolder => match config.settings.extra_source_dirs.as_slice() {
+            [] => "none".into(),
+            [one] => folder_value(crate::walkman::resolve_library_path(one)),
+            // only by hand, in sync.json
+            [one, more @ ..] => format!(
+                "{} and {} more",
+                folder_value(crate::walkman::resolve_library_path(one)),
+                more.len()
+            ),
+        },
         PromptKind::PlaylistFolder => folder_value(config.playlist_dir()),
         PromptKind::Excluded if config.settings.excluded_albums.trim().is_empty() => "none".into(),
         PromptKind::Excluded => config.settings.excluded_albums.clone(),

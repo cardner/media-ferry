@@ -13,6 +13,8 @@ pub struct FileEntry {
     pub size: u64,
     pub mtime: f64,
     pub content_key: String,
+    /// Which of the library's folders it is in (`library::Library`).
+    pub folder: usize,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -181,6 +183,9 @@ pub struct ScanReport {
     pub kept_twins: HashSet<String>,
     /// What to say about those folders; empty when there are none.
     pub twin_warnings: Vec<String>,
+    /// Songs that two of the library's folders have at the same path; the
+    /// first folder's are used.
+    pub doubles: Vec<String>,
     /// Why there is no plan; empty when there is one.
     pub blocked: String,
     /// iPod: the name each `Fnn/` file on the player goes by in the library

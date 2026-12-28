@@ -16,6 +16,14 @@ The first index is slow if every MP3 is hashed end to end, and the dashboard is 
 - A copy is skipped when the keys match, or when either key is empty and the size matches. Mtime never forces a recopy.
 - Enrichment runs in parallel (rayon) on a local source disk, and serially on UNC, other network mounts, ADB and the player over USB.
 
+## A library of several folders
+
+- `library::Library` (`src/library.rs`) is the music folder and `extra_source_dirs`. Ask it for the library's songs, not the catalog: each folder is a `source` volume there, and `Library::rows` makes one list of them.
+- A song goes by its path inside its folder, so rules, playlists and player files do not say which folder it is from. `folder` in `FileRow`, `FileEntry` and `likes::Entry` does, and `Library::path` opens it.
+- A path in two folders (folded) is the first folder's; `Library::doubles` lists the others.
+- `library_problem` and `library_music` want music in every folder, as one that is away would read as deleted.
+- Pulled playlists (`remote_playlists.json`) are kept under the first folder, so adding one keeps them.
+
 ## When the library is walked
 
 - **Launch** opens from the catalog. The library is walked only if the catalog has none yet. The dashboard asks for `i` once the library index is a day old.
