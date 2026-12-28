@@ -1,6 +1,7 @@
 //! The settings, the accounts and the players found, as every task reads them.
 
 use crate::credentials::Credentials;
+use crate::library::Library;
 use crate::manifest::Manifest;
 use crate::player::PlayerKind;
 use crate::storage::target::{Guard, Target};
@@ -40,6 +41,12 @@ impl AppConfig {
     pub fn source_dir(&self) -> String {
         walkman::resolve_library_path(&self.settings.source_dir)
     }
+    /// The music library: the music folder, and any more there are.
+    pub fn library(&self) -> Library {
+        let more = self.settings.extra_source_dirs.iter();
+        let more = more.map(|d| walkman::resolve_library_path(d));
+        Library::new(std::iter::once(self.source_dir()).chain(more))
+    }
     pub fn playlist_dir(&self) -> String {
         walkman::resolve_library_path(&self.settings.playlist_dir)
     }
@@ -62,7 +69,7 @@ impl AppConfig {
     }
     fn guard_for(&self, profile: Option<&walkman::DeviceProfile>) -> Guard {
         Guard {
-            library: vec![self.source_dir(), self.playlist_dir()],
+            library: [self.library().folders(), &[self.playlist_dir()]].concat(),
             allow_same_volume: profile.is_some_and(|p| p.allow_same_volume),
         }
     }

@@ -63,7 +63,7 @@ pub struct PullResult {
     pub logs: Vec<String>,
     pub stock: bool,
     pub stock_dir: String,
-    pub source_dir: String,
+    pub library: crate::library::Library,
     /// iPod: mixes go to `/Playlists` as `.m3u8` with absolute paths, planned
     /// with every other playlist source (see `crate::playlists`).
     pub ipod: bool,
@@ -525,11 +525,11 @@ fn pull_stock(
     } else {
         result.stock_dir = dest;
     }
-    result.source_dir = config.source_dir();
+    result.library = config.library();
     result.selection = config.selection();
     pull_mixes(config, result, progress)?;
     // preview the shared plan: the mixes with the player's other playlists
-    let index = crate::likes::LibraryIndex::from_catalog(&result.source_dir);
+    let index = crate::likes::LibraryIndex::from_catalog(&result.library);
     if !index.entries.is_empty() {
         let mut notes = Vec::new();
         crate::playlists::remember(
@@ -569,7 +569,7 @@ fn ipod_plan(
         let dev = playlists::Device::stock(std::path::Path::new(&result.stock_dir));
         return (playlists::plan_device_with(&dev, sources, &left_out), notes);
     }
-    match playlists::library_source(&result.playlist_dir, &result.source_dir, index) {
+    match playlists::library_source(&result.playlist_dir, &result.library, index) {
         Some(mut s) => {
             s.playlists.retain(|p| sel.wants_library_playlist(&p.name));
             sources.push(s)
@@ -606,7 +606,7 @@ pub fn commit(preview: &PullResult, dry_run: bool) -> PullResult {
         }
     };
     if result.stock {
-        let index = crate::likes::LibraryIndex::from_catalog(&result.source_dir);
+        let index = crate::likes::LibraryIndex::from_catalog(&result.library);
         return commit_ipod(&on, result, &index);
     }
     if !result.playlist_path.is_empty() {

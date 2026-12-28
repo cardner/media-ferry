@@ -38,6 +38,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::library::Library;
 use crate::likes::LibraryIndex;
 use crate::storage::{self, target::Target};
 use crate::sync::config::AppConfig;
@@ -740,7 +741,7 @@ pub fn listing_rows(plan: &IpodPlan) -> Vec<String> {
 pub fn ipod_listing(config: &AppConfig) -> Option<Vec<String>> {
     let _span = crate::trace::span("playlists.ipod_listing");
     let (root, folder) = ipod_target(config)?;
-    let index = LibraryIndex::from_catalog(&config.source_dir());
+    let index = LibraryIndex::from_catalog(&config.library());
     let mut notes = Vec::new();
     let sources = if index.entries.is_empty() {
         notes.push("The library is not indexed yet (Index library first): library playlists shown as on the iPod".to_string());
@@ -964,12 +965,12 @@ pub(crate) fn library_playlist_files(playlist_dir: &str) -> Vec<PathBuf> {
 /// Map a playlist line onto a source-relative path without touching the network.
 /// Prefer paths that already look catalog-relative; otherwise strip the source prefix
 /// as a string. Never `canonicalize` (UNC round-trips hang planning).
-pub(crate) fn playlist_tracks(path: &Path, source_dir: &str) -> Vec<String> {
+pub(crate) fn playlist_tracks(path: &Path, library: &Library) -> Vec<String> {
     let Ok(text) = fs::read_to_string(path) else {
         return Vec::new();
     };
     let mut tracks = Vec::new();
-    let src = PathBuf::from(source_dir);
+    let src = PathBuf::from(library.main());
     let playlist_dir = path.parent().unwrap_or(&src);
     for raw in text.lines() {
         let line = raw.trim().trim_matches('"');
@@ -978,17 +979,17 @@ pub(crate) fn playlist_tracks(path: &Path, source_dir: &str) -> Vec<String> {
         }
         let normalized = line.replace(['\\', '/'], std::path::MAIN_SEPARATOR_STR);
         let candidate = PathBuf::from(&normalized);
-        if let Some(rel) = strip_source_prefix(&candidate, source_dir) {
+        if let Some(rel) = library.strip(&candidate) {
             tracks.push(rel);
             continue;
         }
         if !candidate.is_absolute() {
-            if let Some(rel) = strip_source_prefix(&src.join(&candidate), source_dir) {
+            if let Some(rel) = library.strip(&src.join(&candidate)) {
                 tracks.push(rel);
                 continue;
             }
             let joined = playlist_dir.join(&candidate);
-            if let Some(rel) = strip_source_prefix(&joined, source_dir) {
+            if let Some(rel) = library.strip(&joined) {
                 tracks.push(rel);
                 continue;
             }
@@ -998,27 +999,12 @@ pub(crate) fn playlist_tracks(path: &Path, source_dir: &str) -> Vec<String> {
     tracks
 }
 
-fn strip_source_prefix(path: &Path, source_dir: &str) -> Option<String> {
-    let path = path.to_string_lossy();
-    let folded = storage::fold_path(&path);
-    let src = storage::fold_path(source_dir);
-    let src = src.trim_end_matches(['\\', '/']);
-    folded.strip_prefix(src)?;
-    // folding keeps every length: the rest as it was written, for its case
-    let rest = path.get(src.len()..)?;
-    let rest = rest.trim_start_matches(['\\', '/']);
-    if rest.is_empty() {
-        return None;
-    }
-    Some(rest.replace(['\\', '/'], std::path::MAIN_SEPARATOR_STR))
-}
-
 /// Library playlists (`playlist_dir`, Liked Songs excluded). None when the
 /// folder cannot be read or has none (a drive that is not mounted can leave an
 /// empty one), so their files on the iPod are kept.
 pub fn library_source(
     playlist_dir: &str,
-    source_dir: &str,
+    library: &Library,
     index: &LibraryIndex,
 ) -> Option<Source> {
     if playlist_dir.is_empty() || !Path::new(playlist_dir).is_dir() {
@@ -1039,12 +1025,12 @@ pub fn library_source(
                 name,
                 ..SourcePlaylist::default()
             };
-            for rel in playlist_tracks(&path, source_dir) {
+            for rel in playlist_tracks(&path, library) {
                 let found = index
                     .by_rel_path(&rel)
                     .map(|e| e.rel_path.clone())
                     .or_else(|| {
-                        storage::on_disk(&Path::new(source_dir).join(&rel))
+                        storage::on_disk(&library.locate(&rel))
                             .is_file()
                             .then(|| rel.clone())
                     });
@@ -1066,7 +1052,7 @@ pub fn library_source(
 /// selection leaves some out). A playlist left out is not offered, so the plan
 /// removes the copy this app wrote earlier.
 pub fn chosen_library_source(config: &AppConfig, index: &LibraryIndex) -> Option<Source> {
-    let mut source = library_source(&config.playlist_dir(), &config.source_dir(), index)?;
+    let mut source = library_source(&config.playlist_dir(), &config.library(), index)?;
     let sel = config.selection();
     source
         .playlists
@@ -1172,7 +1158,7 @@ pub fn plan_sync(
     let _span = crate::trace::span("playlists.plan_sync");
     let (root, folder) = ipod_target(config).ok_or_else(Vec::new)?;
     let kept = |why: &str| vec!["Playlists:".to_string(), format!("  {why}")];
-    let index = LibraryIndex::from_catalog(&config.source_dir());
+    let index = LibraryIndex::from_catalog(&config.library());
     if index.entries.is_empty() {
         return Err(kept(
             "the library is not indexed yet (Index library first); playlists on the iPod kept",
@@ -1203,7 +1189,7 @@ pub fn plan_sync(
         // only the chosen playlists' songs are downloaded (and any not cached
         // yet, so Choose music can offer them); the rest keep their cached
         // tracks, so the cache still holds every playlist on the server
-        let mut cache = RemoteCache::load(&config.source_dir());
+        let mut cache = RemoteCache::load(config.library().main());
         cache.rematch(&index);
         let cached = cache.get(Origin::Navidrome);
         let sel = config.selection();
@@ -1428,9 +1414,9 @@ impl RemoteCache {
     /// [`Self::load`], with the songs kept as missing matched again against
     /// the library as it is now (indexed or tagged since the last pull), so
     /// what counts as in the library never depends on when it was pulled.
-    pub fn load_matched(library: &str) -> Self {
+    pub fn load_matched(library: &Library) -> Self {
         let _span = crate::trace::span("playlists.remote_cache_load_matched");
-        let mut cache = Self::load(library);
+        let mut cache = Self::load(library.main());
         if cache
             .sources
             .iter()
@@ -1544,7 +1530,7 @@ pub fn remember(config: &AppConfig, sources: &[Source], notes: &mut Vec<String>)
         return;
     }
     let path = RemoteCache::path();
-    let mut cache = RemoteCache::load_from(&path, &config.source_dir());
+    let mut cache = RemoteCache::load_from(&path, config.library().main());
     for s in remote {
         cache.put(s);
     }
@@ -1561,7 +1547,7 @@ pub fn remember(config: &AppConfig, sources: &[Source], notes: &mut Vec<String>)
 pub fn refresh_remote(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Vec<String> {
     let _span = crate::trace::span("playlists.refresh_remote");
     let mut notes = Vec::new();
-    let index = LibraryIndex::from_catalog(&config.source_dir());
+    let index = LibraryIndex::from_catalog(&config.library());
     if index.entries.is_empty() {
         return vec!["The library is not indexed yet (Index library first)".into()];
     }
@@ -1701,7 +1687,7 @@ pub fn pull_ipod(config: &AppConfig, progress: &mut dyn FnMut(&str)) -> Pulled {
         pulled.error = "iPod not connected (no iPod_Control folder)".into();
         return pulled;
     };
-    let index = LibraryIndex::from_catalog(&config.source_dir());
+    let index = LibraryIndex::from_catalog(&config.library());
     if index.entries.is_empty() {
         pulled.error =
             "The library is not indexed yet (Index library first); playlists on the iPod kept"
@@ -1778,13 +1764,13 @@ mod tests {
             "/Volumes/Music"
         };
         let abs = storage::join(src, &["Artist", "Album", "01.flac"]);
-        let rel = strip_source_prefix(Path::new(&abs), src).expect("prefix");
+        let rel = Library::one(src).strip(Path::new(&abs)).expect("prefix");
         assert_eq!(
             storage::fold_rel(&rel),
             storage::fold_rel(&sep(&["Artist", "Album", "01.flac"]))
         );
         assert_eq!(
-            strip_source_prefix(Path::new(&sep(&["Artist", "Album", "01.flac"])), src),
+            Library::one(src).strip(Path::new(&sep(&["Artist", "Album", "01.flac"]))),
             None,
             "relative catalog paths are not a source prefix"
         );
@@ -1805,7 +1791,7 @@ mod tests {
             sep = std::path::MAIN_SEPARATOR
         );
         fs::write(&m3u, body).unwrap();
-        let tracks = playlist_tracks(&m3u, &src_s);
+        let tracks = playlist_tracks(&m3u, &Library::one(&src_s));
         assert_eq!(tracks.len(), 2, "{tracks:?}");
         let folded: Vec<String> = tracks.iter().map(|t| storage::fold_rel(t)).collect();
         let want = storage::fold_rel(&sep(&["Kept", "a.flac"]));
@@ -1922,22 +1908,20 @@ mod tests {
             None
         );
         let untagged = |rel: &str, title: &str| Entry {
+            folder: 0,
             rel_path: rel.into(),
             artist: String::new(),
             title: title.into(),
             album: String::new(),
             track_no: 0,
         };
-        let index = LibraryIndex::from_entries(
-            "/lib",
-            vec![
-                untagged(
-                    "Super Lofi 64/Poké Lofi/01 Ecruteak City.flac",
-                    "01 Ecruteak City",
-                ),
-                untagged("Jay-Z/Album/99 Problems.flac", "99 Problems"),
-            ],
-        );
+        let index = LibraryIndex::from_entries(vec![
+            untagged(
+                "Super Lofi 64/Poké Lofi/01 Ecruteak City.flac",
+                "01 Ecruteak City",
+            ),
+            untagged("Jay-Z/Album/99 Problems.flac", "99 Problems"),
+        ]);
         assert_eq!(
             index
                 .resolve("Super Lofi 64", "Ecruteak City")
@@ -1953,32 +1937,30 @@ mod tests {
     #[test]
     fn a_leading_the_on_either_side_does_not_stop_a_match() {
         let entry = |rel: &str, artist: &str, title: &str| Entry {
+            folder: 0,
             rel_path: rel.into(),
             artist: artist.into(),
             title: title.into(),
             album: String::new(),
             track_no: 0,
         };
-        let index = LibraryIndex::from_entries(
-            "/lib",
-            vec![
-                entry(
-                    "The Smashing Pumpkins/Mellon Collie/1-Cupid de Locke.m4a",
-                    "",
-                    "1-Cupid de Locke",
-                ),
-                entry(
-                    "Flaming Lips/Yoshimi/Fight Test.flac",
-                    "Flaming Lips",
-                    "Fight Test",
-                ),
-                entry(
-                    "The The/Soul Mining/Uncertain Smile.flac",
-                    "The The",
-                    "Uncertain Smile",
-                ),
-            ],
-        );
+        let index = LibraryIndex::from_entries(vec![
+            entry(
+                "The Smashing Pumpkins/Mellon Collie/1-Cupid de Locke.m4a",
+                "",
+                "1-Cupid de Locke",
+            ),
+            entry(
+                "Flaming Lips/Yoshimi/Fight Test.flac",
+                "Flaming Lips",
+                "Fight Test",
+            ),
+            entry(
+                "The The/Soul Mining/Uncertain Smile.flac",
+                "The The",
+                "Uncertain Smile",
+            ),
+        ]);
         let found = |a: &str, t: &str| index.resolve(a, t).map(|e| e.rel_path.clone());
         assert_eq!(
             found("Smashing Pumpkins", "Cupid de Locke").as_deref(),
@@ -2002,19 +1984,17 @@ mod tests {
     #[test]
     fn missing_songs_the_library_now_has_are_matched_on_load() {
         let untagged = |rel: &str, title: &str| Entry {
+            folder: 0,
             rel_path: rel.into(),
             artist: String::new(),
             title: title.into(),
             album: String::new(),
             track_no: 0,
         };
-        let index = LibraryIndex::from_entries(
-            "/lib",
-            vec![untagged(
-                "Joe Webb/Neath Beat/11 Uncle Paul.flac",
-                "11 Uncle Paul",
-            )],
-        );
+        let index = LibraryIndex::from_entries(vec![untagged(
+            "Joe Webb/Neath Beat/11 Uncle Paul.flac",
+            "11 Uncle Paul",
+        )]);
         let mut cache = RemoteCache::default();
         cache.put(&Source {
             origin: Origin::Navidrome,
@@ -2628,16 +2608,14 @@ mod tests {
 
     #[test]
     fn sources_match_library_files() {
-        let index = LibraryIndex::from_entries(
-            "/lib",
-            vec![Entry {
-                rel_path: "Queen/Opera/01 Night.flac".into(),
-                artist: "Queen".into(),
-                title: "Night".into(),
-                album: String::new(),
-                track_no: 1,
-            }],
-        );
+        let index = LibraryIndex::from_entries(vec![Entry {
+            folder: 0,
+            rel_path: "Queen/Opera/01 Night.flac".into(),
+            artist: "Queen".into(),
+            title: "Night".into(),
+            album: String::new(),
+            track_no: 1,
+        }]);
         let mix = crate::audiomuse::Playlist {
             name: "Late".into(),
             tracks: vec![

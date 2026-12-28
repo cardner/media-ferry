@@ -21,6 +21,7 @@ use unicode_normalization::UnicodeNormalization;
 use super::device::{self, Session, ZuneError};
 pub use super::track::{DeviceTrack, MUSIC_FORMATS};
 use crate::catalog::{self, Catalog, FileRow, ZuneObject};
+use crate::library::Library;
 
 /// A tag folded for matching: Unicode NFKC, lowercase, letters and digits only.
 fn letters_and_digits(s: &str) -> String {
@@ -271,6 +272,7 @@ fn mark_unconverted(cat: &Catalog, m: &mut Matching) -> usize {
 /// the catalog as the player's files (kind `internal`). Reads the device only.
 pub fn index(
     cat: &mut Catalog,
+    library: &Library,
     root: &str,
     progress: &mut dyn FnMut(&str),
 ) -> Result<IndexStats, ZuneError> {
@@ -283,7 +285,7 @@ pub fn index(
     drop(session);
 
     let table = cat.zune_objects(&serial);
-    let library = cat.files_for(catalog::KIND_SOURCE, None);
+    let library = library.rows(cat);
     let mut m = match_tracks(&tracks, &table, &library);
     let unconverted = mark_unconverted(cat, &mut m);
     let db = |e: rusqlite::Error| ZuneError::Protocol(format!("catalog: {e}"));

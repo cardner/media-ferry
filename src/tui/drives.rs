@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::ipod::Firmware;
+use crate::library::Library;
 use crate::player::PlayerKind;
 use crate::storage;
 use crate::sync::AppConfig;
@@ -26,7 +27,7 @@ const FIRST: Duration = Duration::from_millis(40);
 /// asks no drive.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Places {
-    source: String,
+    library: Vec<String>,
     kind: PlayerKind,
     internal: String,
     sd: String,
@@ -41,7 +42,11 @@ impl Places {
             profile.map(|p| field(p).clone()).unwrap_or_default()
         };
         Self {
-            source: config.settings.source_dir.clone(),
+            library: [
+                std::slice::from_ref(&config.settings.source_dir),
+                &config.settings.extra_source_dirs,
+            ]
+            .concat(),
             kind: config.settings.device_kind(),
             internal: text(|p| &p.internal_drive),
             sd: config.sd_drive(),
@@ -70,8 +75,8 @@ impl Asked {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct DriveView {
-    /// The library folder, as found on this computer.
-    pub source: String,
+    /// The library, as found on this computer.
+    pub source: Library,
     /// The player's music folders, and the one of them music goes to.
     pub internal: String,
     pub sd: String,
@@ -94,7 +99,7 @@ impl DriveView {
             _ => &places.internal,
         };
         Self {
-            source: places.source.clone(),
+            source: Library::new(places.library.iter().cloned()),
             internal: places.internal.clone(),
             sd: places.sd.clone(),
             dest: dest.clone(),
@@ -105,7 +110,7 @@ impl DriveView {
     /// Asks the drives, which can take seconds. A drive keeps the name it has in
     /// `last` while its size stays the same: asking for its serial can mean
     /// starting a program.
-    pub fn read(config: &AppConfig, source: String, last: &Self) -> Self {
+    pub fn read(config: &AppConfig, source: Library, last: &Self) -> Self {
         let _span = crate::trace::span_over("tui.read_drives", 4.0);
         let (internal, sd) = (config.internal_drive(), config.sd_drive());
         let mut space = Vec::new();
@@ -258,7 +263,7 @@ impl Drives {
             None => DriveView::default(),
         };
         thread::spawn(move || {
-            let source = config.source_dir();
+            let source = config.library();
             // a task that has it needs it for longer than this can wait: with
             // no answer, the next frame without a task asks again
             let _held = match player.try_lock() {
@@ -309,7 +314,7 @@ impl Drives {
     /// Asks at once and waits, for tests and the README's pictures.
     #[cfg(test)]
     pub fn read_now(&mut self, config: &AppConfig) {
-        let view = DriveView::read(config, config.source_dir(), &DriveView::default());
+        let view = DriveView::read(config, config.library(), &DriveView::default());
         self.know(config, view);
     }
 }
@@ -448,7 +453,8 @@ mod tests {
         let name = drives.view().mount(&one);
         assert!(name.starts_with(&one) && name.ends_with(']'), "{name}");
 
-        let read = |last: &DriveView| DriveView::read(&config, String::new(), last).mount(&one);
+        let read =
+            |last: &DriveView| DriveView::read(&config, Library::default(), last).mount(&one);
         let mut last = drives.view().clone();
         last.mounts[0].1 = "as before".into();
         assert_eq!(read(&last), "as before");

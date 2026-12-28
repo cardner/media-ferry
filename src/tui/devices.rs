@@ -36,7 +36,7 @@ impl App {
             p("Detecting Walkmans and iPods...", 0, 0);
             let _look = volume::OneLook::start();
             let changed = config.refresh_drives();
-            let source = config.source_dir();
+            let source = config.library();
             TaskResult::Looked {
                 drives: DriveView::read(&config, source, &DriveView::default()),
                 config,

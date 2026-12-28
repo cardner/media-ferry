@@ -658,6 +658,7 @@ fn job(rel: &str, bytes: u64, op: CopyOp) -> CopyJob {
 
 fn entry(rel: &str, size: u64) -> FileEntry {
     FileEntry {
+        folder: 0,
         rel_path: rel.to_string(),
         size,
         mtime: 0.0,

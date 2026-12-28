@@ -29,8 +29,8 @@ pub use copy::execute_copies;
 use copy::{cleanup_stale_files, execute_copies_ordered, refresh_dest_usage};
 pub use diff::{classify_plan_diff, AlbumChange, Changes, NewFile, PlanDiff, RemovedFile};
 pub use index::{
-    catalog_index_line, device_scan_from_catalog, file_row_to_entry, index_library, index_walkman,
-    library_problem, resolve_source_folders, source_files_from_catalog,
+    catalog_index_line, device_scan_from_catalog, doubles_note, file_row_to_entry, index_library,
+    index_walkman, library_problem, resolve_source_folders, source_files_from_catalog,
 };
 use ipod::{
     clean_ipod_apple_double, follow_moved_songs, ipod_refusal, migrate_ipod_layout,
@@ -346,12 +346,14 @@ mod tests {
             "Keep".into(),
             vec![
                 FileEntry {
+                    folder: 0,
                     rel_path: keep_old.clone(),
                     size: 8,
                     mtime: 99.0,
                     content_key: String::new(),
                 },
                 FileEntry {
+                    folder: 0,
                     rel_path: keep_new.clone(),
                     size: 6,
                     mtime: 99.0,
@@ -566,6 +568,7 @@ mod tests {
         plan.source_files.insert(
             "A".into(),
             vec![FileEntry {
+                folder: 0,
                 rel_path: "A/new.flac".into(),
                 size: 4,
                 mtime: 1.0,
@@ -1044,9 +1047,9 @@ mod tests {
             !ipod.join("Playlists/Mix.m3u8").exists(),
             "write_playlist_files leaves the iPod to crate::playlists"
         );
-        let index = crate::likes::LibraryIndex::from_entries(&config.source_dir(), Vec::new());
+        let index = crate::likes::LibraryIndex::from_entries(Vec::new());
         let source =
-            crate::playlists::library_source(&config.playlist_dir(), &config.source_dir(), &index)
+            crate::playlists::library_source(&config.playlist_dir(), &config.library(), &index)
                 .unwrap();
         let lists_plan = crate::playlists::plan_ipod(&ipod, "iPod_Control/Music", vec![source]);
         crate::playlists::apply(&Target::ipod(&ipod), &lists_plan).unwrap();

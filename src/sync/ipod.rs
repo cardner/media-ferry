@@ -9,7 +9,7 @@ use super::config::AppConfig;
 use super::jobs::dest_relative;
 use super::plan::{CopyJob, CopyOp, DeviceScan};
 use super::result::SyncResult;
-use crate::catalog::{self, Catalog};
+use crate::catalog::Catalog;
 use crate::ipod::device::ipod_layout;
 use crate::playlists::IpodPlan;
 use crate::storage::target::Target;
@@ -252,7 +252,9 @@ pub(super) fn migrate_ipod_layout(
     } else {
         let library: Vec<String> = Catalog::open(None)
             .map(|cat| {
-                cat.files_for(catalog::KIND_SOURCE, Some(&config.source_dir()))
+                config
+                    .library()
+                    .rows(&cat)
                     .into_iter()
                     .map(|r| r.rel)
                     .collect()
@@ -475,13 +477,13 @@ pub fn write_ipod_database(
     // covers come from the library's album folders: on the iPod an Fnn
     // folder mixes albums
     let mut cover_dirs = HashMap::new();
-    let src = config.source_dir();
+    let library = config.library();
     if let Ok(cat) = Catalog::open(None) {
-        for row in cat.files_for(catalog::KIND_SOURCE, Some(&src)) {
+        for row in library.rows(&cat) {
             let rel = row.rel.replace('\\', "/");
             let dir = rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
             let key = format!("{folder}/{}", crate::ipod::short_path(&rel)).to_lowercase();
-            cover_dirs.insert(key, Path::new(&src).join(dir));
+            cover_dirs.insert(key, PathBuf::from(library.path(row.folder, dir)));
         }
     }
     // without them, episodes would be written as songs

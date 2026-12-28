@@ -658,8 +658,9 @@ fn remove_for_resend() {
     println!("{after} tracks on the Zune (was {before})");
     assert_eq!(after, before - doomed.len());
     drop(session);
-    let stats =
-        media_ferry::zune::library::index(&mut cat, &root, &mut |_| {}).expect("list the Zune");
+    let library = AppConfig::load_without_detect().library();
+    let stats = media_ferry::zune::library::index(&mut cat, &library, &root, &mut |_| {})
+        .expect("list the Zune");
     println!("{}", stats.summary());
 }
 
@@ -778,6 +779,7 @@ fn sync_one_folder() {
     }
     let work = Work {
         uploads,
+        library: config.library(),
         ..Work::default()
     };
     let mut setup = config.zune_setup();
@@ -1830,7 +1832,7 @@ fn add_test_song_for_artists() {
 #[test]
 #[ignore = "writes to a Zune on USB"]
 fn send_artist_pictures() {
-    let library = std::path::PathBuf::from(std::env::var("ZUNE_LIBRARY").unwrap());
+    let library = media_ferry::library::Library::one(&std::env::var("ZUNE_LIBRARY").unwrap());
     let root = device::first_plugged().expect("no Zune on USB");
     let dir = tempfile::tempdir().unwrap();
     let own = dir.path().join("c.sqlite");

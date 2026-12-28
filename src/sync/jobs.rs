@@ -30,7 +30,7 @@ fn build_copy_jobs_inner(
     let other_scan = device_scans.get(&other_drive).unwrap_or(&empty_scan);
     let dest_manifest = Manifest::load(&dest_drive);
     let mut jobs = Vec::new();
-    let src_root = config.source_dir();
+    let library = config.library();
     let mut entries: Vec<&FileEntry> = Vec::new();
     for (folder, assigned) in &plan.assignments {
         if storage::fold_path(assigned) != storage::fold_path(&dest_drive) {
@@ -50,7 +50,7 @@ fn build_copy_jobs_inner(
                 continue; // two library files with one short name (vanishingly rare)
             }
             let rel = &device_rel;
-            let src = storage::join(&src_root, &[source_rel]);
+            let src = library.path(entry.folder, source_rel);
             let source_key = if entry.content_key.is_empty() {
                 None
             } else {
@@ -212,6 +212,7 @@ mod tests {
         plan.source_files.insert(
             "Keep".into(),
             vec![FileEntry {
+                folder: 0,
                 rel_path: rel.into(),
                 size: 10,
                 mtime: 1.0,
@@ -239,6 +240,7 @@ mod tests {
         plan.source_files.insert(
             "Keep".into(),
             vec![FileEntry {
+                folder: 0,
                 rel_path: rel.into(),
                 size: 10,
                 mtime: 1.0,

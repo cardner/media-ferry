@@ -600,6 +600,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, p)| FileEntry {
+                folder: 0,
                 rel_path: p.to_string(),
                 size: 10,
                 mtime: 0.0,

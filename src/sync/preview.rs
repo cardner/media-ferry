@@ -25,7 +25,12 @@ pub(super) fn preview_sync(
         r.log(format!("A sync would stop here: {why}"));
     }
     r.log(format!("Writes to {}", config.target_line()));
-    for line in target::synced_copy_warnings(&config.source_dir()) {
+    for src in config.library().folders() {
+        for line in target::synced_copy_warnings(src) {
+            r.log(line);
+        }
+    }
+    for line in super::index::doubles_note(&report.doubles) {
         r.log(line);
     }
     for line in &report.twin_warnings {
@@ -84,12 +89,14 @@ mod tests {
             "Keep".into(),
             vec![
                 FileEntry {
+                    folder: 0,
                     rel_path: sep(&["Keep", "old.flac"]),
                     size: 10,
                     mtime: 9.0,
                     content_key: String::new(),
                 },
                 FileEntry {
+                    folder: 0,
                     rel_path: sep(&["Keep", "new.flac"]),
                     size: 4,
                     mtime: 9.0,

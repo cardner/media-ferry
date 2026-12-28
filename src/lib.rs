@@ -15,6 +15,7 @@ pub mod ipod;
 pub mod keepawake;
 pub mod keys;
 pub mod launch;
+pub mod library;
 pub mod likes;
 pub mod listenbrainz;
 pub mod manifest;

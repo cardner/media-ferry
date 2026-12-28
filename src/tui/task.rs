@@ -117,6 +117,9 @@ pub(super) enum SettingResult {
     OldCopyArchived(Result<(), String>),
     /// Songs counted in a new library folder, and whether that was all of them.
     LibraryCounted(usize, bool),
+    /// The second music folder typed, looked into: songs counted, and whether
+    /// that was all of them, or why it won't do.
+    SecondFolder(String, Result<(usize, bool), String>),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

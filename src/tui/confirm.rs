@@ -42,6 +42,8 @@ pub(super) enum ConfirmAction {
     ArchiveOldCopy,
     /// Copy another player's chosen music (`ConfirmState::copy_from`) to the active one.
     CopySelection,
+    /// Take the second music folder out of the library.
+    DropSecondFolder,
 }
 
 /// The question asked now, and what its yes needs.
@@ -110,6 +112,7 @@ impl App {
             }
             ConfirmAction::ArchiveOldCopy => self.archive_old_copy(),
             ConfirmAction::CopySelection => self.copy_selection(),
+            ConfirmAction::DropSecondFolder => self.drop_second_folder(),
         }
     }
 

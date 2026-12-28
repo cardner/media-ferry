@@ -19,8 +19,9 @@ use super::convert::{Preset, Setup, Shape};
 use super::device::{self, Session};
 use super::objects::{format, Link, Track, Writer};
 use super::{keys, library};
-use crate::catalog::{self, Catalog, FileRow, ZuneObject};
+use crate::catalog::{Catalog, FileRow, ZuneObject};
 use crate::ipod::tags;
+use crate::library::Library;
 use crate::storage::{self, target::Target};
 use crate::sync::result::SyncResult;
 use crate::util::ProgressFn;
@@ -46,6 +47,8 @@ pub struct Work {
     pub moves: Vec<(String, Upload)>,
     /// Library rels to take off the Zune.
     pub removals: Vec<String>,
+    /// The library they are from, for what the catalog knows of them.
+    pub library: Library,
 }
 
 /// What a library file becomes on the Zune.
@@ -308,7 +311,7 @@ pub fn run(
     device::invalidate_disk_usage(on.folder());
 
     progress("Zune: listing what is on it now", 0, 0);
-    match library::index(cat, on.folder(), &mut |step| {
+    match library::index(cat, &work.library, on.folder(), &mut |step| {
         progress(&format!("Zune: {step}"), 0, 0)
     }) {
         Ok(stats) => result.log(stats.summary()),
@@ -406,7 +409,7 @@ pub fn apply<L: Link>(
         skipped: HashMap::new(),
         no_room: None,
     };
-    sending.send_all(serial, cat, &uploads);
+    sending.send_all(serial, cat, &work.library, &uploads);
     sending.sum_up();
 }
 
@@ -500,9 +503,15 @@ struct Sending<'a, 'w, 'p, L: Link> {
 impl<L: Link> Sending<'_, '_, '_, L> {
     /// In batches: the batch's lossless files are converted at once (in
     /// parallel), then its files are sent one by one.
-    fn send_all(&mut self, serial: &str, cat: &mut Catalog, uploads: &[&Upload]) {
-        let library: HashMap<String, FileRow> = cat
-            .files_for(catalog::KIND_SOURCE, None)
+    fn send_all(
+        &mut self,
+        serial: &str,
+        cat: &mut Catalog,
+        library: &Library,
+        uploads: &[&Upload],
+    ) {
+        let library: HashMap<String, FileRow> = library
+            .rows(cat)
             .into_iter()
             .map(|r| (storage::fold_rel(&r.rel), r))
             .collect();
@@ -907,6 +916,7 @@ mod tests {
         let lib = tmp.path().join("lib");
         let mut songs = six_tracks(&lib);
         let work = Work {
+            library: Library::default(),
             moves: vec![("Art/Alb/before.mp3".into(), songs.remove(5))],
             uploads: vec![songs.remove(0)],
             removals: Vec::new(),
@@ -1114,6 +1124,7 @@ mod tests {
             (changed, obj(changed, "Art/Alb/02 Changed.mp3")),
         ]);
         let work = Work {
+            library: Library::default(),
             uploads: vec![
                 up(&lib, "Art/Alb/01 New.mp3"),
                 up(&lib, "Art/Alb/02 Changed.mp3"),

@@ -15,6 +15,7 @@ use super::artist_find::Finder;
 use super::artist_net::{Net, Pictures};
 use super::device::{self, parse_prop_list, AnyValue, Model, Session, ZuneError};
 use crate::catalog::{Catalog, FileRow};
+use crate::library::Library;
 use crate::storage::target::Target;
 use crate::util::ProgressFn;
 use squirt_mtp::container::op;
@@ -316,12 +317,18 @@ impl Report {
 /// What `read` finds in an artist's folder in the library, or else in a folder
 /// with its name that holds a track on the Zune (`rels`, library paths).
 fn find<T>(
-    library: &Path,
+    library: &Library,
     name: &str,
     rels: &[String],
     read: impl Fn(&Path) -> Option<T>,
 ) -> Option<T> {
-    let read = |dir: &Path| read(&crate::storage::on_disk(&library.join(dir)));
+    let read = |dir: &Path| {
+        let dir = dir.to_string_lossy();
+        library.folders().iter().find_map(|folder| {
+            let dir = crate::storage::join(folder, &[&dir]);
+            read(&crate::storage::on_disk(Path::new(&dir)))
+        })
+    };
     if !name.contains(['/', '\\']) {
         if let Some(s) = read(Path::new(name)) {
             return Some(s);
@@ -349,14 +356,14 @@ fn plain(name: &str) -> String {
 
 /// The id in the tags of this artist's tracks on the Zune. `rows` are those
 /// tracks in the library.
-fn tagged_id(library: &Path, name: &str, rows: &[FileRow]) -> Option<String> {
+fn tagged_id(library: &Library, name: &str, rows: &[FileRow]) -> Option<String> {
     let name = plain(name);
     let is = |s: &str| plain(s) == name;
     rows.iter()
         .filter(|r| is(&r.album_artist) || is(&r.artist))
         .take(3)
         .find_map(|r| {
-            let path = crate::storage::on_disk(&library.join(r.rel.replace('\\', "/")));
+            let path = crate::storage::on_disk(Path::new(&library.path(r.folder, &r.rel)));
             let (album_artist, artist) = crate::ipod::tags::artist_ids(&path);
             let by_album = album_artist.filter(|_| is(&r.album_artist));
             by_album.or(artist.filter(|_| is(&r.artist)))
@@ -367,12 +374,12 @@ fn tagged_id(library: &Path, name: &str, rows: &[FileRow]) -> Option<String> {
 /// Gives the artists on a Zune HD their ids and hands over the pictures it asks
 /// for, restarting the HD until it has them all: it asks for a few after each
 /// restart, about a minute apiece. So this comes last in a sync. With `finder`,
-/// pictures the library lacks are downloaded first. `library` is the music folder (Artist/Album/…). Does nothing on a
+/// pictures the library lacks are downloaded first. Does nothing on a
 /// classic Zune, which has no artist pictures.
 pub fn sync(
     on: &Target,
     key_setting: &str,
-    library: &Path,
+    library: &Library,
     finder: Option<&Finder>,
     cat: &mut Catalog,
     progress: ProgressFn,
@@ -406,7 +413,7 @@ pub fn sync(
                 let rows = rows.get_or_insert_with(|| {
                     let on: HashSet<String> =
                         rels.iter().map(|r| crate::storage::fold_rel(r)).collect();
-                    let mut all = cat.files_for(crate::catalog::KIND_SOURCE, None);
+                    let mut all = library.rows(cat);
                     all.retain(|r| on.contains(&crate::storage::fold_rel(&r.rel)));
                     all
                 });
@@ -656,10 +663,42 @@ mod tests {
         let nfo = format!("<musicBrainzArtistID>{id}</musicBrainzArtistID>");
         std::fs::write(dir.join("artist.nfo"), nfo).unwrap();
         std::fs::write(dir.join("backdrop.jpg"), b"x").unwrap();
-        assert_eq!(find(lib.path(), "AFI", &[], source), None);
+        assert_eq!(
+            find(
+                &Library::one(lib.path().to_str().unwrap()),
+                "AFI",
+                &[],
+                source
+            ),
+            None
+        );
+        // in the second of two folders, when the first has no picture
+        let first = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(first.path().join("AFI")).unwrap();
+        let folders = [first.path().to_path_buf(), lib.path().join("MUSIC")];
+        let both = Library::new(folders.map(|f| f.to_string_lossy().into_owned()));
+        assert_eq!(find(&both, "AFI", &[], source).unwrap().id, id);
         let rels = ["MUSIC/AFI/Decemberunderground/01 x.flac".to_string()];
-        assert_eq!(find(lib.path(), "afi", &rels, source).unwrap().id, id);
-        assert_eq!(find(lib.path(), "Other", &rels, source), None);
+        assert_eq!(
+            find(
+                &Library::one(lib.path().to_str().unwrap()),
+                "afi",
+                &rels,
+                source
+            )
+            .unwrap()
+            .id,
+            id
+        );
+        assert_eq!(
+            find(
+                &Library::one(lib.path().to_str().unwrap()),
+                "Other",
+                &rels,
+                source
+            ),
+            None
+        );
     }
 
     #[test]
@@ -697,7 +736,7 @@ mod tests {
             song("2.wav", "Various Artists", "Liz\u{2019}s", (a, b)),
             song("3.wav", "Duo", "Duo", (&both, &both)),
         ];
-        let id = |name: &str| tagged_id(lib.path(), name, &rows);
+        let id = |name: &str| tagged_id(&Library::one(lib.path().to_str().unwrap()), name, &rows);
         assert_eq!(id("joyce manor").as_deref(), Some(a));
         assert_eq!(id("Liz's").as_deref(), Some(b), "the track's artist");
         assert_eq!(id("Duo"), None, "two ids: whose is whose?");

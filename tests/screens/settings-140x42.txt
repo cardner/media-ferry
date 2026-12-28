@@ -5,15 +5,15 @@
  1  Library               ●   │ ▸ Music folder                     /Volumes/MEDIA/Music                                                    │
     folder not connected      │   Your music library: the folder with a folder for each artist. A sync copies from it and never  ⏎ change  │
                               │   changes the music in it.                                                                                 │
- 2  Player                    │   Playlist folder                  /Volumes/MEDIA/Playlists                                                │
-    Night Walkman, unplugg…   │                                                                                                            │
-                              │ What is left out                                                                                           │
- 3  Accounts                  │   Excluded albums                  Spoken Word                                                             │
-    none set up               │                                                                                                            │
-                              │ Index                                                                                                      │
- 4  Sync                      │   Update the index                 never                                                                   │
-    likes included            │   Read everything again                                                                                    │
+ 2  Player                    │   Second music folder              none                                                                    │
+    Night Walkman, unplugg…   │   Playlist folder                  /Volumes/MEDIA/Playlists                                                │
                               │                                                                                                            │
+ 3  Accounts                  │ What is left out                                                                                           │
+    none set up               │   Excluded albums                  Spoken Word                                                             │
+                              │                                                                                                            │
+ 4  Sync                      │ Index                                                                                                      │
+    likes included            │   Update the index                 never                                                                   │
+                              │   Read everything again                                                                                    │
  5  About                     │                                                                                                            │
     version 0.0.0             │                                                                                                            │
                               │                                                                                                            │
@@ -49,14 +49,14 @@ styles, where not on ink
  5: 0 on cursor, 4 amber on cursor, 28 blank, 30 line, 32 on cursor, 34 muted on cursor, 129 amber on cursor, 138 blank, 139 line
  6: 30 line, 32 on cursor, 34 muted on cursor, 138 blank, 139 line
  7: 1 text, 30 line, 34 muted, 67 text, 139 line
- 8: 4 muted, 30 line
- 9: 30 line, 32 group bold, 139 line
-10: 1 text, 30 line, 34 muted, 67 text, 139 line
-11: 4 muted, 30 line
-12: 30 line, 32 group bold, 139 line
-13: 1 text, 30 line, 34 muted, 67 text, 139 line
-14: 4 muted, 30 line, 34 muted, 139 line
-15: 30 line
+ 8: 4 muted, 30 line, 34 muted, 67 text, 139 line
+ 9: 30 line
+10: 1 text, 30 line, 32 group bold, 139 line
+11: 4 muted, 30 line, 34 muted, 67 text, 139 line
+12: 30 line
+13: 1 text, 30 line, 32 group bold, 139 line
+14: 4 muted, 30 line, 34 muted, 67 text, 139 line
+15: 30 line, 34 muted, 139 line
 16: 1 text, 30 line
 17: 4 muted, 30 line
 18: 30 line

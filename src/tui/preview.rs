@@ -68,6 +68,11 @@ impl App {
         let no_why = HashMap::new();
         let why = report.plan.as_ref().map(|p| &p.why).unwrap_or(&no_why);
         let mut page = preview_from(&changes.diff, why, &self.config.selection());
+        // last of the groups made there: what is kept or not copied
+        if let Some(kept) = page.groups.last_mut() {
+            let lines = sync::doubles_note(&report.doubles).into_iter();
+            kept.rows.extend(lines.map(|l| PreviewRow::note("·", l)));
+        }
         page.groups
             .extend(self.podcast_note.as_ref().and_then(PodcastNote::group));
         Some(page)
@@ -943,6 +948,20 @@ mod tests {
             counts.sum()
         };
         (sum('+'), sum('~'), sum('−'))
+    }
+
+    #[test]
+    fn songs_in_both_music_folders_are_listed() {
+        let mut app = App::new();
+        let report = crate::sync::ScanReport {
+            plan: Some(crate::sync::LibraryPlan::default()),
+            doubles: vec!["Keep/Album/1.mp3".into()],
+            ..Default::default()
+        };
+        app.set_report(found(&app.config, report));
+        let page = app.preview_page().unwrap();
+        let mut rows = page.groups.iter().flat_map(|g| &g.rows);
+        assert!(rows.any(|r| r.name.contains("Keep/Album/1.mp3")));
     }
 
     #[test]
