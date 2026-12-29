@@ -191,6 +191,8 @@ pub struct RefreshStats {
     pub renamed: u32,
     /// The library folder had no music in it, so the catalog was left as it was.
     pub nothing_found: bool,
+    /// Why the player could not be listed. The catalog was left as it was.
+    pub failed: Option<String>,
 }
 
 impl RefreshStats {

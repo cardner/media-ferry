@@ -4,7 +4,8 @@ use super::config::AppConfig;
 use super::plan::{CopyJob, CopyOp, ScanReport};
 use super::result::SyncResult;
 use super::zune::conversion_line;
-use crate::storage::target;
+use crate::storage::{self, target};
+use crate::util::format::human_size;
 use crate::util::ProgressFn;
 
 /// Files that a sync preview lists of its removals, and of its copies.
@@ -48,6 +49,9 @@ pub(super) fn preview_sync(
         modify,
         add
     ));
+    if let Some(line) = trash_line(config, jobs) {
+        r.log(line);
+    }
     if config.is_zune() {
         if let Some(line) = conversion_line(config, jobs, progress) {
             r.log(line);
@@ -71,11 +75,32 @@ pub(super) fn preview_sync(
     r
 }
 
+/// musicOS keeps what is removed or replaced in a trash, which takes space until
+/// the user empties it. Said when what is to be copied does not fit now.
+fn trash_line(config: &AppConfig, jobs: &[CopyJob]) -> Option<String> {
+    config.settings.wifi_route()?;
+    let dest = config.dest_drive();
+    let (_, free) = storage::disk_usage(&dest)?;
+    let need: u64 = jobs
+        .iter()
+        .filter(|j| j.op != CopyOp::Adopt)
+        .map(|j| j.transfer_bytes)
+        .sum();
+    let trash = storage::in_trash(&dest).filter(|_| need > free)?;
+    (trash > 0).then(|| {
+        format!(
+            "Only {} is free for {}. The Walkman's trash holds {}: empty it on its web page to have that too.",
+            human_size(free),
+            human_size(need),
+            human_size(trash)
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::credentials::Credentials;
-    use crate::storage;
     use crate::sync::plan::{DeviceScan, FileEntry, LibraryPlan};
     use crate::sync::sync_library;
     use crate::sync::tests::sep;

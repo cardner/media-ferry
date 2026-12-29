@@ -619,7 +619,7 @@ fn typed_value(app: &App, kind: PromptKind) -> String {
     let config = &app.config;
     match kind {
         // no rows of Settings
-        PromptKind::FirstFolder | PromptKind::Vault => String::new(),
+        PromptKind::FirstFolder | PromptKind::Vault | PromptKind::WalkmanAddress => String::new(),
         PromptKind::MusicFolder => folder_value(config.source_dir()),
         PromptKind::SecondFolder => match config.settings.extra_source_dirs.as_slice() {
             [] => "none".into(),

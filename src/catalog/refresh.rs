@@ -75,9 +75,20 @@ impl Catalog {
         let found = if !dest && !storage::is_remote(root) {
             self.walk_library(volume_id, root, opts.fast)
         } else {
-            Found {
-                files: storage::walk_files(root, dest),
-                ..Found::default()
+            let files = match dest {
+                true => storage::walk_player(root),
+                false => Ok(storage::walk_files(root, dest)),
+            };
+            match files {
+                Ok(files) => Found {
+                    files,
+                    ..Found::default()
+                },
+                // never taken for a player with fewer songs
+                Err(why) => {
+                    stats.failed = Some(why.to_string());
+                    return stats;
+                }
             }
         };
         let live = one_per_path(found.files);

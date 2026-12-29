@@ -90,6 +90,8 @@ pub enum PromptKind {
     FirstFolder,
     /// The 1Password vault to move secrets to, no row either.
     Vault,
+    /// Where a Walkman on Wi-Fi is, asked from the Devices screen.
+    WalkmanAddress,
     MusicFolder,
     /// Another folder of the same library.
     SecondFolder,

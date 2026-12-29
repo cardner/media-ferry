@@ -83,6 +83,9 @@ impl App {
                 self.screen = back;
                 return self.try_first_folder(&answer);
             }
+            PromptKind::WalkmanAddress => {
+                return self.open_wifi(super::wifi::Want::At(answer), back);
+            }
             PromptKind::MusicFolder | PromptKind::PlaylistFolder => {
                 self.screen = back;
                 return self.set_folder(kind == PromptKind::MusicFolder, &answer);
@@ -452,7 +455,7 @@ pub(super) fn prompt_seed(app: &App, kind: PromptKind) -> String {
     let config = &app.config;
     let limit = |of| limit(config, of).to_string();
     match kind {
-        PromptKind::FirstFolder | PromptKind::Vault => String::new(),
+        PromptKind::FirstFolder | PromptKind::Vault | PromptKind::WalkmanAddress => String::new(),
         PromptKind::MusicFolder => config.source_dir(),
         PromptKind::SecondFolder => {
             let folder = config.settings.extra_source_dirs.first();
@@ -464,6 +467,14 @@ pub(super) fn prompt_seed(app: &App, kind: PromptKind) -> String {
         PromptKind::InternalMax => limit(|p| p.internal_max_gb),
         PromptKind::SdMax => limit(|p| p.sd_max_gb),
         PromptKind::PodcastMax => limit(|p| p.podcasts.max_gb),
+        // the folders by cable, also while it is on Wi-Fi
+        PromptKind::Internal | PromptKind::Sd if config.settings.wifi_route().is_some() => {
+            let saved = config.settings.active_profile();
+            saved.map_or_else(String::new, |p| match kind {
+                PromptKind::Sd => p.sd_drive.clone(),
+                _ => p.internal_drive.clone(),
+            })
+        }
         PromptKind::Internal => config.internal_drive(),
         PromptKind::Sd => config.sd_drive(),
         PromptKind::ZuneKeys => config.settings.zune_key_file.clone(),

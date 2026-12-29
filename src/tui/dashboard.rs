@@ -66,7 +66,7 @@ impl App {
             self.toast = if action == "eject" && self.config.is_zune() {
                 "nothing to eject — unplug the Zune when no task is running".into()
             } else if action == "eject" {
-                "nothing to eject — players over ADB/MTP can just be unplugged".into()
+                "nothing to eject — a player over Wi-Fi or ADB/MTP is no drive here".into()
             } else if self.config.is_zune() {
                 crate::zune::NOT_YET.into()
             } else {
@@ -167,6 +167,7 @@ pub(super) fn header<'a>(app: &'a App) -> Line<'a> {
         ),
         Span::styled(
             match link {
+                Some(true) if app.config.settings.wifi_route().is_some() => " connected over Wi-Fi",
                 Some(true) => " connected",
                 Some(false) => " not connected",
                 None => " checking…",
@@ -795,7 +796,8 @@ pub(super) fn action_enabled(config: &AppConfig, action: &str) -> bool {
         // ADB/MTP players are not mounted volumes; there is nothing to eject.
         // Both folders of one are such addresses, so no drive has to be asked.
         let saved = config.settings.active_profile();
-        return !saved.is_some_and(|p| storage::is_remote(&p.internal_drive))
+        return config.settings.wifi_route().is_none()
+            && !saved.is_some_and(|p| storage::is_remote(&p.internal_drive))
             && !storage::is_remote(&config.sd_drive());
     }
     // Rockbox writes `.scrobbler.log`; AudioMuse mixes become iPod playlists.

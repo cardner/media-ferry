@@ -38,7 +38,7 @@
 │                                                                                                                                          │
 │                                                                                                                                          │
 │                                                                                                                                          │
-└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+└ w find a Walkman on Wi-Fi ───────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
  ←→ move   ⏎ use this player   c copy its music here   r rescan   esc back   Copied
 
 styles, where not plain
@@ -71,4 +71,5 @@ styles, where not plain
 27: 1 terminal-green on terminal, 2 terminal-gray on terminal, 34 terminal-green on terminal, 35 amber on terminal, 36 terminal-gray on terminal, 68 amber on terminal, 69 terminal-darkgray on terminal, 139 plain on terminal
 28: 1 terminal-green on terminal, 2 terminal-darkgray on terminal, 34 terminal-green on terminal, 35 amber on terminal, 36 terminal-darkgray on terminal, 68 amber on terminal, 69 terminal-darkgray on terminal, 70 amber on terminal, 102 terminal-darkgray on terminal, 139 plain on terminal
 29: 1 terminal-green on terminal, 35 amber on terminal, 69 terminal-darkgray on terminal, 139 plain on terminal
+40: 2 amber on terminal, 4 plain on terminal
 41: 77 amber on terminal

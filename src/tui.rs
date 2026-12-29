@@ -52,6 +52,7 @@ mod text;
 mod tiles;
 mod updates;
 mod welcome;
+mod wifi;
 
 use choose::draw_picker;
 use confirm::{draw_confirm, ConfirmState};
@@ -69,6 +70,7 @@ use settings_screen::draw_settings;
 use task::{Progress, TaskKind, TaskResult};
 use text::{draw_text, TextView};
 use welcome::draw_welcome;
+use wifi::draw_wifi;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
@@ -79,6 +81,8 @@ enum Screen {
     Text,
     Likes,
     Devices,
+    /// A Walkman on Wi-Fi, over Devices (`tui/wifi.rs`).
+    Wifi,
     /// Choose music for this player (`picker.rs`).
     Picker,
     /// Podcasts for this player (`podcast/screen.rs`).
@@ -124,6 +128,8 @@ struct App {
     /// none are followed.
     podcast_note: Option<PodcastNote>,
     devices_idx: usize,
+    /// Finding or pairing a Walkman on Wi-Fi, while that is open.
+    wifi: Option<wifi::Wifi>,
     welcome_idx: usize,
     /// Where music usually is here, for the first-run screen to suggest.
     usual_folder: Option<String>,
@@ -182,6 +188,7 @@ impl App {
             podcasts: None,
             podcast_note: None,
             devices_idx: 0,
+            wifi: None,
             welcome_idx: 0,
             usual_folder: None,
             progress: Arc::new(Mutex::new(Progress::default())),
@@ -317,6 +324,7 @@ impl App {
             Screen::Preview => self.handle_preview(key.code),
             Screen::Likes => self.handle_likes(key.code),
             Screen::Devices => self.handle_devices(key.code),
+            Screen::Wifi => self.handle_wifi(key.code),
             Screen::Picker => self.handle_picker(key),
             Screen::Podcasts => self.handle_podcasts(key),
             Screen::Prompt | Screen::Confirm => {
@@ -340,7 +348,7 @@ fn draw(frame: &mut Frame, app: &App) {
     let area = frame.area();
     // the ink background under every screen but Devices, whose sprites and
     // pictures are drawn on the terminal's own background
-    let devices = app.screen == Screen::Devices
+    let devices = matches!(app.screen, Screen::Devices | Screen::Wifi)
         || (matches!(app.screen, Screen::Prompt | Screen::Confirm)
             && app.overlay_parent == Screen::Devices);
     if !devices {
@@ -361,6 +369,10 @@ fn draw(frame: &mut Frame, app: &App) {
         Screen::Preview => draw_preview(frame, area, app),
         Screen::Likes => draw_likes(frame, area, app),
         Screen::Devices => draw_devices(frame, area, app),
+        Screen::Wifi => {
+            draw_devices(frame, area, app);
+            draw_wifi(frame, area, app);
+        }
         Screen::Picker => draw_picker(frame, area, app),
         Screen::Podcasts => draw_podcasts(frame, area, app),
         Screen::Prompt => {
@@ -463,6 +475,7 @@ pub fn run() -> Result<Next> {
     let result = loop {
         app.poll_task();
         app.poll_podcasts();
+        app.poll_wifi();
         app.poll_updates();
         if app.drives.poll(&app.config, app.busy) {
             app.page.loaded = None;
@@ -564,6 +577,7 @@ mod tests {
                     Screen::Text,
                     Screen::Likes,
                     Screen::Devices,
+                    Screen::Wifi,
                     Screen::Picker,
                     Screen::Podcasts,
                     Screen::Preview,

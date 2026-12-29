@@ -259,7 +259,16 @@ impl App {
             self.show_text("Cleanup preview", vec![why, "Nothing was changed.".into()]);
             return;
         }
-        self.show_text("Cleanup preview", preview_order(logs));
+        let over_wifi = self.config.settings.wifi_route().is_some();
+        let refused = self.config.target_refusal().filter(|_| over_wifi);
+        let mut rows = preview_order(logs);
+        if let Some(why) = &refused {
+            rows.insert(0, format!("A cleanup would stop here: {why}"));
+        }
+        self.show_text("Cleanup preview", rows);
+        if refused.is_some() {
+            return;
+        }
         self.ask(
             "Delete the stale files listed above?",
             ConfirmAction::Cleanup,

@@ -20,7 +20,7 @@
 │                                                                              │
 │                                                                              │
 │                                                                              │
-└──────────────────────────────────────────────────────────────────────────────┘
+└ w find a Walkman on Wi-Fi ───────────────────────────────────────────────────┘
  ←→↑↓ move   ⏎ use this player   c copy its music here   r rescan   esc back   C
 
 styles, where not plain
@@ -29,4 +29,5 @@ styles, where not plain
  3: 3 #a8c8e6 on terminal, 5 terminal-cyan on terminal, 37 terminal-darkgray on terminal, 79 plain on terminal
  4: 3 terminal-darkgray on terminal, 5 plain on terminal, 16 terminal-darkgray on terminal, 79 plain on terminal
  5: 3 terminal-darkgray on terminal, 5 plain on terminal, 15 terminal-darkgray on terminal, 79 plain on terminal
+22: 2 amber on terminal, 4 plain on terminal
 23: 79 amber on terminal

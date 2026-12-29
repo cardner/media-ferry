@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use unicode_normalization::UnicodeNormalization;
 
+use crate::musicos::player;
 use crate::util::clock;
 
 pub mod target;
@@ -46,6 +47,9 @@ const IGNORED_DIRS: &[&str] = &[
     ".temporaryitems",
     "system volume information",
     ".git",
+    // musicOS's own, on a Walkman: what it deleted, and uploads not finished
+    ".musicos-trash",
+    ".musicos-tmp",
 ];
 
 const IGNORED_NAMES: &[&str] = &[".ds_store", "thumbs.db", "desktop.ini"];
@@ -182,9 +186,13 @@ pub enum Scheme {
     /// A Zune over USB (`zune://<serial>`). It has no file system: tracks go
     /// on it as MTP objects, through `crate::zune`.
     Zune,
+    /// A Walkman on Wi-Fi (`musicos://<serial>/sd`), read through
+    /// `crate::musicos::player`. Nothing is written there.
+    MusicOs,
 }
 
 const ZUNE_NO_FILES: &str = "a Zune has no files to read or write this way";
+const WIFI_READ_ONLY: &str = "nothing is written to a Walkman over Wi-Fi";
 
 /// A folder a sync wrote: a copy, not the library.
 pub fn is_synced_copy(dir: &Path) -> bool {
@@ -195,6 +203,7 @@ pub fn is_remote(path: &str) -> bool {
     path.starts_with("adb://")
         || path.starts_with("mtp://")
         || crate::zune::device::is_zune_path(path)
+        || player::is_address(path)
 }
 
 thread_local! {
@@ -270,6 +279,8 @@ pub fn scheme(path: &str) -> Scheme {
         Scheme::Mtp
     } else if crate::zune::device::is_zune_path(path) {
         Scheme::Zune
+    } else if player::is_address(path) {
+        Scheme::MusicOs
     } else {
         Scheme::Fs
     }
@@ -448,6 +459,7 @@ pub fn isdir(path: &str) -> bool {
         Scheme::Adb => adb_isdir(path),
         Scheme::Mtp => mtp_isdir(path),
         Scheme::Zune => crate::zune::device::present(path),
+        Scheme::MusicOs => player::present(path),
         Scheme::Fs => Path::new(path).is_dir(),
     }
 }
@@ -462,6 +474,7 @@ pub fn exists(path: &str) -> bool {
         Scheme::Adb => adb_exists(path),
         Scheme::Mtp => mtp_isdir(path),
         Scheme::Zune => crate::zune::device::present(path),
+        Scheme::MusicOs => player::exists(path),
         Scheme::Fs => Path::new(path).exists(),
     }
 }
@@ -484,6 +497,7 @@ pub fn serial(path: &str) -> String {
         Scheme::Zune => crate::zune::device::serial_of(path)
             .map(|s| format!("{}{s}", crate::zune::device::SERIAL_PREFIX))
             .unwrap_or_default(),
+        Scheme::MusicOs => player::volume_serial(path),
         Scheme::Fs => volume::get_volume_serial(path),
     }
 }
@@ -495,6 +509,7 @@ pub fn label(path: &str) -> String {
         Scheme::Zune => crate::zune::device::model(path)
             .map_or("Zune", |m| m.name())
             .into(),
+        Scheme::MusicOs => player::label(path),
         Scheme::Fs => volume::volume_label_for(path),
     }
 }
@@ -510,6 +525,7 @@ pub fn disk_usage(path: &str) -> Option<(u64, u64)> {
         Scheme::Mtp => mtp_disk_usage(path),
         Scheme::Adb => adb_disk_usage(path),
         Scheme::Zune => crate::zune::device::disk_usage(path),
+        Scheme::MusicOs => player::disk_usage(path),
     }
 }
 
@@ -527,6 +543,7 @@ pub fn invalidate_disk_usage(path: &str) {
         }
         Scheme::Mtp => invalidate_mtp_usage(path),
         Scheme::Zune => crate::zune::device::invalidate_disk_usage(path),
+        Scheme::MusicOs => player::invalidate_disk_usage(path),
         Scheme::Fs => {}
     }
 }
@@ -644,12 +661,55 @@ pub fn walk_dest_unwanted(root: &str) -> Vec<(String, u64)> {
         .collect()
 }
 
+/// The songs on a player. One on Wi-Fi gives all of them or an error, and what
+/// [`walk_dest_unwanted`] says after it is from the same look.
+pub fn walk_player(root: &str) -> io::Result<Vec<(String, u64, f64)>> {
+    if scheme(root) == Scheme::MusicOs {
+        asks_a_drive(root);
+        player::walk(root)?;
+    }
+    Ok(walk_files(root, true))
+}
+
+/// Makes sure that the app's record on a player can be read, or that it has
+/// none. For one on a drive that is not asked: see [`crate::manifest`].
+pub fn know_record(root: &str) -> io::Result<()> {
+    match scheme(root) {
+        Scheme::MusicOs => {
+            asks_a_drive(root);
+            if !player::present(root) {
+                return Err(io::Error::other("the Walkman went away"));
+            }
+            player::know_record(root)
+        }
+        Scheme::Fs | Scheme::Adb | Scheme::Mtp | Scheme::Zune => Ok(()),
+    }
+}
+
+/// Bytes in the trash of a Walkman on Wi-Fi.
+pub fn in_trash(path: &str) -> Option<u64> {
+    asks_a_drive(path);
+    player::in_trash(path)
+}
+
+fn wifi_walk(root: &str, dest: bool, keep: FileKeep) -> Vec<(String, u64, f64)> {
+    let listed = player::walked(root);
+    let files = listed.iter().map(|f| {
+        let rel = f.rel.replace('/', std::path::MAIN_SEPARATOR_STR);
+        (rel, f.size, f.mtime as f64)
+    });
+    files
+        .filter(|(rel, _, _)| keep_walk_entry(rel, dest, keep))
+        .collect()
+}
+
 fn walk_entries(root: &str, dest: bool, keep: FileKeep) -> Vec<(String, u64, f64)> {
     match scheme(root) {
         Scheme::Adb => adb_walk(root, dest, keep),
         Scheme::Mtp => mtp_walk(root, dest, keep),
         // Phase 2 lists a Zune's tracks from its library database instead.
         Scheme::Zune => Vec::new(),
+        Scheme::MusicOs => wifi_walk(root, dest, keep),
         Scheme::Fs => walk_fs(root, dest, keep),
     }
 }
@@ -1207,6 +1267,7 @@ pub fn read_text(path: &str) -> io::Result<String> {
         Scheme::Adb => adb_read(path),
         Scheme::Mtp => Err(io::Error::other("mtp read not implemented in rust path")),
         Scheme::Zune => Err(io::Error::other(ZUNE_NO_FILES)),
+        Scheme::MusicOs => player::read_text(path),
     }
 }
 
@@ -1222,6 +1283,7 @@ fn write_text(path: &str, body: &str) -> io::Result<()> {
         Scheme::Adb => adb_write(path, body),
         Scheme::Mtp => Err(io::Error::other("mtp write not implemented in rust path")),
         Scheme::Zune => Err(io::Error::other(ZUNE_NO_FILES)),
+        Scheme::MusicOs => Err(io::Error::other(WIFI_READ_ONLY)),
     }
 }
 
@@ -1231,6 +1293,7 @@ fn remove(path: &str) -> io::Result<()> {
         Scheme::Adb => adb_remove(path),
         Scheme::Mtp => Err(io::Error::other("mtp remove not implemented")),
         Scheme::Zune => Err(io::Error::other(ZUNE_NO_FILES)),
+        Scheme::MusicOs => Err(io::Error::other(WIFI_READ_ONLY)),
     }
 }
 
@@ -2023,6 +2086,9 @@ fn copy_file_progress(src: &str, dst: &str, progress: &mut dyn FnMut(u64)) -> io
                 return Err(io::Error::other("adb push failed"));
             }
             return Ok(fs::metadata(src)?.len());
+        }
+        if scheme(dst) == Scheme::MusicOs {
+            return Err(io::Error::other(WIFI_READ_ONLY));
         }
         return Err(io::Error::other("remote copy not supported"));
     }

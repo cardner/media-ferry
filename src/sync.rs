@@ -22,6 +22,8 @@ pub(crate) mod result;
 mod scan;
 #[cfg(test)]
 mod today_tests;
+#[cfg(test)]
+mod wifi_tests;
 mod zune;
 
 pub use config::AppConfig;

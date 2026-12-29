@@ -140,6 +140,8 @@ impl Target {
     }
 }
 
+const NOT_OVER_WIFI: &str = "Syncing over Wi-Fi is not in this version yet, only Preview. To sync this Walkman, plug in its cable and preview again.";
+
 /// What a target is checked against.
 #[derive(Clone, Debug, Default)]
 pub struct Guard {
@@ -155,6 +157,9 @@ impl Guard {
         if folder.trim().is_empty() {
             return Err("There is no folder on a player to write to.".into());
         }
+        if storage::scheme(folder) == storage::Scheme::MusicOs {
+            return Err(NOT_OVER_WIFI.into());
+        }
         match self.refusal(folder) {
             Some(why) => Err(why.to_string()),
             None => Ok(Target {
@@ -165,7 +170,8 @@ impl Guard {
 
     /// Why nothing may be written to `target`, or `None` when it may. For what
     /// only reads or shows it; what writes needs [`Self::check`].
-    /// `adb://`, `mtp://` and `zune://` are players by their address.
+    /// `adb://`, `mtp://`, `zune://` and `musicos://` are players by their
+    /// address.
     pub fn refusal(&self, target: &str) -> Option<Refusal> {
         let target = target.trim();
         if target.is_empty() || storage::is_remote(target) {
