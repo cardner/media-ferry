@@ -692,6 +692,22 @@ pub fn in_trash(path: &str) -> Option<u64> {
     player::in_trash(path)
 }
 
+/// The serial by cable of the SD card that is usually in a Walkman on Wi-Fi.
+pub fn usual_card(path: &str) -> Option<String> {
+    player::usual_card(path)
+}
+
+/// Works out whether that card is in, after [`walk_player`], from the files the
+/// catalog has of it.
+pub fn compare_card(path: &str, usual: &std::collections::HashSet<String>) {
+    player::compare_card(path, usual);
+}
+
+/// Whether another SD card is in a Walkman on Wi-Fi than the one seen by cable.
+pub fn has_other_card(path: &str) -> bool {
+    player::has_other_card(path)
+}
+
 fn wifi_walk(root: &str, dest: bool, keep: FileKeep) -> Vec<(String, u64, f64)> {
     let listed = player::walked(root);
     let files = listed.iter().map(|f| {

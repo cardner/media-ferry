@@ -108,26 +108,35 @@ impl Request {
             return Err(Trouble::changed("usable token"));
         }
         // The person approving chooses, and can allow more or less than asked.
-        let given = said["scopes"]
-            .as_array()
-            .ok_or_else(|| Trouble::changed("\"scopes\""))?;
-        match self
-            .wish
-            .scopes()
-            .iter()
-            .find(|s| !given.contains(&json!(s)))
-        {
-            Some(missing) => Err(Trouble::new(
-                Kind::Forbidden,
-                format!("the app was not allowed to {missing}; pair again and allow it"),
-            )),
-            None => Ok(Some(Token::new(token))),
-        }
+        let token = Token::new(token);
+        let why = match said["scopes"].as_array() {
+            None => Trouble::changed("\"scopes\""),
+            Some(given) => {
+                let mut wanted = self.wish.scopes().iter();
+                match wanted.find(|s| !given.contains(&json!(s))) {
+                    None => return Ok(Some(token)),
+                    Some(missing) => Trouble::new(
+                        Kind::Forbidden,
+                        format!("the app was not allowed to {missing}; pair again and allow it"),
+                    ),
+                }
+            }
+        };
+        // nobody would know of this token, valid for 30 days
+        let client = player.clone().sign_in(&player.serial, token);
+        Err(match client.and_then(|c| c.sign_out()) {
+            Ok(()) => why,
+            Err(_) => Trouble::new(
+                why.kind,
+                format!("{why}. The Walkman still has this approval: withdraw it on its page"),
+            ),
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::client::Client;
     use super::super::stand_in::{Fault, StandIn};
     use super::*;
 
@@ -165,9 +174,13 @@ mod tests {
 
     #[test]
     fn less_than_needed_is_not_taken() {
-        let (_, said) = paired(Fault::FewerScopes, Wish::Sync);
+        let (player, said) = paired(Fault::FewerScopes, Wish::Sync);
         let why = said.unwrap_err();
         assert!(why.text.contains("allowed to delete"), "{why}");
+        assert!(!why.text.contains("withdraw"), "{why}");
+        // its token is given back
+        let left = Client::storages(&player.client()).unwrap_err();
+        assert_eq!(left.kind, Kind::SignedOut);
         // enough to look around
         assert!(paired(Fault::FewerScopes, Wish::Look).1.unwrap().is_some());
     }

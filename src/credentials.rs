@@ -1109,7 +1109,6 @@ mod tests {
         assert!(Credentials::move_secrets_in(&path, Store::File, "", "").is_err());
     }
 
-    #[cfg(unix)]
     /// A Walkman's token is a secret like the others, though its name is made
     /// from the serial.
     #[test]
@@ -1141,6 +1140,7 @@ mod tests {
         assert!(!text().contains("ab12cd"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_move_that_fails_changes_nothing() {
         use crate::secrets::tests::{keychain_entry, lock_keychain, FakeOp};

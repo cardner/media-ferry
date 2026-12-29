@@ -59,6 +59,20 @@ impl Catalog {
         if !storage::isdir(root) {
             return stats;
         }
+        let stamp = clock::now().as_secs_f64();
+        let mut on_player = None;
+        if dest && opts.walk {
+            match storage::walk_player(root) {
+                Ok(files) => on_player = Some(files),
+                // never taken for a player with fewer songs
+                Err(why) => {
+                    stats.failed = Some(why.to_string());
+                    return stats;
+                }
+            }
+            // before anything is saved as the usual card's
+            self.tell_cards_apart(kind, root);
+        }
         let Ok(volume_id) = self.ensure_volume(kind, root) else {
             return stats;
         };
@@ -69,27 +83,14 @@ impl Catalog {
             return stats;
         }
 
-        let stamp = clock::now().as_secs_f64();
         // Folder times only for a local library: device folders are skipped by
         // the catalog already, and adb/mtp have no folder times to trust.
-        let found = if !dest && !storage::is_remote(root) {
-            self.walk_library(volume_id, root, opts.fast)
-        } else {
-            let files = match dest {
-                true => storage::walk_player(root),
-                false => Ok(storage::walk_files(root, dest)),
-            };
-            match files {
-                Ok(files) => Found {
-                    files,
-                    ..Found::default()
-                },
-                // never taken for a player with fewer songs
-                Err(why) => {
-                    stats.failed = Some(why.to_string());
-                    return stats;
-                }
-            }
+        let found = match on_player {
+            None if !storage::is_remote(root) => self.walk_library(volume_id, root, opts.fast),
+            files => Found {
+                files: files.unwrap_or_else(|| storage::walk_files(root, false)),
+                ..Found::default()
+            },
         };
         let live = one_per_path(found.files);
         // A library with nothing in it is far more often a drive that is not
@@ -134,6 +135,23 @@ impl Catalog {
         }
         self.checkpoint();
         stats
+    }
+
+    /// A Walkman on Wi-Fi does not say which SD card is in it. The files the
+    /// catalog has of the usual one tell.
+    fn tell_cards_apart(&self, kind: &str, root: &str) {
+        let Some(serial) = storage::usual_card(root) else {
+            return;
+        };
+        let mut usual = HashSet::new();
+        let sql = "SELECT f.rel_fold FROM files f JOIN volumes v ON v.id = f.volume_id \
+                   WHERE v.kind = ? AND v.serial = ?";
+        if let Ok(mut stmt) = self.db.prepare(sql) {
+            if let Ok(rows) = stmt.query_map(params![kind, serial], |row| row.get(0)) {
+                usual.extend(rows.flatten());
+            }
+        }
+        storage::compare_card(root, &usual);
     }
 
     /// The files in a library. With `fast`, a folder whose time has not changed

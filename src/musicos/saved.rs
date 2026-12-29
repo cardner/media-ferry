@@ -45,15 +45,48 @@ fn same_model(cable: &str, wifi: &str) -> bool {
 }
 
 /// Whether to ask which saved player this is. Also for one that was paired
-/// before it was first plugged in, as long as nothing was chosen for it: its
-/// profile goes when it turns out to be another's.
+/// before it was first plugged in: its profile goes when it turns out to be
+/// another's, and the user says whose music stays ([`has_own_music`]).
 pub fn worth_asking(settings: &SyncSettings, player: &Found) -> bool {
-    let unset = |key: String| {
-        let p = &settings.devices[&key];
-        p.primary_serial().is_empty() && p.selection.is_default() && p.podcasts.is_default()
-    };
-    key_of(settings, &player.serial).is_none_or(unset)
+    let alone = |key: String| settings.devices[&key].primary_serial().is_empty();
+    key_of(settings, &player.serial).is_none_or(alone)
         && !could_be(settings, &player.model).is_empty()
+}
+
+/// Whether music was chosen for this Walkman over Wi-Fi, and another choice than
+/// the saved player `key` has.
+pub fn has_own_music(settings: &SyncSettings, serial: &str, key: &str) -> bool {
+    let of_wifi = key_of(settings, serial).and_then(|k| settings.devices.get(&k));
+    let of_cable = settings.devices.get(key);
+    of_wifi
+        .zip(of_cable)
+        .is_some_and(|(wifi, cable)| wifi.chose_music() && !wifi.same_music(cable))
+}
+
+/// Gives the saved player `key` the music that was chosen over Wi-Fi. Before
+/// [`remember`], which removes the profile that has it.
+pub fn take_music(settings: &mut SyncSettings, serial: &str, key: &str) {
+    let from = key_of(settings, serial).and_then(|k| settings.devices.get(&k).cloned());
+    if let (Some(from), Some(to)) = (from, settings.devices.get_mut(key)) {
+        to.selection = from.selection;
+        to.podcasts = from.podcasts;
+        (to.sample_gb, to.sample_seed) = (from.sample_gb, from.sample_seed);
+    }
+}
+
+/// The name of a Walkman known over Wi-Fi only that has music chosen for it,
+/// when the player in use may be the same one by cable and has none.
+pub fn with_music_apart(settings: &SyncSettings) -> Option<String> {
+    let active = settings.active_profile().filter(|p| !p.chose_music())?;
+    active.wifi_serial.is_empty().then_some(())?;
+    let mut devices = settings.devices.values();
+    let apart = devices.find(|p| {
+        !p.wifi_serial.is_empty()
+            && p.primary_serial().is_empty()
+            && p.chose_music()
+            && could_be(settings, &p.model).contains(&settings.active_device)
+    })?;
+    Some(apart.name.clone())
 }
 
 /// Saves where the player is, with the saved player `same`. `None`: with the one
@@ -104,6 +137,16 @@ fn nobody_in_use(settings: &SyncSettings) -> bool {
 }
 
 impl DeviceProfile {
+    fn chose_music(&self) -> bool {
+        !self.selection.is_default() || self.sample_gb > 0.0 || !self.podcasts.is_default()
+    }
+
+    fn same_music(&self, other: &Self) -> bool {
+        self.selection == other.selection
+            && self.podcasts == other.podcasts
+            && (self.sample_gb, self.sample_seed) == (other.sample_gb, other.sample_seed)
+    }
+
     /// An iPod or a Zune: never a Walkman running musicOS.
     fn kind_has_no_wifi(&self) -> bool {
         match self.device_kind {
@@ -207,10 +250,20 @@ mod tests {
         let cable = profile(PlayerKind::Stock, "zx300", "NW-ZX300A");
         settings.devices.insert("zx300".into(), cable);
         assert!(worth_asking(&settings, &found));
-        // with music chosen for it, neither choice is thrown away
+        let own = |s: &SyncSettings| has_own_music(s, StandIn::SERIAL, "zx300");
+        assert!(!own(&settings));
+        // with music chosen for it, the user says whose stays
         settings.devices.get_mut(&wifi).unwrap().selection.mode = Mode::Chosen;
-        assert!(!worth_asking(&settings, &found));
-        settings.devices.get_mut(&wifi).unwrap().selection = Selection::default();
+        assert!(worth_asking(&settings, &found) && own(&settings));
+        assert_eq!(with_music_apart(&settings), None, "it is the one in use");
+        settings.active_device = "zx300".into();
+        assert_eq!(with_music_apart(&settings).as_deref(), Some("NW-ZX300A"));
+        let mut other = settings.clone();
+        assert_eq!(remember(&mut other, &found, Some("zx300")), "zx300");
+        assert!(other.devices["zx300"].selection.is_default());
+        take_music(&mut settings, StandIn::SERIAL, "zx300");
+        assert_eq!(settings.devices["zx300"].selection.mode, Mode::Chosen);
+        settings.active_device = wifi;
         assert_eq!(remember(&mut settings, &found, Some("zx300")), "zx300");
         assert_eq!(settings.devices.len(), 1);
         assert_eq!(settings.active_device, "zx300");

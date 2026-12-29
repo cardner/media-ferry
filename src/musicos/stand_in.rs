@@ -21,6 +21,8 @@ pub enum Fault {
     Redirect,
     /// No SD card is in the player.
     NoCard,
+    /// Its files are in use by USB: it answers, and has no storage.
+    NoStorage,
     /// The user refuses the app.
     Denied,
     /// The user does not answer.
@@ -43,6 +45,10 @@ pub enum Fault {
     ListRefused,
     /// The card is taken out while it is listed.
     CardOut,
+    /// The card is away during the first list only, which half is missing from.
+    CardBack,
+    /// Another file is missing from each list.
+    CardLoose,
     /// The connection ends in the middle of a file that is read.
     FileCut,
     /// The second piece of an upload is refused.
@@ -145,6 +151,15 @@ impl StandIn {
         self.world.lock().unwrap().files.get(path).cloned()
     }
 
+    pub fn remove(&self, path: &str) {
+        self.world.lock().unwrap().files.remove(path);
+    }
+
+    /// Another player has its address from now on.
+    pub fn becomes(&self, serial: &str) {
+        self.world.lock().unwrap().serial = serial.into();
+    }
+
     pub fn upload_open(&self) -> bool {
         self.world.lock().unwrap().upload.is_some()
     }
@@ -234,10 +249,11 @@ fn reply(
                 "total_bytes": 1u64 << 32, "available_bytes": 1u64 << 30 })
             };
             let listed = w.asked.iter().any(|a| a.ends_with("/plan"));
-            let card = w.fault != Fault::NoCard && !(w.fault == Fault::CardOut && listed);
+            let any = w.fault != Fault::NoStorage;
+            let card = any && w.fault != Fault::NoCard && !(w.fault == Fault::CardOut && listed);
             ok(
                 200,
-                json!({ "roots": { "sd": root(card), "internal": root(true) } }),
+                json!({ "roots": { "sd": root(card), "internal": root(any) } }),
             )
         }
         "GET /api/v1/trash" => ok(
@@ -339,7 +355,12 @@ fn list(w: &World, asked: &Value) -> (u16, Vec<u8>) {
         .filter(|(path, _)| path.starts_with(&root) && !path.contains("/."))
         .map(|(path, data)| json!({ "path": path, "size": data.len(), "mtime": StandIn::MTIME }))
         .collect();
+    let lists = w.asked.iter().filter(|a| a.ends_with("/plan")).count();
     match w.fault {
+        Fault::CardBack if lists == 1 => extra.truncate(extra.len() / 2),
+        Fault::CardLoose => {
+            extra.remove(lists % extra.len());
+        }
         Fault::ListRefused => return error(500, "io_error"),
         Fault::ListGone => return ok(200, json!({ "missing": [] })),
         Fault::ListTwice => extra.push(extra[0].clone()),

@@ -10,7 +10,7 @@ use super::*;
 use crate::credentials::walkman_field;
 use crate::musicos::stand_in::{Fault, StandIn};
 use crate::storage;
-use crate::walkman::OverWifi;
+use crate::walkman::{DetectedDevice, OverWifi};
 
 const RECORD: &str = ".sony-sync-manifest.tsv";
 
@@ -240,5 +240,101 @@ fn a_full_walkman_with_a_full_trash_says_so() {
     profile.sd_max_gb = 3.0;
     let preview = confirmed::preview(&mut both.wifi, 0, &mut |_, _, _| {});
     let logs = preview.logs.join("\n");
-    assert!(logs.contains("trash holds 2.00 GB"), "{logs}");
+    assert!(logs.contains("trash holds 2.00 GB now"), "{logs}");
+    assert!(!logs.contains("+ New/Album/2.flac"), "{logs}");
+    // what is on it already needs no room
+    assert!(!logs.contains("- Same/Album/1.flac"), "{logs}");
+}
+
+/// What a sync takes off stays in the trash, so it makes no room.
+#[test]
+fn removed_songs_make_no_room_over_wifi() {
+    let mut both = Both::new(Fault::None, PlayerKind::Stock);
+    let sparse = |path: &Path, size: u64| {
+        write(path, b"");
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_len(size).unwrap();
+    };
+    // 1 GB is free, half of which is kept so
+    let library = both.dir.path().join("library");
+    sparse(&library.join("New/Album/2.flac"), 400 << 20);
+    sparse(&library.join("Newer/Album/1.flac"), 400 << 20);
+    // an older copy of a song that cannot be replaced now
+    sparse(&library.join("Changed/Album/1.flac"), 700 << 20);
+    both.wifi.settings.active_profile_mut().sd_max_gb = 0.0;
+    let preview = confirmed::preview(&mut both.wifi, 0, &mut |_, _, _| {});
+    let (copies, removed) = changes(&both.wifi, &preview.report);
+    let new = |song: &str| copies.iter().any(|c| c.contains(song));
+    assert!(new("New/Album/2.flac") && !new("Newer"), "{copies:?}");
+    assert!(!new("Changed"), "{copies:?}");
+    assert!(
+        !removed.iter().any(|r| r.contains("Changed")),
+        "{removed:?}"
+    );
+    let plan = preview.report.plan.as_ref().unwrap();
+    assert_eq!(plan.no_room, 1100 << 20);
+    let logs = preview.logs.join("\n");
+    assert!(logs.contains("1.07 GB left out"), "{logs}");
+}
+
+#[test]
+fn another_card_is_said_and_kept_apart_in_the_catalog() {
+    let mut both = Both::new(Fault::None, PlayerKind::Stock);
+    // the usual card, by cable: none of its songs are on the one in now
+    let card = both.dir.path().join("card");
+    for n in 0..4 {
+        write(&card.join(format!("Usual/Album/{n}.flac")), b"song");
+    }
+    let serial = format!("usual-{}", both.walkman.serial);
+    write(&card.join(".sony-sync-serial"), serial.as_bytes());
+    let card = card.to_string_lossy().into_owned();
+    let profile = both.cable.settings.active_profile_mut();
+    profile.sd_drive.clone_from(&card);
+    profile.dest = "sd".into();
+    confirmed::scan(&mut both.cable, &mut |_, _, _| {});
+    let kind = crate::catalog::KIND_SD;
+    let songs = || {
+        let cat = crate::catalog::Catalog::open(None).unwrap();
+        cat.files_for(kind, Some(&card)).len()
+    };
+    assert_eq!(songs(), 4);
+
+    both.wifi.settings.active_profile_mut().sd_serial = storage::serial(&card);
+    let preview = confirmed::preview(&mut both.wifi, 0, &mut |_, _, _| {});
+    let logs = preview.logs.join("\n");
+    assert!(logs.contains("Another SD card"), "{logs}");
+    assert_eq!(songs(), 4, "the usual card's songs are still known");
+}
+
+/// In USB storage mode it answers over Wi-Fi, but has no storage.
+#[test]
+fn plugged_in_after_pairing_it_is_found_by_its_cable() {
+    let mut both = Both::new(Fault::NoStorage, PlayerKind::Stock);
+    let config = &mut both.wifi;
+    assert!(!config.look_on_wifi(false));
+    assert!(config.settings.wifi_route().is_none());
+    assert_eq!(config.settings.notices.len(), 1);
+    // with a player on USB, that one is what matters
+    let player = both.cable.internal_drive();
+    let device = DetectedDevice::new(&player, "", PlayerKind::Stock);
+    config.detected = vec![device];
+    config.settings.notices.clear();
+    assert!(!config.look_on_wifi(false));
+    assert!(config.settings.notices.is_empty());
+}
+
+#[test]
+fn chosen_under_devices_the_cable_is_used_at_once() {
+    let mut both = Both::new(Fault::None, PlayerKind::Stock);
+    let config = &mut both.wifi;
+    let _ = config.refresh_drives();
+    assert!(config.settings.wifi_route().is_some());
+    let player = both.cable.internal_drive();
+    let device = DetectedDevice::new(&player, "", PlayerKind::Stock);
+    let profile = config.settings.active_profile_mut();
+    profile.internal_serial.clone_from(&device.internal_serial);
+    profile.dest = "auto".into();
+    config.select_device(&device);
+    assert!(config.settings.wifi_route().is_none());
+    assert_eq!(config.dest_drive(), player);
 }

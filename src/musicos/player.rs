@@ -14,15 +14,15 @@
 //! error, and what the app's own record says is an error too when it cannot be
 //! read ([`know_record`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::client::{Client, Kind, Result, Room, Storage, Token, Trouble};
+use super::client::{Client, Found, Kind, Result, Room, Storage, Token, Trouble};
 use super::find;
 use super::listing::{self, Listed};
-use crate::storage::MANIFEST_NAME;
+use crate::storage::{fold_rel, MANIFEST_NAME};
 use crate::walkman::{DEST_INTERNAL, DEST_SD};
 
 pub const URI_PREFIX: &str = "musicos://";
@@ -99,11 +99,15 @@ struct Known {
     players: BTreeMap<String, Player>,
     /// Those that could not be reached: when, and why.
     away: BTreeMap<String, (Instant, Trouble)>,
+    /// The addresses of storages that have another SD card in than the one the
+    /// app knows from the cable ([`compare_card`]).
+    other_cards: BTreeSet<String>,
 }
 
 static KNOWN: Mutex<Known> = Mutex::new(Known {
     players: BTreeMap::new(),
     away: BTreeMap::new(),
+    other_cards: BTreeSet::new(),
 });
 
 /// Never held during a request.
@@ -160,7 +164,7 @@ pub fn connect(
         })
     };
     if let Some((client, at)) = held {
-        if let Ok(rooms) = client.storages() {
+        if let Ok(rooms) = still_there(serial, &at).and_then(|()| client.storages()) {
             let route = route(&rooms);
             keep_rooms(serial, rooms);
             return Ok((route, at));
@@ -207,7 +211,9 @@ pub fn expect(serial: &str) {
 
 /// It is plugged in: what was read over Wi-Fi may no longer be true.
 pub fn forget(serial: &str) {
-    known().players.remove(serial);
+    let mut known = known();
+    known.players.remove(serial);
+    known.other_cards.remove(&address(serial, Storage::Sd));
 }
 
 fn keep_rooms(serial: &str, rooms: Vec<Room>) {
@@ -221,10 +227,27 @@ fn not_connected() -> Trouble {
     Trouble::new(Kind::Away, "the Walkman is not connected over Wi-Fi")
 }
 
+/// Asks who answers at an address, without the token: since the last question
+/// the network may have given it to another device.
+fn still_there(serial: &str, at: &str) -> Result<()> {
+    match Found::at(at)?.serial == serial {
+        true => Ok(()),
+        false => Err(Trouble::new(
+            Kind::OtherPlayer,
+            format!("another Walkman answers at {at} now"),
+        )),
+    }
+}
+
+/// The connected player, to be asked with its token now.
 fn client(serial: &str) -> Result<Arc<Client>> {
-    let known = known();
-    let player = known.players.get(serial).ok_or_else(not_connected)?;
-    Ok(Arc::clone(&player.client))
+    let (client, at) = {
+        let known = known();
+        let player = known.players.get(serial).ok_or_else(not_connected)?;
+        (Arc::clone(&player.client), player.at.clone())
+    };
+    still_there(serial, &at)?;
+    Ok(client)
 }
 
 fn with<T>(path: &str, get: impl FnOnce(&Player, Storage, &str) -> Option<T>) -> Option<T> {
@@ -292,8 +315,46 @@ pub fn volume_serial(path: &str) -> String {
         })
     });
     cable
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && !has_other_card(path))
         .unwrap_or_else(|| format!("musicos-{serial}-{}", storage.name()))
+}
+
+/// The serial by cable of the SD card that is usually in, to look up what the
+/// catalog has of it. `None` for anything but a card that was seen by cable.
+pub fn usual_card(path: &str) -> Option<String> {
+    let card = |p: &Player, storage, _: &str| match storage {
+        Storage::Sd => Some(p.cable.sd.clone()),
+        Storage::Internal => None,
+    };
+    with(path, card).filter(|s| !s.is_empty())
+}
+
+/// Works out whether the usual card is in, from the files the catalog has of
+/// that one (`usual`, folded) and the list [`walk`] just made: musicOS says
+/// nothing that tells cards apart. With less than half of them there it is
+/// taken for another card, which the catalog then keeps apart.
+pub fn compare_card(path: &str, usual: &HashSet<String>) {
+    let Some((serial, storage, _)) = parts(path) else {
+        return;
+    };
+    let listed = walked(path);
+    let there: HashSet<String> = listed.iter().map(|f| fold_rel(&f.rel)).collect();
+    let same = usual.intersection(&there).count() * 2 >= usual.len();
+    let address = address(serial, storage);
+    let mut known = known();
+    match same {
+        true => known.other_cards.remove(&address),
+        false => known.other_cards.insert(address),
+    };
+}
+
+/// Whether another SD card is in than the one the app knows from the cable, as
+/// of the last list.
+pub fn has_other_card(path: &str) -> bool {
+    parts(path).is_some_and(|(serial, storage, _)| {
+        let address = address(serial, storage);
+        known().other_cards.contains(&address)
+    })
 }
 
 /// `SD card of the NW-ZX300A, over Wi-Fi`.
@@ -318,13 +379,28 @@ pub fn walk(path: &str) -> io::Result<Arc<Vec<Listed>>> {
 }
 
 fn list(serial: &str, storage: Storage) -> Result<Arc<Vec<Listed>>> {
-    let client = client(serial)?;
+    let client = self::client(serial)?;
     // read again too: a sync by cable may have written it since
     let record = record(&client, storage)?;
-    let files = listing::everything(&client, storage)?;
+    let mut files = listing::everything(&client, storage)?;
     // The service takes a folder that is gone for an empty one. So a card that
-    // was taken out meanwhile gives a short list, and no error.
-    let rooms = client.storages()?;
+    // went away meanwhile gives a short list, and no error. One that came back
+    // by the end shows only in what is missing: files that were removed for
+    // good are missing the second time too.
+    if lacks_copies(&files, record.as_deref()) {
+        let again = listing::everything(&client, storage)?;
+        if again != files && lacks_copies(&again, record.as_deref()) {
+            return Err(Trouble::new(
+                Kind::Away,
+                format!(
+                    "its {} gave two different lists: it seems to come and go",
+                    storage.shown()
+                ),
+            ));
+        }
+        files = again;
+    }
+    let rooms = self::client(serial)?.storages()?;
     if !rooms.iter().any(|r| r.storage == storage) {
         return Err(Trouble::new(
             Kind::Away,
@@ -350,6 +426,18 @@ fn list(serial: &str, storage: Storage) -> Result<Arc<Vec<Listed>>> {
         },
     );
     Ok(files)
+}
+
+/// Whether more than one in 50 of the files the app copied there is not listed.
+fn lacks_copies(files: &[Listed], record: Option<&str>) -> bool {
+    let lines = record.unwrap_or_default().lines().skip(1);
+    let copied: Vec<String> = lines
+        .filter_map(|line| line.split('\t').next())
+        .map(fold_rel)
+        .collect();
+    let there: HashSet<String> = files.iter().map(|f| fold_rel(&f.rel)).collect();
+    let missing = copied.iter().filter(|rel| !there.contains(*rel)).count();
+    missing * 50 > copied.len()
 }
 
 /// The list that [`walk`] made last; empty before it.
@@ -499,6 +587,71 @@ mod tests {
             player.put("/sd/.sony-sync-manifest.tsv", b"head\nA/1.flac\t4\t0\t4\n");
             let sd = enter(&player).folder(Storage::Sd);
             assert!(places::walk_player(&sd).is_err(), "{fault:?}");
+        }
+    }
+
+    /// Four songs, all in the app's record.
+    fn recorded(fault: Fault) -> (StandIn, String) {
+        let player = StandIn::own(fault);
+        let mut record = String::from("head\n");
+        for n in 1..=4 {
+            player.put(&format!("/sd/A/{n}.flac"), b"song");
+            record += &format!("A/{n}.flac\t4\t0\t4\n");
+        }
+        player.put("/sd/.sony-sync-manifest.tsv", record.as_bytes());
+        let sd = enter(&player).folder(Storage::Sd);
+        (player, sd)
+    }
+
+    #[test]
+    fn a_card_that_went_away_and_came_back_is_listed_again() {
+        let (_player, sd) = recorded(Fault::CardBack);
+        assert_eq!(places::walk_player(&sd).unwrap().len(), 4);
+        let (_player, sd) = recorded(Fault::CardLoose);
+        let why = places::walk_player(&sd).unwrap_err().to_string();
+        assert!(why.contains("two different lists"), "{why}");
+        // songs the user removed are missing each time, which is no fault
+        let (player, sd) = recorded(Fault::None);
+        player.remove("/sd/A/1.flac");
+        assert_eq!(places::walk_player(&sd).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn another_device_at_the_old_address_gets_no_token() {
+        let player = StandIn::own(Fault::None);
+        let sd = enter(&player).folder(Storage::Sd);
+        let before = player.asked().len();
+        player.becomes("other1");
+        places::invalidate_disk_usage(&sd);
+        assert_eq!(places::disk_usage(&sd), None);
+        assert!(places::walk_player(&sd).is_err());
+        assert!(places::in_trash(&sd).is_none());
+        let cable = CableSerials::default();
+        assert!(connect(&player.serial, &player.address, StandIn::token(), cable).is_err());
+        let asked = player.asked().split_off(before);
+        assert!(!asked.is_empty());
+        assert!(asked.iter().all(|a| a == "GET /api/v1/status"), "{asked:?}");
+    }
+
+    #[test]
+    fn another_card_is_not_taken_for_the_usual_one() {
+        let player = StandIn::own(Fault::None);
+        player.put("/sd/A/1.flac", b"song");
+        player.put("/sd/A/2.flac", b"song");
+        let cable = CableSerials {
+            sd: "882c".into(),
+            ..CableSerials::default()
+        };
+        let (route, _) = connect(&player.serial, &player.address, StandIn::token(), cable).unwrap();
+        let sd = route.folder(Storage::Sd);
+        places::walk_player(&sd).unwrap();
+        let usual = |rels: &[&str]| rels.iter().map(|r| r.to_string()).collect::<HashSet<_>>();
+        compare_card(&sd, &usual(&["b/1.flac", "b/2.flac", "a/1.flac"]));
+        assert!(has_other_card(&sd));
+        assert_eq!(places::serial(&sd), format!("musicos-{}-sd", player.serial));
+        for same in [&["a/1.flac", "a/3.flac"][..], &[]] {
+            compare_card(&sd, &usual(same));
+            assert_eq!(places::serial(&sd), "882c", "{same:?}");
         }
     }
 

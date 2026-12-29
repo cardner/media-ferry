@@ -8,7 +8,7 @@
 //! Sync over Wi-Fi does not exist yet, and the last page says so.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -63,9 +63,36 @@ enum Step {
         again: bool,
     },
     /// Paired, and it may be one of these saved players.
-    Same(Found, Vec<String>),
+    Same(Found, Vec<Same>),
     Done(Vec<String>),
     Failed(String),
+}
+
+/// A saved player it may be.
+#[derive(Clone)]
+struct Same {
+    key: String,
+    /// It gets the music that was chosen over Wi-Fi, in place of its own.
+    wifi_music: bool,
+}
+
+/// Esc and the saving of a token exclude each other: the first one counts. A
+/// token is given once, and nobody would know of one that was not kept.
+#[derive(Default)]
+struct Turn(AtomicU8);
+
+impl Turn {
+    const STOPPED: u8 = 1;
+    const SAVING: u8 = 2;
+
+    fn take(&self, what: u8) -> bool {
+        let order = Ordering::SeqCst;
+        self.0.compare_exchange(0, what, order, order).is_ok()
+    }
+
+    fn stopped(&self) -> bool {
+        self.0.load(Ordering::SeqCst) == Self::STOPPED
+    }
 }
 
 /// What the thread tells.
@@ -82,7 +109,7 @@ pub(super) struct Wifi {
     /// Where Esc and the last page lead.
     back: Screen,
     news: Receiver<News>,
-    stop: Arc<AtomicBool>,
+    turn: Arc<Turn>,
     files: Files,
 }
 
@@ -113,12 +140,12 @@ impl App {
         // whoever said no to the keychain before may say yes now
         crate::secrets::forget_trouble();
         let (tell, news) = mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
+        let turn = Arc::new(Turn::default());
         let work = Work {
             creds: self.config.credentials.clone(),
             file: files.credentials.clone(),
             tell,
-            stop: Arc::clone(&stop),
+            turn: Arc::clone(&turn),
         };
         let wanted = want.clone();
         std::thread::spawn(move || work.run(wanted));
@@ -128,7 +155,7 @@ impl App {
             want,
             back,
             news,
-            stop,
+            turn,
             files,
         });
         self.screen = Screen::Wifi;
@@ -136,7 +163,7 @@ impl App {
 
     fn close_wifi(&mut self) {
         if let Some(wifi) = self.wifi.take() {
-            wifi.stop.store(true, Ordering::Relaxed);
+            wifi.turn.take(Turn::STOPPED);
             self.screen = wifi.back;
             match wifi.step {
                 Step::Same(player, _) => {
@@ -182,7 +209,16 @@ impl App {
         // one chosen from the saved ones is not asked about again
         let asked = !matches!(wifi.want, Want::Saved { .. });
         if asked && saved::worth_asking(settings, &player) {
-            let could = saved::could_be(settings, &player.model);
+            let mut could = Vec::new();
+            for key in saved::could_be(settings, &player.model) {
+                let own = saved::has_own_music(settings, &player.serial, &key);
+                for wifi_music in [false, true] {
+                    if own || !wifi_music {
+                        let key = key.clone();
+                        could.push(Same { key, wifi_music });
+                    }
+                }
+            }
             (wifi.step, wifi.here) = (Step::Same(player, could), 0);
         } else {
             self.keep_wifi(&player, None, known);
@@ -190,12 +226,16 @@ impl App {
     }
 
     /// Saves the player, as the saved one `same` or as its own.
-    fn keep_wifi(&mut self, player: &Found, same: Option<&str>, known: bool) {
+    fn keep_wifi(&mut self, player: &Found, same: Option<&Same>, known: bool) {
         let Some(wifi) = self.wifi.as_mut() else {
             return;
         };
         let before = self.config.settings.clone();
-        let key = saved::remember(&mut self.config.settings, player, same);
+        let settings = &mut self.config.settings;
+        if let Some(same) = same.filter(|s| s.wifi_music) {
+            saved::take_music(settings, &player.serial, &same.key);
+        }
+        let key = saved::remember(settings, player, same.map(|s| s.key.as_str()));
         if let Err(e) = self.config.settings.save_to(&wifi.files.settings) {
             self.config.settings = before;
             wifi.step = Step::Failed(format!("Could not save sync.json: {e}"));
@@ -236,6 +276,10 @@ impl App {
         let can_type = matches!(wifi.step, Step::Players(_) | Step::Failed(_));
         match code {
             _ if matches!(wifi.step, Step::Saving(_)) => {}
+            // approved just now: what comes of it follows
+            KeyCode::Esc | KeyCode::Char('q')
+                if matches!(wifi.step, Step::Working(_) | Step::Code { .. })
+                    && !wifi.turn.take(Turn::STOPPED) => {}
             KeyCode::Esc | KeyCode::Char('q') => self.close_wifi(),
             KeyCode::Up => wifi.here = wifi.here.saturating_sub(1),
             KeyCode::Down => wifi.here = (wifi.here + 1).min(choices.saturating_sub(1)),
@@ -259,7 +303,7 @@ impl App {
                 }
                 Step::Same(player, could) => {
                     let (player, same) = (player.clone(), could.get(wifi.here).cloned());
-                    self.keep_wifi(&player, same.as_deref(), false);
+                    self.keep_wifi(&player, same.as_ref(), false);
                 }
                 Step::Done(_) | Step::Failed(_) => self.close_wifi(),
                 Step::Working(_) | Step::Saving(_) | Step::Code { .. } => {}
@@ -290,7 +334,7 @@ struct Work {
     creds: Credentials,
     file: PathBuf,
     tell: Sender<News>,
-    stop: Arc<AtomicBool>,
+    turn: Arc<Turn>,
 }
 
 impl Work {
@@ -308,7 +352,7 @@ impl Work {
     }
 
     fn stopped(&self) -> bool {
-        self.stop.load(Ordering::Relaxed)
+        self.turn.stopped()
     }
 
     fn step(&self, step: Step) {
@@ -370,7 +414,7 @@ impl Work {
             let client = player.clone().sign_in(&serial, token);
             client.and_then(|c| c.sign_out()).is_ok()
         };
-        if self.stopped() {
+        if !self.turn.take(Turn::SAVING) {
             sign_out(token);
             return Ok(None);
         }
@@ -505,11 +549,24 @@ pub(super) fn draw_wifi(frame: &mut Frame, area: Rect, app: &App) {
                 &format!("Is this {} a player you synced by cable?", player.model),
                 TEXT,
             );
-            say("Then it keeps its chosen music and settings.", MUTED);
-            let devices = &app.config.settings.devices;
-            let line = |key: &String| {
-                let p = &devices[key];
-                format!("Yes, {}  ({})", p.name, p.selection.summary())
+            let settings = &app.config.settings;
+            let two = could.iter().any(|same| same.wifi_music);
+            say(
+                match two {
+                    true => "Then it keeps its settings. You also chose music for it over Wi-Fi: say which music stays.",
+                    false => "Then it keeps its chosen music and settings.",
+                },
+                MUTED,
+            );
+            let line = |same: &Same| {
+                let p = &settings.devices[&same.key];
+                if !same.wifi_music {
+                    return format!("Yes, {}  ({})", p.name, p.selection.summary());
+                }
+                let of_wifi = saved::key_of(settings, &player.serial);
+                let music = of_wifi.map(|key| settings.devices[&key].selection.summary());
+                let music = music.unwrap_or_default();
+                format!("Yes, {}, with the music from Wi-Fi  ({music})", p.name)
             };
             choices = could.iter().map(line).collect();
             choices.push("No, it is another one".into());
@@ -797,6 +854,58 @@ mod tests {
     }
 
     #[test]
+    fn the_user_says_whose_music_stays() {
+        for down in [0, 1] {
+            let player = StandIn::new(Fault::None);
+            let mut home = Home::new();
+            home.want(Want::At(player.address.clone()));
+            home.done();
+            home.app.handle_wifi(KeyCode::Enter);
+            home.looked();
+            // music is chosen, and then it is plugged in
+            let settings = &mut home.app.config.settings;
+            let wifi = settings.active_profile_mut();
+            wifi.selection.mode = crate::selection::Mode::Chosen;
+            let chosen = wifi.selection.clone();
+            settings.devices.insert(
+                "aaaa0001".into(),
+                DeviceProfile {
+                    name: "Black Walkman".into(),
+                    internal_serial: "aaaa0001".into(),
+                    ..DeviceProfile::default()
+                },
+            );
+            home.want(Want::At(player.address.clone()));
+            home.until(|s| matches!(s, Step::Same(..)));
+            assert!(home.shown().contains("with the music from Wi-Fi"));
+            for _ in 0..down {
+                home.app.handle_wifi(KeyCode::Down);
+            }
+            home.app.handle_wifi(KeyCode::Enter);
+            home.done();
+            let devices = &home.app.config.settings.devices;
+            assert_eq!(devices.len(), 1);
+            assert_eq!(devices["aaaa0001"].selection == chosen, down == 1);
+        }
+    }
+
+    #[test]
+    fn esc_and_saving_the_token_exclude_each_other() {
+        let player = StandIn::new(Fault::Undecided);
+        let mut home = Home::new();
+        home.want(Want::At(player.address.clone()));
+        home.until(|s| matches!(s, Step::Code { .. }));
+        // the approval came, and the screen does not know it yet
+        assert!(home.app.wifi.as_ref().unwrap().turn.take(Turn::SAVING));
+        home.app.handle_wifi(KeyCode::Esc);
+        assert!(home.app.wifi.is_some(), "what comes of it is awaited");
+
+        let turn = Turn::default();
+        assert!(turn.take(Turn::STOPPED));
+        assert!(!turn.take(Turn::SAVING) && turn.stopped());
+    }
+
+    #[test]
     fn found_players_are_chosen_from() {
         let player = StandIn::new(Fault::None);
         let mut home = Home::new();
@@ -856,7 +965,16 @@ mod tests {
                     again: true,
                 },
             ),
-            ("same", Step::Same(player, vec!["demo0001".into()])),
+            (
+                "same",
+                Step::Same(
+                    player,
+                    vec![Same {
+                        key: "demo0001".into(),
+                        wifi_music: false,
+                    }],
+                ),
+            ),
         ];
         home.want(Want::At("tests-look-up-no-names".into()));
         for (name, step) in steps {

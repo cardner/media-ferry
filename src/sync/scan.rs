@@ -366,8 +366,12 @@ pub(super) fn build_scan_report_with(
                 })
                 .collect();
             let planned: HashSet<String> = (report.plan.iter())
-                .flat_map(|plan| &plan.companions)
-                .map(|e| storage::fold_rel(&e.rel_path))
+                .flat_map(|plan| {
+                    let new = plan.companions.iter().map(|e| &e.rel_path);
+                    // and older ones that stay, for want of room
+                    new.chain(&plan.desired_files)
+                })
+                .map(|rel| storage::fold_rel(rel))
                 .collect();
             let already: HashSet<String> = report
                 .stale_files

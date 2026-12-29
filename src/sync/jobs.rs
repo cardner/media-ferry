@@ -59,28 +59,9 @@ fn build_copy_jobs_inner(
                 Some(entry.content_key.as_str())
             };
             let dest_meta = dest_scan.lookup(rel);
-            let dest_size = dest_meta.map(|(s, _)| s);
-            let dest_key = dest_scan
-                .content_keys
-                .get(&storage::fold_rel(rel))
-                .cloned()
-                .or_else(|| dest_manifest.lookup(rel).map(|r| r.content_key.clone()))
-                .unwrap_or_default();
             let again = plan.reconvert.contains(&storage::fold_rel(source_rel));
-            if !again
-                && dest_manifest.up_to_date(rel, entry.size, entry.mtime, dest_size, source_key)
-            {
+            if !again && is_current(entry, rel, dest_scan, &dest_manifest) {
                 continue;
-            }
-            if let Some((dst_size, _)) = dest_meta.filter(|_| !again) {
-                let sk = source_key.unwrap_or("");
-                let both = !sk.is_empty() && !dest_key.is_empty();
-                if both && dest_key == sk && entry.size == dst_size {
-                    continue;
-                }
-                if !both && entry.size == dst_size {
-                    continue;
-                }
             }
             let mut adopt_from = String::new();
             if dest_meta.is_none() && !config.keep_existing() {
@@ -120,6 +101,27 @@ fn build_copy_jobs_inner(
     }
     sort_copy_jobs(&mut jobs);
     jobs
+}
+
+/// Whether the player has this library file as it is now, at `rel`.
+pub(super) fn is_current(
+    entry: &FileEntry,
+    rel: &str,
+    on_player: &DeviceScan,
+    record: &Manifest,
+) -> bool {
+    let size = on_player.lookup(rel).map(|(size, _)| size);
+    let key = entry.content_key.as_str();
+    let source_key = (!key.is_empty()).then_some(key);
+    if record.up_to_date(rel, entry.size, entry.mtime, size, source_key) {
+        return true;
+    }
+    let there = on_player.content_keys.get(&storage::fold_rel(rel)).cloned();
+    let there = there
+        .or_else(|| record.lookup(rel).map(|r| r.content_key.clone()))
+        .unwrap_or_default();
+    let both = !key.is_empty() && !there.is_empty();
+    size == Some(entry.size) && (!both || there == key)
 }
 
 pub(super) fn sort_copy_jobs(jobs: &mut [CopyJob]) {

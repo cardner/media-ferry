@@ -87,6 +87,8 @@ pub struct LibraryPlan {
     /// Zune: files on it (folded rels) to send again, unchanged, as the
     /// player's format for lossless music was changed (`zune_reconvert`).
     pub reconvert: HashSet<String>,
+    /// Over Wi-Fi: bytes left out as they do not fit in what is free now.
+    pub no_room: u64,
 }
 
 /// A Navidrome playlist written to a Walkman because its selection chose it.

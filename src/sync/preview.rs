@@ -49,7 +49,11 @@ pub(super) fn preview_sync(
         modify,
         add
     ));
-    if let Some(line) = trash_line(config, jobs) {
+    let dest = config.dest_drive();
+    if storage::has_other_card(&dest) {
+        r.log("Another SD card seems to be in the Walkman than the one it had by cable: most of that one's songs are not on it. Check the removals: they are of the card that is in now.");
+    }
+    if let Some(line) = trash_line(&dest, report) {
         r.log(line);
     }
     if config.is_zune() {
@@ -76,25 +80,20 @@ pub(super) fn preview_sync(
 }
 
 /// musicOS keeps what is removed or replaced in a trash, which takes space until
-/// the user empties it. Said when what is to be copied does not fit now.
-fn trash_line(config: &AppConfig, jobs: &[CopyJob]) -> Option<String> {
-    config.settings.wifi_route()?;
-    let dest = config.dest_drive();
-    let (_, free) = storage::disk_usage(&dest)?;
-    let need: u64 = jobs
-        .iter()
-        .filter(|j| j.op != CopyOp::Adopt)
-        .map(|j| j.transfer_bytes)
-        .sum();
-    let trash = storage::in_trash(&dest).filter(|_| need > free)?;
-    (trash > 0).then(|| {
-        format!(
-            "Only {} is free for {}. The Walkman's trash holds {}: empty it on its web page to have that too.",
-            human_size(free),
-            human_size(need),
-            human_size(trash)
-        )
-    })
+/// the user empties it. Said when files were left out for want of space.
+fn trash_line(dest: &str, report: &ScanReport) -> Option<String> {
+    let left_out = report.plan.as_ref()?.no_room;
+    if left_out == 0 {
+        return None;
+    }
+    let now = match storage::in_trash(dest) {
+        Some(0) | None => String::new(),
+        Some(bytes) => format!(" Its trash holds {} now.", human_size(bytes)),
+    };
+    Some(format!(
+        "{} left out: no room on the Walkman. What a sync over Wi-Fi removes or replaces goes to its trash, and takes space until you empty that on its web page.{now}",
+        human_size(left_out)
+    ))
 }
 
 #[cfg(test)]

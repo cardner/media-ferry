@@ -5,7 +5,7 @@ use crate::library::Library;
 use crate::manifest::Manifest;
 use crate::musicos::client::Kind;
 use crate::musicos::player::{self as wifi, CableSerials};
-use crate::musicos::Token;
+use crate::musicos::{saved, Token};
 use crate::player::PlayerKind;
 use crate::storage::target::{Guard, Target};
 use crate::storage::{self, volume};
@@ -335,7 +335,7 @@ impl AppConfig {
     /// Connects to the active player over Wi-Fi, if it was paired and is not
     /// plugged in: the cable is faster, and can do everything. True when it is
     /// there. Can take seconds, and may have to ask the user for the token.
-    fn look_on_wifi(&mut self, plugged_in: bool) -> bool {
+    pub(super) fn look_on_wifi(&mut self, plugged_in: bool) -> bool {
         self.settings.over_wifi = OverWifi::Unasked;
         let Some(player) = self.settings.active_profile() else {
             return false;
@@ -366,6 +366,18 @@ impl AppConfig {
             Err(why) => Err(format!("its approval cannot be read: {why}")),
         };
         match found {
+            // it answers in USB storage mode too, with nothing to put music on
+            Ok((route, _)) if route.sd.is_none() && route.internal.is_none() => {
+                let why = "its storage is not available there, perhaps as USB storage is on";
+                // then that is said by what was found on USB
+                if self.detected.is_empty() {
+                    let said = format!("Walkman on Wi-Fi: {why}");
+                    self.settings.notices.push(said);
+                }
+                let why = why.into();
+                self.settings.over_wifi = OverWifi::Away { serial, why };
+                false
+            }
             Ok((route, address)) => {
                 self.settings.over_wifi = OverWifi::Here(route);
                 let player = self.settings.active_profile_mut();
@@ -450,6 +462,22 @@ impl AppConfig {
         );
         if created {
             self.new_walkman = self.device_name();
+        }
+        let bound = self.settings.active_profile().filter(|p| {
+            (&p.internal_drive, &p.sd_drive) == (&device.internal, &device.sd)
+                && p.matches(&device.internal_serial, &device.sd_serial)
+        });
+        if let Some(player) = bound {
+            // plugged in, it is used by its cable
+            if !player.wifi_serial.is_empty() {
+                wifi::forget(&player.wifi_serial);
+            }
+            self.settings.over_wifi = OverWifi::Unasked;
+        }
+        if let Some(name) = saved::with_music_apart(&self.settings) {
+            self.settings.notices.push(format!(
+                "Is this the {name} you chose music for over Wi-Fi? Press d, then w, to give it that music"
+            ));
         }
         self.import_device_credentials();
         let _ = self.persist();
