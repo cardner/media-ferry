@@ -108,6 +108,7 @@ impl Catalog {
             // no file was found for these
             gone: known.into_values().map(|row| row.id).collect(),
             dirs: found.dirs,
+            companions: one_per_path(found.companions),
             twins: found.twins,
         };
         if let Ok(tx) = self.db.transaction() {
@@ -127,12 +128,15 @@ impl Catalog {
     /// The files in a library. With `fast`, a folder whose time has not changed
     /// since the last walk is not listed: its files are those the catalog has.
     fn walk_library(&self, volume_id: i64, root: &str, fast: bool) -> Found {
+        // a catalog from before companions were kept: every folder is listed
+        // once, or those in unchanged folders would never be found
+        let fast = fast && self.is_flagged(volume_id, "companions_complete");
         let prev_dirs = if fast {
             self.dir_times(volume_id)
         } else {
             HashMap::new()
         };
-        let trust = fast && self.dirs_complete(volume_id);
+        let trust = fast && self.is_flagged(volume_id, "dirs_complete");
         let walk = {
             let _span = crate::trace::span("catalog.walk_dirs");
             storage::walk_source_dirs(root, &prev_dirs, trust)
@@ -143,7 +147,7 @@ impl Catalog {
                 walk.listed, walk.not_listed
             ));
         }
-        let mut files = walk.files;
+        let (mut files, mut companions) = (walk.files, walk.companions);
         let mut twins = walk.twins;
         // those in a folder that could not be listed now are still there
         twins.extend(self.case_twins_in(volume_id).into_iter().filter(|t| {
@@ -164,10 +168,13 @@ impl Catalog {
             let unchanged: HashSet<String> = walk.unchanged.into_iter().collect();
             let unreadable: HashSet<String> = walk.unreadable.into_iter().collect();
             let _span = crate::trace::span("catalog.files_in_dirs");
-            files.extend(self.files_in_dirs(volume_id, &unchanged, &kept, &unreadable));
+            for (table, found) in [("files", &mut files), ("companions", &mut companions)] {
+                found.extend(self.files_in_dirs(table, volume_id, &unchanged, &kept, &unreadable));
+            }
         }
         Found {
             files,
+            companions,
             dirs: Some(walk.dirs),
             twins,
         }
@@ -222,33 +229,34 @@ impl Catalog {
         map
     }
 
-    /// The saved folder list of this volume is complete (every folder, with
-    /// its path), written by a walk that saves them all: an unchanged folder's
-    /// subfolders can be taken from it without listing the folder.
-    fn dirs_complete(&self, volume_id: i64) -> bool {
+    /// Whether what a walk saves of this volume is all there. `dirs_complete`:
+    /// every folder, with its path, so an unchanged folder's subfolders can be
+    /// taken from the list without listing the folder. `companions_complete`:
+    /// the pictures and `.nfo` files of every folder.
+    pub(super) fn is_flagged(&self, volume_id: i64, flag: &str) -> bool {
         self.db
             .query_row(
                 "SELECT value FROM meta WHERE key = ?",
-                params![format!("dirs_complete:{volume_id}")],
+                params![format!("{flag}:{volume_id}")],
                 |r| r.get::<_, String>(0),
             )
             .is_ok_and(|v| v == "1")
     }
 
-    /// Catalog files directly inside `dirs`, anywhere under `subtrees`, or
-    /// named in `files` (folded rels), as walk entries, so they count as seen.
+    /// Files in `table` (`files` or `companions`) directly inside `dirs`,
+    /// anywhere under `subtrees`, or named in `files` (folded rels), as walk
+    /// entries, so they count as seen.
     fn files_in_dirs(
         &self,
+        table: &str,
         volume_id: i64,
         dirs: &HashSet<String>,
         subtrees: &[String],
         files: &HashSet<String>,
     ) -> Vec<(String, u64, f64)> {
         let mut out = Vec::new();
-        if let Ok(mut stmt) = self
-            .db
-            .prepare("SELECT rel, rel_fold, size, mtime FROM files WHERE volume_id = ?")
-        {
+        let sql = format!("SELECT rel, rel_fold, size, mtime FROM {table} WHERE volume_id = ?");
+        if let Ok(mut stmt) = self.db.prepare(&sql) {
             if let Ok(rows) = stmt.query_map(params![volume_id], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -383,6 +391,8 @@ fn is_under(folded: &str, tree: &str) -> bool {
 struct Found {
     /// Rel, size and time.
     files: Vec<(String, u64, f64)>,
+    /// A library's pictures and `.nfo` files.
+    companions: Vec<(String, u64, f64)>,
     /// A library's folders with their times, for the next fast walk.
     dirs: Option<Vec<(String, f64, String)>>,
     twins: Vec<storage::CaseTwins>,
@@ -546,6 +556,7 @@ struct Scan {
     /// Rows with no file any more.
     gone: Vec<i64>,
     dirs: Option<Vec<(String, f64, String)>>,
+    companions: Vec<(String, u64, f64)>,
     twins: Vec<storage::CaseTwins>,
 }
 
@@ -627,9 +638,33 @@ impl Scan {
             params![self.stamp, self.volume_id],
         );
         match &self.dirs {
-            Some(dirs) => self.save_dirs(tx, dirs),
+            Some(dirs) => {
+                self.save_companions(tx)?;
+                self.save_dirs(tx, dirs)
+            }
             None => Ok(()),
         }
+    }
+
+    /// All of them or an error, which undoes the scan: a fast walk takes those
+    /// of unchanged folders from here.
+    fn save_companions(&self, tx: &Connection) -> rusqlite::Result<()> {
+        tx.execute(
+            "DELETE FROM companions WHERE volume_id = ?",
+            params![self.volume_id],
+        )?;
+        let mut insert = tx.prepare(
+            "INSERT INTO companions(volume_id, rel_fold, rel, size, mtime) VALUES (?, ?, ?, ?, ?)",
+        )?;
+        for (rel, size, mtime) in &self.companions {
+            let folded = storage::fold_rel(rel);
+            insert.execute(params![self.volume_id, folded, rel, *size as i64, mtime])?;
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES (?, '1')",
+            params![format!("companions_complete:{}", self.volume_id)],
+        )?;
+        Ok(())
     }
 
     /// The folders with their times, and whether all of them were saved: a fast

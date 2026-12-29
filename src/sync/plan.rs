@@ -24,17 +24,24 @@ pub struct DeviceScan {
     pub content_keys: HashMap<String, String>,
     pub artist_files: HashMap<String, Vec<String>>,
     pub playlists: HashSet<String>,
+    /// Walkman: the pictures and `.nfo` files on it (folded rels) and
+    /// their sizes. Not in `files`, which is music only.
+    pub companions: HashMap<String, u64>,
 }
 
 impl DeviceScan {
+    /// The bytes a sync may replace: the music, and what goes with it.
     pub fn total_size(&self) -> u64 {
-        self.files.values().map(|(s, _)| *s).sum()
+        let music: u64 = self.files.values().map(|(s, _)| *s).sum();
+        music + self.companions.values().sum::<u64>()
     }
     pub fn lookup(&self, rel: &str) -> Option<(u64, f64)> {
+        let folded = storage::fold_rel(rel);
         self.files
-            .get(&storage::fold_rel(rel))
+            .get(&folded)
             .copied()
             .or_else(|| self.files.get(rel).copied())
+            .or_else(|| self.companions.get(&folded).map(|size| (*size, 0.0)))
     }
     pub fn rel_for_key(&self, key: &str) -> Option<String> {
         self.content_keys
@@ -55,6 +62,9 @@ pub struct LibraryPlan {
     /// iPod: library files outside the assigned folders that a playlist on
     /// the device needs.
     pub extra_files: Vec<FileEntry>,
+    /// Walkman: the pictures and `.nfo` files in the folders of the
+    /// planned songs, and in the folders those are in.
+    pub companions: Vec<FileEntry>,
     /// iPod: every track a device playlist references (folded rel paths).
     pub playlist_refs: HashSet<String>,
     /// iPod: files are stored under short `Fnn/NAME` paths, not library paths.
@@ -155,6 +165,11 @@ pub struct CopyJob {
 impl CopyJob {
     pub fn progress_label(&self) -> String {
         format!("{} {}", self.op.mark(), self.library_rel())
+    }
+    /// A picture or an `.nfo` file, not music.
+    pub fn is_companion(&self) -> bool {
+        let rel = self.library_rel();
+        storage::is_companion(rel.rsplit(['/', '\\']).next().unwrap_or(rel))
     }
     /// The library path (what the user recognises).
     pub fn library_rel(&self) -> &str {

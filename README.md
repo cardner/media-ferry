@@ -96,7 +96,7 @@ Good to know:
 3. Press `i` to index your library, then `2` to preview what would change.
 4. Press `1` to sync.
 
-The preview groups changes by why: newly chosen, changed, no longer chosen, left over (hidden files and cover art), kept. Every file is in one group, so the groups add up to the counts at the top.
+The preview groups changes by why: newly chosen, changed, pictures and info files, no longer chosen, left over (hidden files, and pictures the library no longer has), kept. Every file is in one group, so the groups add up to the counts at the top.
 
 <img src="assets/screens/preview.png" width="840" alt="Preview: changes grouped by why">
 
@@ -162,6 +162,8 @@ Set the kind in Settings ▸ Player ▸ **Type**. Media Ferry detects most of th
 | <img src="assets/players/zune-80.png" width="48" alt="Zune 80"> <img src="assets/players/zune-hd.png" width="48" alt="Zune HD"> | `zune` | USB (MTP) | `Music/` objects over MTP; lossless converted to AAC 256k | playlist objects | hearts | play counts, queued on this computer |
 
 After a copy, unplug and let the player rebuild its library (on Android: W. Music ▸ Update Database).
+
+A Walkman, of any of the three kinds below, also gets the pictures (`.jpg`, `.png`, `.webp`, `.gif`, `.bmp`) and the `artist.nfo` and `album.nfo` files in the artist and album folders of the music on it. They are kept as in the library: one that is gone there comes off the player. If the player is short of room, the music goes first, and a new picture does not push out one that is already there.
 
 ### Cinder Walkman (NW-A50 series)
 

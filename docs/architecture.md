@@ -55,8 +55,10 @@ The first index is slow if every MP3 is hashed end to end, and the dashboard is 
 
 ## What is cataloged
 
-- **Audio only.** Nested album playlists, cover art, AppleDouble `._*` files and recycle / `@eaDir` trees are not cataloged. Playlists come from the playlist folder, rewritten onto the music root.
-- The player catalog is audio-only too. Sync and Cleanup also list leftover nested sidecars (cover art, `.cue` / `.nfo`, nested `.m3u8`, `.partial`) for deletion. Root playlists, `cinder_*`, likes and scrobble logs stay.
+- **Audio only** in the list of songs. Nested album playlists, AppleDouble `._*` files and recycle / `@eaDir` trees are not cataloged. Playlists come from the playlist folder, rewritten onto the music root.
+- **Pictures, `artist.nfo` and `album.nfo`** (`storage::is_companion`) have a table of their own, `companions`. The library walk fills it as it lists folders, so an unchanged folder is not listed for them either. A catalog from before the table has every folder listed once (`companions_complete:<volume>` in `meta`).
+- A Walkman gets those in the folders of its planned songs and in the folders above them, but not those in the library folder itself (`add_companions` in `src/sync/library_plan.rs`). The music has its room first, then the `.nfo` files, then pictures already on the player. Until the library was walked for them, those on the player are not listed as left over. They have no content key: one is copied again when its size changes. iPods and Zunes get none.
+- The player catalog is audio-only too. Sync and Cleanup also list leftover nested sidecars (pictures, `artist.nfo` and `album.nfo` files the plan does not have, `.cue`, other `.nfo`, nested `.m3u8`, `.partial`) for deletion. Root playlists, `cinder_*`, likes and scrobble logs stay.
 
 ## When the player is walked
 

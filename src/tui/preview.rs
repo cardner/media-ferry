@@ -389,6 +389,7 @@ pub(super) fn preview_from(
     let chosen = !sel.is_default();
     let mut groups = added_groups(diff, why, chosen);
     groups.extend(changed_group(diff));
+    groups.extend(companion_group(diff));
     groups.extend(removed_group(diff, sel));
     groups.extend(leftover_group(diff));
     groups.push(kept_group(diff, why, sel));
@@ -435,7 +436,7 @@ fn added_groups(
     let (mut new_rows, mut new_n, mut new_b) = (Vec::new(), 0u32, 0u64);
     // playlist -> (tracks, albums, bytes)
     let mut pulled: BTreeMap<String, (u32, u32, u64)> = BTreeMap::new();
-    for (name, files) in folders_with(diff, |a| a.added.iter().collect()) {
+    for (name, files) in folders_with(diff, |a| a.added.iter().filter(|f| f.music).collect()) {
         let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
         let mut playlist_only = true;
         for file in &files {
@@ -506,7 +507,7 @@ fn added_groups(
 
 /// New versions of songs already on the player.
 fn changed_group(diff: &sync::PlanDiff) -> Option<PreviewGroup> {
-    let folders = folders_with(diff, |a| a.replaced.iter().collect());
+    let folders = folders_with(diff, |a| a.replaced.iter().filter(|f| f.music).collect());
     if folders.is_empty() {
         return None;
     }
@@ -524,6 +525,37 @@ fn changed_group(diff: &sync::PlanDiff) -> Option<PreviewGroup> {
         title: format!("Changed  ~{}", plural(files, "track")),
         color: YELLOW,
         rows: first_rows(rows, "album"),
+    })
+}
+
+/// The pictures and `.nfo` files that go on with the music (Walkman).
+fn companion_group(diff: &sync::PlanDiff) -> Option<PreviewGroup> {
+    let count = |files: fn(&AlbumChange) -> &Vec<sync::NewFile>| {
+        let files = diff.folders().flat_map(files).filter(|f| !f.music);
+        files.fold((0usize, 0u64), |(n, b), f| (n + 1, b + f.bytes))
+    };
+    let (added, changed) = (count(|a| &a.added), count(|a| &a.replaced));
+    let rows: Vec<PreviewRow> = [
+        ("+", "new", added),
+        ("~", "changed in the library", changed),
+    ]
+    .into_iter()
+    .filter(|(_, _, (n, _))| *n > 0)
+    .map(|(sign, why, (n, _))| PreviewRow {
+        sign,
+        name: "artist and album pictures, .nfo files".into(),
+        count: plural(n, "file"),
+        why: why.into(),
+    })
+    .collect();
+    (!rows.is_empty()).then(|| PreviewGroup {
+        title: format!(
+            "Pictures and info files  {} · {}",
+            plural(added.0 + changed.0, "file"),
+            format::human_size(added.1 + changed.1)
+        ),
+        color: AMBER,
+        rows,
     })
 }
 
@@ -745,6 +777,7 @@ mod tests {
             name: name.into(),
             added: (1..=add)
                 .map(|i| NewFile {
+                    music: true,
                     rel: format!("{name}/{i}.flac"),
                     bytes: 1000,
                 })
@@ -948,6 +981,37 @@ mod tests {
             counts.sum()
         };
         (sum('+'), sum('~'), sum('−'))
+    }
+
+    #[test]
+    fn pictures_are_not_counted_as_tracks() {
+        let file = |rel: &str, music| sync::NewFile {
+            rel: rel.into(),
+            bytes: 10,
+            music,
+        };
+        let diff = sync::PlanDiff {
+            added: vec![AlbumChange {
+                name: "A".into(),
+                added: vec![file("A/B/1.mp3", true), file("A/B/cover.jpg", false)],
+                replaced: vec![file("A/artist.nfo", false)],
+                ..AlbumChange::default()
+            }],
+            ..sync::PlanDiff::default()
+        };
+        // a song that is there only for a playlist still reads as that
+        let why = HashMap::from([(storage::fold_rel("A/B/1.mp3"), "playlist “Mix”".to_string())]);
+        let page = preview_from(&diff, &why, &crate::selection::Selection::default());
+        let titles: Vec<&str> = page.groups.iter().map(|g| g.title.as_str()).collect();
+        assert!(
+            titles[0].starts_with("Pulled in by playlists  +1 track"),
+            "{titles:?}"
+        );
+        assert!(
+            titles[1].starts_with("Pictures and info files  2 files"),
+            "{titles:?}"
+        );
+        assert_eq!((page.add, page.modify), (2, 1));
     }
 
     #[test]

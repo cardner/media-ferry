@@ -760,6 +760,7 @@ pub(super) fn source_planned_bytes(plan: &sync::LibraryPlan) -> u64 {
         .sum::<u64>()
         // files chosen one by one (selection, sample, playlist tracks)
         + plan.extra_files.iter().map(|e| e.size).sum::<u64>()
+        + plan.companions.iter().map(|e| e.size).sum::<u64>()
 }
 
 pub(super) fn player_kind_label(app: &App) -> String {
