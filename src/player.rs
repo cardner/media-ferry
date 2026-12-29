@@ -26,6 +26,14 @@ pub enum PlayerKind {
 }
 
 impl PlayerKind {
+    /// A Walkman, whichever software it has.
+    pub fn is_walkman(self) -> bool {
+        match self {
+            PlayerKind::Cinder | PlayerKind::Android | PlayerKind::Stock => true,
+            PlayerKind::Ipod | PlayerKind::Zune => false,
+        }
+    }
+
     pub const ALL: [PlayerKind; 5] = [
         PlayerKind::Cinder,
         PlayerKind::Android,

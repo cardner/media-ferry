@@ -111,6 +111,15 @@ fn scan_zune(
     index_zune(cat, &config.library(), &root, result, progress).map(|()| true)
 }
 
+/// The pictures and `.nfo` files of these, by folded rel.
+fn companions_among<'a>(files: impl Iterator<Item = (&'a String, u64)>) -> HashMap<String, u64> {
+    let name = |rel: &'a str| rel.rsplit(['/', '\\']).next().unwrap_or(rel);
+    files
+        .filter(|(rel, _)| storage::is_companion(name(rel)))
+        .map(|(rel, size)| (storage::fold_rel(rel), size))
+        .collect()
+}
+
 pub fn build_scan_report(config: &AppConfig, opts: ScanOpts, progress: ProgressFn) -> ScanReport {
     build_scan_report_with(config, None, opts, progress)
 }
@@ -232,6 +241,24 @@ pub(super) fn build_scan_report_with(
         config.sd_drive(),
         device_scan_from_catalog(&cat, catalog::KIND_SD, &config.sd_drive()),
     );
+    let leftovers = match dest_refreshed {
+        true => storage::walk_dest_unwanted(&config.dest_drive()),
+        false => Vec::new(),
+    };
+    if config.kind().is_walkman() {
+        let dest = config.dest_drive();
+        if let Some(scan) = report.device_scans.get_mut(&dest) {
+            scan.companions = match dest_refreshed {
+                true => companions_among(leftovers.iter().map(|(rel, size)| (rel, *size))),
+                // not walked now: those a sync put there
+                false => companions_among(
+                    Manifest::load(&dest)
+                        .records()
+                        .map(|(rel, record)| (rel, record.copy_size)),
+                ),
+            };
+        }
+    }
     // a plan made without the songs on it would send them all again
     if let Some(why) = unlisted {
         report.blocked = why;
@@ -317,15 +344,36 @@ pub(super) fn build_scan_report_with(
                 }
             }
         }
-        if dest_refreshed && !dest.is_empty() {
-            let kept_albums: HashSet<String> =
-                report.kept_twins.iter().map(|r| parent_folder(r)).collect();
+        if !leftovers.is_empty() {
+            // with the folders they are in, for the artist's pictures
+            let kept_albums: HashSet<String> = report
+                .kept_twins
+                .iter()
+                .flat_map(|r| {
+                    std::iter::successors(Some(parent_folder(r)), |f| Some(parent_folder(f)))
+                        .take_while(|f| !f.is_empty())
+                })
+                .collect();
+            let planned: HashSet<String> = (report.plan.iter())
+                .flat_map(|plan| &plan.companions)
+                .map(|e| storage::fold_rel(&e.rel_path))
+                .collect();
             let already: HashSet<String> = report
                 .stale_files
                 .iter()
                 .map(|s| storage::fold_rel(s))
                 .collect();
-            for rel in storage::walk_dest_unwanted(&dest) {
+            // without the library's, those on the player cannot be told to be
+            // left over
+            let known = (library.folders().iter()).all(|src| cat.knows_companions(src));
+            for (rel, _) in leftovers {
+                let name = rel.rsplit(['/', '\\']).next().unwrap_or(&rel);
+                if !known && config.kind().is_walkman() && storage::is_companion(name) {
+                    continue;
+                }
+                if planned.contains(&storage::fold_rel(&rel)) {
+                    continue;
+                }
                 // the cover art and such of an album that is kept
                 let album = parent_folder(&rel);
                 if !album.is_empty() && kept_albums.contains(&album) {

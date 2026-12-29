@@ -321,7 +321,7 @@ fn dest_walk_skips_preserved_and_lists_sidecars() {
 
     let unwanted: HashSet<String> = storage::walk_dest_unwanted(root)
         .into_iter()
-        .map(|r| slash(&r))
+        .map(|(r, _)| slash(&r))
         .collect();
     assert!(
         unwanted.iter().any(|n| n.ends_with("cover.jpg")),
@@ -928,6 +928,58 @@ fn trusted_walk_lists_only_changed_folders() {
         .iter()
         .any(|(rel, _, _)| slash(rel) == "Artist B/Album Three/01.flac"));
     assert_eq!(fourth.dirs.len(), 6);
+}
+
+#[test]
+fn pictures_are_kept_in_the_catalog_without_listing_folders_again() {
+    let tmp = TempDir::new().unwrap();
+    let db = tmp.path().join("catalog.sqlite");
+    let src = tmp.path().join("lib");
+    let artist = src.join("Artist");
+    let album = artist.join("Album");
+    fs::create_dir_all(&album).unwrap();
+    fs::write(album.join("01.flac"), minimal_flac([1; 16])).unwrap();
+    fs::write(album.join("cover.jpg"), b"jpeg").unwrap();
+    fs::write(artist.join("artist.nfo"), b"<artist/>").unwrap();
+    let settle = |t| [&album, &artist, &src].map(|d| age_dir(d, t));
+    settle(1_700_000_000);
+    let root = src.to_str().unwrap();
+    let fast = RefreshOpts {
+        walk: true,
+        enrich: false,
+        fast: true,
+    };
+    let names = |cat: &Catalog| -> Vec<String> {
+        let rows = cat.companions(root).into_iter();
+        rows.map(|r| slash(&r.rel)).collect()
+    };
+    let both = ["Artist/Album/cover.jpg", "Artist/artist.nfo"];
+    let mut cat = Catalog::open(Some(&db)).unwrap();
+    cat.refresh_source(root, fast, None);
+    assert_eq!(names(&cat), both);
+    assert_eq!(cat.files_for(catalog::KIND_SOURCE, Some(root)).len(), 1);
+    // no folder changed, so none is listed: they are the catalog's
+    cat.refresh_source(root, fast, None);
+    assert_eq!(names(&cat), both);
+
+    // a catalog from an older version knows the folders but no pictures
+    drop(cat);
+    let old = rusqlite::Connection::open(&db).unwrap();
+    old.execute_batch(
+        "DROP TABLE companions; DELETE FROM meta WHERE key LIKE 'companions_complete:%';",
+    )
+    .unwrap();
+    drop(old);
+    let mut cat = Catalog::open(Some(&db)).unwrap();
+    assert!(names(&cat).is_empty());
+    let stats = cat.refresh_source(root, fast, None);
+    assert_eq!((stats.added, stats.updated, stats.removed), (0, 0, 0));
+    assert_eq!(names(&cat), both);
+
+    fs::remove_file(album.join("cover.jpg")).unwrap();
+    age_dir(&album, 1_700_000_100);
+    cat.refresh_source(root, fast, None);
+    assert_eq!(names(&cat), both[1..]);
 }
 
 #[test]

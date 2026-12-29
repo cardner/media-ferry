@@ -14,6 +14,8 @@ pub struct NewFile {
     /// Its library path.
     pub rel: String,
     pub bytes: u64,
+    /// Music, not a picture or an `.nfo` file that goes with it.
+    pub music: bool,
 }
 
 /// A file a sync takes off the player.
@@ -21,7 +23,7 @@ pub struct NewFile {
 pub struct RemovedFile {
     /// The library path it came from, or its path on the player.
     pub rel: String,
-    /// Its size there; 0 for leftovers, whose size is not read.
+    /// Its size there; 0 for a leftover whose size is not kept.
     pub bytes: u64,
     /// Music, not a leftover such as cover art or a hidden `._` file.
     pub music: bool,
@@ -256,6 +258,7 @@ pub fn classify_plan_diff(
         let file = NewFile {
             rel: job.library_rel().to_string(),
             bytes: job.transfer_bytes,
+            music: !job.is_companion(),
         };
         if job.op == CopyOp::Replace {
             row.replaced.push(file);

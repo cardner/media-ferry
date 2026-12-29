@@ -99,7 +99,8 @@ pub(super) fn execute_copies_ordered(
                     copied,
                     &job.content_key,
                 );
-                if let Some(cat) = &cat {
+                // the catalog has the player's music only
+                if let Some(cat) = cat.as_ref().filter(|_| !job.is_companion()) {
                     cat.upsert_dest_file(
                         dest_kind,
                         &dest,

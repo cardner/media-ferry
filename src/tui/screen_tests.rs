@@ -78,6 +78,7 @@ fn app() -> App {
 
 fn album(name: &str, add: u32, change: u32, rm: u32) -> AlbumChange {
     let new = |i| NewFile {
+        music: true,
         rel: format!("{name}/{i}.flac"),
         bytes: 30 << 20,
     };

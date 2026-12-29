@@ -468,6 +468,171 @@ cinder_playlists/Mix.m3u8
     );
 }
 
+/// Pictures, `artist.nfo` and `album.nfo` files go on a Walkman with the songs of their
+/// folder and of the folders in it, and come off when the library loses them.
+#[test]
+fn a_walkman_gets_the_pictures_and_artist_info() {
+    for kind in ["cinder", "stock", "android-walkman"] {
+        let name = format!("today-pictures-{kind}");
+        let mut t = Trial::new(&name, "MUSIC", json!({ "device_kind": kind }));
+        t.put_song("Keep/Album/CD1/1.mp3", 100);
+        t.put_song("Left Out/Album/1.mp3", 101);
+        for rel in [
+            "Keep/artist.nfo",
+            "Keep/folder.jpg",
+            "Keep/Fanart1.PNG",
+            "Keep/Album/cover.jpg",
+            "Keep/Album/album.nfo",
+            "Keep/Album/CD1/disc.webp",
+            // not these
+            "Keep/._folder.jpg",
+            "Keep/Album/movie.nfo",
+            "Keep/Album/rip.log",
+            "Keep/Album/Scans/page.jpg",
+            "Left Out/artist.nfo",
+            "Left Out/Album/cover.jpg",
+            "folder.jpg",
+        ] {
+            t.put(&format!("library/{rel}"), rel);
+        }
+        t.config.settings.excluded_albums = "Left Out".into();
+        t.index();
+        let first = "\
+add Keep/Album/CD1/1.mp3
+add Keep/Album/CD1/disc.webp
+add Keep/Album/album.nfo
+add Keep/Album/cover.jpg
+add Keep/Fanart1.PNG
+add Keep/artist.nfo
+add Keep/folder.jpg
+";
+        assert_eq!(t.preview(), first, "{kind}");
+        t.sync();
+        let on_it = first.replace("add ", "MUSIC/");
+        assert_eq!(t.on_player(), on_it, "{kind}");
+        assert_eq!(t.read("player/MUSIC/Keep/artist.nfo"), "Keep/artist.nfo");
+
+        // a cleanup right after takes none of them off
+        let none = HashSet::new();
+        let cleaned = confirmed::cleanup(&mut t.config, &none, &mut |_, _, _| {});
+        assert!(cleaned.is_ok_and(|logs| logs.is_empty()), "{kind}");
+        assert_eq!(t.on_player(), on_it, "{kind}");
+
+        // from the catalog alone, as at launch, there is nothing to do either
+        let report = build_scan_report(&t.config, ScanOpts::CATALOG, &mut |_, _, _| {});
+        assert_eq!(plan_text(&t.config, &report), "", "{kind}");
+
+        t.put("library/Keep/artist.nfo", "a longer text about them");
+        fs::remove_file(t.at("library/Keep/Album/cover.jpg")).unwrap();
+        t.index();
+        assert_eq!(
+            t.preview(),
+            "remove Keep/Album/cover.jpg\nreplace Keep/artist.nfo\n",
+            "{kind}"
+        );
+        t.sync();
+        assert_eq!(
+            t.on_player(),
+            on_it.replace("MUSIC/Keep/Album/cover.jpg\n", ""),
+            "{kind}"
+        );
+        assert_eq!(
+            t.read("player/MUSIC/Keep/artist.nfo"),
+            "a longer text about them"
+        );
+    }
+}
+
+/// The songs have the room first, and what is on the player already counts as
+/// room, so that a full player does not lose its pictures every other sync.
+#[test]
+fn pictures_take_only_the_room_the_music_leaves() {
+    let mut t = Trial::new("today-room", "MUSIC", json!({ "device_kind": "cinder" }));
+    t.put_song("Keep/Album/1.mp3", 100);
+    let size = fs::metadata(t.at("library/Keep/Album/1.mp3"))
+        .unwrap()
+        .len();
+    t.put("library/Keep/a.jpg", vec![0; 600]);
+    t.put("library/Keep/b.jpg", vec![0; 600]);
+    let gb = (size + 1000) as f64 / f64::from(1 << 30);
+    t.config.settings.active_profile_mut().internal_max_gb = gb;
+    t.index();
+    assert_eq!(t.preview(), "add Keep/Album/1.mp3\nadd Keep/a.jpg\n");
+    t.sync();
+    let report = t.scan();
+    let scan = &report.device_scans[&t.config.dest_drive()];
+    assert_eq!(scan.total_size(), size + 600);
+}
+
+/// On a player without room for more, a new picture stays off: it does not take
+/// the place of one that is there. An `.nfo` does, as it is small.
+#[test]
+fn a_new_picture_does_not_push_out_a_synced_one() {
+    let mut t = Trial::new("today-push", "MUSIC", json!({ "device_kind": "cinder" }));
+    t.put_song("Keep/Album/1.mp3", 100);
+    let size = fs::metadata(t.at("library/Keep/Album/1.mp3"))
+        .unwrap()
+        .len();
+    t.put("library/Keep/b.jpg", vec![0; 600]);
+    let gb = (size + 1000) as f64 / f64::from(1 << 30);
+    t.config.settings.active_profile_mut().internal_max_gb = gb;
+    t.index();
+    t.sync();
+    t.put("library/Keep/a.jpg", vec![0; 600]);
+    t.put("library/Keep/artist.nfo", vec![0; 100]);
+    t.index();
+    assert_eq!(t.preview(), "add Keep/artist.nfo\n");
+}
+
+/// A catalog from before pictures were indexed does not have the library's. A
+/// scan that reads the player and not the library lists none as left over.
+#[test]
+fn pictures_are_not_left_over_before_the_library_is_read_for_them() {
+    let mut t = Trial::new("today-unread", "MUSIC", json!({ "device_kind": "cinder" }));
+    t.put_song("Keep/Album/1.mp3", 100);
+    t.put("library/Keep/artist.nfo", "nfo");
+    t.index();
+    t.sync();
+    t.put("player/MUSIC/Keep/rip.log", "log");
+    let cat = Catalog::open(None).unwrap();
+    let source = t.at("library").to_string_lossy().into_owned();
+    let id = cat
+        .volume_for_root(catalog::KIND_SOURCE, &source)
+        .unwrap()
+        .id;
+    let db = rusqlite::Connection::open(&cat.path).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    db.execute("DELETE FROM companions WHERE volume_id = ?", [id])
+        .unwrap();
+    let flag = format!("companions_complete:{id}");
+    db.execute("DELETE FROM meta WHERE key = ?", [flag])
+        .unwrap();
+    let player_only = ScanOpts {
+        library: false,
+        dest: true,
+    };
+    let report = build_scan_report(&t.config, player_only, &mut |_, _, _| {});
+    let stale: Vec<String> = report.stale_files.iter().map(|r| slashes(r)).collect();
+    assert_eq!(stale, ["Keep/rip.log"]);
+}
+
+/// Only a Walkman gets them: an iPod has covers in its own database.
+#[test]
+fn an_ipod_gets_no_loose_pictures() {
+    let mut t = Trial::new(
+        "today-ipod-art",
+        "iPod_Control/Music",
+        json!({ "device_kind": "ipod" }),
+    );
+    fixture_ipod(&t.at("player"), GUID);
+    t.put_song("Keep/Album/1.mp3", 100);
+    t.put("library/Keep/artist.nfo", "nfo");
+    t.put("library/Keep/Album/cover.jpg", "art");
+    t.index();
+    let plan = t.preview();
+    assert!(!plan.contains("nfo") && !plan.contains("jpg"), "{plan}");
+}
+
 /// A Walkman synced to its own storage is set to its SD card. What the sync
 /// had put there is moved over, and the rest stays. (Here both are on one
 /// disk. Between two, a move fails and the song is copied from the library.)

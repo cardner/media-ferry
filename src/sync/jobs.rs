@@ -41,6 +41,8 @@ fn build_copy_jobs_inner(
         }
     }
     entries.extend(&plan.extra_files);
+    // after the music, which matters more if the player fills up
+    entries.extend(&plan.companions);
     let mut taken: HashSet<String> = HashSet::new();
     {
         for entry in entries {

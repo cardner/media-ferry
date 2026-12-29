@@ -58,6 +58,16 @@ CREATE TABLE IF NOT EXISTS dirs (
     rel TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (volume_id, rel_fold)
 );
+-- The pictures and `.nfo` files beside a library's music
+-- (`storage::is_companion`). Apart from `files`, which is music only.
+CREATE TABLE IF NOT EXISTS companions (
+    volume_id INTEGER NOT NULL REFERENCES volumes(id) ON DELETE CASCADE,
+    rel_fold TEXT NOT NULL,
+    rel TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    mtime REAL NOT NULL,
+    PRIMARY KEY (volume_id, rel_fold)
+);
 -- Which library file each track on a Zune is (a Zune has no paths): its
 -- device handle, the library rel, and the content key and size it was synced
 -- from. `adopted` marks tracks that were on the Zune already and matched a
@@ -554,6 +564,35 @@ impl Catalog {
         .unwrap()
         .filter_map(|r| r.ok())
         .collect()
+    }
+
+    /// The pictures and `.nfo` files in a library folder, by path.
+    pub fn companions(&self, source_dir: &str) -> Vec<FileRow> {
+        let Some(info) = self.volume_for_root(KIND_SOURCE, source_dir) else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = self.db.prepare(
+            "SELECT rel, size, mtime FROM companions WHERE volume_id = ? ORDER BY rel_fold",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map(params![info.id], |row| {
+            Ok(FileRow {
+                rel: row.get(0)?,
+                size: row.get::<_, i64>(1)? as u64,
+                mtime: row.get(2)?,
+                ..FileRow::default()
+            })
+        })
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
+    }
+
+    /// Whether a walk has looked for this library folder's pictures and `.nfo`
+    /// files. Until then, having none in the catalog says nothing.
+    pub fn knows_companions(&self, source_dir: &str) -> bool {
+        self.volume_for_root(KIND_SOURCE, source_dir)
+            .is_some_and(|v| self.is_flagged(v.id, "companions_complete"))
     }
 
     pub fn confirm_live(&self, kind: &str, path: &str) -> (bool, String) {

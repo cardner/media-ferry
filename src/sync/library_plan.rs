@@ -5,7 +5,9 @@ use std::fs;
 use std::path::Path;
 
 use super::config::{fnv64, AppConfig};
-use super::index::{library_problem, no_music, resolve_source_folders, source_files_from_catalog};
+use super::index::{
+    file_row_to_entry, library_problem, no_music, resolve_source_folders, source_files_from_catalog,
+};
 use super::ipod::device_playlist_refs;
 use super::plan::{DeviceScan, FileEntry, LibraryPlan, RemotePlaylist};
 use super::result::SyncResult;
@@ -53,6 +55,9 @@ pub fn build_library_plan(
     }
     if config.is_ipod() {
         planning.add_playlist_tracks(playlists_first);
+    }
+    if config.kind().is_walkman() {
+        planning.add_companions();
     }
     let planned = planning.planned();
     planning.match_library_playlists(&planned, progress);
@@ -310,6 +315,70 @@ impl<'a> Planning<'a> {
             ));
             let rels = files.iter().map(|e| e.rel_path.clone());
             self.plan.desired_files.extend(rels);
+        }
+    }
+
+    /// Walkman: the pictures and `.nfo` files that go with the planned
+    /// songs. Those in a song's folder and in the folders that is in (the
+    /// album's, the artist's), but not in the library folder itself. The music
+    /// has its room first, then the small `.nfo` files, then the pictures that
+    /// are on the player: a new one never takes the place of one synced before.
+    fn add_companions(&mut self) {
+        let mut folders: HashSet<String> = HashSet::new();
+        for song in self.planned() {
+            let mut at = song.as_str();
+            while let Some((parent, _)) = at.rsplit_once('/') {
+                if !folders.insert(parent.to_string()) {
+                    break;
+                }
+                at = parent;
+            }
+        }
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut found = Vec::new();
+        for (i, src) in self.folders.folders().iter().enumerate() {
+            for mut row in self.cat.companions(src) {
+                let folded = storage::fold_rel(&row.rel);
+                let wanted = folded
+                    .rsplit_once('/')
+                    .is_some_and(|(parent, _)| folders.contains(parent));
+                // of a path in two library folders, the first one's file
+                if !wanted || !seen.insert(folded) {
+                    continue;
+                }
+                row.folder = i;
+                found.push(file_row_to_entry(row));
+            }
+        }
+        let on_it = |e: &FileEntry| {
+            let scan = self.on_player;
+            scan.is_some_and(|s| s.lookup(&e.rel_path).is_some())
+        };
+        found.sort_by_cached_key(|e| {
+            let nfo = storage::fold_rel(&e.rel_path).ends_with(".nfo");
+            (!nfo, !on_it(e))
+        });
+        let mut left_out = 0usize;
+        for entry in found {
+            if self.fits(entry.size) {
+                self.used += entry.size;
+                self.plan.companions.push(entry);
+            } else {
+                left_out += 1;
+            }
+        }
+        if !self.plan.companions.is_empty() {
+            let bytes = self.plan.companions.iter().map(|e| e.size).sum();
+            self.result.log(format!(
+                "Pictures and .nfo files: {} file(s), {}",
+                self.plan.companions.len(),
+                format::human_size(bytes)
+            ));
+        }
+        if left_out > 0 {
+            self.result.log(format!(
+                "  over budget: {left_out} picture(s) and .nfo file(s) left out"
+            ));
         }
     }
 

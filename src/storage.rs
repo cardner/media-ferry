@@ -19,6 +19,8 @@ pub const AUDIO_EXT: &[&str] = &[
     ".flac", ".wav", ".mp3", ".m4a", ".aac", ".alac", ".dsf", ".dff", ".aiff", ".aif",
 ];
 pub const PLAYLIST_EXT: &[&str] = &[".m3u", ".m3u8"];
+const INFO_NAMES: &[&str] = &["artist.nfo", "album.nfo"];
+const PICTURE_EXT: &[&str] = &[".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"];
 
 /// The list of what a sync copied, in the folder it wrote to.
 pub const MANIFEST_NAME: &str = ".sony-sync-manifest.tsv";
@@ -62,6 +64,16 @@ pub fn is_audio(name: &str) -> bool {
     }
     let lower = name.to_ascii_lowercase();
     AUDIO_EXT.iter().any(|e| lower.ends_with(e))
+}
+
+/// A file beside the music that goes on a Walkman with it: a picture (of the
+/// artist or the album, by any name), an `artist.nfo` or an `album.nfo`.
+pub fn is_companion(name: &str) -> bool {
+    if is_ignored_name(name) {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    INFO_NAMES.contains(&lower.as_str()) || PICTURE_EXT.iter().any(|e| lower.ends_with(e))
 }
 
 pub fn is_playlist(name: &str) -> bool {
@@ -622,12 +634,13 @@ pub fn walk_files(root: &str, dest: bool) -> Vec<(String, u64, f64)> {
     walk_entries(root, dest, FileKeep::Audio)
 }
 
-/// Nested non-audio leftovers on dest MUSIC (cover art, sidecars, nested playlists).
+/// Nested files on dest MUSIC that are not audio (cover art, sidecars, nested
+/// playlists), with their sizes. What the plan does not want of them is left over.
 /// Root-level `.m3u`/`.m3u8` and preserved `cinder_*` / likes / scrobble files are omitted.
-pub fn walk_dest_unwanted(root: &str) -> Vec<String> {
+pub fn walk_dest_unwanted(root: &str) -> Vec<(String, u64)> {
     walk_entries(root, true, FileKeep::Unwanted)
         .into_iter()
-        .map(|(rel, _, _)| rel)
+        .map(|(rel, size, _)| (rel, size))
         .collect()
 }
 
@@ -692,6 +705,8 @@ fn walk_fs(root: &str, dest: bool, keep: FileKeep) -> Vec<(String, u64, f64)> {
 pub struct DirWalk {
     /// Audio files in folders that changed (or that had no saved time).
     pub files: Vec<(String, u64, f64)>,
+    /// Pictures and `.nfo` files in the same folders ([`is_companion`]).
+    pub companions: Vec<(String, u64, f64)>,
     /// Folded rel of each folder whose files were not read: its modified time
     /// matches the saved one, so its files are the catalog's.
     pub unchanged: Vec<String>,
@@ -904,6 +919,7 @@ pub fn walk_source_dirs(
             same: bool,
             listed: bool,
             files: Vec<(String, u64, f64)>,
+            companions: Vec<(String, u64, f64)>,
             subdirs: Vec<SubDir>,
             twins: Vec<CaseTwins>,
             unreadable: Vec<String>,
@@ -945,6 +961,7 @@ pub fn walk_source_dirs(
                         same,
                         listed: false,
                         files: Vec::new(),
+                        companions: Vec::new(),
                         subdirs: Vec::new(),
                         twins: Vec::new(),
                         unreadable: Vec::new(),
@@ -1002,11 +1019,16 @@ pub fn walk_source_dirs(
                             visit.subdirs.push((item.path(), child, child_rel, -1.0));
                         } else if ft.is_file() && !same {
                             let rel = child_rel;
-                            if !keep_walk_entry(&rel, false, FileKeep::Audio) {
+                            let companion = is_companion(&name);
+                            if !companion && !keep_walk_entry(&rel, false, FileKeep::Audio) {
                                 continue;
                             }
+                            let found = match companion {
+                                true => &mut visit.companions,
+                                false => &mut visit.files,
+                            };
                             match item.metadata() {
-                                Ok(meta) => visit.files.push((
+                                Ok(meta) => found.push((
                                     rel,
                                     meta.len(),
                                     clock::modified(&meta).as_secs_f64(),
@@ -1056,6 +1078,7 @@ pub fn walk_source_dirs(
             out.dirs
                 .push((v.folded, if settled { v.mtime } else { 0.0 }, v.rel));
             out.files.extend(v.files);
+            out.companions.extend(v.companions);
             out.twins.extend(v.twins);
             level.extend(v.subdirs);
         }
