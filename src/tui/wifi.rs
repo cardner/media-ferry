@@ -463,7 +463,7 @@ fn save_token(
 /// Why a Walkman may not be found.
 fn hints() -> &'static str {
     if cfg!(target_os = "macos") {
-        "On the Walkman, Settings > Web & Sync Service has to be on LAN, and both have to be on the same network. If macOS asked whether this terminal may find devices on the local network, it needs that: System Settings > Privacy & Security > Local Network."
+        "On the Walkman, Settings > Web & Sync Service has to be on LAN, and both have to be on the same network. If they are, macOS may be blocking the terminal app this runs in, and then typing the address does not help either: turn that app on in System Settings > Privacy & Security > Local Network, then quit it and open it again."
     } else {
         "On the Walkman, Settings > Web & Sync Service has to be on LAN, and both have to be on the same network. A firewall on this computer can also hide it: type its address instead."
     }
