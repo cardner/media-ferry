@@ -179,10 +179,10 @@ Written for the NW-WM1A. The NW-A55, ZX300 and WM1Z use the same code but are no
 
 ### Walkman with musicOS, over Wi-Fi
 
-A Walkman that runs [musicOS](https://musicos.ntzyz.io/musicos/connectivity) can be synced without its cable. Music, playlists, likes and forgetting the Walkman are checked on an NW-ZX300A, with a few songs on its internal storage; other models are not checked yet.
+A Walkman that runs [musicOS](https://musicos.ntzyz.io/musicos/connectivity) can be synced without its cable. Music, playlists, likes and forgetting the Walkman are checked on an NW-ZX300A, with a few songs on its internal storage and on an SD card; other models are not checked yet.
 
 1. On the Walkman, turn on Wi-Fi and set Settings ▸ **Web & Sync Service** to LAN. It has to be on the same network as this computer.
-2. In Media Ferry, press `d`, then `w`, and choose the Walkman. If it is not listed, press `t` and type the address that its Settings show. macOS may ask whether your terminal may find devices on the local network; it has to.
+2. In Media Ferry, press `d`, then `w`, and choose the Walkman. If it is not listed, press `t` and type the address that its Settings show. If the address does not work either on a Mac, macOS may be blocking your terminal app: turn it on in System Settings ▸ Privacy & Security ▸ **Local Network**, then quit it and open it again.
 3. Open the page that Media Ferry shows, compare the code, and allow read, write and delete.
 4. If you synced this Walkman by cable before, say which saved player it is. It then keeps its chosen music.
 

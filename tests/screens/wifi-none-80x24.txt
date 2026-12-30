@@ -4,14 +4,14 @@
 │  ▮ NW-WM1A  NW-WM1A · Wi-Fi                                                  │
 │                                                                              │
 │                                                                              │
-│                                                                              │
 │ ┌ Walkman on Wi-Fi ────────────────────────────────────────────────────────┐ │
 │ │ No Walkman running musicOS was found.                                    │ │
 │ │                                                                          │ │
 │ │ On the Walkman, Settings > Web & Sync Service has to be on LAN, and both │ │
-│ │ have to be on the same network. If macOS asked whether this terminal may │ │
-│ │ find devices on the local network, it needs that: System Settings >      │ │
-│ │ Privacy & Security > Local Network.                                      │ │
+│ │ have to be on the same network. If they are, macOS may be blocking the   │ │
+│ │ terminal app this runs in, and then typing the address does not help     │ │
+│ │ either: turn that app on in System Settings > Privacy & Security > Local │ │
+│ │ Network, then quit it and open it again.                                 │ │
 │ │                                                                          │ │
 │ │  t  type its address    r  look again    esc  back                       │ │
 │ └──────────────────────────────────────────────────────────────────────────┘ │
@@ -27,9 +27,10 @@ styles, where not plain
  0: 1 amber bold on terminal, 30 muted on terminal, 32 muted bold on terminal, 40 muted on terminal, 66 yellow on terminal
  2: 3 terminal-darkgray on terminal, 5 terminal-cyan on terminal, 20 terminal-darkgray on terminal, 79 plain on terminal
  3: 3 terminal-darkgray on terminal, 5 plain on terminal, 14 terminal-darkgray on terminal, 79 plain on terminal
- 7: 2 amber on cap, 4 amber bold on cap, 21 amber on cap, 78 plain on terminal
- 8: 2 amber on cap, 4 text on cap, 77 amber on cap, 78 plain on terminal
- 9: 2 amber on cap, 78 plain on terminal
+ 6: 2 amber on cap, 4 amber bold on cap, 21 amber on cap, 78 plain on terminal
+ 7: 2 amber on cap, 4 text on cap, 77 amber on cap, 78 plain on terminal
+ 8: 2 amber on cap, 78 plain on terminal
+ 9: 2 amber on cap, 4 muted on cap, 77 amber on cap, 78 plain on terminal
 10: 2 amber on cap, 4 muted on cap, 77 amber on cap, 78 plain on terminal
 11: 2 amber on cap, 4 muted on cap, 77 amber on cap, 78 plain on terminal
 12: 2 amber on cap, 4 muted on cap, 77 amber on cap, 78 plain on terminal
