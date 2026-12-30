@@ -298,8 +298,9 @@ impl Found {
         })
     }
 
-    /// For a picture of a screen: nothing answers there.
-    #[cfg(test)]
+    /// For a picture of a screen: nothing answers there. Those are compared on
+    /// macOS only.
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn made_up(model: &str, serial: &str, address: &str) -> Self {
         Self {
             line: Line::to("127.0.0.1").unwrap(),
