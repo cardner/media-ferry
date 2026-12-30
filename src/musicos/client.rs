@@ -377,6 +377,19 @@ impl Client {
         }
     }
 
+    /// Bytes of a file; `None` when it is not there.
+    pub(super) fn size(&self, storage: Storage, rel: &str) -> Result<Option<u64>> {
+        let path = format!("/api/v1/files{}", in_url(&storage.path(rel)?));
+        match answer(&path, self.request("HEAD", &path).call()) {
+            Ok(said) => {
+                let size = said.header("Content-Length").and_then(|n| n.parse().ok());
+                size.map(Some).ok_or_else(|| Trouble::changed("size"))
+            }
+            Err(t) if t.kind == Kind::NotFound => Ok(None),
+            Err(t) => Err(t),
+        }
+    }
+
     /// The storages that are there.
     pub fn storages(&self) -> Result<Vec<Room>> {
         let path = "/api/v1/storage";

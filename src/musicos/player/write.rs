@@ -269,6 +269,10 @@ pub fn finish(on: &Target) -> Finished {
         return Finished::Lost("the Walkman was connected anew meanwhile".into());
     };
     if let Some(why) = session.lost {
+        // a change whose answer was lost is not in the list
+        if let Some(player) = known().players.get_mut(serial) {
+            player.read.values_mut().for_each(|r| r.seen = None);
+        }
         known()
             .left_open
             .entry(serial.to_string())
@@ -302,6 +306,9 @@ pub fn finish(on: &Target) -> Finished {
             let left = known.left_open.entry(serial.to_string()).or_default();
             left.session = Some(id);
         }
+    }
+    if session.changed {
+        super::seen_changed(serial, storage);
     }
     match (session.changed, ended) {
         // it ends by itself

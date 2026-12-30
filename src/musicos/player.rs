@@ -43,6 +43,9 @@ const FRESH: Duration = Duration::from_secs(30);
 /// How long "it is not there" stays true: a task looks for its player more than
 /// once.
 const AWAY: Duration = Duration::from_secs(5);
+/// How long the list of a storage may be used again, when nothing shows that a
+/// file was changed there ([`still_as_listed`]).
+const LIST: Duration = Duration::from_secs(600);
 
 /// The folders of a Walkman that is connected over Wi-Fi. Says so without
 /// asking it, and is never saved.
@@ -102,6 +105,9 @@ struct Player {
 #[derive(Default)]
 struct Read {
     files: Option<Arc<Vec<Listed>>>,
+    /// When it was listed, and its total and free bytes since then. `None` when
+    /// the list may lack a change.
+    seen: Option<(Instant, u64, u64)>,
     /// The app's record of its copies; `Some(None)` when there is none.
     record: Option<Option<String>>,
     /// The record that is being sent: it may be there by now.
@@ -459,6 +465,7 @@ fn list(serial: &str, storage: Storage) -> Result<Arc<Vec<Listed>>> {
     let client = self::client(serial)?;
     // read again too: a sync by cable may have written it since
     let record = record(&client, storage)?;
+    let before = client.storages()?;
     let mut files = listing::everything(&client, storage)?;
     // The service takes a folder that is gone for an empty one. So a card that
     // went away meanwhile gives a short list, and no error. One that came back
@@ -484,6 +491,10 @@ fn list(serial: &str, storage: Storage) -> Result<Arc<Vec<Listed>>> {
             format!("its {} went away while it was listed", storage.shown()),
         ));
     }
+    // else a file was changed while they were listed
+    let room = |rooms: &[Room]| rooms.iter().find(|r| r.storage == storage).cloned();
+    let seen = room(&rooms).filter(|now| room(&before).as_ref() == Some(now));
+    let seen = seen.map(|r| (Instant::now(), r.total, r.free));
     keep_rooms(serial, rooms);
     let copies = record.as_deref().map_or(0, |r| r.lines().skip(1).count());
     if files.is_empty() && copies > 0 {
@@ -499,11 +510,93 @@ fn list(serial: &str, storage: Storage) -> Result<Arc<Vec<Listed>>> {
         storage.name(),
         Read {
             files: Some(Arc::clone(&files)),
+            seen,
             record: Some(record),
             sending: None,
         },
     );
     Ok(files)
+}
+
+/// Whether the list the app has still fits the storage, by its free space and
+/// its top folder. Listing a full card takes 20 seconds or more, this one or two.
+///
+/// It does not show a file deeper down that was renamed, replaced by one of about
+/// its size, or removed: that goes to the trash and frees nothing. Whoever draws
+/// conclusions from a file still being there asks [`are_as_listed`] too.
+fn still_as_listed(serial: &str, storage: Storage) -> Result<bool> {
+    let held = {
+        let known = known();
+        let read = known.players.get(serial);
+        let read = read.and_then(|p| p.read.get(storage.name()));
+        read.and_then(|r| Some((r.files.clone()?, r.seen?)))
+    };
+    let Some((files, (at, total, free))) = held else {
+        return Ok(false);
+    };
+    if at.elapsed() >= LIST {
+        return Ok(false);
+    }
+    let client = client(serial)?;
+    let rooms = client.storages()?;
+    let room = rooms.iter().find(|r| r.storage == storage);
+    let same = room.is_some_and(|r| (r.total, r.free) == (total, free));
+    keep_rooms(serial, rooms);
+    if !same {
+        return Ok(false);
+    }
+    let top = listing::top(&client, storage)?;
+    let mut folders = files.iter().filter_map(|f| f.rel.split_once('/'));
+    if !folders.all(|(folder, _)| top.folders.contains(folder)) {
+        return Ok(false);
+    }
+    // playlists are there: one can be new, or have another name
+    let deeper = files.iter().filter(|f| f.rel.contains('/')).cloned();
+    let files = deeper.chain(top.files).collect();
+    if let Some(player) = known().players.get_mut(serial) {
+        player.read.entry(storage.name()).or_default().files = Some(Arc::new(files));
+    }
+    Ok(true)
+}
+
+/// Whether these files, which the list has, are on the player with that size.
+pub fn are_as_listed(folder: &str, rels: &[String]) -> io::Result<bool> {
+    let (serial, storage, _) = parts(folder).ok_or_else(|| io::Error::other("bad address"))?;
+    let wanted: HashSet<String> = rels.iter().map(|r| same_on_card(r)).collect();
+    let files = walked(folder);
+    // a sync keeps its list right
+    if with(folder, |p, _, _| p.session.as_ref().map(|_| ())).is_some() {
+        return Ok(true);
+    }
+    let files: Vec<&Listed> = files
+        .iter()
+        .filter(|f| wanted.contains(&same_on_card(&f.rel)))
+        .collect();
+    let asked = once_more(serial, &mut || {
+        let client = client(serial)?;
+        for file in &files {
+            if client.size(storage, &file.rel)? != Some(file.size) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    });
+    asked.map_err(io::Error::other)
+}
+
+/// The list fits the storage as it is now, after changes that the app made.
+fn seen_changed(serial: &str, storage: Storage) {
+    let rooms = client(serial).and_then(|c| c.storages());
+    let room = rooms.iter().flatten().find(|r| r.storage == storage);
+    let room = room.map(|r| (r.total, r.free));
+    if let Some(player) = known().players.get_mut(serial) {
+        if let Some(read) = player.read.get_mut(storage.name()) {
+            read.seen = read
+                .seen
+                .zip(room)
+                .map(|((at, ..), (total, free))| (at, total, free));
+        }
+    }
 }
 
 /// Makes sure that a storage is listed as it is now, for those who look at
@@ -517,7 +610,16 @@ pub fn listed(path: &str) -> io::Result<bool> {
     });
     match known {
         Some(()) => Ok(false),
-        None => walk(path).map(|_| true),
+        None => {
+            let same = parts(path).is_some_and(|(serial, storage, _)| {
+                // a list made anew says what is wrong
+                still_as_listed(serial, storage).unwrap_or(false)
+            });
+            match same {
+                true => Ok(false),
+                false => walk(path).map(|_| true),
+            }
+        }
     }
 }
 
@@ -654,7 +756,7 @@ mod tests {
         let route = enter(&player);
         let sd = route.folder(Storage::Sd);
         assert!(places::isdir(&sd) && !places::isdir(&places::join(&sd, &["A"])));
-        assert_eq!(places::disk_usage(&sd), Some((1 << 32, 1 << 30)));
+        assert_eq!(places::disk_usage(&sd), Some((1 << 32, (1 << 30) - 13)));
         let songs = places::walk_player(&sd).unwrap();
         let rel: Vec<&str> = vec!["A", "B", "1 & 2%.flac"];
         let rel = rel.join(std::path::MAIN_SEPARATOR_STR);

@@ -1138,15 +1138,54 @@ impl<'a> ListedSongs<'a> {
     }
 }
 
-/// Lists a Walkman on Wi-Fi as it is now, and sees which SD card is in: the likes
-/// of each card are remembered apart.
-fn look_anew(music_dir: &str) -> std::io::Result<()> {
-    if player::is_address(music_dir) && player::listed(music_dir)? {
-        if let Ok(catalog) = Catalog::open(None) {
-            catalog.tell_cards_apart(crate::catalog::KIND_SD, music_dir);
+/// Sees which SD card is in a Walkman on Wi-Fi that was just listed: the likes of
+/// each card are remembered apart.
+fn see_card(music_dir: &str) {
+    if let Ok(catalog) = Catalog::open(None) {
+        catalog.tell_cards_apart(crate::catalog::KIND_SD, music_dir);
+    }
+}
+
+/// Reads a stock Walkman's likes as they are now. Over Wi-Fi its files are listed
+/// first, or a list made a short while ago is used again.
+fn read_stock_now(
+    config: &LikesConfig,
+    vols: &[DeviceVolume],
+    index: &LibraryIndex,
+    state: &State,
+) -> std::io::Result<Option<StockRead>> {
+    let folders = vols.iter().map(DeviceVolume::music_dir);
+    let folders: Vec<String> = folders.filter(|d| player::is_address(d)).collect();
+    let mut old = Vec::new();
+    for folder in &folders {
+        match player::listed(folder)? {
+            true => see_card(folder),
+            false => old.push(folder),
         }
     }
-    Ok(())
+    let read = read_stock_likes(config, vols, index, state)?;
+    let Some(now) = read.as_ref().filter(|_| !old.is_empty()) else {
+        return Ok(read);
+    };
+    // a song that is off the list was unliked only if its file is still there,
+    // and an older list does not tell
+    let before = state.snapshot(&config.device_snapshot_key()).keys;
+    let gone = before
+        .iter()
+        .filter(|(key, _)| !now.tracks.contains_key(*key));
+    let gone = gone.filter_map(|(_, m)| index.resolve(&m.artist, &m.title));
+    let gone: Vec<String> = gone.map(|entry| entry.rel_path.clone()).collect();
+    for folder in &old {
+        // many take longer to ask for than the whole list
+        if gone.len() > 50 || !player::are_as_listed(folder, &gone)? {
+            for folder in old {
+                player::walk(folder)?;
+                see_card(folder);
+            }
+            return read_stock_likes(config, vols, index, state);
+        }
+    }
+    Ok(read)
 }
 
 /// Whether the list on a Walkman is still the one that was read for `view`. Over
@@ -1819,8 +1858,7 @@ pub fn gather(
         }
     } else if !vols.is_empty() && config.is_stock() {
         let view = views.get_mut("device").unwrap();
-        let listed = vols.iter().try_for_each(|v| look_anew(&v.music_dir()));
-        match listed.and_then(|()| read_stock_likes(config, &vols, index, state)) {
+        match read_stock_now(config, &vols, index, state) {
             Err(e) => {
                 view.unread = true;
                 view.note = e.to_string();

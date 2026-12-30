@@ -67,6 +67,53 @@ pub fn everything(player: &Client, storage: Storage) -> Result<Vec<Listed>> {
     Ok(files)
 }
 
+/// What is in the music folder itself, not in the folders there.
+pub struct Top {
+    pub folders: HashSet<String>,
+    pub files: Vec<Listed>,
+}
+
+/// Lists the music folder without its subfolders. That is quick, as the player
+/// looks at a few hundred names in place of every file.
+pub fn top(player: &Client, storage: Storage) -> Result<Top> {
+    // the most it gives at once
+    const PAGE: usize = 1000;
+    let mut top = Top {
+        folders: HashSet::new(),
+        files: Vec::new(),
+    };
+    let mut seen = 0;
+    loop {
+        let path = format!(
+            "/api/v1/files?path=/{}&offset={seen}&limit={PAGE}",
+            storage.name()
+        );
+        let said = client::json(answer(&path, player.request("GET", &path).call())?)?;
+        let number = |value: &serde_json::Value, field: &str| {
+            let number = value[field].as_u64();
+            number.ok_or_else(|| Trouble::changed(&format!("{field:?}")))
+        };
+        let entries = said["entries"].as_array();
+        let entries = entries.ok_or_else(|| Trouble::changed("\"entries\""))?;
+        for entry in entries {
+            let rel = names::in_library(&text(entry, "name")?);
+            if entry["kind"] == "dir" {
+                top.folders.insert(rel);
+                continue;
+            }
+            top.files.push(Listed {
+                rel,
+                size: number(entry, "size")?,
+                mtime: number(entry, "mtime")?,
+            });
+        }
+        seen += entries.len();
+        if entries.is_empty() || seen as u64 >= number(&said, "total")? {
+            return Ok(top);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::stand_in::{Fault, StandIn};
@@ -89,6 +136,21 @@ mod tests {
             ]
         );
         assert!(player.changed_nothing());
+    }
+
+    #[test]
+    fn the_top_folder_is_listed_page_by_page() {
+        let player = StandIn::new(Fault::None);
+        for n in 0..1100 {
+            player.put(&format!("/sd/Artist {n}/1.flac"), b"song");
+        }
+        player.put("/sd/What\u{f025}.m3u", b"list");
+        player.put("/sd/.hidden", b"x");
+        player.put("/internal/other.mp3", b"x");
+        let top = top(&player.client(), Storage::Sd).unwrap();
+        assert_eq!(top.folders.len(), 1100);
+        let files: Vec<_> = top.files.iter().map(|f| (&*f.rel, f.size)).collect();
+        assert_eq!(files, [("What?.m3u", 4)]);
     }
 
     #[test]

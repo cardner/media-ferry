@@ -434,6 +434,13 @@ impl StandIn {
         self.world.lock().unwrap().files.remove(path);
     }
 
+    /// Removes a file as the Walkman's web page does: its space is not free then.
+    pub fn trash(&self, path: &str) {
+        let mut world = self.world.lock().unwrap();
+        let data = world.files.remove(path).expect(path);
+        world.trashed.push((path.into(), data.len() as u64));
+    }
+
     /// Another player has its address from now on.
     pub fn becomes(&self, serial: &str) {
         self.world.lock().unwrap().serial = serial.into();
@@ -591,9 +598,14 @@ fn reply(
     match asked {
         "GET /api/v1/storage" => {
             let writable = w.fault != Fault::ReadOnly;
-            let root = |there: bool| {
+            // what is in the trash takes its space still
+            let here = w.files.iter().map(|(path, data)| (path, data.len() as u64));
+            let used: Vec<_> = here.chain(w.trashed.iter().map(|(p, n)| (p, *n))).collect();
+            let root = |name: &str, there: bool| {
+                let on_it = used.iter().filter(|(path, _)| path.starts_with(name));
+                let free = (1u64 << 30) - on_it.map(|(_, size)| size).sum::<u64>();
                 json!({ "mounted": there, "writable": there && writable,
-                "total_bytes": w.card, "available_bytes": 1u64 << 30 })
+                "total_bytes": w.card, "available_bytes": free })
             };
             let listed = w.asked.iter().any(|a| a.ends_with("/plan"));
             let any = w.fault != Fault::NoStorage && w.mounting == 0;
@@ -604,7 +616,7 @@ fn reply(
                 && !(w.fault == Fault::CardOut && listed);
             ok(
                 200,
-                json!({ "roots": { "sd": root(card), "internal": root(any) } }),
+                json!({ "roots": { "sd": root("/sd/", card), "internal": root("/internal/", any) } }),
             )
         }
         "GET /api/v1/trash" => ok(
@@ -861,11 +873,14 @@ fn reply(
         _ if asked.starts_with(HEAD) => {
             let path = from_url(&asked[HEAD.len()..]);
             let inside = format!("{path}/");
-            match w.files.keys().any(|f| *f == path || f.starts_with(&inside)) {
-                true => (200, vec![]),
-                false => error(404, "not_found"),
+            match w.files.get(&path) {
+                // only its size is sent
+                Some(data) => (200, data.clone()),
+                None if w.files.keys().any(|f| f.starts_with(&inside)) => (200, vec![]),
+                None => error(404, "not_found"),
             }
         }
+        _ if asked.starts_with(FOLDER) => folder(w, &asked[FOLDER.len()..]),
         _ if asked.starts_with(FILES) => match w.files.get(&from_url(&asked[FILES.len()..])) {
             Some(data) => (200, data.clone()),
             None => error(404, "not_found"),
@@ -876,6 +891,7 @@ fn reply(
 
 const HEAD: &str = "HEAD /api/v1/files";
 const FILES: &str = "GET /api/v1/files";
+const FOLDER: &str = "GET /api/v1/files?path=";
 const REMOVE: &str = "DELETE /api/v1/files";
 const END: &str = "DELETE /api/v1/sync/";
 const SESSION: &str = "POST /api/v1/sync/";
@@ -922,6 +938,36 @@ fn list(w: &World, asked: &Value) -> (u16, Vec<u8>) {
         _ => {}
     }
     ok(200, json!({ "missing": [], "changed": [], "extra": extra }))
+}
+
+/// What is in one folder: folders first, and so many of them at once.
+fn folder(w: &World, asked: &str) -> (u16, Vec<u8>) {
+    let mut asked = asked.split('&');
+    let start = format!("{}/", from_url(asked.next().unwrap()));
+    let mut number = |name: &str| -> usize {
+        let value = asked.next().unwrap().strip_prefix(name).unwrap();
+        value.parse().unwrap()
+    };
+    let (offset, limit) = (number("offset="), number("limit="));
+    let mut entries = BTreeMap::new();
+    for (path, data) in &w.files {
+        let Some(rel) = path.strip_prefix(&start).filter(|r| !r.starts_with('.')) else {
+            continue;
+        };
+        let (name, kind, size) = match rel.split_once('/') {
+            Some((name, _)) => (name, "dir", 0),
+            None => (rel, "file", data.len()),
+        };
+        let entry = json!({ "name": name, "path": format!("{start}{name}"), "kind": kind,
+            "size": size, "mtime": StandIn::MTIME });
+        entries.insert((kind, name), entry);
+    }
+    let page: Vec<_> = entries
+        .values()
+        .skip(offset)
+        .take(limit.min(1000))
+        .collect();
+    ok(200, json!({ "entries": page, "total": entries.len() }))
 }
 
 fn serve(stream: TcpStream, world: &Mutex<World>, home: usize) {
@@ -999,6 +1045,7 @@ fn serve(stream: TcpStream, world: &Mutex<World>, home: usize) {
     let whole = match fault {
         Fault::ListCut if asked.ends_with("/plan") => body.len() / 2,
         Fault::FileCut if asked.starts_with(FILES) => body.len() / 2,
+        _ if asked.starts_with("HEAD ") => 0,
         _ => body.len(),
     };
     let _ = out.write_all(&body[..whole]);

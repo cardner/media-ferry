@@ -1661,6 +1661,63 @@ fn a_list_that_is_newer_than_the_list_of_files_is_read() {
     }
 }
 
+/// Listing a full card takes a Walkman 20 seconds or more.
+#[test]
+fn the_likes_are_read_again_without_listing_the_card() {
+    let both = Both::new(Fault::None, PlayerKind::Stock);
+    let mut wifi = both.wifi.clone();
+    let walkman = &both.walkman;
+    let lists = || {
+        let asked = walkman.asked();
+        asked.iter().filter(|a| a.ends_with("/plan")).count()
+    };
+    both.likes_are(&["Same", "Changed"]);
+    both.apply(&mut wifi);
+    let first = lists();
+    assert!(first > 0);
+    // also after the app wrote there
+    let read = |wifi: &mut AppConfig| {
+        let _ = wifi.refresh_drives();
+        both.likes(wifi).refresh(&mut |_| {})
+    };
+    assert!(read(&mut wifi).views["device"].available);
+    both.apply(&mut wifi);
+    assert_eq!(lists(), first);
+
+    // a list with another name, and an edit of the same length
+    let list = both.on_player(LIKED);
+    let edited = list.replace("Changed/Album/1.flac", "#hanged/Album/1.flac");
+    walkman.remove(LIKED);
+    walkman.put("/sd/liked songs.m3u", edited.as_bytes());
+    let plan = read(&mut wifi);
+    assert_eq!(plan.desired.len(), 1, "{:?}", plan.desired);
+    assert_eq!(lists(), first);
+
+    // something new is there
+    walkman.put("/sd/Other/Album/1.flac", &[1; 3]);
+    read(&mut wifi);
+    assert!(lists() > first);
+}
+
+/// A file in the trash takes its space still, so nothing else shows that it is
+/// gone. The song on it was not unliked.
+#[test]
+fn a_song_in_the_trash_is_not_unliked() {
+    let both = Both::new(Fault::None, PlayerKind::Stock);
+    let mut wifi = both.wifi.clone();
+    both.likes_are(&["Same", "Changed"]);
+    both.apply(&mut wifi);
+    both.apply(&mut wifi);
+    let list = both.on_player(LIKED);
+    let edited = list.replace("Changed/Album/1.flac", "#hanged/Album/1.flac");
+    both.walkman.put(LIKED, edited.as_bytes());
+    both.walkman.trash("/sd/Changed/Album/1.flac");
+    // its folder is there still
+    both.walkman.put("/sd/Changed/Album/empty.txt", b"");
+    both.apply(&mut wifi);
+    assert_eq!(both.liked_now(), ["Changed", "Same"]);
+}
+
 /// A long sync does not list the files again before it reads the likes.
 #[test]
 fn a_list_that_was_made_during_a_sync_is_read() {
