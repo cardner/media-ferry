@@ -40,6 +40,13 @@ impl App {
         if rows.is_empty() {
             rows.push("no playlists found".into());
         }
+        if self.config.settings.wifi_route().is_some() && audiomuse::configured(&self.config) {
+            rows.push(String::new());
+            rows.push(
+                "AudioMuse mixes need the Walkman's cable: they cannot be pulled over Wi-Fi."
+                    .into(),
+            );
+        }
         self.finish_playlists("Playlists", rows, &sources);
     }
 
@@ -98,6 +105,10 @@ impl App {
         self.config.import_device_credentials();
         if audiomuse::android_blocks_audiomuse(&self.config) {
             self.toast = format!("AudioMuse skipped ({})", self.config.kind());
+            return;
+        }
+        if self.config.settings.wifi_route().is_some() {
+            self.toast = "AudioMuse mixes need the Walkman's cable".into();
             return;
         }
         if !audiomuse::configured(&self.config) {

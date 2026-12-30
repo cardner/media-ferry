@@ -9,12 +9,14 @@ use super::index::{
     file_row_to_entry, library_problem, no_music, resolve_source_folders, source_files_from_catalog,
 };
 use super::ipod::device_playlist_refs;
+use super::jobs::is_current;
 use super::plan::{DeviceScan, FileEntry, LibraryPlan, RemotePlaylist};
 use super::result::SyncResult;
 use super::zune::{keep_zune_matched, zune_cost, zune_reconvert};
 use crate::catalog::Catalog;
 use crate::ipod::device::ipod_layout;
 use crate::library::Library;
+use crate::manifest::Manifest;
 use crate::playlists::{library_playlist_files, playlist_tracks, IpodPlan, MANAGED_PLAYLISTS};
 use crate::selection::{resolve, LibraryPlaylist, Reason, Selection};
 use crate::storage;
@@ -65,8 +67,10 @@ pub fn build_library_plan(
         selection,
         mut plan,
         result,
+        wifi,
         ..
     } = planning;
+    plan.no_room = wifi.map_or(0, |w| w.left_out);
     if !config.is_ipod() {
         add_remote_playlists(&selection, &folders, &planned, &mut plan, result);
     }
@@ -155,6 +159,69 @@ fn as_one(parts: impl IntoIterator<Item = Music>) -> Music {
     all
 }
 
+/// The room on a Walkman over Wi-Fi. What a sync removes or replaces there goes
+/// to a trash that still takes its space, so only what is free now counts.
+struct WifiRoom<'a> {
+    free: u64,
+    on_player: Option<&'a DeviceScan>,
+    record: Manifest,
+    /// The songs on it that may be moved to another name instead of sent.
+    movable: HashSet<&'a str>,
+    /// Bytes that did not fit.
+    left_out: u64,
+}
+
+impl<'a> WifiRoom<'a> {
+    fn of(config: &AppConfig, dest: &str, on_player: Option<&'a DeviceScan>) -> Option<Self> {
+        config.settings.wifi_route()?;
+        let (_, free) = storage::disk_usage(dest)?;
+        let movable = on_player.filter(|_| !config.keep_existing());
+        let keys = movable.into_iter().flat_map(|s| s.content_keys.values());
+        Some(Self {
+            free: free.saturating_sub(crate::walkman::HEADROOM_BYTES),
+            on_player,
+            record: Manifest::load(dest),
+            movable: keys.map(String::as_str).filter(|k| !k.is_empty()).collect(),
+            left_out: 0,
+        })
+    }
+
+    /// The bytes that have to be sent for a file.
+    fn new_bytes(&self, file: &FileEntry) -> u64 {
+        let there = self.on_player.is_some_and(|scan| {
+            is_current(file, &file.rel_path, scan, &self.record)
+                || (scan.lookup(&file.rel_path).is_none()
+                    && self.movable.contains(file.content_key.as_str()))
+        });
+        match there {
+            true => 0,
+            false => file.size,
+        }
+    }
+
+    /// Takes the room for all of these files, or for none.
+    fn take(&mut self, files: &[&FileEntry]) -> bool {
+        let new: u64 = files.iter().map(|f| self.new_bytes(f)).sum();
+        match self.free.checked_sub(new) {
+            Some(left) => self.free = left,
+            None => {
+                self.left_out += new;
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Whether files got into the plan.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    Yes,
+    OverBudget,
+    /// Over Wi-Fi: not enough is free now. Those on the player stay as they are.
+    NoRoom,
+}
+
 /// A plan while it is made: each step adds music while there is room.
 struct Planning<'a> {
     config: &'a AppConfig,
@@ -172,6 +239,8 @@ struct Planning<'a> {
     /// The room for music in bytes. 0: no limit.
     budget: u64,
     used: u64,
+    /// The room there is besides the budget, over Wi-Fi.
+    wifi: Option<WifiRoom<'a>>,
     plan: LibraryPlan,
     result: &'a mut SyncResult,
 }
@@ -197,11 +266,21 @@ impl<'a> Planning<'a> {
             Some(scan) if !config.is_zune() => scan.total_size(),
             _ => 0,
         };
+        let wifi = WifiRoom::of(config, &dest, on_player);
+        let budget = match &wifi {
+            // only the user's limit: the free space counts by itself
+            Some(_) => config.budget_bytes(config.dest_is_internal(), held, || None),
+            None => config.dest_budget_bytes(held),
+        };
         // podcasts have their space first
-        let budget = crate::podcast::sync::music_budget(config, config.dest_budget_bytes(held));
+        let budget = crate::podcast::sync::music_budget(config, budget);
+        let (room, what) = match &wifi {
+            Some(wifi) if budget == 0 => (wifi.free, "room for new files"),
+            Some(_) | None => (budget, "budget"),
+        };
         result.log(format!(
-            "Destination: {dest_label} ({dest}), budget {}",
-            format::human_size(budget)
+            "Destination: {dest_label} ({dest}), {what} {}",
+            format::human_size(room)
         ));
         Self {
             config,
@@ -209,6 +288,7 @@ impl<'a> Planning<'a> {
             folders,
             library,
             selection: config.selection(),
+            wifi,
             dest,
             dest_label,
             on_player,
@@ -235,6 +315,30 @@ impl<'a> Planning<'a> {
 
     fn fits(&self, size: u64) -> bool {
         self.budget == 0 || self.used + size <= self.budget
+    }
+
+    /// Takes the room for these files, which cost `size`: all of them or none.
+    fn take(&mut self, files: &[&FileEntry], size: u64) -> Taken {
+        if !self.fits(size) {
+            return Taken::OverBudget;
+        }
+        if self.wifi.as_mut().is_none_or(|w| w.take(files)) {
+            self.used += size;
+            return Taken::Yes;
+        }
+        // to remove those there would make no room, only lose them
+        for file in files {
+            if self.is_there(file) {
+                self.used += file.size;
+                self.plan.desired_files.insert(file.rel_path.clone());
+            }
+        }
+        Taken::NoRoom
+    }
+
+    fn is_there(&self, file: &FileEntry) -> bool {
+        let scan = self.on_player;
+        scan.is_some_and(|s| s.lookup(&file.rel_path).is_some())
     }
 
     /// The files planned so far (folded rels).
@@ -264,6 +368,7 @@ impl<'a> Planning<'a> {
                 self.library,
                 cap,
                 self.config.sample_seed(),
+                &mut |album| self.wifi.as_mut().is_none_or(|w| w.take(album)),
                 &mut self.used,
                 &mut self.plan,
                 self.result,
@@ -292,15 +397,20 @@ impl<'a> Planning<'a> {
         let label = self.dest_label;
         for (folder, files) in folders {
             let size: u64 = files.iter().map(|e| self.cost(e)).sum();
-            if !self.fits(size) {
+            let taken = self.take(&files.iter().collect::<Vec<_>>(), size);
+            if taken != Taken::Yes {
                 self.result.artists_skipped += 1;
-                self.result.log(format!(
-                    "Skipping {folder}: {} exceeds remaining {label} capacity.",
-                    format::human_size(size)
-                ));
+                self.result.log(match taken {
+                    Taken::NoRoom => {
+                        format!("Nothing new of {folder}: no room now. What is on it stays.")
+                    }
+                    Taken::Yes | Taken::OverBudget => format!(
+                        "Skipping {folder}: {} exceeds remaining {label} capacity.",
+                        format::human_size(size)
+                    ),
+                });
                 continue;
             }
-            self.used += size;
             self.plan
                 .assignments
                 .insert(folder.clone(), self.dest.clone());
@@ -350,18 +460,13 @@ impl<'a> Planning<'a> {
                 found.push(file_row_to_entry(row));
             }
         }
-        let on_it = |e: &FileEntry| {
-            let scan = self.on_player;
-            scan.is_some_and(|s| s.lookup(&e.rel_path).is_some())
-        };
         found.sort_by_cached_key(|e| {
             let nfo = storage::fold_rel(&e.rel_path).ends_with(".nfo");
-            (!nfo, !on_it(e))
+            (!nfo, !self.is_there(e))
         });
         let mut left_out = 0usize;
         for entry in found {
-            if self.fits(entry.size) {
-                self.used += entry.size;
+            if self.take(&[&entry], entry.size) == Taken::Yes {
                 self.plan.companions.push(entry);
             } else {
                 left_out += 1;
@@ -454,7 +559,8 @@ impl<'a> Planning<'a> {
     /// choices first so a budget cuts whole-artist choices before single tracks.
     fn add_selection(&mut self) {
         let _span = crate::trace::span("sync.add_selection");
-        let (sel, folders, ipod) = (&self.selection, self.folders, self.config.is_ipod());
+        let selection = self.selection.clone();
+        let (sel, folders, ipod) = (&selection, self.folders, self.config.is_ipod());
         let library: Vec<FileEntry> = self.library.values().flatten().cloned().collect();
         let playlist_dir = self.config.playlist_dir();
         let mut lists: Vec<LibraryPlaylist> = if Path::new(&playlist_dir).is_dir() {
@@ -496,7 +602,7 @@ impl<'a> Planning<'a> {
         let mut cut: Vec<(String, usize)> = Vec::new();
         for (entry, reason) in resolved.files {
             let size = self.cost(&entry);
-            if !self.fits(size) {
+            if self.take(&[&entry], size) != Taken::Yes {
                 let label = reason.describe();
                 match cut.iter_mut().find(|(l, _)| *l == label) {
                     Some((_, n)) => *n += 1,
@@ -504,7 +610,6 @@ impl<'a> Planning<'a> {
                 }
                 continue;
             }
-            self.used += size;
             bytes += size;
             files += 1;
             if reason != Reason::Library {
@@ -779,10 +884,12 @@ fn add_remote_playlists(
 /// A random sample of whole albums (a file's folder) up to `cap` bytes. Albums
 /// are ranked by a hash of the seed and their path, so the same seed picks the
 /// same albums every sync, and a new album only takes the place it ranks into.
+/// `take` says whether there is room for an album, and takes it.
 fn add_album_sample(
     source_files: &HashMap<String, Vec<FileEntry>>,
     cap: u64,
     seed: u64,
+    take: &mut dyn FnMut(&[&FileEntry]) -> bool,
     used: &mut u64,
     plan: &mut LibraryPlan,
     result: &mut SyncResult,
@@ -809,7 +916,7 @@ fn add_album_sample(
     for (_, key) in ranked {
         let files = &albums[key];
         let size: u64 = files.iter().map(|e| e.size).sum();
-        if bytes + size > cap {
+        if bytes + size > cap || !take(files) {
             continue;
         }
         bytes += size;
@@ -887,7 +994,16 @@ mod tests {
         let pick = |seed: u64| {
             let (mut plan, mut used, mut result) =
                 (LibraryPlan::default(), 0u64, SyncResult::default());
-            add_album_sample(&files, 1_000, seed, &mut used, &mut plan, &mut result);
+            let mut take = |_: &[&FileEntry]| true;
+            add_album_sample(
+                &files,
+                1_000,
+                seed,
+                &mut take,
+                &mut used,
+                &mut plan,
+                &mut result,
+            );
             let mut rels: Vec<String> = plan.desired_files.into_iter().collect();
             rels.sort();
             (rels, used)

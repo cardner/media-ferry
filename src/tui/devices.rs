@@ -16,6 +16,7 @@ use super::drives::DriveView;
 use super::pictures::{image_id, CELL_ASPECT, IMAGE_PROTOCOL, PLACEMENTS};
 use super::task::TaskResult;
 use super::tiles::Tiles;
+use super::wifi::Want;
 use super::{tiles, App, Screen};
 use crate::eject;
 use crate::sprites::{self, Picture};
@@ -101,11 +102,20 @@ impl App {
         }
         match code {
             KeyCode::Char('r') => self.scan_devices(),
+            KeyCode::Char('w') => self.open_wifi(Want::Around, Screen::Devices),
             KeyCode::Char('c') => {
                 let Some(entry) = entries.get(self.devices_idx).cloned() else {
                     return;
                 };
                 self.offer_copy_selection(&entry);
+            }
+            KeyCode::Char('f') => {
+                let key = entries.get(self.devices_idx).map(|e| e.key.clone());
+                match key {
+                    Some(Some(key)) => self.ask_to_forget(&key),
+                    Some(None) => self.ask_to_forget(""),
+                    None => {}
+                }
             }
             KeyCode::Esc | KeyCode::Char('q') => self.screen = Screen::Dashboard,
             KeyCode::Enter => {
@@ -191,6 +201,14 @@ impl App {
                 self.likes.forget();
                 self.toast = format!("{} selected — not connected", entry.name);
                 self.screen = Screen::Dashboard;
+                let profile = &self.config.settings.devices[&key];
+                if !profile.wifi_serial.is_empty() {
+                    let want = Want::Saved {
+                        serial: profile.wifi_serial.clone(),
+                        last: profile.wifi_address.clone(),
+                    };
+                    self.open_wifi(want, Screen::Dashboard);
+                }
             }
         }
     }
@@ -259,6 +277,23 @@ pub(super) struct DeviceEntry {
     pub(super) music: String,
     /// iPod only: its firmware sub-type for the label (empty: unknown).
     pub(super) firmware: String,
+    /// Paired over Wi-Fi, and not plugged in.
+    pub(super) wifi: bool,
+    /// It answers over Wi-Fi now.
+    pub(super) reached: bool,
+    /// Paired over Wi-Fi, plugged in or not.
+    pub(super) paired: bool,
+}
+
+impl DeviceEntry {
+    /// `NW-ZX300 · Cinder`, `iPod · Rockbox` or `NW-ZX300A · Wi-Fi`.
+    fn label(&self) -> String {
+        match self.wifi {
+            true if self.model.is_empty() => "Walkman · Wi-Fi".into(),
+            true => format!("{} · Wi-Fi", self.model),
+            false => sprites::device_label(self.kind, &self.model, &self.firmware),
+        }
+    }
 }
 
 /// Give the active player the music chosen for the player saved as `key`.
@@ -324,6 +359,9 @@ pub(super) fn device_entries(config: &AppConfig, drives: &DriveView) -> Vec<Devi
             kind,
             model,
             firmware,
+            wifi: false,
+            reached: false,
+            paired: profile.is_some_and(|p| !p.wifi_serial.is_empty()),
             device: Some(device.clone()),
         });
     }
@@ -341,6 +379,9 @@ pub(super) fn device_entries(config: &AppConfig, drives: &DriveView) -> Vec<Devi
             kind: profile.device_kind,
             model: profile.model.clone(),
             device: None,
+            wifi: !profile.wifi_serial.is_empty(),
+            paired: !profile.wifi_serial.is_empty(),
+            reached: *key == settings.active_device && settings.wifi_route().is_some(),
             active: *key == settings.active_device,
             music: music_badge(Some(profile)),
             firmware: crate::ipod::Firmware::parse_setting(&profile.ipod_firmware)
@@ -450,12 +491,14 @@ fn device_card_lines(entry: &DeviceEntry, width: usize) -> Vec<Line<'static>> {
             }
             (mount, space)
         }
+        None if entry.reached => ("connected over Wi-Fi".to_string(), Vec::new()),
+        None if entry.wifi => ("paired, not plugged in".to_string(), Vec::new()),
         None => ("not connected".to_string(), Vec::new()),
     };
     vec![
         Line::from(Span::styled(cut_start(&name, width), name_style)),
         Line::from(Span::styled(
-            sprites::device_label(entry.kind, &entry.model, &entry.firmware),
+            entry.label(),
             fg(if entry.device.is_some() {
                 kind_accent(entry.kind)
             } else {
@@ -486,12 +529,17 @@ pub(super) fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
         .split(area);
     draw_header(frame, chunks[0], app);
     let entries = device_entries(&app.config, app.drives.view());
-    let plugged = entries.iter().filter(|e| e.device.is_some()).count();
+    let here = |e: &&DeviceEntry| e.device.is_some() || e.reached;
+    let connected = entries.iter().filter(here).count();
     let block = Block::default()
         .title(format!(
-            " Players — {plugged} connected, {} saved ",
-            entries.len() - plugged
+            " Players — {connected} connected, {} saved ",
+            entries.len() - connected
         ))
+        .title_bottom(Line::from(vec![
+            Span::styled(" w ", fg(AMBER)),
+            Span::raw("find a Walkman on Wi-Fi "),
+        ]))
         .borders(Borders::ALL);
     let inner = block.inner(chunks[1]);
     frame.render_widget(block, chunks[1]);
@@ -508,10 +556,12 @@ pub(super) fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
     );
     app.caches.devices_grid.set(grid);
     let pages = entries.len().div_ceil(grid.page());
-    draw_devices_keys(frame, chunks[2], app, grid.rows > 1, pages > 1);
+    let here = entries.get(app.devices_idx.min(entries.len().saturating_sub(1)));
+    let paired = here.is_some_and(|e| e.paired);
+    draw_devices_keys(frame, chunks[2], app, (grid.rows > 1, pages > 1), paired);
     if entries.is_empty() {
         frame.render_widget(
-            Paragraph::new("No players found. Plug in a Walkman or iPod and press r."),
+            Paragraph::new("No players found. Plug in a Walkman or iPod and press r, or press w for a Walkman on Wi-Fi."),
             inner,
         );
         return;
@@ -550,7 +600,13 @@ pub(super) fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
     }
 }
 
-fn draw_devices_keys(frame: &mut Frame, area: Rect, app: &App, rows: bool, pages: bool) {
+fn draw_devices_keys(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    (rows, pages): (bool, bool),
+    paired: bool,
+) {
     let mut hint = vec![
         Span::raw(if rows {
             " ←→↑↓ move"
@@ -558,7 +614,9 @@ fn draw_devices_keys(frame: &mut Frame, area: Rect, app: &App, rows: bool, pages
             " ←→ move"
         }),
         Span::raw(if pages { "   pgup/pgdn page" } else { "" }),
-        Span::raw("   ⏎ use this player   c copy its music here   r rescan   esc back"),
+        Span::raw("   ⏎ use this player   c copy its music here"),
+        Span::raw(if paired { "   f forget on Wi-Fi" } else { "" }),
+        Span::raw("   r rescan   esc back"),
     ];
     if !app.toast.is_empty() {
         hint.push(Span::styled(format!("   {}", app.toast), fg(AMBER)));
@@ -592,10 +650,7 @@ fn player_line(e: &DeviceEntry, here: bool) -> Line<'static> {
                 Style::default()
             },
         ),
-        Span::styled(
-            sprites::device_label(e.kind, &e.model, &e.firmware),
-            fg(terminal::FAINT),
-        ),
+        Span::styled(e.label(), fg(terminal::FAINT)),
     ])
 }
 

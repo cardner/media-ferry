@@ -1,6 +1,6 @@
 # The likes sync
 
-Likes move between the player, ListenBrainz and MusicBee (Windows). The Walkman has no WiFi, so it can never call ListenBrainz itself. Cinder writes a file and Media Ferry carries it, the same way scrobbles work:
+Likes move between the player, ListenBrainz and MusicBee (Windows). A Cinder Walkman does not call ListenBrainz itself. Cinder writes a file and Media Ferry carries it, the same way scrobbles work:
 
 ```
 device  /contents/cinder_liked.conf        object ids   (the real store, meaningless off-device)
@@ -27,6 +27,7 @@ A three-way set comparison cannot tell "just loved over here" from "just unliked
 - **A source that is not available contributes nothing.** An unplugged Walkman or a ListenBrainz outage is not evidence that anything was unliked.
 - **While an import is pending** (Cinder has not merged it yet), the device is additive-only. Its export still shows the pre-push list, and treating that as removals would push the difference back out as unloves.
 - **On a Walkman, only a song that is still there can be unliked.** Cinder's import keeps only the songs it finds, so its list lacks the likes that are not on the Walkman. A song missing from the list counts as unliked only when the file that was liked at the last likes sync is still on the Walkman: not when a sync took it off or swapped it for another copy. The files are remembered in `.likesync/state.json` (`ipod_files`, shared with iPods). So a like sent from elsewhere can be taken off on the Walkman once a likes sync has seen it there, and the first sync after an update from a version without this unlikes nothing from it.
+- **Over Wi-Fi the list is a playlist.** On a Walkman with musicOS, Media Ferry writes `Liked Songs.m3u` and reads it back, as on a stock Walkman; there too, only a song that is still on it can be unliked. By cable and over Wi-Fi it is the same list with one snapshot. If the Walkman has Cinder by cable, or another SD card is in, that list gets a snapshot of its own. A list that cannot be read, because the Walkman went away, is not written over. Nor is one that was changed on the Walkman after it was read: the next likes sync takes in the change. The Walkman's own screens only rename or delete a playlist; one that musicOS's web service saved, with the Walkman's full paths in it, is read too. Reading the likes lists every file on the Walkman first, which takes 20 seconds or more on a full card. For ten minutes after that the same list is used again, unless the free space or the top folder shows a change. A song then only counts as unliked after the Walkman was asked whether its file is still there.
 - **No list, no unlikes.** If Cinder has not written `cinder_loved.tsv`, or it cannot be read, the device only adds. An empty list means that everything was unliked.
 - **A conflict keeps the like** by default (`conflict: liked`): losing a hand-curated like to an ambiguity is worse than keeping one you meant to drop. `conflict: latest` does the opposite.
 

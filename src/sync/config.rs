@@ -3,10 +3,13 @@
 use crate::credentials::Credentials;
 use crate::library::Library;
 use crate::manifest::Manifest;
+use crate::musicos::client::Kind;
+use crate::musicos::player::{self as wifi, CableSerials};
+use crate::musicos::{saved, Token};
 use crate::player::PlayerKind;
 use crate::storage::target::{Guard, Target};
 use crate::storage::{self, volume};
-use crate::walkman::{self, DetectedDevice, SyncSettings};
+use crate::walkman::{self, DetectedDevice, OverWifi, SyncSettings};
 
 #[derive(Clone, Debug)]
 pub struct AppConfig {
@@ -57,6 +60,10 @@ impl AppConfig {
         self.settings.sd_drive()
     }
     pub fn dest_drive(&self) -> String {
+        // it says so without asking the player
+        if let Some(route) = self.settings.wifi_route() {
+            return route.dest(&self.settings.dest());
+        }
         walkman::pick_dest(
             &self.settings.dest(),
             &self.internal_drive(),
@@ -79,11 +86,12 @@ impl AppConfig {
         let dest = self.dest_drive();
         if dest.is_empty() {
             // paths on it would be ones in the folder the app was started from
-            return Err(self.no_target().into());
+            return Err(self.no_target());
         }
-        self.checked(&dest)
+        self.guard().check_sync(&dest)
     }
-    /// The same for another folder on the player.
+    /// The same for another folder on the player, and for what is no sync. Not
+    /// over Wi-Fi.
     pub fn checked(&self, folder: &str) -> Result<Target, String> {
         self.guard().check(folder)
     }
@@ -92,11 +100,14 @@ impl AppConfig {
         self.checked_target().err()
     }
     /// What to do about a player without a folder to sync to.
-    fn no_target(&self) -> &'static str {
+    fn no_target(&self) -> String {
+        if let Some(why) = self.settings.wifi_trouble() {
+            return format!("This Walkman is not plugged in, and not reached over Wi-Fi: {why}.");
+        }
         if self.dest_choice() == walkman::DEST_SD {
-            "Music goes to this player's SD card, and none was found. Put the card in, or change Settings > Player > Copy music to."
+            "Music goes to this player's SD card, and none was found. Put the card in, or change Settings > Player > Copy music to.".into()
         } else {
-            "No player to sync to was found. Plug it in, or set Settings > Player > Music folder on it."
+            "No player to sync to was found. Plug it in, or set Settings > Player > Music folder on it.".into()
         }
     }
     /// Why `path` is no folder of a player, for what only reads it.
@@ -108,6 +119,7 @@ impl AppConfig {
         let dest = self.dest_drive();
         match storage::label(&dest) {
             _ if dest.is_empty() => "no player".into(),
+            label if self.settings.wifi_route().is_some() => label,
             label if label.is_empty() => dest,
             label => format!("{dest} on volume {label}"),
         }
@@ -118,7 +130,7 @@ impl AppConfig {
         !dest.is_empty()
             && matches!(
                 storage::scheme(&dest),
-                storage::Scheme::Fs | storage::Scheme::Adb
+                storage::Scheme::Fs | storage::Scheme::Adb | storage::Scheme::MusicOs
             )
             && !storage::exists(&Manifest::path_for(&dest))
     }
@@ -229,6 +241,10 @@ impl AppConfig {
 
     /// [`Self::detect_devices`], and the volumes that may be the SD card.
     fn look_for_devices(&self) -> (Vec<DetectedDevice>, Vec<String>) {
+        #[cfg(test)]
+        if let Some(found) = PLUGGED_IN.with_borrow(Clone::clone) {
+            return (found, Vec::new());
+        }
         let volumes = walkman::without_refused(walkman::mounted_volumes(), &self.guard());
         let (mut found, unsure) = self.detect_volume_devices(&volumes);
         found.extend(detect_zunes());
@@ -270,14 +286,31 @@ impl AppConfig {
         (vec![DetectedDevice::new(&paths.0, &paths.1, kind)], unsure)
     }
 
-    /// Re-detect players and bind one: the active player if it is plugged in,
-    /// otherwise the first one found.
+    /// Re-detect players and bind one: the active player if it is plugged in or
+    /// answers over Wi-Fi, otherwise the first one found.
     pub fn refresh_drives(&mut self) -> bool {
+        self.refresh(true)
+    }
+
+    /// Looks for the active player only: another one that is plugged in is not
+    /// used in its place. For what the user said yes to for this one.
+    pub fn refresh_active(&mut self) -> bool {
+        self.refresh(false)
+    }
+
+    fn refresh(&mut self, or_another: bool) -> bool {
         if !self.settings.auto_detect_drives {
             let dropped = self.drop_refused_drives();
             if dropped {
                 let _ = self.persist();
             }
+            let saved = self.settings.active_profile();
+            let plugged_in = saved.is_some_and(|p| {
+                [&p.internal_drive, &p.sd_drive]
+                    .map(|d| storage::isdir(d))
+                    .contains(&true)
+            });
+            self.look_on_wifi(plugged_in);
             return dropped;
         }
         let _look = volume::OneLook::start();
@@ -292,24 +325,89 @@ impl AppConfig {
         }
         let dropped = self.drop_refused_drives();
         let active = self.settings.active_profile().cloned();
-        let pick = self
-            .detected
-            .iter()
-            .find(|d| {
-                active
-                    .as_ref()
-                    .map(|p| p.matches(&d.internal_serial, &d.sd_serial))
-                    .unwrap_or(false)
-            })
-            .or_else(|| self.detected.first())
-            .cloned();
-        match pick {
+        let is_active = |d: &&DetectedDevice| {
+            let active = active.as_ref();
+            active.is_some_and(|p| p.matches(&d.internal_serial, &d.sd_serial))
+        };
+        let plugged_in = self.detected.iter().find(is_active).cloned();
+        if self.look_on_wifi(plugged_in.is_some()) {
+            if dropped {
+                let _ = self.persist();
+            }
+            return dropped;
+        }
+        let another = self.detected.first().filter(|_| or_another);
+        match plugged_in.or_else(|| another.cloned()) {
             Some(device) => self.bind(&device) || dropped,
             None => {
                 if dropped {
                     let _ = self.persist();
                 }
                 dropped
+            }
+        }
+    }
+
+    /// Connects to the active player over Wi-Fi, if it was paired and is not
+    /// plugged in: the cable is faster, and can do everything. True when it is
+    /// there. Can take seconds, and may have to ask the user for the token.
+    pub(super) fn look_on_wifi(&mut self, plugged_in: bool) -> bool {
+        self.settings.over_wifi = OverWifi::Unasked;
+        let Some(player) = self.settings.active_profile() else {
+            return false;
+        };
+        let serial = player.wifi_serial.clone();
+        if serial.is_empty() {
+            return false;
+        }
+        if plugged_in {
+            wifi::forget(&serial);
+            return false;
+        }
+        let cable = CableSerials {
+            internal: player.internal_serial.clone(),
+            sd: player.sd_serial.clone(),
+        };
+        const PAIR: &str = "press d and choose it to pair again";
+        let found = match self.credentials.walkman_token(&serial) {
+            Ok(Some(token)) => {
+                wifi::connect(&serial, &player.wifi_address, Token::new(token), cable).map_err(
+                    |t| match t.kind {
+                        Kind::SignedOut => format!("it no longer lets the app in; {PAIR}"),
+                        _ => t.to_string(),
+                    },
+                )
+            }
+            Ok(None) => Err(format!("its approval is not saved here; {PAIR}")),
+            Err(why) => Err(format!("its approval cannot be read: {why}")),
+        };
+        match found {
+            // it answers in USB storage mode too, with nothing to put music on
+            Ok((route, _)) if route.sd.is_none() && route.internal.is_none() => {
+                let why = "its storage is not available there, perhaps as USB storage is on";
+                // then that is said by what was found on USB
+                if self.detected.is_empty() {
+                    let said = format!("Walkman on Wi-Fi: {why}");
+                    self.settings.notices.push(said);
+                }
+                let why = why.into();
+                self.settings.over_wifi = OverWifi::Away { serial, why };
+                false
+            }
+            Ok((route, address)) => {
+                self.settings.over_wifi = OverWifi::Here(route);
+                let player = self.settings.active_profile_mut();
+                if player.wifi_address != address {
+                    player.wifi_address = address;
+                    let _ = self.persist();
+                }
+                true
+            }
+            Err(why) => {
+                let said = format!("Walkman not plugged in, nor reached over Wi-Fi: {why}");
+                self.settings.notices.push(said);
+                self.settings.over_wifi = OverWifi::Away { serial, why };
+                false
             }
         }
     }
@@ -380,6 +478,22 @@ impl AppConfig {
         );
         if created {
             self.new_walkman = self.device_name();
+        }
+        let bound = self.settings.active_profile().filter(|p| {
+            (&p.internal_drive, &p.sd_drive) == (&device.internal, &device.sd)
+                && p.matches(&device.internal_serial, &device.sd_serial)
+        });
+        if let Some(player) = bound {
+            // plugged in, it is used by its cable
+            if !player.wifi_serial.is_empty() {
+                wifi::forget(&player.wifi_serial);
+            }
+            self.settings.over_wifi = OverWifi::Unasked;
+        }
+        if let Some(name) = saved::with_music_apart(&self.settings) {
+            self.settings.notices.push(format!(
+                "Is this the {name} you chose music for over Wi-Fi? Press d, then w, to give it that music"
+            ));
         }
         self.import_device_credentials();
         let _ = self.persist();
@@ -466,6 +580,13 @@ impl AppConfig {
             .filter(|s| !s.is_empty())
             .collect()
     }
+}
+
+// What a test has plugged in, in place of what this computer has.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PLUGGED_IN: std::cell::RefCell<Option<Vec<DetectedDevice>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Every Zune on USB, as players. Opening one to read its space is quick, and

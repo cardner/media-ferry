@@ -1,0 +1,38 @@
+ MEDIA FERRY                  ○ walkman checking…    listenbrainz not signed in
+┌ Players — 0 connected, 2 saved ──────────────────────────────────────────────┐
+│▸ ▮ Night Walkman  Walkman · Cinder                                           │
+│  ▮ NW-WM1A  NW-WM1A · Wi-Fi                                                  │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│ ┌ Walkman on Wi-Fi ────────────────────────────────────────────────────────┐ │
+│ │ Which one?                                                               │ │
+│ │                                                                          │ │
+│ │ ▸ NW-WM1A  0c44e1  at 192.168.1.31                                       │ │
+│ │   NW-ZX300A  ab12cd  at 192.168.1.20                                     │ │
+│ │                                                                          │ │
+│ │  ⏎  pair    t  type an address    r  look again    esc  back             │ │
+│ └──────────────────────────────────────────────────────────────────────────┘ │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└ w find a Walkman on Wi-Fi ───────────────────────────────────────────────────┘
+ ←→↑↓ move   ⏎ use this player   c copy its music here   r rescan   esc back
+
+styles, where not plain
+ 0: 1 amber bold on terminal, 30 muted on terminal, 32 muted bold on terminal, 40 muted on terminal, 66 yellow on terminal
+ 2: 3 terminal-darkgray on terminal, 5 terminal-cyan on terminal, 20 terminal-darkgray on terminal, 79 plain on terminal
+ 3: 3 terminal-darkgray on terminal, 5 plain on terminal, 14 terminal-darkgray on terminal, 79 plain on terminal
+ 8: 2 amber on cap, 4 amber bold on cap, 21 amber on cap, 78 plain on terminal
+ 9: 2 amber on cap, 4 text on cap, 77 amber on cap, 78 plain on terminal
+10: 2 amber on cap, 78 plain on terminal
+11: 2 amber on cap, 78 plain on terminal
+12: 2 amber on cap, 6 text on cap, 77 amber on cap, 78 plain on terminal
+13: 2 amber on cap, 78 plain on terminal
+14: 2 amber on cap, 5 amber bold on cap, 8 muted on cap, 16 amber bold on cap, 19 muted on cap, 38 amber bold on cap, 41 muted on cap, 55 amber bold on cap, 60 muted on cap, 77 amber on cap, 78 plain on terminal
+15: 2 amber on cap, 78 plain on terminal
+22: 2 amber on terminal, 4 plain on terminal

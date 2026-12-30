@@ -1,0 +1,50 @@
+ MEDIA FERRY                  ○ walkman checking…    listenbrainz not signed in
+┌ Players — 0 connected, 2 saved ──────────────────────────────────────────────┐
+│▸ ▮ Night Walkman  Walkman · Cinder                                           │
+│ ┌ Walkman on Wi-Fi ────────────────────────────────────────────────────────┐ │
+│ │ The Walkman no longer lets the app in: 30 days are over, or the approval │ │
+│ │ was withdrawn. Pair again:                                               │ │
+│ │                                                                          │ │
+│ │ 1. Open this page in a browser:                                          │ │
+│ │                                                                          │ │
+│ │ http://192.168.1.20:8080/pair-agent?code=12345678                        │ │
+│ │                                                                          │ │
+│ │ 2. Check that it shows 12345678, and allow read, write and delete.       │ │
+│ │                                                                          │ │
+│ │ 3. If the Walkman asks too, tap Approve on it.                           │ │
+│ │                                                                          │ │
+│ │ Waiting: 4:32 left. The connection is not encrypted, so pair on your     │ │
+│ │ home network only.                                                       │ │
+│ │                                                                          │ │
+│ │  esc  cancel                                                             │ │
+│ └──────────────────────────────────────────────────────────────────────────┘ │
+│                                                                              │
+│                                                                              │
+└ w find a Walkman on Wi-Fi ───────────────────────────────────────────────────┘
+ ←→↑↓ move   ⏎ use this player   c copy its music here   r rescan   esc back
+
+styles, where not on cap
+ 0: 0 plain on terminal, 1 amber bold on terminal, 30 muted on terminal, 32 muted bold on terminal, 40 muted on terminal, 66 yellow on terminal
+ 1: 0 plain on terminal
+ 2: 0 plain on terminal, 3 terminal-darkgray on terminal, 5 terminal-cyan on terminal, 20 terminal-darkgray on terminal, 79 plain on terminal
+ 3: 0 plain on terminal, 2 amber, 4 amber bold, 21 amber, 78 plain on terminal
+ 4: 0 plain on terminal, 2 amber, 4 yellow, 77 amber, 78 plain on terminal
+ 5: 0 plain on terminal, 2 amber, 4 yellow, 77 amber, 78 plain on terminal
+ 6: 0 plain on terminal, 2 amber, 78 plain on terminal
+ 7: 0 plain on terminal, 2 amber, 4 text, 77 amber, 78 plain on terminal
+ 8: 0 plain on terminal, 2 amber, 78 plain on terminal
+ 9: 0 plain on terminal, 2 amber, 78 plain on terminal
+10: 0 plain on terminal, 2 amber, 78 plain on terminal
+11: 0 plain on terminal, 2 amber, 4 text, 77 amber, 78 plain on terminal
+12: 0 plain on terminal, 2 amber, 78 plain on terminal
+13: 0 plain on terminal, 2 amber, 4 text, 77 amber, 78 plain on terminal
+14: 0 plain on terminal, 2 amber, 78 plain on terminal
+15: 0 plain on terminal, 2 amber, 4 muted, 77 amber, 78 plain on terminal
+16: 0 plain on terminal, 2 amber, 4 muted, 77 amber, 78 plain on terminal
+17: 0 plain on terminal, 2 amber, 78 plain on terminal
+18: 0 plain on terminal, 2 amber, 5 amber bold, 10 muted, 77 amber, 78 plain on terminal
+19: 0 plain on terminal, 2 amber, 78 plain on terminal
+20: 0 plain on terminal
+21: 0 plain on terminal
+22: 0 plain on terminal, 2 amber on terminal, 4 plain on terminal
+23: 0 plain on terminal

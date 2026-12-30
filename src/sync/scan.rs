@@ -210,7 +210,7 @@ pub(super) fn build_scan_report_with(
             continue;
         }
         progress(&format!("Indexing Walkman {label}..."), 0, 0);
-        let _ = cat.refresh_dest(
+        let stats = cat.refresh_dest(
             &root,
             kind,
             RefreshOpts {
@@ -222,11 +222,22 @@ pub(super) fn build_scan_report_with(
                 progress(&format!("{label}: {folder}"), i as u64, t as u64);
             }),
         );
+        if let Some(why) = stats.failed {
+            let why = format!("The player could not be listed: {why}.");
+            report.result.log(format!("{label}: {why}"));
+            unlisted = Some(why);
+            continue;
+        }
         mark_drive(config, &root);
         if storage::fold_path(&root) == storage::fold_path(&config.dest_drive()) {
             dest_walked = true;
             dest_refreshed = true;
         }
+    }
+    if unlisted.is_none() {
+        // before anything is compared with it
+        let record = storage::know_record(&config.dest_drive());
+        unlisted = record.err().map(|e| format!("Nothing is planned: {e}."));
     }
     report.dest_walked = dest_walked || (dest_walk && unlisted.is_none());
     report.catalog_coverage = cat.coverage(&config.internal_drive(), &config.sd_drive());
@@ -355,8 +366,12 @@ pub(super) fn build_scan_report_with(
                 })
                 .collect();
             let planned: HashSet<String> = (report.plan.iter())
-                .flat_map(|plan| &plan.companions)
-                .map(|e| storage::fold_rel(&e.rel_path))
+                .flat_map(|plan| {
+                    let new = plan.companions.iter().map(|e| &e.rel_path);
+                    // and older ones that stay, for want of room
+                    new.chain(&plan.desired_files)
+                })
+                .map(|rel| storage::fold_rel(rel))
                 .collect();
             let already: HashSet<String> = report
                 .stale_files

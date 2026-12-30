@@ -320,6 +320,10 @@ pub fn index_walkman(config: &AppConfig, progress: ProgressFn) -> SyncResult {
                 progress(&format!("{label}: {folder}"), i as u64, t as u64);
             }),
         );
+        if let Some(why) = stats.failed {
+            result.log(format!("{label}: could not be listed: {why}"));
+            continue;
+        }
         mark_drive(config, &root);
         result.log(format!(
             "{label} index: +{} updated {} unchanged {} removed {} keyed {}",

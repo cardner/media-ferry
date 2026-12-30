@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::ipod::Firmware;
 use crate::library::Library;
+use crate::musicos::Storage;
 use crate::player::PlayerKind;
 use crate::storage;
 use crate::sync::AppConfig;
@@ -48,7 +49,10 @@ impl Places {
             ]
             .concat(),
             kind: config.settings.device_kind(),
-            internal: text(|p| &p.internal_drive),
+            internal: match config.settings.wifi_route() {
+                Some(route) => route.folder(Storage::Internal),
+                None => text(|p| &p.internal_drive),
+            },
             sd: config.sd_drive(),
             dest: config.dest_choice(),
             firmware: text(|p| &p.ipod_firmware),

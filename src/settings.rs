@@ -90,6 +90,8 @@ pub enum PromptKind {
     FirstFolder,
     /// The 1Password vault to move secrets to, no row either.
     Vault,
+    /// Where a Walkman on Wi-Fi is, asked from the Devices screen.
+    WalkmanAddress,
     MusicFolder,
     /// Another folder of the same library.
     SecondFolder,
@@ -183,6 +185,9 @@ pub enum Job {
     ChooseMusic,
     Podcasts,
     FindPlayer,
+    /// Pair with a Walkman over Wi-Fi, or look whether it answers.
+    WalkmanWifi,
+    ForgetWalkman,
     CheckZune,
     CheckListenBrainz,
     DeleteOldCredentials,
@@ -206,6 +211,8 @@ pub struct Facts {
     pub zune: bool,
     pub zune_hd: bool,
     pub card_slot: bool,
+    /// A Walkman that was paired over Wi-Fi.
+    pub paired: bool,
     /// An iPod that is, or may be, of the first three generations.
     pub early_ipod: bool,
     pub old_credentials: bool,
@@ -317,6 +324,12 @@ pub const ROWS: &[Row] = &[
         "The most space podcasts may use. 0 is no limit.").only(|f| f.ipod || f.zune),
     row(Player, "Connection", SettingId::Job(Job::FindPlayer), "Find the player", Run("look"),
         "Looks for the player again, and goes back to finding it by itself."),
+    row(Player, "Connection", SettingId::Job(Job::WalkmanWifi), "Sync over Wi-Fi", Open,
+        "For a Walkman that runs musicOS. Finds it on your network and pairs with it. The connection is not encrypted: use it on your home network only.")
+        .only(|f| !f.ipod && !f.zune),
+    row(Player, "Connection", SettingId::Job(Job::ForgetWalkman), "Forget it on Wi-Fi", Run("forget"),
+        "Withdraws the approval you gave on the Walkman, and removes it from this computer. Asks first.")
+        .only(|f| f.paired),
     row(Player, "Connection", SettingId::Typed(PromptKind::Internal), "Music folder on it", Text,
         "Where the player's music is on this computer. Found by itself; type a path only if that is wrong."),
     row(Player, "Connection", SettingId::Typed(PromptKind::Sd), "Music folder on its SD card", Text,
@@ -916,6 +929,7 @@ mod tests {
         zune: false,
         zune_hd: false,
         card_slot: true,
+        paired: false,
         early_ipod: false,
         old_credentials: false,
         update: false,

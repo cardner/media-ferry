@@ -18,6 +18,10 @@ pub(crate) const DRIVE_REMOVABLE: u32 = 2;
 pub(crate) const DRIVE_FIXED: u32 = 3;
 
 pub fn volume_root(music_path: &str) -> String {
+    if storage::scheme(music_path) == storage::Scheme::MusicOs {
+        // what is above the music folder cannot be reached
+        return music_path.trim_end_matches('/').to_string();
+    }
     if music_path.starts_with("adb://") || music_path.starts_with("mtp://") {
         let folded = music_path.replace('\\', "/");
         let folded = folded.trim_end_matches('/');
@@ -177,7 +181,10 @@ pub fn get_volume_serial(path: &str) -> String {
     if path.is_empty() {
         return String::new();
     }
-    if crate::zune::device::is_zune_path(path) {
+    if matches!(
+        storage::scheme(path),
+        storage::Scheme::Zune | storage::Scheme::MusicOs
+    ) {
         return storage::serial(path);
     }
     if let Some(marker) = serial_marker(path) {

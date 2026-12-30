@@ -150,6 +150,15 @@ const SECRETS: [&str; 7] = [
     "fanart_key",
 ];
 
+/// Before a Walkman's serial, the name of its token among the secrets.
+const WALKMAN: &str = "walkman_";
+
+/// The name of the token of the Walkman with this serial, for
+/// [`Credentials::store`].
+pub fn walkman_field(serial: &str) -> String {
+    format!("{WALKMAN}{serial}")
+}
+
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Credentials {
     #[serde(default)]
@@ -185,6 +194,10 @@ pub struct Credentials {
     /// fanart.tv: more artist pictures for a Zune HD (`zune::artist_find`).
     #[serde(default)]
     pub fanart_key: String,
+    /// The token of each Walkman paired over Wi-Fi, by its serial. A secret
+    /// like the others, under the name [`walkman_field`] gives it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub walkmans: BTreeMap<String, String>,
     /// Where the secrets are. Unless that is this file, their fields above
     /// are empty here, or hold one from the environment.
     #[serde(default, rename = "secrets", skip_serializing_if = "Place::is_file")]
@@ -210,7 +223,8 @@ impl fmt::Debug for Credentials {
                 out.field(field, &value);
             }
         }
-        out.field("secrets", &self.place)
+        out.field("walkmans", &self.walkmans.keys())
+            .field("secrets", &self.place)
             .field("problem", &self.problem)
             .finish()
     }
@@ -295,6 +309,7 @@ impl Credentials {
             for field in SECRETS {
                 file.set(field, "");
             }
+            file.walkmans.clear();
         }
         let text = serde_json::to_string_pretty(&file).map_err(std::io::Error::other)?;
         crate::private_file::write(path, (text + "\n").as_bytes())
@@ -315,7 +330,23 @@ impl Credentials {
     }
 
     pub fn is_secret(field: &str) -> bool {
-        SECRETS.contains(&field)
+        SECRETS.contains(&field) || field.starts_with(WALKMAN)
+    }
+
+    /// The token of a Walkman paired over Wi-Fi; `None` when it has none, or
+    /// its store no longer has it: then it is paired again. Reads another store
+    /// as [`Self::secret`] does.
+    pub fn walkman_token(&self, serial: &str) -> Result<Option<String>, String> {
+        let field = walkman_field(serial);
+        let token = match self.get(&field) {
+            "" => secrets::secret(&self.place, &field),
+            here => Ok(here.to_string()),
+        };
+        match token {
+            Ok(token) => Ok(Some(token).filter(|t| !t.is_empty())),
+            Err(secrets::Trouble::Gone(_)) => Ok(None),
+            Err(why @ secrets::Trouble::Closed(_)) => Err(why.to_string()),
+        }
     }
 
     pub fn get(&self, field: &str) -> &str {
@@ -332,7 +363,10 @@ impl Credentials {
             "podcastindex_key" => &self.podcastindex_key,
             "podcastindex_secret" => &self.podcastindex_secret,
             "fanart_key" => &self.fanart_key,
-            _ => "",
+            _ => field
+                .strip_prefix(WALKMAN)
+                .and_then(|serial| self.walkmans.get(serial))
+                .map_or("", String::as_str),
         }
     }
 
@@ -351,7 +385,15 @@ impl Credentials {
             "podcastindex_key" => self.podcastindex_key = value,
             "podcastindex_secret" => self.podcastindex_secret = value,
             "fanart_key" => self.fanart_key = value,
-            _ => {}
+            _ => {
+                if let Some(serial) = field.strip_prefix(WALKMAN) {
+                    if value.is_empty() {
+                        self.walkmans.remove(serial);
+                    } else {
+                        self.walkmans.insert(serial.to_string(), value);
+                    }
+                }
+            }
         }
     }
 
@@ -361,7 +403,13 @@ impl Credentials {
         self.store_in(&Self::path(), field, value)
     }
 
-    fn store_in(&mut self, path: &Path, field: &str, value: &str) -> std::io::Result<()> {
+    /// [`Self::store`], in a file of the caller's choice.
+    pub(crate) fn store_in(
+        &mut self,
+        path: &Path,
+        field: &str,
+        value: &str,
+    ) -> std::io::Result<()> {
         let mut stored = Self::load_from(path).map_err(std::io::Error::other)?;
         let elsewhere = Self::is_secret(field) && !stored.place.is_file();
         let before = stored.place.clone();
@@ -410,10 +458,13 @@ impl Credentials {
             return Err(format!("they are in {} already", to.name()));
         }
         let all: Secrets = if old.is_file() {
+            let walkmans = stored.walkmans.keys().map(|serial| walkman_field(serial));
             SECRETS
                 .iter()
-                .filter(|f| !stored.get(f).is_empty())
-                .map(|f| (f.to_string(), stored.get(f).to_string()))
+                .map(|f| f.to_string())
+                .chain(walkmans)
+                .map(|f| (f.clone(), stored.get(&f).to_string()))
+                .filter(|(_, value)| !value.is_empty())
                 .collect()
         } else {
             secrets::read_all(&old).map_err(|t| t.to_string())?
@@ -1056,6 +1107,37 @@ mod tests {
         assert_eq!(Credentials::load_from(&path).unwrap(), had);
         assert!(!op.read("args.log").contains("s3cret"));
         assert!(Credentials::move_secrets_in(&path, Store::File, "", "").is_err());
+    }
+
+    /// A Walkman's token is a secret like the others, though its name is made
+    /// from the serial.
+    #[test]
+    fn a_walkmans_token_moves_with_the_other_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        let text = || std::fs::read_to_string(&path).unwrap();
+        let mut creds = Credentials::default();
+        let field = walkman_field("ab12cd");
+        assert!(Credentials::is_secret(&field));
+        assert_eq!(creds.walkman_token("ab12cd"), Ok(None));
+        creds.store_in(&path, &field, "wmk_a_b").unwrap();
+        assert!(!format!("{creds:?}").contains("wmk_a_b"));
+
+        let moved = Credentials::move_secrets_in(&path, Store::Keychain, "", "").unwrap();
+        assert_eq!(moved.count, 1);
+        assert!(!text().contains("wmk_a_b"), "{}", text());
+        let mut creds = Credentials::load_from(&path).unwrap();
+        assert_eq!(creds.walkman_token("ab12cd"), Ok(Some("wmk_a_b".into())));
+        // a new one goes there too
+        creds.store_in(&path, &field, "wmk_c_d").unwrap();
+        assert!(!text().contains("wmk_c_d"));
+        assert_eq!(creds.walkman_token("ab12cd"), Ok(Some("wmk_c_d".into())));
+
+        Credentials::move_secrets_in(&path, Store::File, "", "").unwrap();
+        let mut creds = Credentials::load_from(&path).unwrap();
+        assert_eq!(creds.get(&field), "wmk_c_d");
+        creds.store_in(&path, &field, "").unwrap();
+        assert!(!text().contains("ab12cd"));
     }
 
     #[cfg(unix)]

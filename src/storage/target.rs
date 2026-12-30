@@ -1,7 +1,8 @@
 //! The one check of where a sync may write. Whatever changes a player takes a
-//! [`Target`], and only [`Guard::check`] makes one. Every step makes its own,
-//! just before it writes: detection can be wrong, a saved path can be old, and
-//! a drive can be swapped for another between two steps.
+//! [`Target`], and only [`Guard::check`] and [`Guard::check_sync`] make one.
+//! Every step makes its own, just before it writes: detection can be wrong, a
+//! saved path can be old, and a drive can be swapped for another between two
+//! steps.
 //!
 //! A folder that is not there now is not judged by its drive, only by its
 //! path: a player that is unplugged keeps its saved folders.
@@ -12,6 +13,7 @@ use std::path::{Component, Path, PathBuf};
 
 use unicode_normalization::UnicodeNormalization;
 
+use crate::musicos::player;
 use crate::storage::{self, is_synced_copy, volume, MANIFEST_NAME};
 
 /// Why a folder is no place to sync to.
@@ -112,6 +114,9 @@ impl Target {
     pub fn take(&self, other: &Target, from: &str, to: &str) -> io::Result<()> {
         other.mine(from)?;
         self.mine(to)?;
+        if storage::scheme(to) == storage::Scheme::MusicOs {
+            return player::rename(from, to);
+        }
         if let Some(parent) = Path::new(to).parent() {
             fs::create_dir_all(parent)?;
         }
@@ -140,6 +145,8 @@ impl Target {
     }
 }
 
+const NOT_OVER_WIFI: &str = "Over Wi-Fi, only music, playlists and likes are synced. For this, plug in the Walkman's cable.";
+
 /// What a target is checked against.
 #[derive(Clone, Debug, Default)]
 pub struct Guard {
@@ -150,10 +157,28 @@ pub struct Guard {
 }
 
 impl Guard {
+    /// [`Self::check`] for the music, playlists and likes, which go to a Walkman
+    /// on Wi-Fi too. Scrobbles and the like would look for files above its music
+    /// folder, which cannot be reached.
+    pub fn check_sync(&self, folder: &str) -> Result<Target, String> {
+        if storage::scheme(folder) != storage::Scheme::MusicOs {
+            return self.check(folder);
+        }
+        match player::refusal(folder) {
+            Some(why) => Err(why),
+            None => Ok(Target {
+                folder: folder.to_string(),
+            }),
+        }
+    }
+
     /// `folder` as a place to write to, or why it is none.
     pub fn check(&self, folder: &str) -> Result<Target, String> {
         if folder.trim().is_empty() {
             return Err("There is no folder on a player to write to.".into());
+        }
+        if storage::scheme(folder) == storage::Scheme::MusicOs {
+            return Err(NOT_OVER_WIFI.into());
         }
         match self.refusal(folder) {
             Some(why) => Err(why.to_string()),
@@ -165,7 +190,8 @@ impl Guard {
 
     /// Why nothing may be written to `target`, or `None` when it may. For what
     /// only reads or shows it; what writes needs [`Self::check`].
-    /// `adb://`, `mtp://` and `zune://` are players by their address.
+    /// `adb://`, `mtp://`, `zune://` and `musicos://` are players by their
+    /// address.
     pub fn refusal(&self, target: &str) -> Option<Refusal> {
         let target = target.trim();
         if target.is_empty() || storage::is_remote(target) {

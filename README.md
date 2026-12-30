@@ -142,7 +142,7 @@ The panel beside the log is never empty while a task runs. Everything is drawn i
 | `u` | Go to the update, when there is one |
 | `q` | Quit |
 
-Greyed-out menu items do not apply to the active player.
+Greyed-out menu items do not apply to the active player. Choose one to see why.
 
 Sync and Clean up remove music that is not in the library or not chosen for the player, after showing you what goes. Two checks guard this:
 
@@ -176,6 +176,33 @@ Written for the NW-WM1A. The NW-A55, ZX300 and WM1Z use the same code but are no
 - Playlists and AudioMuse mixes are written as `.m3u` in `MUSIC/`, using the same no-duplicates plan as the iPod ([details](docs/ipod.md#no-playlist-goes-on-twice)).
 - AudioMuse scores are not written (the WM1A has no Channels screen).
 - Plays upload from `.scrobbler.log` at the internal volume root. Stock firmware does not create it; the on-device recorder is a separate package. Plug in the player itself, not its card.
+
+### Walkman with musicOS, over Wi-Fi
+
+A Walkman that runs [musicOS](https://musicos.ntzyz.io/musicos/connectivity) can be synced without its cable. Music, playlists, likes and forgetting the Walkman are checked on an NW-ZX300A, with a few songs on its internal storage; other models are not checked yet.
+
+1. On the Walkman, turn on Wi-Fi and set Settings ▸ **Web & Sync Service** to LAN. It has to be on the same network as this computer.
+2. In Media Ferry, press `d`, then `w`, and choose the Walkman. If it is not listed, press `t` and type the address that its Settings show. macOS may ask whether your terminal may find devices on the local network; it has to.
+3. Open the page that Media Ferry shows, compare the code, and allow read, write and delete.
+4. If you synced this Walkman by cable before, say which saved player it is. It then keeps its chosen music.
+
+From then on it is found by itself when it is not plugged in, also at a new address. Sync, Preview and the other keys work as by cable.
+
+> [!IMPORTANT]
+> The connection is not encrypted. Others on the same network could read the approval and then change the music and playlists on the Walkman, so use this on your home network only.
+
+| | Over Wi-Fi |
+|---|---|
+| Music, pictures, playlists | Yes. Playlists are written as `.m3u` |
+| Likes | Yes, as the playlist `Liked Songs.m3u` |
+| Scrobbles, AudioMuse mixes | By cable only: Wi-Fi reaches nothing but the music folder |
+| Speed | About 2 MB/s on the NW-ZX300A: 100 GB takes half a day, so do a first sync by cable |
+
+- **Songs a sync removes go to the Walkman's trash** and take space there until you empty it on the Walkman's web page. Media Ferry never empties it.
+- **If the Wi-Fi drops,** a sync waits up to two minutes and goes on where it was. If it takes longer, the sync stops and says so; preview and sync again for the rest.
+- **An approval lasts 30 days.** Then Media Ferry asks for a new one.
+- **To end it,** press `d`, choose the Walkman and press `f`, or use Settings ▸ Player ▸ **Forget it on Wi-Fi**. This withdraws the approval on the Walkman and removes it here. If the Walkman does not answer, withdraw it on its web page. A Walkman that was also plugged in before keeps its chosen music and settings here; for one that never was, they are forgotten too.
+- After a sync the Walkman looks for the new songs. If its library shows far fewer than are on it, Media Ferry says so. The files are there all the same.
 
 ### Android Walkman (ZX500 / A100, WM1AM2, A300 / ZX700)
 
@@ -256,7 +283,7 @@ Settings (`s`) has five sections: Library, Player, Accounts, Sync and About. The
 | `/` | Search all sections; `⏎` goes to the results, `esc` clears |
 | `esc` | Back to the menu |
 
-ListenBrainz, AudioMuse, Navidrome and Podcast Index are set up once in Settings ▸ **Accounts** (press `l`) and shared by every player. Credentials are saved per computer user, never on the player:
+ListenBrainz, AudioMuse, Navidrome and Podcast Index are set up once in Settings ▸ **Accounts** (press `l`) and shared by every player. Credentials, and the approval of a Walkman on Wi-Fi, are saved per computer user, never on the player:
 
 | OS | File |
 |---|---|
@@ -302,15 +329,15 @@ Secrets show only as *saved*. A server whose address starts with `http://` is ma
 
 ### Likes
 
-Likes go between the player, ListenBrainz and MusicBee (Windows). The first run only adds. An unplugged player or an offline server never counts as an unlike, and a conflict keeps the like. On an iPod a like is a 5-star rating. See [`docs/likes.md`](docs/likes.md).
+Likes go between the player, ListenBrainz and MusicBee (Windows). The first run only adds. An unplugged player or an offline server never counts as an unlike, and a conflict keeps the like. On an iPod a like is a 5-star rating; on a stock Walkman, and one with musicOS on Wi-Fi, it is a line in the playlist `Liked Songs.m3u`. See [`docs/likes.md`](docs/likes.md).
 
 ### Scrobbles
 
-Press `6` to upload plays from the player's `.scrobbler.log` to ListenBrainz, in batches of 100. Sent rows are removed; a failed batch and everything after it stay for next time. Plays dated before 2002 (an unset clock) are kept and reported, since ListenBrainz rejects them.
+Press `6` to upload plays from the player's `.scrobbler.log` to ListenBrainz, in batches of 100. A Walkman has to be plugged in for this. Sent rows are removed; a failed batch and everything after it stay for next time. Plays dated before 2002 (an unset clock) are kept and reported, since ListenBrainz rejects them.
 
 ### AudioMuse mixes
 
-**Playlists** (`3`) pulls them when AudioMuse is set up. On a Cinder Walkman it writes `cinder_playlist_import.tsv` (mixes) and `cinder_audiomuse_import.tsv` (Channels scores) at the volume root; unplug and let Cinder boot to apply them. If AudioMuse is down, or takes longer than a minute over an answer, the previous files stay. On Walkmans, Navidrome playlists come from listen_pull; on an iPod, Media Ferry pulls them.
+**Playlists** (`3`) pulls them when AudioMuse is set up. A Walkman has to be plugged in. On a Cinder Walkman it writes `cinder_playlist_import.tsv` (mixes) and `cinder_audiomuse_import.tsv` (Channels scores) at the volume root; unplug and let Cinder boot to apply them. If AudioMuse is down, or takes longer than a minute over an answer, the previous files stay. On Walkmans, Navidrome playlists come from listen_pull; on an iPod, Media Ferry pulls them.
 
 ## Two music folders
 
@@ -336,7 +363,7 @@ Terminals that show pictures draw each player's own artwork: iTerm2 and WezTerm 
 
 Up to four players stand in a row and eight on a page, fewer in a small window. When there are more, an arrow at the side shows there is another page.
 
-`←→` move, `↑↓` go to the row above or below, `pgup` `pgdn` turn the page, `⏎` makes a player active, `r` looks again, `c` copies another player's chosen music to the active one, `esc` goes back. The active player has a green ●. A rescan keeps the active player while it is plugged in, otherwise it picks the first one found. With one player plugged in, a drive counts as its SD card only if it is on the player's own USB device, its serial is saved in the player's profile, it is labelled as a card, or it is removable media. If several fit equally well, none is used and you are asked to type the right one in Settings. With two or more players, an unmarked card is paired only through its saved serial.
+`←→` move, `↑↓` go to the row above or below, `pgup` `pgdn` turn the page, `⏎` makes a player active, `r` looks again, `c` copies another player's chosen music to the active one, `w` finds a Walkman on Wi-Fi, `f` forgets one, `esc` goes back. The active player has a green ●. A rescan keeps the active player while it is plugged in or answers over Wi-Fi, otherwise it picks the first one found. With one player plugged in, a drive counts as its SD card only if it is on the player's own USB device, its serial is saved in the player's profile, it is labelled as a card, or it is removable media. If several fit equally well, none is used and you are asked to type the right one in Settings. With two or more players, an unmarked card is paired only through its saved serial.
 
 **Where a sync may write:** never to a network share, nor to your music or playlist folder, a folder in one, or a folder that holds one. A folder on the same drive as your library is refused too, unless you switch on **Settings ▸ Player ▸ Allow the library's own drive** (`allow_same_volume` on the device in `sync.json`). The preview shows the full target path and volume, and the confirmation repeats it on the first sync to a new place.
 
@@ -354,15 +381,16 @@ Up to four players stand in a row and eight on a page, fewer in a small window. 
 | Likes state: liked songs and the last likes sync | `.likesync/state.json` |
 | Pulled playlists (offline copy) | `.sony-sync/remote_playlists.json` |
 | Task logs, with file names (newest 30) | `.sony-sync/logs/` |
+| Changes of a Wi-Fi sync that was cut off, until the next one | `.sony-sync/unsaved/` |
 | Zune plays waiting for ListenBrainz | `.sony-sync/zune/` |
 | Converted music, artist pictures, podcast episodes | `.sony-sync/zune-convert/`, `artist-pictures/` and `podcasts/` beside it |
 | Accounts, and podcast subscriptions | `credentials.json` and `podcasts.json`; see [Accounts and settings](#accounts-and-settings) |
-| On the player | `.walkman-sync/` (playlist plan, iPod tag cache) |
+| On the player | `.walkman-sync/` (playlist plan, iPod tag cache); over Wi-Fi `.walkman-sync-playlists.json` in the music folder |
 | Downloaded ADB tools | `%LOCALAPPDATA%\Media Ferry\platform-tools` or `~/Library/Application Support/Media Ferry/platform-tools` |
 
 On macOS and Linux, only your user can open these files; the app sees to that each time it starts. On Windows they have the rights of the folder they are in. Nothing here is encrypted (secrets moved to a keychain or 1Password are not here), so an unencrypted backup of these folders can be read.
 
-To delete it all, quit the app, then delete `sync.json`, `likesync.json`, `.env`, `.sony-sync/`, `.likesync/` and the folder that holds `credentials.json`. Before that, set **Keep secrets in** to `file` if you moved them, so no copy stays in the keychain. Upload waiting plays first: deleting `.sony-sync/` loses them. Your music and what is on the players stay. To let go of an account, also revoke its token or key on that service's site.
+To delete it all, quit the app, then delete `sync.json`, `likesync.json`, `.env`, `.sony-sync/`, `.likesync/` and the folder that holds `credentials.json`. Before that, set **Keep secrets in** to `file` if you moved them, so no copy stays in the keychain. Upload waiting plays first: deleting `.sony-sync/` loses them. Forget Walkmans on Wi-Fi first too (`d`, then `f`), so that their approval ends. Your music and what is on the players stay. To let go of an account, also revoke its token or key on that service's site.
 
 </details>
 

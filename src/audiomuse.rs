@@ -437,9 +437,7 @@ fn aim(
     if dest.is_empty() || !storage::isdir(dest) {
         return Err(missing.into());
     }
-    if let Some(why) = config.refusal_for(dest) {
-        return Err(why);
-    }
+    config.checked(dest)?;
     result.target = dest.to_string();
     result.guard = config.guard();
     Ok(())

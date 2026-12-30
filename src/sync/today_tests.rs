@@ -515,7 +515,7 @@ add Keep/folder.jpg
         // a cleanup right after takes none of them off
         let none = HashSet::new();
         let cleaned = confirmed::cleanup(&mut t.config, &none, &mut |_, _, _| {});
-        assert!(cleaned.is_ok_and(|logs| logs.is_empty()), "{kind}");
+        assert!(cleaned.is_ok_and(|c| c.logs.is_empty()), "{kind}");
         assert_eq!(t.on_player(), on_it, "{kind}");
 
         // from the catalog alone, as at launch, there is nothing to do either

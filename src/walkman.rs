@@ -8,9 +8,10 @@ use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
+use crate::musicos::player::Route;
+use crate::musicos::Storage;
 use crate::paths;
 use crate::player::PlayerKind;
-use crate::storage;
 #[cfg(target_os = "macos")]
 use crate::storage::volume::DiskInfo;
 #[cfg(any(target_os = "macos", test))]
@@ -19,6 +20,7 @@ use crate::storage::volume::{
     child_named, drive_root_of, get_volume_label, get_volume_serial, ipod_music_volume,
     volume_label_for, volume_root, DRIVE_REMOVABLE,
 };
+use crate::storage::{self, Scheme};
 
 pub const HEADROOM_BYTES: u64 = 512 * 1024 * 1024;
 pub const COPY_SPACE_RESERVE_BYTES: u64 = 64 * 1024 * 1024;
@@ -132,6 +134,13 @@ pub struct DeviceProfile {
     /// Zune: lossless music goes on as WMA Lossless instead of AAC 256k.
     #[serde(default, skip_serializing_if = "is_false")]
     pub zune_lossless: bool,
+    /// Paired over Wi-Fi: the serial musicOS gives, which no cable shows.
+    /// Its token is with the credentials. See `musicos::saved`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub wifi_serial: String,
+    /// Where it was last found on Wi-Fi: a first guess, never proof of who it is.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub wifi_address: String,
 }
 
 fn is_true(v: &bool) -> bool {
@@ -177,6 +186,8 @@ impl Default for DeviceProfile {
             podcasts: Default::default(),
             ipod_podcasts_by_show: false,
             zune_lossless: false,
+            wifi_serial: String::new(),
+            wifi_address: String::new(),
         }
     }
 }
@@ -251,6 +262,24 @@ pub struct SyncSettings {
     /// dropped, or drives that may be the SD card. Shown once.
     #[serde(skip)]
     pub notices: Vec<String>,
+    /// Whether the active player was found on Wi-Fi, when it was last looked for
+    /// (`AppConfig::refresh_drives`). True for this run of the app only.
+    #[serde(skip)]
+    pub over_wifi: OverWifi,
+}
+
+/// How a paired Walkman that is not plugged in was reached.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum OverWifi {
+    /// It is plugged in, not paired, or was not looked for yet.
+    #[default]
+    Unasked,
+    Here(Route),
+    /// The one with this serial could not be reached: why.
+    Away {
+        serial: String,
+        why: String,
+    },
 }
 
 /// Sync's per-service switches (Settings ▸ Sync).
@@ -322,6 +351,7 @@ impl Default for SyncSettings {
             update_check: true,
             problem: String::new(),
             notices: Vec::new(),
+            over_wifi: OverWifi::Unasked,
         }
     }
 }
@@ -640,7 +670,27 @@ impl SyncSettings {
         self.devices.get_mut(&self.active_device).unwrap()
     }
 
+    /// The way to the active player, when that is Wi-Fi.
+    pub fn wifi_route(&self) -> Option<&Route> {
+        let player = self.active_profile()?;
+        match &self.over_wifi {
+            OverWifi::Here(route) if route.serial == player.wifi_serial => Some(route),
+            OverWifi::Here(_) | OverWifi::Away { .. } | OverWifi::Unasked => None,
+        }
+    }
+    /// Why the active player was not reached over Wi-Fi.
+    pub fn wifi_trouble(&self) -> Option<&str> {
+        let player = self.active_profile()?;
+        match &self.over_wifi {
+            OverWifi::Away { serial, why } if *serial == player.wifi_serial => Some(why),
+            OverWifi::Here(_) | OverWifi::Away { .. } | OverWifi::Unasked => None,
+        }
+    }
+
     pub fn internal_drive(&self) -> String {
+        if let Some(route) = self.wifi_route() {
+            return route.folder(Storage::Internal);
+        }
         match self.active_profile() {
             Some(p) if p.device_kind == PlayerKind::Ipod => {
                 ipod_music_path_for(&p.internal_drive, &p.ipod_firmware)
@@ -651,6 +701,9 @@ impl SyncSettings {
     }
     /// Empty on an iPod or Zune: no card slot, so a second volume is never its SD.
     pub fn sd_drive(&self) -> String {
+        if let Some(route) = self.wifi_route() {
+            return route.folder(Storage::Sd);
+        }
         self.active_profile()
             .filter(|p| !p.device_kind.single_volume())
             .map(|p| p.sd_drive.clone())
@@ -1852,8 +1905,10 @@ pub fn describe_mount(path: &str) -> String {
     if path.is_empty() {
         return "(none)".into();
     }
-    if storage::is_remote(path) {
-        return path.to_string();
+    match storage::scheme(path) {
+        Scheme::Fs => {}
+        Scheme::MusicOs => return storage::label(path),
+        Scheme::Adb | Scheme::Mtp | Scheme::Zune => return path.to_string(),
     }
     let label = storage::label(path);
     let serial = storage::serial(path);

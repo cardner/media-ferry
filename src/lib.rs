@@ -19,6 +19,7 @@ pub mod library;
 pub mod likes;
 pub mod listenbrainz;
 pub mod manifest;
+pub mod musicos;
 pub mod navidrome;
 pub mod night;
 pub mod paths;

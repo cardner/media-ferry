@@ -3,8 +3,10 @@
 use super::config::AppConfig;
 use super::plan::{CopyJob, CopyOp, ScanReport};
 use super::result::SyncResult;
+use super::wifi::is_over_wifi;
 use super::zune::conversion_line;
-use crate::storage::target;
+use crate::storage::{self, target};
+use crate::util::format::{human_size, plural};
 use crate::util::ProgressFn;
 
 /// Files that a sync preview lists of its removals, and of its copies.
@@ -48,6 +50,16 @@ pub(super) fn preview_sync(
         modify,
         add
     ));
+    let dest = config.dest_drive();
+    if storage::has_other_card(&dest) {
+        r.log("Another SD card seems to be in the Walkman than the one it had by cable: most of that one's songs are not on it. Check the removals: they are of the card that is in now.");
+    }
+    if let Some(line) = trash_line(&dest, report) {
+        r.log(line);
+    }
+    if let Some(line) = long_copy_line(config, jobs) {
+        r.log(line);
+    }
     if config.is_zune() {
         if let Some(line) = conversion_line(config, jobs, progress) {
             r.log(line);
@@ -71,11 +83,43 @@ pub(super) fn preview_sync(
     r
 }
 
+/// Said when a sync over Wi-Fi would take more than about an hour. A real
+/// NW-ZX300A took 1.7 to 2.3 MB in a second.
+fn long_copy_line(config: &AppConfig, jobs: &[CopyJob]) -> Option<String> {
+    const A_SECOND: u64 = 2_000_000;
+    let sent = jobs.iter().filter(|j| j.op != CopyOp::Adopt);
+    let bytes: u64 = sent.map(|j| j.transfer_bytes).sum();
+    let hours = bytes / A_SECOND / 3600;
+    (is_over_wifi(config) && hours > 0).then(|| {
+        format!(
+            "{} to send: over Wi-Fi that takes about {}. By cable it is much faster.",
+            human_size(bytes),
+            plural(hours, "hour")
+        )
+    })
+}
+
+/// musicOS keeps what is removed or replaced in a trash, which takes space until
+/// the user empties it. Said when files were left out for want of space.
+fn trash_line(dest: &str, report: &ScanReport) -> Option<String> {
+    let left_out = report.plan.as_ref()?.no_room;
+    if left_out == 0 {
+        return None;
+    }
+    let now = match storage::in_trash(dest) {
+        Some(0) | None => String::new(),
+        Some(bytes) => format!(" Its trash holds {} now.", human_size(bytes)),
+    };
+    Some(format!(
+        "{} left out: no room on the Walkman. What a sync over Wi-Fi removes goes to its trash, and takes space until you empty that on its web page.{now}",
+        human_size(left_out)
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::credentials::Credentials;
-    use crate::storage;
     use crate::sync::plan::{DeviceScan, FileEntry, LibraryPlan};
     use crate::sync::sync_library;
     use crate::sync::tests::sep;
