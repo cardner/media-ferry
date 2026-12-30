@@ -150,7 +150,9 @@ mod tests {
         let top = top(&player.client(), Storage::Sd).unwrap();
         assert_eq!(top.folders.len(), 1100);
         let files: Vec<_> = top.files.iter().map(|f| (&*f.rel, f.size)).collect();
-        assert_eq!(files, [("What?.m3u", 4)]);
+        // Windows has the stand-in for the question mark in its library too
+        let list = names::in_library("What\u{f025}.m3u");
+        assert_eq!(files, [(&*list, 4)]);
     }
 
     #[test]

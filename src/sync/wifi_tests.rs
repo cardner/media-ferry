@@ -1279,13 +1279,15 @@ impl Both {
         session.config.musicbee_export_playlist = false;
         session.state = State::load(&self.dir.path().join("likes.json"));
         let songs = IN_LIBRARY.iter().filter(|(rel, _)| rel.ends_with(".flac"));
+        // a folder on Windows has the stand-in for the question mark
+        let what_now = crate::musicos::names::in_library("What now\u{f025}/Album/1.flac");
         let songs = songs
             .map(|(rel, _)| *rel)
-            .chain(["What now?/Album/1.flac", "Émile/Album/1.flac"]);
+            .chain([what_now.as_str(), "Émile/Album/1.flac"]);
         let entries = songs.map(|rel| Entry {
             rel_path: rel.into(),
             artist: "Band".into(),
-            title: rel.split('/').next().unwrap().into(),
+            title: rel.split('/').next().unwrap().replace('\u{f025}', "?"),
             album: String::new(),
             track_no: 1,
             folder: 0,
