@@ -109,6 +109,14 @@ impl App {
                 };
                 self.offer_copy_selection(&entry);
             }
+            KeyCode::Char('f') => {
+                let key = entries.get(self.devices_idx).map(|e| e.key.clone());
+                match key {
+                    Some(Some(key)) => self.ask_to_forget(&key),
+                    Some(None) => self.ask_to_forget(""),
+                    None => {}
+                }
+            }
             KeyCode::Esc | KeyCode::Char('q') => self.screen = Screen::Dashboard,
             KeyCode::Enter => {
                 let Some(entry) = entries.get(self.devices_idx).cloned() else {
@@ -273,6 +281,8 @@ pub(super) struct DeviceEntry {
     pub(super) wifi: bool,
     /// It answers over Wi-Fi now.
     pub(super) reached: bool,
+    /// Paired over Wi-Fi, plugged in or not.
+    pub(super) paired: bool,
 }
 
 impl DeviceEntry {
@@ -351,6 +361,7 @@ pub(super) fn device_entries(config: &AppConfig, drives: &DriveView) -> Vec<Devi
             firmware,
             wifi: false,
             reached: false,
+            paired: profile.is_some_and(|p| !p.wifi_serial.is_empty()),
             device: Some(device.clone()),
         });
     }
@@ -369,6 +380,7 @@ pub(super) fn device_entries(config: &AppConfig, drives: &DriveView) -> Vec<Devi
             model: profile.model.clone(),
             device: None,
             wifi: !profile.wifi_serial.is_empty(),
+            paired: !profile.wifi_serial.is_empty(),
             reached: *key == settings.active_device && settings.wifi_route().is_some(),
             active: *key == settings.active_device,
             music: music_badge(Some(profile)),
@@ -544,7 +556,9 @@ pub(super) fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
     );
     app.caches.devices_grid.set(grid);
     let pages = entries.len().div_ceil(grid.page());
-    draw_devices_keys(frame, chunks[2], app, grid.rows > 1, pages > 1);
+    let here = entries.get(app.devices_idx.min(entries.len().saturating_sub(1)));
+    let paired = here.is_some_and(|e| e.paired);
+    draw_devices_keys(frame, chunks[2], app, (grid.rows > 1, pages > 1), paired);
     if entries.is_empty() {
         frame.render_widget(
             Paragraph::new("No players found. Plug in a Walkman or iPod and press r, or press w for a Walkman on Wi-Fi."),
@@ -586,7 +600,13 @@ pub(super) fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
     }
 }
 
-fn draw_devices_keys(frame: &mut Frame, area: Rect, app: &App, rows: bool, pages: bool) {
+fn draw_devices_keys(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    (rows, pages): (bool, bool),
+    paired: bool,
+) {
     let mut hint = vec![
         Span::raw(if rows {
             " ←→↑↓ move"
@@ -594,7 +614,9 @@ fn draw_devices_keys(frame: &mut Frame, area: Rect, app: &App, rows: bool, pages
             " ←→ move"
         }),
         Span::raw(if pages { "   pgup/pgdn page" } else { "" }),
-        Span::raw("   ⏎ use this player   c copy its music here   r rescan   esc back"),
+        Span::raw("   ⏎ use this player   c copy its music here"),
+        Span::raw(if paired { "   f forget on Wi-Fi" } else { "" }),
+        Span::raw("   r rescan   esc back"),
     ];
     if !app.toast.is_empty() {
         hint.push(Span::styled(format!("   {}", app.toast), fg(AMBER)));

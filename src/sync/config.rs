@@ -88,9 +88,10 @@ impl AppConfig {
             // paths on it would be ones in the folder the app was started from
             return Err(self.no_target());
         }
-        self.checked(&dest)
+        self.guard().check_sync(&dest)
     }
-    /// The same for another folder on the player.
+    /// The same for another folder on the player, and for what is no sync. Not
+    /// over Wi-Fi.
     pub fn checked(&self, folder: &str) -> Result<Target, String> {
         self.guard().check(folder)
     }
@@ -240,6 +241,10 @@ impl AppConfig {
 
     /// [`Self::detect_devices`], and the volumes that may be the SD card.
     fn look_for_devices(&self) -> (Vec<DetectedDevice>, Vec<String>) {
+        #[cfg(test)]
+        if let Some(found) = PLUGGED_IN.with_borrow(Clone::clone) {
+            return (found, Vec::new());
+        }
         let volumes = walkman::without_refused(walkman::mounted_volumes(), &self.guard());
         let (mut found, unsure) = self.detect_volume_devices(&volumes);
         found.extend(detect_zunes());
@@ -284,6 +289,16 @@ impl AppConfig {
     /// Re-detect players and bind one: the active player if it is plugged in or
     /// answers over Wi-Fi, otherwise the first one found.
     pub fn refresh_drives(&mut self) -> bool {
+        self.refresh(true)
+    }
+
+    /// Looks for the active player only: another one that is plugged in is not
+    /// used in its place. For what the user said yes to for this one.
+    pub fn refresh_active(&mut self) -> bool {
+        self.refresh(false)
+    }
+
+    fn refresh(&mut self, or_another: bool) -> bool {
         if !self.settings.auto_detect_drives {
             let dropped = self.drop_refused_drives();
             if dropped {
@@ -321,7 +336,8 @@ impl AppConfig {
             }
             return dropped;
         }
-        match plugged_in.or_else(|| self.detected.first().cloned()) {
+        let another = self.detected.first().filter(|_| or_another);
+        match plugged_in.or_else(|| another.cloned()) {
             Some(device) => self.bind(&device) || dropped,
             None => {
                 if dropped {
@@ -564,6 +580,13 @@ impl AppConfig {
             .filter(|s| !s.is_empty())
             .collect()
     }
+}
+
+// What a test has plugged in, in place of what this computer has.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PLUGGED_IN: std::cell::RefCell<Option<Vec<DetectedDevice>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Every Zune on USB, as players. Opening one to read its space is quick, and

@@ -18,10 +18,10 @@
     version 0.0.0             │                                                                                                            │
                               │ Connection                                                                                                 │
                               │   Find the player                  stays where you typed it                                                │
+                              │   Sync over Wi-Fi                  not paired                                                              │
                               │   Music folder on it               /Volumes/WALKMAN/MUSIC                                                  │
                               │   Music folder on its SD card      /Volumes/CARD/MUSIC                                                     │
                               │   Allow the library's own drive    ○ off                                                                   │
-                              │                                                                                                            │
                               │                                                                                                            │
                               │                                                                                                            │
                               │                                                                                                            │
@@ -63,8 +63,8 @@ styles, where not on ink
 19: 30 line, 34 muted, 67 text, 139 line
 20: 30 line, 34 muted, 67 text, 139 line
 21: 30 line, 34 muted, 67 text, 139 line
-22: 30 line, 34 muted, 139 line
-23: 30 line
+22: 30 line, 34 muted, 67 text, 139 line
+23: 30 line, 34 muted, 139 line
 24: 30 line
 25: 30 line
 26: 30 line

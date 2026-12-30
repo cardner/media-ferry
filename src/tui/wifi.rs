@@ -5,7 +5,7 @@
 //! What is saved: the token with the other secrets, as soon as there is one,
 //! and in the player's profile its serial and address (`musicos::saved`).
 //! After it, the player in use is looked at anew: over Wi-Fi if it is this one.
-//! Sync over Wi-Fi does not exist yet, and the last page says so.
+//! The last page says what still needs its cable.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -167,7 +167,10 @@ impl App {
             self.screen = wifi.back;
             match wifi.step {
                 Step::Same(player, _) => {
-                    self.toast = format!("{} is paired but not saved: press w again", player.model);
+                    self.toast = format!(
+                        "{} is paired but not saved: find it again and answer",
+                        player.model
+                    );
                 }
                 Step::Done(_) => {
                     let player = self.config.settings.active_profile();
@@ -254,7 +257,7 @@ impl App {
                 false => format!("{who} is paired. It is at {address} now; the app finds it again when that changes."),
             },
             "An approval lasts 30 days. After that the app asks for a new one.".into(),
-            NOT_YET.into(),
+            BY_CABLE.into(),
         ]);
     }
 
@@ -313,8 +316,8 @@ impl App {
     }
 }
 
-const NOT_YET: &str =
-    "Preview works over Wi-Fi. Syncing does not in this version yet: for that, use its cable.";
+const BY_CABLE: &str =
+    "Music, playlists and likes sync over Wi-Fi. Scrobbles and AudioMuse mixes still need its cable, and it is faster for a first sync.";
 const ADDRESS: &str =
     "Address of the Walkman, such as 192.168.1.20. Settings > Web & Sync Service on it shows it";
 
@@ -738,7 +741,7 @@ mod tests {
         );
         let shown = home.shown();
         assert!(shown.contains("NW-ZX300A is paired"), "{shown}");
-        assert!(shown.contains("does not in this version yet"), "{shown}");
+        assert!(shown.contains("still need its cable"), "{shown}");
         home.app.handle_wifi(KeyCode::Enter);
         assert!(home.app.wifi.is_none());
         home.looked();
@@ -983,5 +986,122 @@ mod tests {
                 crate::tui::draw(f, &home.app)
             });
         }
+    }
+
+    impl Home {
+        /// `f` on the player that is paired, and yes.
+        fn forget(&mut self, player: &StandIn) {
+            let files = self.files();
+            self.app.screen = Screen::Devices;
+            let key = saved::key_of(&self.app.config.settings, &player.serial).unwrap();
+            self.app.ask_to_forget(&key);
+            assert!(self.app.screen == Screen::Confirm, "{}", self.app.toast);
+            let going = self.app.confirm.forget.as_mut().unwrap();
+            (going.settings, going.credentials) = (files.settings, files.credentials);
+            self.app.handle_key(crossterm::event::KeyEvent::new(
+                KeyCode::Char('y'),
+                crossterm::event::KeyModifiers::NONE,
+            ));
+            self.looked();
+        }
+
+        fn token_of(&self, player: &StandIn) -> Option<String> {
+            let creds = Credentials::load_from(&self.files().credentials).unwrap();
+            creds.walkman_token(&player.serial).unwrap()
+        }
+
+        fn pair(&mut self, player: &StandIn) {
+            self.want(Want::At(player.address.clone()));
+            self.done();
+            self.app.handle_wifi(KeyCode::Enter);
+            self.looked();
+        }
+    }
+
+    #[test]
+    fn a_forgotten_walkman_leaves_nothing_here_or_there() {
+        let player = StandIn::own(Fault::None);
+        let mut home = Home::new();
+        home.pair(&player);
+        assert!(home.token_of(&player).is_some());
+        let key = saved::key_of(&home.app.config.settings, &player.serial).unwrap();
+        home.app.config.settings.active_device = key.clone();
+        home.forget(&player);
+        assert!(home.app.screen == Screen::Devices, "{}", home.shown());
+        assert!(
+            home.app.toast.contains("approval withdrawn"),
+            "{}",
+            home.app.toast
+        );
+        assert_eq!(times(&player, "POST /api/v1/auth/logout"), 1);
+        assert_eq!(home.token_of(&player), None);
+        assert!(!sync_file(&home).contains(&player.serial));
+        assert!(home.app.config.settings.devices.is_empty());
+        assert!(home.app.config.settings.wifi_route().is_none());
+        // it can be paired again
+        home.pair(&player);
+        assert!(home.token_of(&player).is_some());
+    }
+
+    #[test]
+    fn a_walkman_known_by_cable_only_loses_its_wifi() {
+        let player = StandIn::own(Fault::None);
+        let mut home = Home::new();
+        home.pair(&player);
+        let settings = &mut home.app.config.settings;
+        let key = saved::key_of(settings, &player.serial).unwrap();
+        let profile = settings.devices.get_mut(&key).unwrap();
+        profile.internal_serial = "aaaa0001".into();
+        profile.selection.likes = true;
+        home.app.ask_to_forget(&key);
+        assert!(home.app.confirm.question.starts_with("Stop syncing"));
+        home.forget(&player);
+        let profile = &home.app.config.settings.devices[&key];
+        assert!(profile.wifi_serial.is_empty() && profile.wifi_address.is_empty());
+        assert!(profile.selection.likes);
+        assert_eq!(home.token_of(&player), None);
+    }
+
+    /// The user has to know that its side of the approval goes on.
+    #[test]
+    fn a_walkman_that_is_away_is_forgotten_and_it_is_said() {
+        for gone in [true, false] {
+            let player = StandIn::own(Fault::None);
+            let mut home = Home::new();
+            home.pair(&player);
+            match gone {
+                // another one has its address now
+                true => player.becomes("ffffff"),
+                false => player.now(Fault::NoLogout),
+            }
+            home.forget(&player);
+            let shown = home.shown();
+            assert!(shown.contains("could not be told"), "{shown}");
+            assert!(shown.contains("30 days"), "{shown}");
+            assert_eq!(home.token_of(&player), None);
+            assert!(home.app.config.settings.devices.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_walkman_whose_token_cannot_be_removed_stays() {
+        let player = StandIn::own(Fault::None);
+        let mut home = Home::new();
+        home.pair(&player);
+        std::fs::write(home.files().credentials, "damaged").unwrap();
+        home.forget(&player);
+        assert!(
+            home.app.toast.contains("is not forgotten"),
+            "{}",
+            home.app.toast
+        );
+        assert!(saved::key_of(&home.app.config.settings, &player.serial).is_some());
+    }
+
+    #[test]
+    fn a_player_that_was_never_paired_is_not_forgotten() {
+        let mut app = crate::tui::testing::devices_app();
+        app.handle_devices(KeyCode::Char('f'));
+        assert!(app.screen == Screen::Devices && app.toast.contains("never paired"));
     }
 }

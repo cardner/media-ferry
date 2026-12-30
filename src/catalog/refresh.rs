@@ -139,7 +139,7 @@ impl Catalog {
 
     /// A Walkman on Wi-Fi does not say which SD card is in it. The files the
     /// catalog has of the usual one tell.
-    fn tell_cards_apart(&self, kind: &str, root: &str) {
+    pub(crate) fn tell_cards_apart(&self, kind: &str, root: &str) {
         let Some(serial) = storage::usual_card(root) else {
             return;
         };

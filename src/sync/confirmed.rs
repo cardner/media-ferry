@@ -19,6 +19,9 @@ use crate::util::ProgressFn;
 pub enum Outcome {
     /// It ran to its end; `logs` say what was done and what failed.
     Done(Vec<String>),
+    /// The player refused it at the start or went away: the last lines of `logs`
+    /// say so, and what was done stays.
+    CutOff(Vec<String>),
     /// It could not start: why. Nothing was changed.
     Stopped(String),
     NotAsShown(NotAsShown),
@@ -118,18 +121,24 @@ pub fn sync(
     if let Some(plan) = &report.plan {
         about_to_copy(&build_copy_jobs(config, plan, &report.device_scans));
     }
-    let mut likes_step = |result: &mut SyncResult| sync_likes(with_likes, loves.take(), result);
+    let config = &*config;
+    let mut likes_step = |result: &mut SyncResult| {
+        sync_likes(config, loves.take(), result);
+    };
     let result = sync_library_with(config, &report, false, &mut likes_step, progress);
     logs.extend(result.logs);
-    Outcome::Done(logs)
+    match result.stopped {
+        true => Outcome::CutOff(logs),
+        false => Outcome::Done(logs),
+    }
 }
 
-fn sync_likes(on: bool, loves: Option<likes::AskedLoves>, result: &mut SyncResult) {
-    if !on {
+fn sync_likes(config: &AppConfig, loves: Option<likes::AskedLoves>, result: &mut SyncResult) {
+    if !config.settings.sync_steps.likes {
         result.log("Likes: switched off in Settings");
         return;
     }
-    let mut session = likes::Session::with_loves(loves);
+    let mut session = likes::Session::with_loves(config, loves);
     session.refresh(&mut |_| {});
     let applied = session.apply(false, &mut |_| {});
     result.log("Likes:");
@@ -143,14 +152,14 @@ pub fn cleanup(
     config: &mut AppConfig,
     shown: &HashSet<String>,
     progress: ProgressFn,
-) -> Result<Vec<String>, NotAsShown> {
+) -> Result<SyncResult, NotAsShown> {
     let report = scan(config, progress);
     let extra = unconfirmed_removals(&report, shown);
     if !extra.is_empty() {
         let logs = cleanup_stale(config, &report, true, progress).logs;
         return Err(not_as_shown(&extra, logs, report, None));
     }
-    Ok(cleanup_stale(config, &report, false, progress).logs)
+    Ok(cleanup_stale(config, &report, false, progress))
 }
 
 /// Writes a previewed iPod playlist plan, then copies the tracks that the iPod

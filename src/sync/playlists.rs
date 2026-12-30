@@ -23,9 +23,17 @@ pub fn write_playlist_files(config: &AppConfig, plan: &LibraryPlan) -> Vec<Strin
         Ok(on) => on,
         Err(why) => return vec![why],
     };
+    if super::wifi::is_over_wifi(config) {
+        return super::wifi::write_playlists(&on, plan);
+    }
     // a stock Walkman's playlists share one plan with AudioMuse's mixes
     if let Some(dev) = crate::playlists::stock_device(config) {
-        return crate::playlists::stock_sync_step(&on, &dev, plan);
+        // a sync over Wi-Fi reads and writes the same files
+        let profile = config.settings.active_profile();
+        let beside = profile
+            .filter(|p| !p.wifi_serial.is_empty())
+            .map(|_| storage::join(on.folder(), &[super::wifi::PLAYLIST_RECORD]));
+        return crate::playlists::stock_sync_step(&on, &dev, plan, beside.as_deref());
     }
     for (name, tracks) in &plan.playlist {
         let planned = plan.playlist_drive.get(name).map(String::as_str);

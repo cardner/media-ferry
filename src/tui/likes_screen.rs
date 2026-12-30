@@ -13,10 +13,11 @@ use super::progress::{liked_covers, tagged_line};
 use super::task::{TaskKind, TaskResult};
 use super::{draw_page_header, App, Screen};
 use crate::likes;
-use crate::sync;
+use crate::sync::{self, AppConfig};
 use crate::ui::theme::{fg, GREEN, LINE, MUTED, RED};
 use crate::ui::widgets;
 use crate::util::format::plural;
+use crate::util::ProgressFn;
 
 /// The Likes screen: what was read, what would be applied, and the row it is on.
 #[derive(Default)]
@@ -59,7 +60,9 @@ impl App {
             return;
         }
         let mut session = self.likes.session.take().unwrap_or_default();
+        let mut config = self.config.clone();
         self.spawn("Loading likes", move |p| {
+            reach(&mut config, &mut session, p);
             let mut status = |msg: &str| p(msg, 0, 0);
             let plan = session.refresh(&mut status);
             TaskResult::LikesReady { session, plan }
@@ -71,13 +74,14 @@ impl App {
             return;
         }
         let mut session = self.likes.session.take().unwrap_or_default();
-        let config = self.config.clone();
+        let mut config = self.config.clone();
         let progress = Arc::clone(&self.progress);
         let kind = match dry_run {
             true => TaskKind::LikesDryRun,
             false => TaskKind::LikesApply,
         };
         self.spawn(kind, move |p| {
+            reach(&mut config, &mut session, p);
             let mut status = |msg: &str| p(msg, 0, 0);
             if session.plan.is_none() {
                 session.refresh(&mut status);
@@ -87,8 +91,12 @@ impl App {
                 let covers = liked_covers(&config.library(), plan);
                 progress.lock().unwrap().covers = Arc::new(covers);
             }
-            let result = session.apply(dry_run, &mut status);
+            let (result, more) = match dry_run {
+                true => (session.apply(true, &mut status), Vec::new()),
+                false => sync::apply_likes(&config, &mut session, p),
+            };
             let mut logs = result.logs;
+            logs.extend(more);
             // iPod: write the new ratings to the iTunesDB, and with liked songs
             // always on copy the liked tracks it lacks
             if !dry_run && config.is_ipod() {
@@ -138,7 +146,7 @@ impl App {
                     } else {
                         "liked".into()
                     };
-                    session.config.save();
+                    session.config.save_conflict();
                     self.toast = format!("conflict rule: {} wins", session.config.conflict);
                     self.refresh_likes();
                 }
@@ -153,6 +161,17 @@ impl App {
         }
         self.likes.plan = None;
     }
+}
+
+/// Looks for a Walkman that syncs over Wi-Fi, as it may have come or gone since.
+/// Its likes never go to another player that is plugged in.
+fn reach(config: &mut AppConfig, session: &mut likes::Session, p: ProgressFn) {
+    let player = config.settings.active_profile();
+    if player.is_some_and(|p| !p.wifi_serial.is_empty()) {
+        p("Looking for the Walkman", 0, 0);
+        let _ = config.refresh_active();
+    }
+    session.follow(config);
 }
 
 fn likes_rows(plan: &likes::Plan) -> Vec<String> {
@@ -270,4 +289,42 @@ pub(super) fn draw_likes(frame: &mut Frame, area: Rect, app: &App) {
         ],
         &app.toast,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::player::PlayerKind;
+    use crate::sync::config::PLUGGED_IN;
+    use crate::walkman::DetectedDevice;
+
+    /// The user said yes for the Walkman, which does not answer.
+    #[test]
+    fn likes_for_a_walkman_never_go_to_an_ipod_that_is_plugged_in() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".sony-sync-serial"), "an-ipod").unwrap();
+        std::fs::create_dir_all(dir.path().join("iPod_Control/iTunes")).unwrap();
+        let ipod = dir.path().to_string_lossy();
+        let ipod = DetectedDevice::new(&ipod, "", PlayerKind::Ipod);
+        PLUGGED_IN.set(Some(vec![ipod]));
+
+        let mut config = crate::tui::testing::settings_app(PlayerKind::Stock).config;
+        config.settings.auto_detect_drives = true;
+        // never paired here, so nobody is asked on the network
+        let mut profile = config.settings.active_profile_mut().clone();
+        profile.wifi_serial = "away01".into();
+        let walkman = "musicos-away01".to_string();
+        config.settings.devices = [(walkman.clone(), profile)].into();
+        config.settings.active_device.clone_from(&walkman);
+        let mut session = likes::Session::with_loves(&config, None);
+        let mut other = config.clone();
+        reach(&mut config, &mut session, &mut |_, _, _| {});
+        assert_eq!(config.settings.active_device, walkman);
+        assert!(!config.is_ipod() && config.settings.wifi_route().is_none());
+
+        // a rescan may take it
+        let _ = other.refresh_drives();
+        assert!(other.is_ipod());
+        PLUGGED_IN.set(None);
+    }
 }

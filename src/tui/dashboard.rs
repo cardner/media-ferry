@@ -63,15 +63,7 @@ impl App {
     pub(super) fn dispatch(&mut self, action: &str) {
         crate::trace::mark(&format!("action {action}"));
         if !action_enabled(&self.config, action) {
-            self.toast = if action == "eject" && self.config.is_zune() {
-                "nothing to eject — unplug the Zune when no task is running".into()
-            } else if action == "eject" {
-                "nothing to eject — a player over Wi-Fi or ADB/MTP is no drive here".into()
-            } else if self.config.is_zune() {
-                crate::zune::NOT_YET.into()
-            } else {
-                "not available on this Walkman".into()
-            };
+            self.toast = why_not(&self.config, action).into();
             return;
         }
         match action {
@@ -800,8 +792,30 @@ pub(super) fn action_enabled(config: &AppConfig, action: &str) -> bool {
             && !saved.is_some_and(|p| storage::is_remote(&p.internal_drive))
             && !storage::is_remote(&config.sd_drive());
     }
+    if action == "scrobbles" && config.settings.wifi_route().is_some() {
+        // the log is beside the music folder, which is all that Wi-Fi reaches
+        return false;
+    }
     // Rockbox writes `.scrobbler.log`; AudioMuse mixes become iPod playlists.
     !(cinder_only(action) && config.is_android())
+}
+
+/// Why an item is greyed out.
+fn why_not(config: &AppConfig, action: &str) -> &'static str {
+    let over_wifi = config.settings.wifi_route().is_some();
+    match action {
+        "eject" if config.is_zune() => "nothing to eject — unplug the Zune when no task is running",
+        "eject" if over_wifi => "nothing to eject — the Walkman is on Wi-Fi, not plugged in",
+        "eject" => "nothing to eject — a player over ADB/MTP is no drive here",
+        "scrobbles" if over_wifi => {
+            "the Walkman's list of plays is out of reach over Wi-Fi — plug in its cable"
+        }
+        _ if config.is_zune() => crate::zune::NOT_YET,
+        "ipod_db" => "only for an iPod",
+        "podcasts" => "podcasts go on iPods and Zunes only",
+        "scrobbles" => "not used on this Walkman — its own apps can send plays",
+        _ => "not available on this Walkman",
+    }
 }
 
 /// What a Zune can do: everything but the iPod's database, AudioMuse mixes
@@ -1080,5 +1094,31 @@ mod tests {
         for off in ["eject", "ipod_db", "audiomuse", "navidrome"] {
             assert!(!zune_action(off), "{off}");
         }
+    }
+
+    /// Over Wi-Fi only the music folder is reached. Each item says so.
+    #[test]
+    fn what_wifi_cannot_reach_is_greyed_out_with_its_reason() {
+        use crate::musicos::player::Route;
+        let mut app = crate::tui::testing::settings_app(PlayerKind::Stock);
+        app.config.credentials.audiomuse_url = "http://muse".into();
+        assert!(action_enabled(&app.config, "scrobbles"));
+        assert_eq!(crate::playlists::pull_sources(&app.config), ["AudioMuse"]);
+        app.config.settings.active_profile_mut().wifi_serial = "ab12cd".into();
+        app.config.settings.over_wifi = walkman::OverWifi::Here(Route {
+            serial: "ab12cd".into(),
+            sd: Some(1),
+            internal: Some(1),
+        });
+        for (action, why) in [("scrobbles", "out of reach"), ("eject", "on Wi-Fi")] {
+            app.dispatch(action);
+            assert!(app.toast.contains(why), "{action}: {}", app.toast);
+        }
+        for action in ["sync", "plan", "likes", "playlists", "cleanup"] {
+            assert!(action_enabled(&app.config, action), "{action}");
+        }
+        assert!(crate::playlists::pull_sources(&app.config).is_empty());
+        app.do_audiomuse();
+        assert!(app.toast.contains("cable") && !app.busy, "{}", app.toast);
     }
 }

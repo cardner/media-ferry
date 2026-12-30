@@ -11,6 +11,7 @@ use ratatui::style::Color;
 
 use super::dashboard::volume_used;
 use super::drives::DriveView;
+use super::forget::{Approval, Going};
 use super::scanned::{PlayerNotes, Scanned, SyncPreview, Target};
 use super::{drives, space, App, Screen};
 use crate::audiomuse;
@@ -89,6 +90,11 @@ pub(super) enum TaskResult {
     FirstFolder(String, Result<(usize, bool), String>),
     /// Settings opens again, with this.
     Setting(SettingResult),
+    /// A Walkman's approval was withdrawn, or why it is still here.
+    Forgotten {
+        going: Going,
+        done: Result<(Box<Credentials>, Approval), String>,
+    },
 }
 
 /// What a task that Settings started found or did.
@@ -405,6 +411,7 @@ impl App {
                 Err(why) => self.toast = why,
             },
             TaskResult::FirstFolder(folder, found) => self.finish_first_folder(folder, found),
+            TaskResult::Forgotten { going, done } => self.finish_forgetting(&going, done),
             TaskResult::Setting(result) => {
                 self.screen = Screen::Settings;
                 self.finish_setting(result);

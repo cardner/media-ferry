@@ -7,6 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
 use ratatui::Frame;
 
+use super::forget::Going;
 use super::{App, Screen};
 use crate::playlists::{IpodPlan, SyncPlaylists};
 use crate::secrets::Place;
@@ -44,6 +45,8 @@ pub(super) enum ConfirmAction {
     CopySelection,
     /// Take the second music folder out of the library.
     DropSecondFolder,
+    /// End the pairing with a Walkman (`ConfirmState::forget`).
+    ForgetWalkman,
 }
 
 /// The question asked now, and what its yes needs.
@@ -66,6 +69,7 @@ pub(super) struct ConfirmState {
     pub(super) old_copy: Option<Place>,
     /// The player whose chosen music is to be copied.
     pub(super) copy_from: Option<String>,
+    pub(super) forget: Option<Going>,
 }
 
 impl App {
@@ -113,6 +117,7 @@ impl App {
             ConfirmAction::ArchiveOldCopy => self.archive_old_copy(),
             ConfirmAction::CopySelection => self.copy_selection(),
             ConfirmAction::DropSecondFolder => self.drop_second_folder(),
+            ConfirmAction::ForgetWalkman => self.start_forgetting(),
         }
     }
 

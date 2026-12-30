@@ -15,6 +15,7 @@ use super::dashboard::player_kind_label;
 use super::prompt::CLEAR;
 use super::task::{SettingResult, TaskResult};
 use super::updates::version_value;
+use super::wifi::Want;
 use super::{draw_page_header, App, Screen};
 use crate::audiomuse;
 use crate::catalog;
@@ -155,6 +156,21 @@ impl App {
             Job::FindPlayer => {
                 self.config.settings.auto_detect_drives = true;
                 self.look_then(Self::say_what_was_found);
+            }
+            Job::WalkmanWifi => {
+                let player = self.config.settings.active_profile();
+                let want = match player.filter(|p| !p.wifi_serial.is_empty()) {
+                    Some(p) => Want::Saved {
+                        serial: p.wifi_serial.clone(),
+                        last: p.wifi_address.clone(),
+                    },
+                    None => Want::Around,
+                };
+                self.open_wifi(want, Screen::Settings);
+            }
+            Job::ForgetWalkman => {
+                let key = self.config.settings.active_device.clone();
+                self.ask_to_forget(&key);
             }
             Job::OtherPlayers => self.open_devices(),
             Job::ChooseMusic => self.open_picker(),
@@ -348,6 +364,7 @@ fn loaded_settings(app: &App) -> settings::Loaded {
                 m.is_empty() || sprites::picture(PlayerKind::Zune, m) == sprites::Picture::ZuneHd
             }),
         card_slot: config.settings.has_sd_slot(),
+        paired: !wifi_serial(config).is_empty(),
         early_ipod: config.is_ipod()
             && walkman::ipod_is_early(&config.internal_drive()) != Some(false),
         old_credentials: crate::credentials::old_file().is_some(),
@@ -434,6 +451,28 @@ fn player_status(config: &AppConfig) -> settings::Status {
             false => format!("{name}, unplugged"),
         },
         amber: false,
+    }
+}
+
+fn wifi_serial(config: &AppConfig) -> &str {
+    let player = config.settings.active_profile();
+    player.map_or("", |p| &p.wifi_serial)
+}
+
+/// How the active player stands over Wi-Fi.
+fn wifi_value(config: &AppConfig) -> String {
+    let settings = &config.settings;
+    let Some(player) = settings
+        .active_profile()
+        .filter(|p| !p.wifi_serial.is_empty())
+    else {
+        return "not paired".into();
+    };
+    match (settings.wifi_route(), settings.wifi_trouble()) {
+        (Some(_), _) => format!("connected, at {}", player.wifi_address),
+        (None, Some(why)) => format!("not reached: {why}"),
+        (None, None) if config.dest_is_connected() => "paired; its cable is used now".into(),
+        (None, None) => "paired".into(),
     }
 }
 
@@ -691,7 +730,8 @@ fn job_value(app: &App, job: Job) -> String {
         Job::IndexLibrary => index_value(app, catalog::KIND_SOURCE),
         Job::IndexPlayer if config.dest_is_internal() => index_value(app, catalog::KIND_INTERNAL),
         Job::IndexPlayer => index_value(app, catalog::KIND_SD),
-        Job::IndexLibraryFull | Job::CheckZune => String::new(),
+        Job::IndexLibraryFull | Job::CheckZune | Job::ForgetWalkman => String::new(),
+        Job::WalkmanWifi => wifi_value(config),
         Job::OtherPlayers => match config.settings.other_device_names() {
             others if others.is_empty() => "none".into(),
             others => others.join(", "),

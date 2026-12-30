@@ -24,6 +24,7 @@ fn sync(removals: &[&str]) -> Vec<String> {
     let shown: HashSet<String> = removals.iter().map(|r| r.to_lowercase()).collect();
     match confirmed::sync(&mut config, &shown, None, 0, &mut |_| {}, &mut |_, _, _| {}) {
         Outcome::Done(logs) => logs,
+        Outcome::CutOff(logs) => panic!("{logs:#?}"),
         Outcome::Stopped(why) => panic!("{why}"),
         Outcome::NotAsShown(new) => panic!("{:#?}", new.preview.logs),
     }

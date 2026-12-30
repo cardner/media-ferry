@@ -1,5 +1,7 @@
 //! What a step did, as lines for its log and counts.
 
+use std::collections::HashSet;
+
 /// Lines about files that a log keeps: the latest ones.
 const LOG_CAP: usize = 400;
 
@@ -12,6 +14,11 @@ pub struct SyncResult {
     pub artists_internal: u32,
     pub artists_sd: u32,
     pub artists_skipped: u32,
+    /// Refused or cut off: the log says why.
+    pub stopped: bool,
+    /// Files on the player that stand in for songs which were not copied, so
+    /// they stay. As `storage::same_on_card` has them.
+    pub(super) needed: HashSet<String>,
     /// Lines about files that gave way to later ones.
     pub(super) omitted: u32,
 }

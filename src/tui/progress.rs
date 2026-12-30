@@ -20,6 +20,7 @@ use crate::art::{self, ArtRaster};
 use crate::ferry;
 use crate::library::Library;
 use crate::likes;
+use crate::musicos::player;
 use crate::night;
 use crate::rain;
 use crate::secrets;
@@ -217,7 +218,11 @@ impl Widget for ArtView<'_> {
 }
 
 pub(super) fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
-    let p = app.progress.lock().unwrap().clone();
+    let mut p = app.progress.lock().unwrap().clone();
+    let route = app.config.settings.wifi_route();
+    if route.is_some_and(|r| player::is_waited_for(&r.serial)) {
+        p.message = "The Walkman went away; waiting for it to come back".into();
+    }
     let show_dest = p.dest_total > 0;
     let top_h = meter_stack_height(show_dest).min(area.height.saturating_sub(8));
     let split = Layout::default()

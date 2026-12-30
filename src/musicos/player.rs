@@ -1,8 +1,9 @@
 //! A Walkman on Wi-Fi as a player the rest of the app can read: its folders have
 //! addresses like `musicos://ab12cd/sd`, which `storage` hands over to here.
 //!
-//! **Only reading.** Nothing in here changes the player, and
-//! `storage::target::Guard::check` lets nobody write to such an address.
+//! Changes are made in `write`, and only a `storage::target::Target` leads there:
+//! `Guard::check_sync` gives one for the music and playlists of a sync, and
+//! `Guard::check`, which the rest of the app asks, gives none.
 //!
 //! `AppConfig::refresh_drives` connects ([`connect`]); from then on this keeps
 //! the signed-in player by its serial, with what it said last. The questions a
@@ -22,8 +23,17 @@ use std::time::{Duration, Instant};
 use super::client::{Client, Found, Kind, Result, Room, Storage, Token, Trouble};
 use super::find;
 use super::listing::{self, Listed};
-use crate::storage::{fold_rel, MANIFEST_NAME};
+use crate::storage::{display_rel, fold_rel, MANIFEST_NAME};
 use crate::walkman::{DEST_INTERNAL, DEST_SD};
+
+mod write;
+
+#[cfg(test)]
+pub(crate) use write::WAITS;
+pub use write::{
+    ask_to_look, begin, finish, is_lost, look, refusal, remove, rename, send, size, songs,
+    spelled_there, write_text, Finished,
+};
 
 pub const URI_PREFIX: &str = "musicos://";
 
@@ -85,6 +95,8 @@ struct Player {
     asked: Instant,
     /// What was read of each storage, by its name.
     read: BTreeMap<&'static str, Read>,
+    /// Open while a sync changes it.
+    session: Option<write::Session>,
 }
 
 #[derive(Default)]
@@ -92,6 +104,8 @@ struct Read {
     files: Option<Arc<Vec<Listed>>>,
     /// The app's record of its copies; `Some(None)` when there is none.
     record: Option<Option<String>>,
+    /// The record that is being sent: it may be there by now.
+    sending: Option<String>,
 }
 
 #[derive(Default)]
@@ -102,12 +116,18 @@ struct Known {
     /// The addresses of storages that have another SD card in than the one the
     /// app knows from the cable ([`compare_card`]).
     other_cards: BTreeSet<String>,
+    /// What a sync that was cut off left open on a player.
+    left_open: BTreeMap<String, write::LeftOpen>,
+    /// The players that a sync waits for, as they went away.
+    waited_for: BTreeSet<String>,
 }
 
 static KNOWN: Mutex<Known> = Mutex::new(Known {
     players: BTreeMap::new(),
     away: BTreeMap::new(),
     other_cards: BTreeSet::new(),
+    left_open: BTreeMap::new(),
+    waited_for: BTreeSet::new(),
 });
 
 /// Never held during a request.
@@ -192,6 +212,7 @@ pub fn connect(
                 rooms,
                 asked: Instant::now(),
                 read: BTreeMap::new(),
+                session: None,
             };
             known.players.insert(serial.to_string(), player);
             Ok((route, at))
@@ -202,6 +223,12 @@ pub fn connect(
             Err(why)
         }
     }
+}
+
+/// Two paths for which this is the same are one file on a card: it does not tell
+/// capitals apart, those with accents neither (as `fold_rel` does).
+pub fn same_on_card(rel: &str) -> String {
+    display_rel(rel).to_lowercase()
 }
 
 /// The next [`connect`] looks for the player at once, as it was just paired.
@@ -224,19 +251,25 @@ fn keep_rooms(serial: &str, rooms: Vec<Room>) {
 }
 
 fn not_connected() -> Trouble {
-    Trouble::new(Kind::Away, "the Walkman is not connected over Wi-Fi")
+    Trouble::new(Kind::Gone, "the Walkman is not connected over Wi-Fi")
 }
 
 /// Asks who answers at an address, without the token: since the last question
 /// the network may have given it to another device.
 fn still_there(serial: &str, at: &str) -> Result<()> {
-    match Found::at(at)?.serial == serial {
-        true => Ok(()),
-        false => Err(Trouble::new(
-            Kind::OtherPlayer,
-            format!("another Walkman answers at {at} now"),
-        )),
+    let other = |what: String| Err(Trouble::new(Kind::OtherPlayer, what));
+    match Found::at(at) {
+        Ok(found) if found.serial == serial => Ok(()),
+        Ok(_) => other(format!("another Walkman answers at {at} now")),
+        Err(t) if t.kind == Kind::Away => Err(t),
+        // whatever a printer says there, it is not about the Walkman's files
+        Err(t) => other(format!("something else answers at {at} now ({t})")),
     }
+}
+
+/// Whether a sync waits for this player to answer again.
+pub fn is_waited_for(serial: &str) -> bool {
+    known().waited_for.contains(serial)
 }
 
 /// The connected player, to be asked with its token now.
@@ -270,7 +303,13 @@ pub fn exists(path: &str) -> bool {
             let read = p.read.get(storage.name())?;
             Some(match rel {
                 MANIFEST_NAME => matches!(read.record, Some(Some(_))),
-                _ => read.files.as_ref()?.iter().any(|f| f.rel == rel),
+                _ => {
+                    let files = read.files.as_ref()?;
+                    files.iter().any(|f| f.rel == rel) || {
+                        let rel = same_on_card(rel);
+                        files.iter().any(|f| same_on_card(&f.rel) == rel)
+                    }
+                }
             })
         })
         .unwrap_or(false)
@@ -283,7 +322,12 @@ pub fn disk_usage(path: &str) -> Option<(u64, u64)> {
     if old {
         // a player that does not answer has no storages until it does
         let rooms = client(serial).and_then(|c| c.storages());
-        keep_rooms(serial, rooms.unwrap_or_default());
+        // but a sync waits for it, and compares what is there then
+        let in_sync = with(path, |p, _, _| p.session.as_ref().map(|_| ())).is_some();
+        match rooms {
+            Err(_) if in_sync => {}
+            rooms => keep_rooms(serial, rooms.unwrap_or_default()),
+        }
     }
     with(path, |p, storage, _| {
         let room = p.rooms.iter().find(|r| r.storage == storage)?;
@@ -374,8 +418,41 @@ pub fn label(path: &str) -> String {
 /// Lists a storage now: every file on it, or why there is no such list.
 pub fn walk(path: &str) -> io::Result<Arc<Vec<Listed>>> {
     let (serial, storage, _) = parts(path).ok_or_else(|| io::Error::other("bad address"))?;
-    let listed = list(serial, storage);
+    let listed = once_more(serial, &mut || list(serial, storage));
     listed.map_err(io::Error::other)
+}
+
+/// Asks something outside of a sync, and again when the player went away for a
+/// moment: its Wi-Fi comes and goes just after it was switched on.
+fn once_more<T>(serial: &str, ask: &mut dyn FnMut() -> Result<T>) -> Result<T> {
+    let mut said = ask();
+    for _ in 0..write::LOOKS {
+        match &said {
+            Err(t) if write::is_away(t.kind) => {}
+            _ => return said,
+        }
+        std::thread::sleep(write::PAUSE);
+        if reconnect(serial).is_ok() {
+            said = ask();
+        }
+    }
+    said
+}
+
+/// Looks for a player that was connected, there or at another address.
+fn reconnect(serial: &str) -> Result<Arc<Client>> {
+    let (last, token) = {
+        let known = known();
+        let player = known.players.get(serial).ok_or_else(not_connected)?;
+        (player.at.clone(), player.token.clone())
+    };
+    let found = find::locate_soon(serial, &last)?;
+    let at = found.address.clone();
+    let client = Arc::new(found.sign_in(serial, token)?);
+    if let Some(player) = known().players.get_mut(serial) {
+        (player.client, player.at) = (Arc::clone(&client), at);
+    }
+    Ok(client)
 }
 
 fn list(serial: &str, storage: Storage) -> Result<Arc<Vec<Listed>>> {
@@ -391,7 +468,7 @@ fn list(serial: &str, storage: Storage) -> Result<Arc<Vec<Listed>>> {
         let again = listing::everything(&client, storage)?;
         if again != files && lacks_copies(&again, record.as_deref()) {
             return Err(Trouble::new(
-                Kind::Away,
+                Kind::Gone,
                 format!(
                     "its {} gave two different lists: it seems to come and go",
                     storage.shown()
@@ -403,7 +480,7 @@ fn list(serial: &str, storage: Storage) -> Result<Arc<Vec<Listed>>> {
     let rooms = self::client(serial)?.storages()?;
     if !rooms.iter().any(|r| r.storage == storage) {
         return Err(Trouble::new(
-            Kind::Away,
+            Kind::Gone,
             format!("its {} went away while it was listed", storage.shown()),
         ));
     }
@@ -423,9 +500,25 @@ fn list(serial: &str, storage: Storage) -> Result<Arc<Vec<Listed>>> {
         Read {
             files: Some(Arc::clone(&files)),
             record: Some(record),
+            sending: None,
         },
     );
     Ok(files)
+}
+
+/// Makes sure that a storage is listed as it is now, for those who look at
+/// [`walked`]. True when it was listed anew. In a sync the list is kept right by
+/// what the sync does; at other times the Walkman, or another computer, may have
+/// changed its files since.
+pub fn listed(path: &str) -> io::Result<bool> {
+    let known = with(path, |p, storage, _| {
+        p.session.as_ref()?;
+        p.read.get(storage.name())?.files.as_ref().map(|_| ())
+    });
+    match known {
+        Some(()) => Ok(false),
+        None => walk(path).map(|_| true),
+    }
 }
 
 /// Whether more than one in 50 of the files the app copied there is not listed.
@@ -468,9 +561,13 @@ pub fn know_record(path: &str) -> io::Result<()> {
     if with(path, |p, _, _| read(p)).unwrap_or(false) {
         return Ok(());
     }
-    let record = client(serial)
-        .and_then(|c| record(&c, storage))
-        .map_err(io::Error::other)?;
+    let mut ask = || client(serial).and_then(|c| record(&c, storage));
+    let in_sync = with(path, |p, _, _| p.session.as_ref().map(|_| ())).is_some();
+    let record = match in_sync {
+        true => ask(),
+        false => once_more(serial, &mut ask),
+    }
+    .map_err(io::Error::other)?;
     if let Some(player) = known().players.get_mut(serial) {
         player.read.entry(storage.name()).or_default().record = Some(record);
     }
@@ -486,15 +583,23 @@ pub fn read_text(path: &str) -> io::Result<String> {
             io::Error::new(io::ErrorKind::NotFound, "no sync has written there yet")
         });
     }
-    let text = client(serial).and_then(|c| c.read_text(storage, rel));
+    let there = write::name_there(path, rel);
+    let rel = there.as_deref().unwrap_or(rel);
+    let in_sync = with(path, |p, _, _| p.session.as_ref().map(|_| ())).is_some();
+    let text = match in_sync {
+        true => write::patiently(serial, storage, &mut |c| c.read_text(storage, rel)),
+        false => once_more(serial, &mut || {
+            client(serial).and_then(|c| c.read_text(storage, rel))
+        }),
+    };
     text.map_err(|t| match t.kind {
         Kind::NotFound => io::Error::new(io::ErrorKind::NotFound, t),
         _ => io::Error::other(t),
     })
 }
 
-/// Bytes in the trash of this storage: replaced and removed files stay there,
-/// and take space, until the user empties it.
+/// Bytes in the trash of this storage: removed files stay there, and take space,
+/// until the user empties it. Replaced ones do not go there.
 pub fn in_trash(path: &str) -> Option<u64> {
     let (serial, storage, _) = parts(path)?;
     client(serial).ok()?.in_trash(storage).ok()
@@ -545,7 +650,7 @@ mod tests {
         let player = StandIn::own(Fault::None);
         player.put("/sd/A/B/1 & 2%.flac", b"song");
         player.put("/sd/A/B/cover.jpg", b"picture");
-        player.put("/sd/A/B/notes?#.txt", "ü".as_bytes());
+        player.put("/sd/A/B/notes%#.txt", "ü".as_bytes());
         let route = enter(&player);
         let sd = route.folder(Storage::Sd);
         assert!(places::isdir(&sd) && !places::isdir(&places::join(&sd, &["A"])));
@@ -555,13 +660,13 @@ mod tests {
         let rel = rel.join(std::path::MAIN_SEPARATOR_STR);
         assert_eq!(songs, [(rel, 4, StandIn::MTIME as f64)]);
         assert_eq!(places::walk_dest_unwanted(&sd).len(), 2);
-        let text = places::join(&sd, &["A/B/notes?#.txt"]);
+        let text = places::join(&sd, &["A/B/notes%#.txt"]);
         assert_eq!(places::read_text(&text).unwrap(), "ü");
         assert!(player.changed_nothing());
     }
 
     #[test]
-    fn nothing_can_be_written_there() {
+    fn only_a_sync_may_write_there() {
         let player = StandIn::own(Fault::None);
         player.put("/sd/A/1.flac", b"song");
         let sd = enter(&player).folder(Storage::Sd);
@@ -570,6 +675,9 @@ mod tests {
         assert!(why.contains("cable"), "{why}");
         // it may be read and shown
         assert!(guard.refusal(&sd).is_none());
+        assert_eq!(guard.check_sync(&sd).unwrap().folder(), sd);
+        let nobody = address("nobody", Storage::Sd);
+        assert!(guard.check_sync(&nobody).is_err());
         assert!(player.changed_nothing());
     }
 

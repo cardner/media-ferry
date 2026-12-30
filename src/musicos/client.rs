@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use super::names;
 use crate::util::http;
 
 /// The version of the service's API this was written for.
@@ -42,8 +43,19 @@ pub enum Kind {
     NotFound,
     /// Something is in the way: a file of that name, or another sync.
     Conflict,
+    /// The very file that was to be sent is there already.
+    Duplicate,
+    /// The sync session has ended: open another.
+    NoSession,
     /// Another musicOS player than the one expected.
     OtherPlayer,
+    /// It answers, but what was looked at is not there any more: another card is
+    /// in, or none, or USB has the storages. Look again.
+    Gone,
+    /// There is no room for a file. A smaller one may fit.
+    Full,
+    /// So little is free that the player lets nothing be removed or moved.
+    Stuck,
     Other,
 }
 
@@ -118,8 +130,8 @@ impl Storage {
         }
     }
 
-    /// The player's path of a file in this storage's music folder. The player
-    /// refuses names its card cannot hold; this only keeps the path in there.
+    /// The player's path of a file in this storage's music folder, spelled so
+    /// that its card can hold it (`names`).
     pub(super) fn path(self, rel: &str) -> Result<String> {
         let odd = |part: &str| part.is_empty() || part == "." || part == "..";
         if rel.contains(['\\', '\0']) || rel.split('/').any(odd) {
@@ -128,7 +140,7 @@ impl Storage {
                 format!("{rel} is not a path in the music folder"),
             ));
         }
-        Ok(format!("/{}/{rel}", self.name()))
+        Ok(format!("/{}/{}", self.name(), names::on_card(rel)))
     }
 }
 
@@ -347,6 +359,24 @@ impl Client {
         self.with(&self.line.patient, method, path)
     }
 
+    /// For what makes it read or write a whole file of `size` bytes. It needs
+    /// longer for a large one, but a lost connection should not take as long to
+    /// be noticed as the longest list.
+    pub(super) fn file_request(&self, method: &str, path: &str, size: u64) -> ureq::Request {
+        let time = Duration::from_secs(60 + size / 2_000_000);
+        self.slow_request(method, path).timeout(time)
+    }
+
+    /// Whether a file or a folder of this name is there.
+    pub(super) fn has(&self, storage: Storage, rel: &str) -> Result<bool> {
+        let path = format!("/api/v1/files{}", in_url(&storage.path(rel)?));
+        match answer(&path, self.request("HEAD", &path).call()) {
+            Ok(_) => Ok(true),
+            Err(t) if t.kind == Kind::NotFound => Ok(false),
+            Err(t) => Err(t),
+        }
+    }
+
     /// The storages that are there.
     pub fn storages(&self) -> Result<Vec<Room>> {
         let path = "/api/v1/storage";
@@ -415,7 +445,7 @@ impl Client {
 }
 
 /// A path as part of a URL: song names can have `?`, `#` and `%` in them.
-fn in_url(path: &str) -> String {
+pub(super) fn in_url(path: &str) -> String {
     let mut url = String::with_capacity(path.len());
     for byte in path.bytes() {
         match byte {
@@ -445,8 +475,31 @@ pub(super) fn answer(
             let kind = match status {
                 401 => Kind::SignedOut,
                 403 => Kind::Forbidden,
+                // the service has no code of its own for it
+                404 if message == "sync session not found" => Kind::NoSession,
                 404 => Kind::NotFound,
+                409 if code == "duplicate" => Kind::Duplicate,
+                // a file that was cut off frees its place after 10 minutes
+                409 if message.contains("maximum concurrent") => {
+                    return Err(Trouble::new(
+                        Kind::Stuck,
+                        "the Walkman still waits for files that were cut off. Try again in 10 minutes",
+                    ));
+                }
+                409 if code == "upload_exists" => {
+                    return Err(Trouble::new(
+                        Kind::Conflict,
+                        "the Walkman still waits for the rest of it, as it was cut off. Sync again in 10 minutes",
+                    ));
+                }
                 409 => Kind::Conflict,
+                503 if code == "storage_busy" => {
+                    return Err(Trouble::new(
+                        Kind::Gone,
+                        "the Walkman's storage is in use by USB, or its card is being taken out",
+                    ));
+                }
+                507 => Kind::Full,
                 _ => Kind::Other,
             };
             let text = format!("{path}: HTTP {status} {code} {message}");

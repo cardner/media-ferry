@@ -18,11 +18,13 @@ use std::collections::HashSet;
 use serde_json::json;
 
 use super::client::{self, answer, text, Client, Kind, Result, Storage, Trouble};
+use super::names;
 
 /// A file in the player's music folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
-    /// Its path in there, spelled as on the player.
+    /// Its path in there, spelled as on the player, but for the characters a card
+    /// cannot hold (`names`).
     pub rel: String,
     pub size: u64,
     /// When it was changed, in seconds since 1970.
@@ -53,7 +55,7 @@ pub fn everything(player: &Client, storage: Storage) -> Result<Vec<Listed>> {
             return Err(wrong("is listed twice"));
         }
         files.push(Listed {
-            rel: rel.to_string(),
+            rel: names::in_library(rel),
             size: item["size"]
                 .as_u64()
                 .ok_or_else(|| Trouble::changed("\"size\""))?,

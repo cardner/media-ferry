@@ -233,6 +233,11 @@ impl App {
                     logs,
                     rescan: true,
                 },
+                Outcome::CutOff(logs) => TaskResult::Logs {
+                    title: "Sync stopped".into(),
+                    logs,
+                    rescan: true,
+                },
                 Outcome::Stopped(why) => TaskResult::Logs {
                     title: "Sync stopped".into(),
                     logs: vec![why, "Nothing was changed.".into()],
@@ -281,9 +286,12 @@ impl App {
         let shown = Arc::clone(&self.confirm.removals);
         self.spawn(TaskKind::Cleanup, move |p| {
             match confirmed::cleanup(&mut config, &shown, p) {
-                Ok(logs) => TaskResult::Logs {
-                    title: "Cleanup complete".into(),
-                    logs,
+                Ok(done) => TaskResult::Logs {
+                    title: match done.stopped {
+                        true => "Cleanup stopped".into(),
+                        false => "Cleanup complete".into(),
+                    },
+                    logs: done.logs,
                     rescan: true,
                 },
                 Err(NotAsShown { preview, .. }) => {

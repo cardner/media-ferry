@@ -69,6 +69,11 @@ pub fn locate_soon(serial: &str, last: &str) -> Result<Found> {
 fn locate_at(serial: &str, last: &str, everyone: SocketAddr, look: Duration) -> Result<Found> {
     let (tell, told) = mpsc::channel();
     let guesses = [last.to_string(), format!("walkman-{serial}.local")];
+    // tests ask nobody on the network where it went
+    #[cfg(test)]
+    let guesses = guesses
+        .into_iter()
+        .chain(tests::MOVED.lock().unwrap().get(serial).cloned());
     for guess in guesses.into_iter().filter(|g| !g.is_empty()) {
         let tell = tell.clone();
         std::thread::spawn(move || tell.send(Found::at(&guess)));
@@ -268,9 +273,15 @@ impl Reader<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
     use super::super::stand_in::{Fault, StandIn};
     use super::*;
+
+    /// Where a stand-in answers that has another address now, by its serial.
+    pub static MOVED: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
     const HERE: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 

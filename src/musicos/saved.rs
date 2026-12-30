@@ -125,6 +125,26 @@ pub fn remember(settings: &mut SyncSettings, player: &Found, same: Option<&str>)
     key
 }
 
+/// Ends the pairing with a Walkman. One that was seen by cable stays a saved
+/// player, with its chosen music; of another nothing is left.
+pub fn forget(settings: &mut SyncSettings, serial: &str) {
+    let Some(key) = key_of(settings, serial) else {
+        return;
+    };
+    match settings.devices.get_mut(&key) {
+        Some(player) if player.is_known_by_cable() => {
+            player.wifi_serial.clear();
+            player.wifi_address.clear();
+        }
+        _ => {
+            settings.devices.remove(&key);
+            if settings.active_device == key {
+                settings.active_device.clear();
+            }
+        }
+    }
+}
+
 /// No player was ever in use: there is none, or only the empty profile that
 /// waits for the first one.
 fn nobody_in_use(settings: &SyncSettings) -> bool {
@@ -145,6 +165,13 @@ impl DeviceProfile {
         self.selection == other.selection
             && self.podcasts == other.podcasts
             && (self.sample_gb, self.sample_seed) == (other.sample_gb, other.sample_seed)
+    }
+
+    /// It was plugged in at some time.
+    pub fn is_known_by_cable(&self) -> bool {
+        !(self.primary_serial().is_empty()
+            && self.internal_drive.is_empty()
+            && self.sd_drive.is_empty())
     }
 
     /// An iPod or a Zune: never a Walkman running musicOS.

@@ -32,6 +32,7 @@ mod confirm;
 mod dashboard;
 mod devices;
 mod drives;
+mod forget;
 mod likes_screen;
 mod pictures;
 mod podcasts;

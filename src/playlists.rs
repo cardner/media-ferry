@@ -31,7 +31,7 @@
 //!   ([`RemoteCache`]), so the Choose music screen lists those playlists
 //!   offline and a Walkman sync can write the chosen ones.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -334,16 +334,7 @@ fn read_state(root: &Path) -> BTreeMap<String, Origin> {
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
     };
     if let Some(v) = read(STATE) {
-        return v
-            .get("files")
-            .and_then(|f| f.as_object())
-            .map(|files| {
-                files
-                    .iter()
-                    .filter_map(|(name, o)| Some((name.clone(), Origin::parse(o.as_str()?)?)))
-                    .collect()
-            })
-            .unwrap_or_default();
+        return owned_in(&v);
     }
     // the Navidrome pull's own record, before this module
     read(OLD_NAVIDROME_STATE)
@@ -355,20 +346,67 @@ fn read_state(root: &Path) -> BTreeMap<String, Origin> {
         .collect()
 }
 
+fn owned_in(record: &Value) -> BTreeMap<String, Origin> {
+    let files = record.get("files").and_then(|f| f.as_object());
+    files
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, o)| Some((name.clone(), Origin::parse(o.as_str()?)?)))
+        .collect()
+}
+
+/// The record of the playlists this app wrote that a sync over Wi-Fi can reach.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct WifiRecord {
+    pub owned: BTreeMap<String, Origin>,
+    /// Those it wrote and dropped over Wi-Fi since the last sync by cable, whose
+    /// own record ([`STATE`]) still has them. A file of that name is the user's.
+    pub dropped: BTreeSet<String>,
+}
+
+impl WifiRecord {
+    /// Empty when the text is no record.
+    pub fn from_text(text: &str) -> Self {
+        let Ok(v) = serde_json::from_str::<Value>(text) else {
+            return Self::default();
+        };
+        let dropped = v.get("dropped").and_then(|d| d.as_array());
+        let dropped = dropped.into_iter().flatten().filter_map(|n| n.as_str());
+        Self {
+            owned: owned_in(&v),
+            dropped: dropped.map(str::to_string).collect(),
+        }
+    }
+
+    pub fn text(&self) -> String {
+        let mut body = owned_json(&self.owned);
+        if !self.dropped.is_empty() {
+            body["dropped"] = serde_json::json!(self.dropped);
+        }
+        serde_json::to_string_pretty(&body).unwrap_or_default() + "\n"
+    }
+}
+
+fn owned_json(owned: &BTreeMap<String, Origin>) -> Value {
+    let files: serde_json::Map<String, Value> = owned
+        .iter()
+        .map(|(n, o)| (n.clone(), Value::String(o.as_str().into())))
+        .collect();
+    serde_json::json!({ "files": files })
+}
+
+/// Whether another part of the app writes the playlist of this name.
+pub(crate) fn is_reserved(name: &str) -> bool {
+    RESERVED.contains(&name_key(name).as_str())
+}
+
 fn write_state(root: &Path, owned: &BTreeMap<String, Origin>) -> std::io::Result<()> {
     let path = root.join(STATE);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let files: serde_json::Map<String, Value> = owned
-        .iter()
-        .map(|(n, o)| (n.clone(), Value::String(o.as_str().into())))
-        .collect();
-    let body = serde_json::json!({ "files": files });
-    fs::write(
-        path,
-        serde_json::to_string_pretty(&body).unwrap_or_default() + "\n",
-    )?;
+    let body = serde_json::to_string_pretty(&owned_json(owned)).unwrap_or_default() + "\n";
+    fs::write(path, body)?;
     let _ = fs::remove_file(root.join(OLD_NAVIDROME_STATE));
     Ok(())
 }
@@ -1619,7 +1657,28 @@ pub fn synced_library_source(plan: &LibraryPlan) -> Source {
 
 /// Sync on a stock Walkman, after the copy: the library playlists by the
 /// shared plan. AudioMuse's mixes are kept as they are.
-pub fn stock_sync_step(on: &Target, dev: &Device, plan: &LibraryPlan) -> Vec<String> {
+///
+/// `beside` is the record a sync over Wi-Fi keeps of the same files, for a
+/// Walkman that is synced that way too: it cannot reach [`STATE`].
+pub fn stock_sync_step(
+    on: &Target,
+    dev: &Device,
+    plan: &LibraryPlan,
+    beside: Option<&str>,
+) -> Vec<String> {
+    let over_wifi = beside.and_then(|p| storage::read_text(p).ok());
+    if let Some(text) = &over_wifi {
+        let record = WifiRecord::from_text(text);
+        let gone = |file: &str| {
+            let mut dropped = record.dropped.iter();
+            dropped.any(|d| d.eq_ignore_ascii_case(file))
+        };
+        let mut owned = read_state(&dev.root);
+        owned.retain(|file, _| !gone(file));
+        owned.extend(record.owned);
+        // what cannot be saved is somebody else's file, which stays
+        let _ = write_state(&dev.root, &owned);
+    }
     let mut sources = vec![synced_library_source(plan)];
     // Navidrome playlists chosen for this Walkman (from the cache): a source
     // read every sync, so one no longer chosen is removed
@@ -1647,6 +1706,19 @@ pub fn stock_sync_step(on: &Target, dev: &Device, plan: &LibraryPlan) -> Vec<Str
         )),
         Err(e) => logs.push(format!("  {e}")),
     }
+    if let Some(path) = beside {
+        let owned = read_state(&dev.root);
+        let owned = WifiRecord {
+            owned,
+            ..WifiRecord::default()
+        };
+        let owned = owned.text();
+        if over_wifi.as_ref() != Some(&owned) {
+            if let Err(e) = on.write_text(path, &owned) {
+                logs.push(format!("  the record for Wi-Fi could not be saved: {e}"));
+            }
+        }
+    }
     logs.extend(plan.logs.iter().map(|l| format!("  {l}")));
     logs
 }
@@ -1664,8 +1736,9 @@ pub struct Pulled {
 /// Can the Playlists screen pull anything for the active player?
 pub fn pull_sources(config: &AppConfig) -> Vec<&'static str> {
     let mut out = Vec::new();
-    // AudioMuse writes its mixes as files on the player, and a Zune has none
-    if config.is_zune() {
+    // AudioMuse writes its mixes as files on the player, and a Zune has none; on
+    // a Walkman they go beside its music folder, out of reach over Wi-Fi
+    if config.is_zune() || config.settings.wifi_route().is_some() {
         return out;
     }
     if crate::audiomuse::configured(config) && !crate::audiomuse::android_blocks_audiomuse(config) {

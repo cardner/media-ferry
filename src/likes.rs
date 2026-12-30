@@ -14,6 +14,8 @@ use crate::ipod::ratings::fnv;
 use crate::keys as audio_keys;
 use crate::library::Library;
 use crate::listenbrainz::{self, LbError, Listen, ListenBrainz};
+use crate::musicos::client::Storage;
+use crate::musicos::{names, player};
 use crate::paths;
 use crate::player::PlayerKind;
 use crate::scrobble_log::{
@@ -269,6 +271,10 @@ pub struct LikesConfig {
     /// The player's `allow_same_volume`, copied in at load.
     #[serde(skip)]
     pub allow_same_volume: bool,
+    /// A Walkman on Wi-Fi that has other software by cable, as Cinder: that one
+    /// keeps its likes in another way, so what was read there is kept apart.
+    #[serde(skip)]
+    pub other_by_cable: bool,
 }
 
 fn default_true() -> bool {
@@ -304,6 +310,7 @@ impl Default for LikesConfig {
             zune_root: String::new(),
             zune_key_file: String::new(),
             allow_same_volume: false,
+            other_by_cable: false,
         }
     }
 }
@@ -328,13 +335,25 @@ impl LikesConfig {
     }
 
     pub fn load() -> Self {
+        Self::of(&walkman::SyncSettings::load())
+    }
+
+    /// For the active player of a running app: only that knows a Walkman on
+    /// Wi-Fi, as the way to it is not saved.
+    pub fn for_player(config: &AppConfig) -> Self {
+        match config.settings.wifi_route() {
+            Some(_) => Self::of(&config.settings),
+            None => Self::load(),
+        }
+    }
+
+    fn of(settings: &walkman::SyncSettings) -> Self {
         let path = paths::data_root().join("likesync.json");
         let mut config = if let Ok(text) = fs::read_to_string(&path) {
             serde_json::from_str(&text).unwrap_or_default()
         } else {
             Self::default()
         };
-        let settings = walkman::SyncSettings::load();
         if config.source_dir.is_empty() {
             config.source_dir = settings.source_dir.clone();
         }
@@ -375,6 +394,18 @@ impl LikesConfig {
         config.allow_same_volume = settings
             .active_profile()
             .is_some_and(|p| p.allow_same_volume);
+        if let Some(route) = settings.wifi_route() {
+            // musicOS reads playlists, and what is above the music folder is out
+            // of reach: likes are a playlist, whatever the Walkman has by cable
+            config.device_kind = Some(PlayerKind::Stock);
+            config.other_by_cable = kind != PlayerKind::Stock;
+            config.device_import = false;
+            config.internal_root = route.folder(Storage::Internal);
+            config.sd_root = route.folder(Storage::Sd);
+            let to_sd = route.dest(&settings.dest()) == config.sd_root;
+            config.dest = if to_sd { "sd" } else { "internal" }.into();
+            return config;
+        }
         if config.internal_root.is_empty() {
             config.internal_root = volume::volume_root(&settings.internal_drive());
         }
@@ -385,19 +416,46 @@ impl LikesConfig {
         config
     }
 
-    pub fn save(&self) {
+    /// Saves the conflict rule. The rest of what is held here belongs to the
+    /// player that is active now, and would be taken for every player's.
+    pub fn save_conflict(&self) {
         let path = paths::data_root().join("likesync.json");
-        if let Ok(text) = serde_json::to_string_pretty(self) {
+        let saved = fs::read_to_string(&path).ok();
+        let saved = saved.and_then(|text| serde_json::from_str(&text).ok());
+        let mut fields: serde_json::Map<String, serde_json::Value> = saved.unwrap_or_default();
+        fields.insert("conflict".into(), self.conflict.clone().into());
+        if let Ok(text) = serde_json::to_string_pretty(&fields) {
             let _ = crate::private_file::write(&path, text.as_bytes());
         }
     }
 
     pub fn device_snapshot_key(&self) -> String {
-        if self.device_id.is_empty() {
-            "device".into()
-        } else {
-            format!("device:{}", self.device_id)
+        match self.memory().as_str() {
+            "" => "device".into(),
+            id => format!("device:{id}"),
         }
+    }
+
+    /// What the likes read on this player are remembered under.
+    fn memory(&self) -> String {
+        let mut id = self.device_id.clone();
+        if self.is_over_wifi() && self.other_by_cable {
+            id.push_str(":wifi");
+        }
+        if self.has_other_card() {
+            id.push_str(":other-card");
+        }
+        id
+    }
+
+    fn is_over_wifi(&self) -> bool {
+        player::is_address(&self.internal_root) || player::is_address(&self.sd_root)
+    }
+
+    /// Whether another SD card is in than the usual one, whose list of likes says
+    /// nothing about this one's. Only looked at over Wi-Fi.
+    fn has_other_card(&self) -> bool {
+        player::has_other_card(&self.sd_root)
     }
 
     fn kind(&self) -> PlayerKind {
@@ -677,6 +735,9 @@ impl DeviceVolume {
         }
     }
     pub fn music_dir(&self) -> String {
+        if player::is_address(&self.root) {
+            return self.root.clone();
+        }
         let leaf = self
             .root
             .replace('\\', "/")
@@ -783,20 +844,58 @@ fn checked_volumes(config: &LikesConfig) -> Vec<(DeviceVolume, Target)> {
     volumes_of(&config.internal_root, &config.sd_root, kind)
         .into_iter()
         .filter(DeviceVolume::present)
-        .filter_map(|v| guard.check(&v.music_dir()).ok().map(|on| (v, on)))
+        .filter_map(|v| guard.check_sync(&v.music_dir()).ok().map(|on| (v, on)))
         .collect()
+}
+
+/// The files in the music folder of a player, to ask for many of them.
+enum SongsOn {
+    Folder(String),
+    /// A Walkman on Wi-Fi, with the sizes in its list.
+    Listed(HashMap<String, u64>),
+}
+
+impl SongsOn {
+    fn of(music_dir: String) -> Self {
+        if !player::is_address(&music_dir) {
+            return Self::Folder(music_dir);
+        }
+        let files = player::walked(&music_dir);
+        let files = files.iter();
+        Self::Listed(
+            files
+                .map(|f| (player::same_on_card(&f.rel), f.size))
+                .collect(),
+        )
+    }
+
+    fn has(&self, rel: &str) -> bool {
+        match self {
+            Self::Folder(dir) => storage::exists(&storage::join(dir, &[rel])),
+            Self::Listed(files) => files.contains_key(&player::same_on_card(rel)),
+        }
+    }
+
+    fn size(&self, rel: &str) -> Option<u64> {
+        match self {
+            Self::Folder(dir) => {
+                let path = storage::join(dir, &[rel]);
+                match storage::local_file(&path) {
+                    Some(file) => Some(fs::metadata(file).ok()?.len()),
+                    // told apart by name only
+                    None => storage::exists(&path).then_some(0),
+                }
+            }
+            Self::Listed(files) => files.get(&player::same_on_card(rel)).copied(),
+        }
+    }
 }
 
 /// Which file this is, of those that hold a song on a Walkman: another number
 /// when a sync puts another file there, as a like stays with the file it was
 /// given to. `None` when it is not there.
-fn walkman_file(music_dir: &str, rel: &str) -> Option<u32> {
-    let path = storage::join(music_dir, &[rel]);
-    let size = match storage::local_file(&path) {
-        Some(file) => fs::metadata(file).ok()?.len(),
-        // told apart by name only
-        None => storage::exists(&path).then_some(0)?,
-    };
+fn walkman_file(on: &SongsOn, rel: &str) -> Option<u32> {
+    let size = on.size(rel)?;
     let name = fnv(0x811c_9dc5, storage::fold_rel(rel).as_bytes());
     Some(fnv(name, &size.to_le_bytes()))
 }
@@ -806,7 +905,7 @@ fn walkman_files<'a>(
     vols: &[DeviceVolume],
     songs: impl Iterator<Item = (&'a String, &'a Entry)>,
 ) -> SongFiles {
-    let dirs: Vec<String> = vols.iter().map(DeviceVolume::music_dir).collect();
+    let dirs: Vec<SongsOn> = vols.iter().map(|v| SongsOn::of(v.music_dir())).collect();
     let mut out = SongFiles::new();
     for (key, entry) in songs {
         let files: Vec<u32> = dirs
@@ -889,28 +988,35 @@ fn write_import(on: &Target, volume: &DeviceVolume, tracks: &[TrackMeta], dry_ru
     tracks.len()
 }
 
+/// Writes the liked songs' playlist, and gives the paths in it.
 fn write_device_playlist(
     on: &Target,
     volume: &DeviceVolume,
     rel_paths: &[String],
-    dry_run: bool,
-) -> usize {
-    if dry_run {
-        return rel_paths.len();
-    }
+) -> std::io::Result<Vec<String>> {
+    let over_wifi = player::is_address(&volume.root);
     let mut body = String::from("#EXTM3U\n");
     for path in rel_paths {
-        body.push_str(&path.replace('\\', "/"));
+        body.push_str(&match over_wifi {
+            // musicOS finds a song by its path letter for letter
+            true => player::spelled_there(&volume.root, path),
+            false => path.replace('\\', "/"),
+        });
         body.push('\n');
     }
-    let _ = on.write_text(&volume.playlist_path(), &body);
-    if volume.stock {
+    let path = volume.playlist_path();
+    let same = || storage::read_text(&path).is_ok_and(|there| there == body);
+    if !(over_wifi && storage::exists(&path) && same()) {
+        on.write_text(&path, &body)?;
+    }
+    // musicOS shows no `.m3u8`, and there it may be another program's
+    if volume.stock && !over_wifi {
         let sibling = storage::join(&volume.music_dir(), &[LIKED_PLAYLIST]);
         if storage::fold_path(&sibling) != storage::fold_path(&volume.playlist_path()) {
             let _ = on.remove(&sibling);
         }
     }
-    rel_paths.len()
+    Ok(m3u_track_paths(&body))
 }
 
 fn stock_playlist_key(device_id: &str, label: &str) -> String {
@@ -922,12 +1028,34 @@ fn stock_playlist_key(device_id: &str, label: &str) -> String {
     format!("stock:{id}:{label}")
 }
 
+/// Where musicOS has the music folders of a Walkman. Its own service, for web
+/// pages and assistants, saves a playlist with these in front of each song; the
+/// last two are its names for them.
+const MUSICOS_FOLDERS: [&str; 4] = [
+    "/contents/Music/",
+    "/contents_ext/MUSIC/",
+    "/internal/",
+    "/sd/",
+];
+
+/// A line of a playlist, from the music folder on. One that still begins with a
+/// `/` is in a folder that is not known.
+fn from_music_folder(line: &str) -> &str {
+    let within = |folder: &str| {
+        let start = line.get(..folder.len());
+        start.is_some_and(|s| s.eq_ignore_ascii_case(folder))
+    };
+    let folder = MUSICOS_FOLDERS.iter().find(|f| within(f));
+    let rel = folder.map_or(line, |f| &line[f.len()..]);
+    rel.strip_prefix("./").unwrap_or(rel)
+}
+
 fn m3u_track_paths(text: &str) -> Vec<String> {
     let mut paths: Vec<String> = text
         .lines()
         .map(|line| line.trim().trim_matches('"'))
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(|line| line.replace('\\', "/"))
+        .map(|line| names::in_library(from_music_folder(&line.replace('\\', "/"))))
         .collect();
     paths.sort();
     paths.dedup();
@@ -936,7 +1064,84 @@ fn m3u_track_paths(text: &str) -> Vec<String> {
 
 struct StockRead {
     tracks: BTreeMap<String, TrackMeta>,
+    /// The text of each list on Wi-Fi.
+    lists: BTreeMap<String, String>,
     matched_last_write: bool,
+    /// Some lines are in a folder that is not known, so that a song which seems
+    /// to be missing may be one of them.
+    unknown_folder: bool,
+}
+
+/// Which likes the lines of a Walkman's list stand for.
+struct ListedSongs<'a> {
+    index: &'a LibraryIndex,
+    /// The likes there were, by their file: a like can have another name than the
+    /// file's own tags give it, and must not come back as a second one.
+    liked: HashMap<String, BTreeMap<String, TrackMeta>>,
+    /// The library's files as a card tells them apart. A Walkman may still have
+    /// "émile" for the library's "Émile".
+    on_card: HashMap<String, &'a Entry>,
+}
+
+impl<'a> ListedSongs<'a> {
+    fn of(config: &LikesConfig, index: &'a LibraryIndex, state: &State) -> Self {
+        let mut liked: HashMap<String, BTreeMap<String, TrackMeta>> = HashMap::new();
+        let before = state.snapshot(&config.device_snapshot_key()).keys;
+        for (key, meta) in before.iter().chain(&state.liked) {
+            if let Some(entry) = index.resolve(&meta.artist, &meta.title) {
+                let of_file = liked.entry(storage::fold_rel(&entry.rel_path));
+                of_file.or_default().insert(key.clone(), meta.clone());
+            }
+        }
+        let entries = index.entries.iter();
+        let on_card = entries.map(|e| (player::same_on_card(&e.rel_path), e));
+        Self {
+            index,
+            liked,
+            on_card: on_card.collect(),
+        }
+    }
+
+    fn named(&self, rel: &str) -> BTreeMap<String, TrackMeta> {
+        let same = || self.on_card.get(&player::same_on_card(rel)).copied();
+        let Some(entry) = self.index.by_rel_path(rel).or_else(same) else {
+            return BTreeMap::new();
+        };
+        if let Some(liked) = self.liked.get(&storage::fold_rel(&entry.rel_path)) {
+            return liked.clone();
+        }
+        let meta = TrackMeta {
+            artist: entry.artist.clone(),
+            title: entry.title.clone(),
+            when: 0,
+        };
+        BTreeMap::from([(track_key(&meta.artist, &meta.title), meta)])
+    }
+}
+
+/// Lists a Walkman on Wi-Fi as it is now, and sees which SD card is in: the likes
+/// of each card are remembered apart.
+fn look_anew(music_dir: &str) -> std::io::Result<()> {
+    if player::is_address(music_dir) && player::listed(music_dir)? {
+        if let Ok(catalog) = Catalog::open(None) {
+            catalog.tell_cards_apart(crate::catalog::KIND_SD, music_dir);
+        }
+    }
+    Ok(())
+}
+
+/// Whether the list on a Walkman is still the one that was read for `view`. Over
+/// Wi-Fi it can be used, and its list changed, until the moment of writing.
+fn is_as_read(volume: &DeviceVolume, view: Option<&SourceView>) -> std::io::Result<bool> {
+    if !player::is_address(&volume.root) {
+        return Ok(true);
+    }
+    let now = match storage::read_text(&volume.playlist_path()) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    Ok(now.as_ref() == view.and_then(|v| v.lists.get(&volume.root)))
 }
 
 fn read_stock_likes(
@@ -944,53 +1149,61 @@ fn read_stock_likes(
     vols: &[DeviceVolume],
     index: &LibraryIndex,
     state: &State,
-) -> Option<StockRead> {
+) -> std::io::Result<Option<StockRead>> {
     let mut saw = false;
     let mut all_match = true;
+    let mut unknown_folder = false;
     let mut resolved = BTreeMap::new();
+    let mut lists = BTreeMap::new();
+    let listed = ListedSongs::of(config, index, state);
     for volume in vols {
         let path = volume.playlist_path();
-        if !storage::exists(&path) {
+        // over Wi-Fi it may be newer than the list of files: the player is asked
+        if !player::is_address(&path) && !storage::exists(&path) {
             continue;
         }
-        let Ok(text) = storage::read_text(&path) else {
-            continue;
+        let text = match storage::read_text(&path) {
+            Ok(text) => text,
+            // it went away: what it lists is not known, so it must not be written
+            Err(e) if player::is_address(&path) && e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e)
+            }
+            Err(_) => continue,
         };
         saw = true;
         let paths = m3u_track_paths(&text);
+        if player::is_address(&path) {
+            lists.insert(volume.root.clone(), text);
+        }
         let stored = state
             .stock_playlist_paths
-            .get(&stock_playlist_key(&config.device_id, &volume.label));
+            .get(&stock_playlist_key(&config.memory(), &volume.label));
         if stored.map(Vec::as_slice) != Some(paths.as_slice()) {
             all_match = false;
         }
         for rel in &paths {
-            if let Some(entry) = index.by_rel_path(rel) {
-                resolved.insert(
-                    track_key(&entry.artist, &entry.title),
-                    TrackMeta {
-                        artist: entry.artist.clone(),
-                        title: entry.title.clone(),
-                        when: 0,
-                    },
-                );
-            }
+            unknown_folder |= rel.starts_with('/');
+            resolved.extend(listed.named(rel));
         }
     }
     if !saw {
-        return None;
+        return Ok(None);
     }
     let snap_name = config.device_snapshot_key();
     if all_match && state.snapshots.contains_key(&snap_name) {
-        return Some(StockRead {
+        return Ok(Some(StockRead {
             tracks: state.snapshot(&snap_name).keys,
+            lists,
             matched_last_write: true,
-        });
+            unknown_folder,
+        }));
     }
-    Some(StockRead {
+    Ok(Some(StockRead {
         tracks: resolved,
+        lists,
         matched_last_write: false,
-    })
+        unknown_folder,
+    }))
 }
 
 /// Like-list key and name for each tagged iPod track. A track whose exact key is
@@ -1397,6 +1610,12 @@ pub struct SourceView {
     /// on it: you did not unlike a file a sync took off, or another copy it put
     /// in its place.
     pub files: Option<SongFiles>,
+    /// The player could not be read, so nothing is known of its likes and nothing
+    /// may be written over them.
+    pub unread: bool,
+    /// The lists of likes that were read over Wi-Fi, by their volume. One that is
+    /// another by the time of writing was changed on the Walkman meanwhile.
+    pub lists: BTreeMap<String, String>,
 }
 
 impl SourceView {
@@ -1434,6 +1653,17 @@ impl Plan {
         }
         let (a, t) = split_key(key);
         format!("{a} — {t}")
+    }
+
+    /// The likes whose songs are in a list of these paths.
+    fn listed_from(&self, rel_paths: &[String]) -> BTreeMap<String, TrackMeta> {
+        let paths: HashSet<&String> = rel_paths.iter().collect();
+        let here = |key: &String| {
+            let entry = self.matched.get(key);
+            entry.is_some_and(|e| paths.contains(&e.rel_path))
+        };
+        let likes = self.desired.iter().filter(|(key, _)| here(key));
+        likes.map(|(k, m)| (k.clone(), m.clone())).collect()
     }
 }
 
@@ -1567,13 +1797,22 @@ pub fn gather(
         }
     } else if !vols.is_empty() && config.is_stock() {
         let view = views.get_mut("device").unwrap();
-        match read_stock_likes(config, &vols, index, state) {
-            None => view.note = "no Liked Songs.m3u".into(),
-            Some(read) => {
+        let listed = vols.iter().try_for_each(|v| look_anew(&v.music_dir()));
+        match listed.and_then(|()| read_stock_likes(config, &vols, index, state)) {
+            Err(e) => {
+                view.unread = true;
+                view.note = e.to_string();
+            }
+            Ok(None) => view.note = "no Liked Songs.m3u".into(),
+            Ok(Some(read)) => {
                 view.available = true;
+                view.additive_only = config.has_other_card() || read.unknown_folder;
                 view.files = Some(no_longer_liked(config, &vols, index, state, &read.tracks));
                 view.tracks = read.tracks;
-                view.note = if read.matched_last_write {
+                view.lists = read.lists;
+                view.note = if read.unknown_folder {
+                    "Liked Songs.m3u has unknown folders — additive only".into()
+                } else if read.matched_last_write {
                     "playlist matches last write".into()
                 } else {
                     "Liked Songs.m3u".into()
@@ -1774,6 +2013,7 @@ pub fn build_plan(
     for volume in &vols {
         plan.playlist.insert(volume.root.clone(), Vec::new());
     }
+    let songs_on: Vec<SongsOn> = vols.iter().map(|v| SongsOn::of(v.music_dir())).collect();
     let desired_keys: Vec<String> = plan.desired.keys().cloned().collect();
     for key in desired_keys {
         let meta = plan.desired[&key].clone();
@@ -1782,9 +2022,9 @@ pub fn build_plan(
             Some(entry) => {
                 let entry = entry.clone();
                 let mut placed = false;
-                for volume in &vols {
+                for (volume, songs) in vols.iter().zip(&songs_on) {
                     let on_device = volume.device_rel(&entry.rel_path);
-                    if storage::exists(&storage::join(&volume.music_dir(), &[&on_device])) {
+                    if songs.has(&on_device) {
                         plan.playlist
                             .entry(volume.root.clone())
                             .or_default()
@@ -1950,6 +2190,15 @@ pub fn apply_plan(
     let device_sink = plan.sinks.get("device").cloned().unwrap_or_default();
     let device_needs = !device_sink.add.is_empty() || !device_sink.remove.is_empty();
     let dest_root = dest_volume_root(config, &vols, plan);
+    let unread = plan.views.get("device").filter(|v| v.unread);
+    if let Some(view) = unread {
+        result.log(format!(
+            "Device: its likes are left as they are: {}",
+            view.note
+        ));
+    }
+    // what a stock Walkman's list has on it now, when this wrote or removed it
+    let mut on_list: Option<BTreeMap<String, TrackMeta>> = None;
     for (position, (volume, on)) in vols.iter().zip(&targets).enumerate() {
         if config.device_import && position == 0 {
             if volume.import_is_foreign() {
@@ -1966,27 +2215,50 @@ pub fn apply_plan(
                 result.log("Device: dropped a redundant import");
             }
         }
-        if config.device_playlist {
+        if config.device_playlist && unread.is_none() {
             let is_dest = dest_root
                 .as_ref()
                 .map(|r| storage::fold_path(r) == storage::fold_path(&volume.root))
                 .unwrap_or(false);
             let rel_paths = plan.playlist.get(&volume.root).cloned().unwrap_or_default();
-            if is_dest && !rel_paths.is_empty() {
-                write_device_playlist(on, volume, &rel_paths, dry_run);
-                if volume.stock && !dry_run {
-                    state.stock_playlist_paths.insert(
-                        stock_playlist_key(&config.device_id, &volume.label),
-                        m3u_track_paths(&rel_paths.join("\n")),
-                    );
+            let shown = match player::is_address(&volume.root) {
+                true => volume.liked_playlist_name().to_string(),
+                false => volume.playlist_path(),
+            };
+            if !dry_run {
+                match is_as_read(volume, plan.views.get("device")) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        result.log(format!(
+                            "Device: {shown} was changed on the Walkman meanwhile, so it is left as it is. Sync the likes again"
+                        ));
+                        continue;
+                    }
+                    Err(e) => {
+                        result.log(format!("Device: {shown} is left as it is: {e}"));
+                        continue;
+                    }
                 }
-                result.log(format!(
-                    "Device: {} — {} track(s)",
-                    volume.playlist_path(),
-                    rel_paths.len()
-                ));
+            }
+            if is_dest && !rel_paths.is_empty() {
+                if !dry_run {
+                    match write_device_playlist(on, volume, &rel_paths) {
+                        Ok(paths) if volume.stock => {
+                            let key = stock_playlist_key(&config.memory(), &volume.label);
+                            state.stock_playlist_paths.insert(key, paths);
+                            on_list = Some(plan.listed_from(&rel_paths));
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            result.log(format!("Device: {shown} not written: {e}"));
+                            continue;
+                        }
+                    }
+                }
+                result.log(format!("Device: {shown} — {} track(s)", rel_paths.len()));
             } else if is_dest && rel_paths.is_empty() {
                 if remove_playlist(on, volume, dry_run) {
+                    on_list = Some(BTreeMap::new());
                     result.log("Device: removed empty Liked Songs playlist");
                 }
             } else if !is_dest && remove_playlist(on, volume, dry_run) {
@@ -2037,16 +2309,13 @@ pub fn apply_plan(
         if lb_view.available {
             state.set_snapshot("listenbrainz", lb_now);
         }
-        if plan
-            .views
-            .get("device")
-            .map(|v| v.available)
-            .unwrap_or(false)
-        {
+        if device_available || on_list.is_some() {
             let keys = if config.device_import {
                 plan.desired.clone()
             } else if let Some(five_star) = ipod_five_star {
                 five_star
+            } else if let Some(on_list) = on_list.filter(|_| config.is_stock()) {
+                on_list
             } else {
                 plan.views["device"].tracks.clone()
             };
@@ -2060,9 +2329,12 @@ pub fn apply_plan(
                     .insert(config.device_snapshot_key(), saved);
             }
             if config.device_import || config.is_stock() {
-                let liked = plan.views["device"].tracks.keys();
-                let files =
-                    walkman_files(&vols, liked.filter_map(|k| plan.matched.get_key_value(k)));
+                let liked = match config.is_stock() {
+                    true => &keys,
+                    false => &plan.views["device"].tracks,
+                };
+                let songs = liked.keys().filter_map(|k| plan.matched.get_key_value(k));
+                let files = walkman_files(&vols, songs);
                 state
                     .liked_files
                     .insert(config.device_snapshot_key(), files);
@@ -2167,9 +2439,13 @@ pub struct Session {
 
 impl Session {
     pub fn new() -> Self {
+        Self::with(LikesConfig::load)
+    }
+
+    fn with(config: impl FnOnce() -> LikesConfig) -> Self {
         let _span = crate::trace::span("likes.session_new");
         crate::credentials::load_dotenv();
-        let config = LikesConfig::load();
+        let config = config();
         let mut state = State::load(&paths::likes_state_path());
         if state.migrate_legacy_device_snapshot(&config.device_id) {
             let _ = state.save();
@@ -2185,12 +2461,26 @@ impl Session {
         }
     }
 
-    /// With the loved tracks that were asked for earlier.
-    pub fn with_loves(asked: Option<AskedLoves>) -> Self {
+    /// For the active player, with the loved tracks that were asked for earlier.
+    pub fn with_loves(config: &AppConfig, asked: Option<AskedLoves>) -> Self {
         Self {
             asked,
-            ..Self::new()
+            ..Self::with(|| LikesConfig::for_player(config))
         }
+    }
+
+    /// Goes on with the player as it is reached now: a Walkman that was on Wi-Fi
+    /// may be plugged in meanwhile, or the other way round.
+    pub fn follow(&mut self, config: &AppConfig) {
+        if !self.config.is_over_wifi() && config.settings.wifi_route().is_none() {
+            return;
+        }
+        let now = LikesConfig::for_player(config);
+        let at = |c: &LikesConfig| (c.internal_root.clone(), c.sd_root.clone(), c.dest.clone());
+        if at(&now) != at(&self.config) {
+            self.plan = None;
+        }
+        self.config = now;
     }
 
     pub fn refresh(&mut self, status: &mut dyn FnMut(&str)) -> Plan {
@@ -2742,6 +3032,30 @@ mod stock_tests {
         );
         fs::write(&list, "#EXTM3U\nArtist/Day.flac\n").unwrap();
         assert_eq!(sync(), ["Day", "Taken"]);
+    }
+
+    /// ListenBrainz may name the artists of a song in another way than its file.
+    #[test]
+    fn a_like_with_another_name_than_its_file_stays_one_like() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let config = stock_config(&root.to_string_lossy());
+        let index = queen(&["Day", "Night"]);
+        cinder(root, &["Day", "Night"], &[]);
+        let mut state = state_with(root, &["Day"]);
+        let (key, named) = meta("The Queen", "Night");
+        assert_ne!(key, track_key("Queen", "Night"));
+        assert!(index.resolve(&named.artist, &named.title).is_some());
+        state.liked.insert(key.clone(), named);
+        state.save().unwrap();
+        for _ in 0..3 {
+            assert_eq!(liked_after(&config, &index, &mut state).len(), 2);
+        }
+        // one is taken off: the other is still that like
+        let list = root.join("MUSIC/Liked Songs.m3u");
+        fs::write(&list, "#EXTM3U\nArtist/Night.flac\n").unwrap();
+        assert_eq!(liked_after(&config, &index, &mut state), ["Night"]);
+        assert!(state.liked.contains_key(&key));
     }
 
     /// A synced fixture iPod whose three tracks are tagged Queen / Song 0..2 with

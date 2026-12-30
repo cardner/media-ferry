@@ -3,6 +3,8 @@
 
 use std::borrow::Cow;
 
+use std::collections::HashSet;
+
 use crate::player::PlayerKind;
 use crate::storage;
 use crate::util::ProgressFn;
@@ -22,13 +24,15 @@ pub(crate) mod result;
 mod scan;
 #[cfg(test)]
 mod today_tests;
+mod unsaved;
+mod wifi;
 #[cfg(test)]
 mod wifi_tests;
 mod zune;
 
 pub use config::AppConfig;
 pub use copy::execute_copies;
-use copy::{cleanup_stale_files, execute_copies_ordered, refresh_dest_usage};
+use copy::{cleanup_stale_files, execute_copies_ordered, forget_names, refresh_dest_usage};
 pub use diff::{classify_plan_diff, AlbumChange, Changes, NewFile, PlanDiff, RemovedFile};
 pub use index::{
     catalog_index_line, device_scan_from_catalog, doubles_note, file_row_to_entry, index_library,
@@ -50,6 +54,8 @@ use preview::preview_sync;
 pub use result::{is_file_line, SyncResult};
 use scan::build_scan_report_with;
 pub use scan::{build_scan_report, unconfirmed_removals, ScanOpts};
+pub use unsaved::forget_unsaved;
+pub use wifi::apply_likes;
 use zune::{cleanup_zune, send_artist_pictures, send_music, write_zune_playlists};
 
 pub fn cleanup_stale(
@@ -62,10 +68,13 @@ pub fn cleanup_stale(
     if config.is_zune() {
         return cleanup_zune(config, &report.stale_files, dry_run, progress);
     }
-    let result = cleanup_stale_files(config, &report.stale_files, dry_run, true, progress);
-    if !dry_run {
-        refresh_dest_usage(config);
+    if dry_run {
+        return cleanup_stale_files(config, &report.stale_files, true, true, progress);
     }
+    let result = wifi::in_session(config, progress, &mut |progress| {
+        cleanup_stale_files(config, &report.stale_files, false, true, progress)
+    });
+    refresh_dest_usage(config);
     result
 }
 
@@ -134,9 +143,12 @@ fn sync_walkman(
     progress: ProgressFn,
 ) -> SyncResult {
     let stale = &report.stale_files;
-    let mut result = sync_files(config, report, plan, jobs, stale, Vec::new(), progress);
-    progress("Walkman: syncing likes", 0, 0);
-    likes(&mut result);
+    let result = wifi::in_session(config, progress, &mut |progress| {
+        let mut result = sync_files(config, report, plan, jobs, stale, Vec::new(), progress);
+        progress("Walkman: syncing likes", 0, 0);
+        likes(&mut result);
+        result
+    });
     refresh_dest_usage(config);
     result
 }
@@ -210,7 +222,14 @@ fn sync_files(
     progress: ProgressFn,
 ) -> SyncResult {
     let dest = config.dest_drive();
-    let held = dest_adopt_held(jobs, &dest);
+    let mut held = dest_adopt_held(jobs, &dest);
+    let same = storage::same_on_card;
+    let new_names: HashSet<String> = jobs.iter().map(|j| same(&j.rel_path)).collect();
+    if wifi::is_over_wifi(config) {
+        // "Émile" that is "émile" now: one file on the card, and it gets the name
+        let renamed = stale.iter().filter(|rel| new_names.contains(&same(rel)));
+        held.extend(renamed.map(|rel| storage::fold_rel(rel)));
+    }
     let (ready, deferred): (Vec<String>, Vec<String>) = {
         let (ready, deferred) = partition_stale(stale, &held);
         (
@@ -236,12 +255,20 @@ fn sync_files(
     result.skipped += copies.skipped;
     result.failed += copies.failed;
     let copies_failed = copies.failed > 0;
+    let needed = copies.needed.clone();
     result.append_log(copies);
     if copies_failed {
         // a song in one of two twins is not there while the other is shown
         for line in &report.twin_warnings {
             result.log(line);
         }
+    }
+    let deferred = deferred.into_iter();
+    let deferred = deferred.filter(|rel| !needed.contains(&same(rel)));
+    let (renamed, deferred): (Vec<_>, Vec<_>) =
+        deferred.partition(|rel| new_names.contains(&same(rel)));
+    if !renamed.is_empty() {
+        forget_names(config, &renamed);
     }
     if !deferred.is_empty() {
         let leftovers = cleanup_stale_files(config, &deferred, false, false, progress);

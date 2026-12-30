@@ -186,13 +186,12 @@ pub enum Scheme {
     /// A Zune over USB (`zune://<serial>`). It has no file system: tracks go
     /// on it as MTP objects, through `crate::zune`.
     Zune,
-    /// A Walkman on Wi-Fi (`musicos://<serial>/sd`), read through
-    /// `crate::musicos::player`. Nothing is written there.
+    /// A Walkman on Wi-Fi (`musicos://<serial>/sd`), read and written through
+    /// `crate::musicos::player`.
     MusicOs,
 }
 
 const ZUNE_NO_FILES: &str = "a Zune has no files to read or write this way";
-const WIFI_READ_ONLY: &str = "nothing is written to a Walkman over Wi-Fi";
 
 /// A folder a sync wrote: a copy, not the library.
 pub fn is_synced_copy(dir: &Path) -> bool {
@@ -1299,7 +1298,7 @@ fn write_text(path: &str, body: &str) -> io::Result<()> {
         Scheme::Adb => adb_write(path, body),
         Scheme::Mtp => Err(io::Error::other("mtp write not implemented in rust path")),
         Scheme::Zune => Err(io::Error::other(ZUNE_NO_FILES)),
-        Scheme::MusicOs => Err(io::Error::other(WIFI_READ_ONLY)),
+        Scheme::MusicOs => player::write_text(path, body),
     }
 }
 
@@ -1309,7 +1308,7 @@ fn remove(path: &str) -> io::Result<()> {
         Scheme::Adb => adb_remove(path),
         Scheme::Mtp => Err(io::Error::other("mtp remove not implemented")),
         Scheme::Zune => Err(io::Error::other(ZUNE_NO_FILES)),
-        Scheme::MusicOs => Err(io::Error::other(WIFI_READ_ONLY)),
+        Scheme::MusicOs => player::remove(path),
     }
 }
 
@@ -1319,6 +1318,26 @@ pub fn local_file(path: &str) -> Option<PathBuf> {
         None
     } else {
         Some(on_disk(Path::new(path)))
+    }
+}
+
+/// Whether an error says that a Walkman on Wi-Fi is gone, so that nothing after
+/// it can work either.
+pub fn is_lost(e: &io::Error) -> bool {
+    player::is_lost(e)
+}
+
+/// Two paths for which this is the same are one file on a player's card.
+pub fn same_on_card(rel: &str) -> String {
+    player::same_on_card(rel)
+}
+
+/// The size of a file that a sync just moved on a player.
+pub fn moved_size(path: &str) -> Option<u64> {
+    match scheme(path) {
+        Scheme::Fs => fs::metadata(path).ok().map(|m| m.len()),
+        Scheme::MusicOs => player::size(path),
+        Scheme::Adb | Scheme::Mtp | Scheme::Zune => None,
     }
 }
 
@@ -2104,7 +2123,7 @@ fn copy_file_progress(src: &str, dst: &str, progress: &mut dyn FnMut(u64)) -> io
             return Ok(fs::metadata(src)?.len());
         }
         if scheme(dst) == Scheme::MusicOs {
-            return Err(io::Error::other(WIFI_READ_ONLY));
+            return player::send(src, dst, progress);
         }
         return Err(io::Error::other("remote copy not supported"));
     }
