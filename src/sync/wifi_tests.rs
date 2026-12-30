@@ -1534,6 +1534,116 @@ fn a_list_that_was_changed_after_it_was_read_is_left() {
     assert_eq!(both.liked_now(), ["Recorded", "Same"]);
 }
 
+/// Put back as it was last written, while the app holds an older reading.
+#[test]
+fn a_like_put_back_while_the_likes_are_open_is_a_new_like() {
+    for held in [false, true] {
+        let both = Both::new(Fault::None, PlayerKind::Stock);
+        let mut wifi = both.wifi.clone();
+        both.likes_are(&["Same", "Changed"]);
+        both.apply(&mut wifi);
+        both.apply(&mut wifi);
+        let written = both.on_player(LIKED);
+        both.walkman.put(LIKED, b"#EXTM3U\nSame/Album/1.flac\n");
+        let mut session = both.likes(&wifi);
+        session.refresh(&mut |_| {});
+        if held {
+            // it is put back only after the app failed to write
+            both.likes_are(&["Same", "Changed", "Recorded"]);
+            session = both.likes(&wifi);
+            session.refresh(&mut |_| {});
+            both.walkman.hold(LIKED);
+        } else {
+            both.walkman.put(LIKED, written.as_bytes());
+        }
+        let (applied, _) = apply_likes(&wifi, &mut session, &mut |_, _, _| {});
+        let logs = applied.logs.join("\n");
+        let why = if held {
+            "not written"
+        } else {
+            "was changed on"
+        };
+        assert!(logs.contains(why), "{logs}");
+        if held {
+            both.walkman.put(LIKED, written.as_bytes());
+        }
+        // read only: on the list, so liked
+        let mut session = both.likes(&wifi);
+        let plan = session.refresh(&mut |_| {});
+        let (changed, _) = liked("Changed");
+        assert!(plan.desired.contains_key(&changed), "{held}");
+    }
+}
+
+/// So is a list that is made again after the app removed it.
+#[test]
+fn a_list_made_again_after_it_was_removed_is_read() {
+    let both = Both::new(Fault::None, PlayerKind::Stock);
+    let mut wifi = both.wifi.clone();
+    both.likes_are(&["Same"]);
+    both.apply(&mut wifi);
+    both.apply(&mut wifi);
+    let written = both.on_player(LIKED);
+    // unliked elsewhere; the one that is left is not on the player
+    both.likes_are(&["New"]);
+    both.apply(&mut wifi);
+    assert!(both.walkman.file(LIKED).is_none());
+    both.walkman.put(LIKED, written.as_bytes());
+    both.apply(&mut wifi);
+    assert_eq!(both.liked_now(), ["New", "Same"]);
+}
+
+/// Both are called WALKMAN, so the second is mounted where the first one was.
+#[test]
+fn likes_never_go_to_another_walkman_in_the_same_folder() {
+    let both = Both::new(Fault::None, PlayerKind::Stock);
+    // as the first one's settings are after a sync by cable
+    let volume = both.dir.path().join("WALKMAN");
+    let music = volume.join("MUSIC");
+    let list = music.join("Liked Songs.m3u");
+    let theirs = b"#EXTM3U\nSame/Album/1.flac\n";
+    write(&list, theirs);
+    write(&music.join("Same/Album/1.flac"), &[1; 10]);
+    write(&music.join("Changed/Album/1.flac"), &[1; 7]);
+    let marker = volume.join(".sony-sync-serial");
+    write(&marker, b"the-first");
+    let mut config = both.wifi.clone();
+    config.settings.auto_detect_drives = true;
+    let profile = config.settings.active_profile_mut();
+    profile.internal_drive = music.to_string_lossy().into_owned();
+    profile.internal_serial = "the-first".into();
+    profile.sd_serial.clear();
+    profile.dest = "internal".into();
+    let active = config.settings.active_device.clone();
+    both.likes_are(&["Same", "Changed"]);
+
+    let mut session = both.likes(&config);
+    assert!(!session.config.internal_root.is_empty());
+    // the first one has nothing to offer on Wi-Fi, and the second one is plugged in
+    write(&marker, b"the-second");
+    both.walkman.now(Fault::NoStorage);
+    let drive = music.to_string_lossy();
+    let second = DetectedDevice::new(&drive, "", PlayerKind::Stock);
+    config::PLUGGED_IN.set(Some(vec![second]));
+    let _ = config.refresh_active();
+    config::PLUGGED_IN.set(None);
+    assert_eq!(config.settings.active_device, active);
+    assert!(config.settings.wifi_route().is_none());
+    session.follow(&config);
+    session.config.listenbrainz_enabled = false;
+    session.config.musicbee_export_playlist = false;
+    let (applied, _) = apply_likes(&config, &mut session, &mut |_, _, _| {});
+    assert_eq!(fs::read(&list).unwrap(), theirs, "{:?}", applied.logs);
+    assert_eq!(both.liked_now().len(), 2);
+
+    // the first one again: its likes are written by cable
+    write(&marker, b"the-first");
+    let mut session = both.likes(&config);
+    apply_likes(&config, &mut session, &mut |_, _, _| {});
+    let now = fs::read_to_string(&list).unwrap();
+    assert!(now.contains("Changed/Album/1.flac"), "{now}");
+}
+
 /// Another computer, or the Walkman's web page, may write the list at any time.
 #[test]
 fn a_list_that_is_newer_than_the_list_of_files_is_read() {

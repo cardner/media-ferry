@@ -315,6 +315,24 @@ impl Default for LikesConfig {
     }
 }
 
+/// Whether another player is mounted where the active one was last by cable. Two
+/// Walkmans have the same volume name, and one that syncs over Wi-Fi stays the
+/// active one while another is plugged in. Folders set by hand are taken as set.
+fn has_anothers_folders(settings: &walkman::SyncSettings) -> bool {
+    let Some(player) = settings.active_profile() else {
+        return false;
+    };
+    if player.wifi_serial.is_empty() || !settings.auto_detect_drives {
+        return false;
+    }
+    let there = [&player.internal_drive, &player.sd_drive];
+    if !there.iter().any(|d| !d.is_empty() && storage::isdir(d)) {
+        return false;
+    }
+    let (internal, sd) = walkman::live_serials(&player.internal_drive, &player.sd_drive);
+    !player.matches(&internal, &sd)
+}
+
 impl LikesConfig {
     /// What the player's folders are checked against before a write.
     fn guard(&self) -> Guard {
@@ -341,10 +359,7 @@ impl LikesConfig {
     /// For the active player of a running app: only that knows a Walkman on
     /// Wi-Fi, as the way to it is not saved.
     pub fn for_player(config: &AppConfig) -> Self {
-        match config.settings.wifi_route() {
-            Some(_) => Self::of(&config.settings),
-            None => Self::load(),
-        }
+        Self::of(&config.settings)
     }
 
     fn of(settings: &walkman::SyncSettings) -> Self {
@@ -406,11 +421,15 @@ impl LikesConfig {
             config.dest = if to_sd { "sd" } else { "internal" }.into();
             return config;
         }
+        let (internal, sd) = match has_anothers_folders(settings) {
+            true => Default::default(),
+            false => (settings.internal_drive(), settings.sd_drive()),
+        };
         if config.internal_root.is_empty() {
-            config.internal_root = volume::volume_root(&settings.internal_drive());
+            config.internal_root = volume::volume_root(&internal);
         }
         if config.sd_root.is_empty() {
-            config.sd_root = volume::volume_root(&settings.sd_drive());
+            config.sd_root = volume::volume_root(&sd);
         }
         credentials::import_first_run(&config.internal_root, &config.sd_root);
         config
@@ -1616,6 +1635,9 @@ pub struct SourceView {
     /// The lists of likes that were read over Wi-Fi, by their volume. One that is
     /// another by the time of writing was changed on the Walkman meanwhile.
     pub lists: BTreeMap<String, String>,
+    /// The list was the one last written (`State::stock_playlist_paths`), so the
+    /// snapshot was taken for what is on it.
+    pub matched_last_write: bool,
 }
 
 impl SourceView {
@@ -1810,6 +1832,7 @@ pub fn gather(
                 view.files = Some(no_longer_liked(config, &vols, index, state, &read.tracks));
                 view.tracks = read.tracks;
                 view.lists = read.lists;
+                view.matched_last_write = read.matched_last_write;
                 view.note = if read.unknown_folder {
                     "Liked Songs.m3u has unknown folders — additive only".into()
                 } else if read.matched_last_write {
@@ -2199,6 +2222,7 @@ pub fn apply_plan(
     }
     // what a stock Walkman's list has on it now, when this wrote or removed it
     let mut on_list: Option<BTreeMap<String, TrackMeta>> = None;
+    let mut written = Vec::new();
     for (position, (volume, on)) in vols.iter().zip(&targets).enumerate() {
         if config.device_import && position == 0 {
             if volume.import_is_foreign() {
@@ -2245,7 +2269,8 @@ pub fn apply_plan(
                     match write_device_playlist(on, volume, &rel_paths) {
                         Ok(paths) if volume.stock => {
                             let key = stock_playlist_key(&config.memory(), &volume.label);
-                            state.stock_playlist_paths.insert(key, paths);
+                            state.stock_playlist_paths.insert(key.clone(), paths);
+                            written.push(key);
                             on_list = Some(plan.listed_from(&rel_paths));
                         }
                         Ok(_) => {}
@@ -2259,6 +2284,10 @@ pub fn apply_plan(
             } else if is_dest && rel_paths.is_empty() {
                 if remove_playlist(on, volume, dry_run) {
                     on_list = Some(BTreeMap::new());
+                    if !dry_run {
+                        let key = stock_playlist_key(&config.memory(), &volume.label);
+                        state.stock_playlist_paths.remove(&key);
+                    }
                     result.log("Device: removed empty Liked Songs playlist");
                 }
             } else if !is_dest && remove_playlist(on, volume, dry_run) {
@@ -2308,6 +2337,16 @@ pub fn apply_plan(
         state.last_sync = clock::now().as_secs_f64();
         if lb_view.available {
             state.set_snapshot("listenbrainz", lb_now);
+        }
+        // The snapshot is of a list that differs from the last one written here.
+        // If that one is put back, it must be read, not taken for the snapshot.
+        if device_available && !plan.views["device"].matched_last_write {
+            for volume in &vols {
+                let key = stock_playlist_key(&config.memory(), &volume.label);
+                if !written.contains(&key) {
+                    state.stock_playlist_paths.remove(&key);
+                }
+            }
         }
         if device_available || on_list.is_some() {
             let keys = if config.device_import {
@@ -2472,7 +2511,9 @@ impl Session {
     /// Goes on with the player as it is reached now: a Walkman that was on Wi-Fi
     /// may be plugged in meanwhile, or the other way round.
     pub fn follow(&mut self, config: &AppConfig) {
-        if !self.config.is_over_wifi() && config.settings.wifi_route().is_none() {
+        let player = config.settings.active_profile();
+        let paired = player.is_some_and(|p| !p.wifi_serial.is_empty());
+        if !self.config.is_over_wifi() && !paired {
             return;
         }
         let now = LikesConfig::for_player(config);
