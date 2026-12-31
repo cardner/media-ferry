@@ -202,7 +202,7 @@ From then on it is found by itself when it is not plugged in, also at a new addr
 - **If the Wi-Fi drops,** a sync waits up to two minutes and goes on where it was. If it takes longer, the sync stops and says so; preview and sync again for the rest.
 - **An approval lasts 30 days.** Then Media Ferry asks for a new one.
 - **To end it,** press `d`, choose the Walkman and press `f`, or use Settings ▸ Player ▸ **Forget it on Wi-Fi**. This withdraws the approval on the Walkman and removes it here. If the Walkman does not answer, withdraw it on its web page. A Walkman that was also plugged in before keeps its chosen music and settings here; for one that never was, they are forgotten too.
-- After a sync the Walkman looks for the new songs. If its library shows far fewer than are on it, Media Ferry says so. The files are there all the same.
+- After a sync the Walkman looks for the new songs. Just after it was unplugged it is still busy with a scan of its own; Media Ferry waits for that first, for up to 15 minutes. If its library shows far fewer than are on it, Media Ferry says so. The files are there all the same.
 
 ### Android Walkman (ZX500 / A100, WM1AM2, A300 / ZX700)
 

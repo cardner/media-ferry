@@ -417,6 +417,8 @@ fn what_the_player_shows_after_it_is_said() {
         (Fault::None, None),
         (Fault::LateLook, None),
         (Fault::OldLook, None),
+        (Fault::LongLook, None),
+        (Fault::EndlessLook, Some("start a library scan on it")),
         (Fault::NoLook, Some("did not look for the new songs")),
         (Fault::HalfShown, Some("shows 2 of the 4 songs")),
     ] {
@@ -426,6 +428,12 @@ fn what_the_player_shows_after_it_is_said() {
             Some(said) => assert!(logs.contains(said), "{fault:?}: {logs}"),
             None => assert!(!logs.contains("The Walkman"), "{fault:?}: {logs}"),
         }
+        // one that had begun before does not know the new songs
+        let asked = both.walkman.asked();
+        let asked = asked.iter().any(|a| a == "POST /api/v1/library/scan");
+        let old = matches!(fault, Fault::OldLook | Fault::LongLook);
+        assert!(asked || !old, "{fault:?}: not asked to look again");
+        assert!(!logs.contains("goes on by itself"), "{fault:?}: {logs}");
     }
 }
 
