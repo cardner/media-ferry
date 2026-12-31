@@ -21,7 +21,11 @@ pub(super) const SAVE_EVERY: usize = 10;
 /// How often the player is asked how its look for new songs is doing, and for
 /// how long. A look at 25,000 songs takes minutes, and goes on without the app.
 const POLL: Duration = Duration::from_millis(if cfg!(test) { 2 } else { 2000 });
-const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 180 });
+const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 180 });
+/// How long a look may take that began before the session ended, as it does when
+/// the player was just unplugged. The new songs need another one after it, which
+/// it only starts when asked then: giving up sooner leaves them out.
+const PATIENCE_BEFORE: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 900 });
 /// It refuses to look during another look, and at times for no reason it gives.
 const TIMES_ASKED: u32 = 5;
 /// A look starts a moment after it was asked for.
@@ -108,7 +112,7 @@ fn session(
 /// Waits until the player has looked for the new songs, or until that takes too
 /// long. Gives what the user should know of it.
 fn wait_for_songs(on: &Target, looking: bool, progress: ProgressFn) -> Option<String> {
-    let began = Instant::now();
+    let mut began = Instant::now();
     let (mut looking, mut asked, mut idle) = (looking, 0, 0);
     let look = loop {
         let look = match player::look(on) {
@@ -119,15 +123,21 @@ fn wait_for_songs(on: &Target, looking: bool, progress: ProgressFn) -> Option<St
             ))
             }
         };
-        let shown = "The Walkman looks for the new songs";
+        let shown = match look.running && !looking {
+            true => "The Walkman ends an earlier scan, then looks for the new songs",
+            false => "The Walkman looks for the new songs",
+        };
         match look.running {
             true => progress(shown, look.done, look.total),
             false => progress(shown, 0, 0),
         }
-        if began.elapsed() >= PATIENCE {
+        if looking && began.elapsed() >= PATIENCE {
             return Some(
                 "The Walkman is still looking for the new songs. That goes on by itself.".into(),
             );
+        }
+        if !looking && began.elapsed() >= PATIENCE_BEFORE {
+            return Some("The files are on the Walkman, but it is still busy with an earlier scan, which may miss the new songs. When that is done, start a library scan on it.".into());
         }
         if look.running {
             idle = IDLE;
@@ -142,6 +152,7 @@ fn wait_for_songs(on: &Target, looking: bool, progress: ProgressFn) -> Option<St
             // one that ran before now may have passed them already
             (asked, idle) = (asked + 1, 0);
             looking = player::ask_to_look(on).is_ok();
+            began = Instant::now();
         }
         std::thread::sleep(POLL);
     };

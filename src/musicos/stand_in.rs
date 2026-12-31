@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -116,6 +117,10 @@ pub enum Fault {
     LateLook,
     /// It was looking already when the session ended.
     OldLook,
+    /// The same, and that look takes longer than the app waits for its own.
+    LongLook,
+    /// The same, and it goes on for good.
+    EndlessLook,
     /// Its library shows half of the songs.
     HalfShown,
 }
@@ -167,6 +172,8 @@ struct World {
     trashed: Vec<(String, u64)>,
     /// How often it still says that it looks for songs.
     looking: u32,
+    /// When a look ends that began before the session did.
+    old_look: Option<Instant>,
     asked_to_look: u32,
     /// The songs its library shows.
     shown: usize,
@@ -382,6 +389,7 @@ impl StandIn {
             changes: 0,
             trashed: vec![],
             looking: 0,
+            old_look: None,
             asked_to_look: 0,
             shown: 0,
         }));
@@ -801,7 +809,8 @@ fn reply(
             ok(200, json!({ "from": from, "to": to }))
         }
         "GET /api/v1/jobs/library-scan" => {
-            let running = w.looking > 0;
+            let old = w.old_look.is_some_and(|ends| Instant::now() < ends);
+            let running = old || w.looking > 0;
             w.looking = w.looking.saturating_sub(1);
             let status = if running { "running" } else { "idle" };
             ok(
@@ -826,7 +835,8 @@ fn reply(
                 return no_session();
             }
             let (_, changed) = w.session.take().unwrap();
-            let started = !matches!(w.fault, Fault::NoLook | Fault::LateLook | Fault::OldLook);
+            let started = !matches!(w.fault, Fault::NoLook | Fault::LateLook | Fault::OldLook)
+                && w.old_look.is_none();
             if started {
                 w.look();
             }
@@ -1022,6 +1032,14 @@ fn serve(stream: TcpStream, world: &Mutex<World>, home: usize) {
         // one that runs when the session is opened
         if world.fault == Fault::OldLook && asked.ends_with("/begin") {
             world.looking = 1000;
+        }
+        if asked.ends_with("/begin") {
+            let lasts = match world.fault {
+                Fault::LongLook => Some(1500),
+                Fault::EndlessLook => Some(600_000),
+                _ => None,
+            };
+            world.old_look = lasts.map(|ms| Instant::now() + Duration::from_millis(ms));
         }
         if world.fault == Fault::OldLook && asked.ends_with("/commit") {
             world.looking = 3;
