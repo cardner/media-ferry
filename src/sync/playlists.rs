@@ -271,13 +271,55 @@ mod tests {
     }
 
     #[test]
+    fn stock_removes_library_playlists_no_longer_chosen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("MUSIC");
+        fs::create_dir_all(&dest).unwrap();
+        let config = test_config(&dest.to_string_lossy(), PlayerKind::Stock);
+        let plan_of = |names: &[&str], read: bool| {
+            let track = || vec!["A/B/1.flac".to_string()];
+            LibraryPlan {
+                library_playlists_read: read,
+                playlist: names.iter().map(|n| (n.to_string(), track())).collect(),
+                ..LibraryPlan::default()
+            }
+        };
+        let there = |name: &str| dest.join(name).is_file();
+        // the user's own playlist, never written by this app
+        fs::write(dest.join("Mine.m3u"), "#EXTM3U\nA/B/2.flac\n").unwrap();
+
+        write_playlist_files(&config, &plan_of(&["Mix.m3u8", "Gym.m3u8"], true));
+        assert!(there("Mix.m3u") && there("Gym.m3u"));
+
+        // the playlist folder unreachable: nothing is removed
+        let logs = write_playlist_files(&config, &plan_of(&[], false));
+        assert!(there("Mix.m3u") && there("Gym.m3u"), "{logs:?}");
+        assert!(logs.join("\n").contains("not reachable"), "{logs:?}");
+
+        // they still count as this app's: one that is left out goes after that
+        write_playlist_files(&config, &plan_of(&["Mix.m3u8"], true));
+        assert!(there("Mix.m3u") && !there("Gym.m3u"));
+
+        // the last one too, when the folder was read
+        write_playlist_files(&config, &plan_of(&[], true));
+        assert!(!there("Mix.m3u"));
+        assert!(
+            there("Mine.m3u"),
+            "a playlist this app did not write is kept"
+        );
+    }
+
+    #[test]
     fn stock_playlist_is_relative_m3u_without_cinder_copy() {
         let tmp = tempfile::tempdir().unwrap();
         let dest = tmp.path().join("MUSIC");
         fs::create_dir_all(&dest).unwrap();
         fs::write(dest.join("Mix.m3u8"), "old").unwrap();
         let dest_s = dest.to_string_lossy().into_owned();
-        let mut plan = LibraryPlan::default();
+        let mut plan = LibraryPlan {
+            library_playlists_read: true,
+            ..LibraryPlan::default()
+        };
         plan.playlist
             .insert("Mix.m3u8".into(), vec!["Artist/Album/01.flac".into()]);
         plan.playlist_drive

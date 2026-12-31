@@ -198,7 +198,7 @@ impl Trial {
         assert!(plan.remote_playlists.iter().flatten().next().is_none());
         if let Some(device) = playlists::stock_device(&self.config) {
             // as the sync does it, by cable
-            let sources = vec![playlists::synced_library_source(plan)];
+            let sources = playlists::synced_library_source(plan).into_iter().collect();
             let lists = playlists::plan_device(&device, sources);
             assert!(lists.remove.is_empty(), "PLAYLISTS GO: {:?}", lists.remove);
             assert!(lists.write.is_empty(), "it would write playlists");

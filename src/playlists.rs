@@ -1638,8 +1638,12 @@ pub fn stock_device(config: &AppConfig) -> Option<Device> {
 }
 
 /// The library playlists as the sync planned them: only tracks being
-/// synced, as paths under the music folder.
-pub fn synced_library_source(plan: &LibraryPlan) -> Source {
+/// synced, as paths under the music folder. None when their folder could not be
+/// read, so the ones on the Walkman are kept.
+pub fn synced_library_source(plan: &LibraryPlan) -> Option<Source> {
+    if !plan.library_playlists_read {
+        return None;
+    }
     let playlists = plan
         .playlist
         .iter()
@@ -1649,10 +1653,10 @@ pub fn synced_library_source(plan: &LibraryPlan) -> Source {
             ..SourcePlaylist::default()
         })
         .collect();
-    Source {
+    Some(Source {
         origin: Origin::Library,
         playlists,
-    }
+    })
 }
 
 /// Sync on a stock Walkman, after the copy: the library playlists by the
@@ -1679,7 +1683,9 @@ pub fn stock_sync_step(
         // what cannot be saved is somebody else's file, which stays
         let _ = write_state(&dev.root, &owned);
     }
-    let mut sources = vec![synced_library_source(plan)];
+    let library = synced_library_source(plan);
+    let unread = library.is_none();
+    let mut sources: Vec<Source> = library.into_iter().collect();
     // Navidrome playlists chosen for this Walkman (from the cache): a source
     // read every sync, so one no longer chosen is removed
     if let Some(remote) = &plan.remote_playlists {
@@ -1705,6 +1711,12 @@ pub fn stock_sync_step(
             plan.write.len() - written
         )),
         Err(e) => logs.push(format!("  {e}")),
+    }
+    if unread && plan.owned.values().any(|o| *o == Origin::Library) {
+        logs.push(
+            "  playlist folder empty or not reachable; library playlists on the Walkman kept"
+                .to_string(),
+        );
     }
     if let Some(path) = beside {
         let owned = read_state(&dev.root);
