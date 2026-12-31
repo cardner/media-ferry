@@ -225,7 +225,7 @@ impl Trial {
     /// Changes the list as somebody else would.
     fn edit(&self, songs: &[&str]) {
         let on = self.config.checked_target().unwrap();
-        player::begin(&on).unwrap();
+        player::begin(&on, None).unwrap();
         let written = on.write_text(&storage::join(&self.card, &[LIST]), &body(songs));
         player::finish(&on);
         written.unwrap();
@@ -286,7 +286,7 @@ impl Trial {
         assert_eq!(ours, songs, "not as approved");
         let record = self.record();
         let on = self.config.checked_target().unwrap();
-        player::begin(&on).unwrap();
+        player::begin(&on, None).unwrap();
         let mut manifest = Manifest::load(&self.card);
         let mut done = Ok(());
         for rel in [SMALL, LARGE] {

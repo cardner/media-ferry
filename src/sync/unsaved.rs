@@ -18,6 +18,7 @@ pub fn forget_unsaved(serial: &str) {
     for storage in [Storage::Sd, Storage::Internal] {
         Unsaved::of(&player::address(serial, storage)).saved();
     }
+    player::forget_left(serial);
 }
 
 /// The kept lines of one storage; of none for a player that is a drive.

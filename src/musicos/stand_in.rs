@@ -167,6 +167,10 @@ struct World {
     /// The open sync session, and the changes made in it.
     session: Option<(String, u32)>,
     sessions: u32,
+    /// What was said when each session was opened.
+    begun: Vec<Value>,
+    /// The sizes of the files that were uploaded in a session.
+    counted: Vec<u64>,
     /// Uploads, moves and removals that were done.
     changes: u32,
     trashed: Vec<(String, u64)>,
@@ -386,6 +390,8 @@ impl StandIn {
             asked: vec![],
             session: None,
             sessions: 0,
+            begun: vec![],
+            counted: vec![],
             changes: 0,
             trashed: vec![],
             looking: 0,
@@ -500,6 +506,17 @@ impl StandIn {
 
     pub fn wished(&self) -> Value {
         self.world.lock().unwrap().wished.clone()
+    }
+
+    /// What was said when each session was opened.
+    pub fn begun(&self) -> Vec<Value> {
+        self.world.lock().unwrap().begun.clone()
+    }
+
+    /// How many files the player counted in its sessions, and their bytes.
+    pub fn counted(&self) -> (u64, u64) {
+        let world = self.world.lock().unwrap();
+        (world.counted.len() as u64, world.counted.iter().sum())
     }
 
     pub fn saw_token(&self) -> bool {
@@ -744,6 +761,9 @@ fn reply(
             } else {
                 data
             };
+            if session.is_some() {
+                w.counted.push(data.len() as u64);
+            }
             w.files.insert(path, data);
             w.change(session.as_deref());
             match w.fault {
@@ -766,6 +786,7 @@ fn reply(
             if w.fault == Fault::Busy || w.session.is_some() {
                 return error(409, "conflict");
             }
+            w.begun.push(asked.clone());
             w.sessions += 1;
             let id = format!("y{}", w.sessions);
             if w.fault != Fault::NoSessions {
@@ -852,8 +873,13 @@ fn reply(
             if !w.has_session(id) {
                 return no_session();
             }
-            w.session = None;
-            ok(200, json!({ "ok": true }))
+            let (_, changed) = w.session.take().unwrap();
+            let busy = matches!(w.fault, Fault::NoLook | Fault::LateLook | Fault::OldLook)
+                || w.old_look.is_some();
+            if changed > 0 && !busy {
+                w.look();
+            }
+            ok(200, json!({ "ok": true, "mutated_files": changed }))
         }
         _ if asked.starts_with(REMOVE) => {
             let (path, id) = match asked[REMOVE.len()..].split_once("?sync_id=") {

@@ -326,9 +326,24 @@ impl App {
             self.screen = self.overlay_back();
         }
         match handle.join() {
+            Ok(result) if self.stopping => self.finish_stopped(result),
             Ok(result) => self.finish_task(result),
-            Err(_) => self.toast = "background task failed".into(),
+            Err(_) => {
+                self.toast = "background task failed".into();
+                self.should_quit |= self.stopping;
+            }
         }
+    }
+
+    /// The user quit, and the sync has ended: only its log is still to be kept.
+    fn finish_stopped(&mut self, result: TaskResult) {
+        match result {
+            TaskResult::Logs { title, logs, .. } | TaskResult::LikesLogs { title, logs, .. } => {
+                let _ = crate::tasklog::save(&title, &logs);
+            }
+            _ => {}
+        }
+        self.should_quit = true;
     }
 
     /// What a task that is done leads to. The longer ones are with their screens.
@@ -660,6 +675,56 @@ mod tests {
             eta_at: Some(Instant::now()),
             ..Progress::default()
         }
+    }
+
+    /// Quitting ends a sync over Wi-Fi first, and quits at once if asked again.
+    #[test]
+    fn quitting_waits_until_a_sync_over_wifi_has_ended() {
+        use crate::musicos::player::{was_stopped, Route, Syncing};
+        use crate::tui::testing::{render, settings_app};
+        use crate::walkman::OverWifi;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let quit = |app: &mut App| {
+            app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+        };
+        let syncing_app = |serial: &str| {
+            let mut app = settings_app(crate::player::PlayerKind::Stock);
+            app.config.settings.active_profile_mut().wifi_serial = serial.into();
+            app.config.settings.over_wifi = OverWifi::Here(Route {
+                serial: serial.into(),
+                sd: Some(1),
+                internal: None,
+            });
+            app.begin(TaskKind::Sync);
+            app
+        };
+        let mut app = syncing_app("quit01");
+        let sync = Syncing::with("quit01");
+        quit(&mut app);
+        assert!(app.stopping && !app.should_quit);
+        let screen = render(&app, 100, 30);
+        assert!(screen.contains("Stopping"), "{screen}");
+        assert!(screen.contains("q quit at once"), "{screen}");
+        assert!(!was_stopped("quit01"), "nothing was left out yet");
+        drop(sync);
+        app.task = Some(thread::spawn(|| {
+            TaskResult::Setting(SettingResult::OldCopyArchived(Ok(())))
+        }));
+        while !app.should_quit {
+            app.poll_task();
+        }
+
+        let mut app = syncing_app("quit02");
+        let _sync = Syncing::with("quit02");
+        quit(&mut app);
+        quit(&mut app);
+        assert!(app.should_quit, "the user does not want to wait");
+
+        // while it still reads, nothing is open on the player
+        let mut app = syncing_app("quit03");
+        quit(&mut app);
+        assert!(app.should_quit);
     }
 
     #[test]

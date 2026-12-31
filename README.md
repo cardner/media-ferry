@@ -200,6 +200,7 @@ From then on it is found by itself when it is not plugged in, also at a new addr
 
 - **Songs a sync removes go to the Walkman's trash** and take space there until you empty it on the Walkman's web page. Media Ferry never empties it.
 - **If the Wi-Fi drops,** a sync waits up to two minutes and goes on where it was. If it takes longer, the sync stops and says so; preview and sync again for the rest.
+- **To stop a sync,** press `q`. Media Ferry leaves out the rest, tells the Walkman that the sync is over, and then quits; press `q` again to quit at once. If the app was closed in another way, it ends that sync the next time it finds the Walkman. What was done stays; preview and sync again for the rest.
 - **An approval lasts 30 days.** Then Media Ferry asks for a new one.
 - **To end it,** press `d`, choose the Walkman and press `f`, or use Settings ▸ Player ▸ **Forget it on Wi-Fi**. This withdraws the approval on the Walkman and removes it here. If the Walkman does not answer, withdraw it on its web page. A Walkman that was also plugged in before keeps its chosen music and settings here; for one that never was, they are forgotten too.
 - After a sync the Walkman looks for the new songs. Just after it was unplugged it is still busy with a scan of its own; Media Ferry waits for that first, for up to 15 minutes. If its library shows far fewer than are on it, Media Ferry says so. The files are there all the same.
@@ -439,9 +440,9 @@ A build keeps its settings and catalog in this repo, apart from an installed cop
 
 `target/release/media-ferry --install-shortcut` adds Media Ferry Dev icons for your build to the Desktop, and to the Start Menu or `~/Applications`. On Windows they open in Windows Terminal when `wt.exe` is on PATH, otherwise in a plain console.
 
-To release, set the version in `Cargo.toml` and push a matching tag (`v0.5.0`). [`release.yml`](.github/workflows/release.yml) builds both systems, tests the installers and leaves a draft release to publish by hand.
+To release, set the version in `Cargo.toml` and push a matching tag (`v0.5.1`). [`release.yml`](.github/workflows/release.yml) builds both systems, tests the installers and leaves a draft release to publish by hand.
 
-Then run `scripts/sign-release.sh v0.5.0` on your own computer, and publish the draft. It checks that GitHub built the files from that tag, then signs their checksums with a key kept in 1Password. Installed copies only accept an update signed by a key in [`src/release-keys.pub`](src/release-keys.pub), and a tag without both keys there does not build.
+Then run `scripts/sign-release.sh v0.5.1` on your own computer, and publish the draft. It checks that GitHub built the files from that tag, then signs their checksums with a key kept in 1Password. Installed copies only accept an update signed by a key in [`src/release-keys.pub`](src/release-keys.pub), and a tag without both keys there does not build.
 
 ```
 cargo test

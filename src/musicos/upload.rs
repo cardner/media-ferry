@@ -8,6 +8,7 @@ use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -49,7 +50,7 @@ pub struct Failed {
 
 /// An upload that was cut off. The player waits 10 minutes for the rest, and in
 /// that time takes no other file of that name, and only two uploads in all.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unfinished {
     /// Its address on the player.
     upload: String,
@@ -59,6 +60,14 @@ pub struct Unfinished {
     piece: usize,
     /// The player was told to put the file in place, and gave no answer.
     told: bool,
+}
+
+/// How an upload comes along.
+pub enum Step<'a> {
+    /// The player waits for the file now, or for the rest of it.
+    Begun(&'a Unfinished),
+    /// The player has this many bytes.
+    Has(u64),
 }
 
 impl Unfinished {
@@ -97,8 +106,8 @@ impl From<Trouble> for Failed {
     }
 }
 
-/// Sends the file `from`, and gives its size. `go_on` hears how many bytes the
-/// player has, and says whether to go on; if not, nothing is left on the player.
+/// Sends the file `from`, and gives its size. `go_on` hears how it comes along,
+/// and says whether to go on; if not, nothing is left on the player.
 /// With what was `left` of an upload to this place it goes on from there, if it
 /// is the same file.
 pub fn send(
@@ -106,7 +115,7 @@ pub fn send(
     from: &Path,
     to: Place,
     left: Option<Box<Unfinished>>,
-    go_on: &mut dyn FnMut(u64) -> bool,
+    go_on: &mut dyn FnMut(Step) -> bool,
 ) -> std::result::Result<u64, Failed> {
     let unread = |e: std::io::Error| {
         Trouble::new(Kind::Other, format!("cannot read {}: {e}", from.display()))
@@ -121,10 +130,11 @@ pub fn send_text(
     body: &str,
     to: Place,
     left: Option<Box<Unfinished>>,
+    go_on: &mut dyn FnMut(Step) -> bool,
 ) -> std::result::Result<u64, Failed> {
     let unread = |e: std::io::Error| Trouble::new(Kind::Other, e.to_string());
     let mut body = Cursor::new(body.as_bytes());
-    send_from(player, &mut body, to, left, &mut |_| true, &unread)
+    send_from(player, &mut body, to, left, go_on, &unread)
 }
 
 fn send_from(
@@ -132,7 +142,7 @@ fn send_from(
     mut file: &mut dyn Source,
     to: Place,
     left: Option<Box<Unfinished>>,
-    go_on: &mut dyn FnMut(u64) -> bool,
+    go_on: &mut dyn FnMut(Step) -> bool,
     unread: &dyn Fn(std::io::Error) -> Trouble,
 ) -> std::result::Result<u64, Failed> {
     let path = to.storage.path(to.rel)?;
@@ -180,7 +190,11 @@ fn send_from(
             },
         };
         file.seek(SeekFrom::Start(at)).map_err(unread)?;
-        if let Err(why) = pieces(player, &upload, file, at, go_on, unread) {
+        let sent = match go_on(Step::Begun(&upload)) {
+            true => pieces(player, &upload, file, at, go_on, unread),
+            false => Err(stopped()),
+        };
+        if let Err(why) = sent {
             // one that does not answer cannot be told, and may be back in time
             if why.kind == Kind::NotFound && !again {
                 again = true;
@@ -236,6 +250,10 @@ fn send_from(
             })
         }
     }
+}
+
+fn stopped() -> Trouble {
+    Trouble::new(Kind::Stopped, "you stopped it")
 }
 
 /// Announces a file. `None`: the player has this very one.
@@ -301,7 +319,7 @@ fn pieces(
     to: &Unfinished,
     mut file: &mut dyn Source,
     mut at: u64,
-    go_on: &mut dyn FnMut(u64) -> bool,
+    go_on: &mut dyn FnMut(Step) -> bool,
     unread: &dyn Fn(std::io::Error) -> Trouble,
 ) -> Result<()> {
     let (upload, size, piece) = (to.upload.as_str(), to.size, to.piece);
@@ -331,8 +349,8 @@ fn pieces(
                 format!("sent {at} bytes, and the Walkman has {}", said["offset"]),
             ));
         }
-        if !go_on(at) {
-            return Err(Trouble::new(Kind::Other, "stopped"));
+        if !go_on(Step::Has(at)) {
+            return Err(stopped());
         }
     }
     Ok(())
@@ -386,8 +404,10 @@ mod tests {
             song.path(),
             place(false),
             None,
-            &mut |at| {
-                heard.push(at);
+            &mut |step| {
+                if let Step::Has(at) = step {
+                    heard.push(at);
+                }
                 true
             },
         )
@@ -470,7 +490,14 @@ mod tests {
     #[test]
     fn a_text_arrives_too() {
         let player = StandIn::new(Fault::None);
-        send_text(&player.client(), "Zo\u{eb}\n", place(true), None).unwrap();
+        send_text(
+            &player.client(),
+            "Zo\u{eb}\n",
+            place(true),
+            None,
+            &mut |_| true,
+        )
+        .unwrap();
         assert_eq!(there(&player), Some("Zo\u{eb}\n".into()));
     }
 

@@ -19,6 +19,7 @@ use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use ratatui::{Frame, Terminal};
 
+use crate::musicos::player;
 use crate::settings;
 use crate::sync::{self, AppConfig, ScanReport};
 use crate::ui::{theme, widgets};
@@ -137,6 +138,8 @@ struct App {
     progress: Arc<Mutex<Progress>>,
     busy: bool,
     should_quit: bool,
+    /// It quits once the sync with a Walkman on Wi-Fi has ended.
+    stopping: bool,
     task: Option<JoinHandle<TaskResult>>,
     scrobble_note: String,
     scrobble_pending: usize,
@@ -195,6 +198,7 @@ impl App {
             progress: Arc::new(Mutex::new(Progress::default())),
             busy: false,
             should_quit: false,
+            stopping: false,
             task: None,
             scrobble_note: "open Scrobbles (6) or rescan".into(),
             scrobble_pending: 0,
@@ -305,6 +309,17 @@ impl App {
         self.report = report;
     }
 
+    /// Quits, but first ends a sync over Wi-Fi: else the Walkman would wait for
+    /// the rest of it. The second time it quits at once.
+    fn quit(&mut self) {
+        let route = self.config.settings.wifi_route().filter(|_| self.busy);
+        if !self.stopping && route.is_some_and(|r| player::stop(&r.serial)) {
+            self.stopping = true;
+            return;
+        }
+        self.should_quit = true;
+    }
+
     fn handle_key(&mut self, key: KeyEvent) {
         if self.busy || self.screen == Screen::Loading {
             if matches!(key.code, KeyCode::Char('q') | KeyCode::Esc) {
@@ -313,7 +328,7 @@ impl App {
                     self.updates.cancel.store(true, Ordering::Relaxed);
                     return;
                 }
-                self.should_quit = true;
+                self.quit();
             }
             return;
         }
@@ -509,7 +524,7 @@ pub fn run() -> Result<Next> {
                 let quit = key.modifiers.contains(KeyModifiers::CONTROL)
                     && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C'));
                 if quit {
-                    app.should_quit = true;
+                    app.quit();
                 } else if key.kind != KeyEventKind::Release {
                     app.handle_key(key);
                 }
