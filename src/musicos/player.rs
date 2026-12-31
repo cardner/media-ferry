@@ -32,6 +32,7 @@ mod left;
 mod stop;
 mod write;
 
+pub use super::change::Totals;
 pub use left::forget_left;
 #[cfg(test)]
 pub use left::{crash, held_elsewhere};

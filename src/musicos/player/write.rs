@@ -24,7 +24,7 @@ use super::left::{self, LeftOpen};
 use super::{
     client, keep_rooms, known, parts, record, same_on_card, stop, walked, with, Read, FRESH,
 };
-use crate::musicos::change::{self, Look};
+use crate::musicos::change::{self, Look, Totals};
 use crate::musicos::client::{Client, Kind, Result, Storage, Trouble};
 use crate::musicos::listing::Listed;
 use crate::musicos::names;
@@ -162,14 +162,15 @@ pub fn is_lost(e: &io::Error) -> bool {
     trouble.is_some_and(|t| change::ends_all(t.kind))
 }
 
-/// Opens a session, if the storage is still as it was listed.
-pub fn begin(on: &Target) -> io::Result<()> {
+/// Opens a session, if the storage is still as it was listed. The player shows
+/// how much of the `totals` it has, if they are known.
+pub fn begin(on: &Target, totals: Option<Totals>) -> io::Result<()> {
     let (serial, storage, _) = place(on.folder())?;
     stop::check(serial).map_err(io::Error::other)?;
     left::take(serial, true);
     let opened = patiently(serial, storage, &mut |c| {
         close_left(c, serial, true)?;
-        open(c, serial, storage)
+        open(c, serial, storage, totals)
     });
     let id = opened.map_err(|t| {
         left::release(serial);
@@ -187,7 +188,7 @@ pub fn begin(on: &Target) -> io::Result<()> {
     Ok(())
 }
 
-fn open(client: &Client, serial: &str, storage: Storage) -> Result<String> {
+fn open(client: &Client, serial: &str, storage: Storage, totals: Option<Totals>) -> Result<String> {
     is_same(client, serial, storage)?;
     let maybe_ours = |now: Option<bool>| {
         let mut known = known();
@@ -195,13 +196,13 @@ fn open(client: &Client, serial: &str, storage: Storage) -> Result<String> {
         left.maybe = now.unwrap_or(left.maybe);
         left.maybe
     };
-    let mut begun = change::begin(client, storage);
+    let mut begun = change::begin(client, storage, totals);
     if begun.as_ref().is_err_and(|t| t.kind == Kind::Conflict) && maybe_ours(None) {
         // it is the one whose answer was lost, if the player lets this app end it
         if let Some(id) = change::ours(client)? {
             match change::cancel(client, &id) {
                 Err(t) if t.kind == Kind::Away => return Err(t),
-                Ok(()) | Err(_) => begun = change::begin(client, storage),
+                Ok(()) | Err(_) => begun = change::begin(client, storage, totals),
             }
         }
     }
@@ -313,7 +314,12 @@ fn end(serial: &str, storage: Storage) -> Finished {
         (Some(id), true) => patiently(serial, storage, &mut |client| {
             // one that runs already may have passed the new songs
             let old = change::look(client).is_ok_and(|l| l.running);
-            Ok(change::commit(client, id)? && !old)
+            // a commit would be shown as a sync that is finished
+            let looks = match stop::was_stopped(serial) {
+                true => change::cancel(client, id).map(|()| true)?,
+                false => change::commit(client, id)?,
+            };
+            Ok(looks && !old)
         }),
     };
     if let (Some(id), Err(t)) = (session.id, &ended) {
@@ -413,7 +419,8 @@ fn change_once<T>(
         Some(Some(id)) => Some(id),
         Some(None) => {
             // refused now, it would be for every file after this one
-            let id = open(&client, serial, storage).map_err(|t| match is_away(t.kind) {
+            // it counts from nothing again, and what is left is not known here
+            let id = open(&client, serial, storage, None).map_err(|t| match is_away(t.kind) {
                 true => t,
                 false => Trouble::new(Kind::Gone, t.text),
             })?;
@@ -947,7 +954,7 @@ mod tests {
             &format!("/sd/{MANIFEST_NAME}"),
             b"head\nB/1.flac\t4\t0\t4\n",
         );
-        let why = begin(&on).unwrap_err().to_string();
+        let why = begin(&on, None).unwrap_err().to_string();
         assert!(why.contains("look again"), "{why}");
         assert!(!player.session_open() && player.changed_nothing());
     }
@@ -955,7 +962,7 @@ mod tests {
     #[test]
     fn another_player_at_its_address_gets_nothing() {
         let (player, on) = listed(Fault::None, &["A/1.flac"]);
-        begin(&on).unwrap();
+        begin(&on, None).unwrap();
         player.becomes("other2");
         assert!(is_lost(&on.remove(&at(&on, "A/1.flac")).unwrap_err()));
         let asked = player.asked().len();

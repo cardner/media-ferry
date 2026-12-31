@@ -1902,8 +1902,12 @@ fn a_sync_that_the_user_ends_leaves_nothing_open() {
     assert_eq!(record.matches("Large").count(), 1, "{record}");
     assert!(!record.contains("Gone"), "{record}");
     // and it was told to look for the songs
+    assert!(logs.contains("looks for the new songs by itself"), "{logs}");
+    // but not that the sync is finished
     let asked = both.walkman.asked();
-    assert!(asked.iter().any(|a| a.ends_with("/commit")), "{asked:?}");
+    let cancels = "DELETE /api/v1/sync/";
+    assert!(asked.iter().any(|a| a.starts_with(cancels)), "{asked:?}");
+    assert!(!asked.iter().any(|a| a.ends_with("/commit")), "{asked:?}");
     assert!(!player::stop(&serial), "it has ended");
 
     let logs = synced(&mut both.wifi);
@@ -1971,4 +1975,33 @@ fn a_sync_of_another_copy_of_the_app_goes_on() {
     assert!(both.wifi.settings.wifi_route().is_some());
     assert!(both.walkman.session_open());
     drop(other);
+}
+
+/// The player shows how far a sync is by what it was told at the start.
+#[test]
+fn the_player_is_told_how_much_will_come() {
+    let mut both = with_large_songs(Fault::None);
+    // enough for the record to be saved in between
+    for n in 0..25 {
+        both.song(&format!("Many/Album/{n}.flac"), 1000 + n);
+    }
+    // one is only given another name
+    both.song("Moved/Album/1.flac", 5000);
+    both.walkman.put("/sd/Old/Name/1.flac", &[3; 5000]);
+    synced(&mut both.wifi);
+    let begun = both.walkman.begun();
+    assert_eq!(begun.len(), 1);
+    let (files, bytes) = both.walkman.counted();
+    assert_eq!(begun[0]["total_files"], files, "{:?}", begun[0]);
+    let said = begun[0]["total_bytes"].as_u64().unwrap();
+    assert!(said.abs_diff(bytes) * 100 < bytes, "{said} for {bytes}");
+
+    // a cleanup sends nothing but the record
+    both.walkman.put("/sd/Extra/1.flac", b"song");
+    let report = confirmed::scan(&mut both.wifi, &mut |_, _, _| {});
+    cleanup_stale(&both.wifi, &report, false, &mut |_, _, _| {});
+    let begun = both.walkman.begun();
+    assert_eq!(begun.len(), 2);
+    let said = begun[1].as_object().unwrap();
+    assert!(!said.keys().any(|k| k.starts_with("total")), "{said:?}");
 }

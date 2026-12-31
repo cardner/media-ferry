@@ -11,12 +11,25 @@ use super::client::{self, answer, in_url, text, Client, Kind, Result, Storage, T
 /// Shown on the player's web page while the session is open.
 const LABEL: &str = "media-ferry";
 
+/// What a session will upload, for the player's own screen. It cannot be told
+/// later, and a close estimate is good enough.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Totals {
+    pub files: u64,
+    pub bytes: u64,
+}
+
 /// Opens a sync session: until it ends, the player does not look for new songs
 /// after each file. It has one session at a time, and ends one by itself after
 /// 5 minutes in which no change began or ended.
-pub(super) fn begin(player: &Client, storage: Storage) -> Result<String> {
+pub(super) fn begin(player: &Client, storage: Storage, totals: Option<Totals>) -> Result<String> {
     let path = "/api/v1/sync/begin";
-    let ask = json!({ "root": storage.name(), "label": LABEL });
+    let mut ask = json!({ "root": storage.name(), "label": LABEL });
+    // an older musicOS takes no notice of them
+    if let Some(totals) = totals {
+        ask["total_files"] = json!(totals.files);
+        ask["total_bytes"] = json!(totals.bytes);
+    }
     let begun = client::json(answer(path, player.request("POST", path).send_json(ask))?)?;
     text(&begun, "sync_id")
 }
@@ -41,10 +54,13 @@ pub(super) fn commit(player: &Client, id: &str) -> Result<bool> {
     Ok(started == true || started.as_u64().is_some_and(|n| n > 0))
 }
 
-/// Ends a session in which nothing was changed, without a look for new songs.
+/// Ends a session that did not get to its end, or in which nothing was changed:
+/// the player does not call it finished. It looks for new songs by itself if a
+/// file was changed.
 pub(super) fn cancel(player: &Client, id: &str) -> Result<()> {
     let path = format!("/api/v1/sync/{id}");
-    answer(&path, player.request("DELETE", &path).call())?;
+    // the look is asked for before it answers
+    answer(&path, player.slow_request("DELETE", &path).call())?;
     Ok(())
 }
 

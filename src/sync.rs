@@ -71,7 +71,7 @@ pub fn cleanup_stale(
     if dry_run {
         return cleanup_stale_files(config, &report.stale_files, true, true, progress);
     }
-    let result = wifi::in_session(config, progress, &mut |progress| {
+    let result = wifi::in_session(config, None, progress, &mut |progress| {
         cleanup_stale_files(config, &report.stale_files, false, true, progress)
     });
     refresh_dest_usage(config);
@@ -143,7 +143,8 @@ fn sync_walkman(
     progress: ProgressFn,
 ) -> SyncResult {
     let stale = &report.stale_files;
-    let result = wifi::in_session(config, progress, &mut |progress| {
+    let totals = wifi::totals(config, jobs, !stale.is_empty());
+    let result = wifi::in_session(config, totals, progress, &mut |progress| {
         let mut result = sync_files(config, report, plan, jobs, stale, Vec::new(), progress);
         if wifi::goes_on(config) {
             progress("Walkman: syncing likes", 0, 0);

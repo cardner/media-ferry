@@ -460,7 +460,7 @@ impl Trial {
     /// Changes the list as somebody else would.
     fn edit(&self, songs: &[&str]) {
         let on = self.config.checked_target().unwrap();
-        player::begin(&on).unwrap();
+        player::begin(&on, None).unwrap();
         let written = on.write_text(&self.path, &self.text(songs));
         player::finish(&on);
         written.unwrap();
