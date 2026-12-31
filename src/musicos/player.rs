@@ -16,6 +16,7 @@
 //! read ([`know_record`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fs::File;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -23,10 +24,18 @@ use std::time::{Duration, Instant};
 use super::client::{Client, Found, Kind, Result, Room, Storage, Token, Trouble};
 use super::find;
 use super::listing::{self, Listed};
+use super::upload::Unfinished;
 use crate::storage::{display_rel, fold_rel, MANIFEST_NAME};
 use crate::walkman::{DEST_INTERNAL, DEST_SD};
 
+mod left;
+mod stop;
 mod write;
+
+pub use left::forget_left;
+#[cfg(test)]
+pub use left::{crash, held_elsewhere};
+pub use stop::{goes_on, stop, was_stopped, Syncing};
 
 #[cfg(test)]
 pub(crate) use write::WAITS;
@@ -123,7 +132,13 @@ struct Known {
     /// app knows from the cable ([`compare_card`]).
     other_cards: BTreeSet<String>,
     /// What a sync that was cut off left open on a player.
-    left_open: BTreeMap<String, write::LeftOpen>,
+    left_open: BTreeMap<String, left::LeftOpen>,
+    /// The file each player waits for now.
+    sending: BTreeMap<String, Unfinished>,
+    /// The notes of what is open, held while a sync runs.
+    notes: BTreeMap<String, File>,
+    /// The players a sync runs with, and whether it is to end.
+    syncing: BTreeMap<String, stop::Stop>,
     /// The players that a sync waits for, as they went away.
     waited_for: BTreeSet<String>,
 }
@@ -133,6 +148,9 @@ static KNOWN: Mutex<Known> = Mutex::new(Known {
     away: BTreeMap::new(),
     other_cards: BTreeSet::new(),
     left_open: BTreeMap::new(),
+    sending: BTreeMap::new(),
+    notes: BTreeMap::new(),
+    syncing: BTreeMap::new(),
     waited_for: BTreeSet::new(),
 });
 
@@ -221,6 +239,8 @@ pub fn connect(
                 session: None,
             };
             known.players.insert(serial.to_string(), player);
+            drop(known);
+            write::close_from_before(serial);
             Ok((route, at))
         }
         Err(why) => {

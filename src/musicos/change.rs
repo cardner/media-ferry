@@ -134,7 +134,8 @@ pub(super) fn ends_all(kind: Kind) -> bool {
         | Kind::Forbidden
         | Kind::OtherPlayer
         | Kind::Gone
-        | Kind::Stuck => true,
+        | Kind::Stuck
+        | Kind::Stopped => true,
         Kind::NotFound
         | Kind::Conflict
         | Kind::Duplicate

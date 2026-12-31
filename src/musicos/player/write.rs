@@ -20,12 +20,15 @@ use std::time::{Duration, Instant};
 
 use unicode_normalization::is_nfc;
 
-use super::{client, keep_rooms, known, parts, record, same_on_card, walked, with, Read, FRESH};
+use super::left::{self, LeftOpen};
+use super::{
+    client, keep_rooms, known, parts, record, same_on_card, stop, walked, with, Read, FRESH,
+};
 use crate::musicos::change::{self, Look};
 use crate::musicos::client::{Client, Kind, Result, Storage, Trouble};
 use crate::musicos::listing::Listed;
 use crate::musicos::names;
-use crate::musicos::upload::{self, Failed, Place, Unfinished};
+use crate::musicos::upload::{self, Failed, Place, Step, Unfinished};
 use crate::storage::target::Target;
 use crate::storage::{display_rel, fold_rel, is_audio, MANIFEST_NAME};
 use crate::util::clock;
@@ -47,20 +50,10 @@ const RETURNS: u32 = 5;
 pub(super) struct Session {
     storage: Storage,
     /// `None` after the player ended it, until the next change.
-    id: Option<String>,
+    pub(super) id: Option<String>,
     changed: bool,
     /// Why no more changes can be made.
     lost: Option<Trouble>,
-}
-
-/// What a player still has open after a sync that was cut off. It keeps the next
-/// one out for 5 minutes, and a file of the same name for 10.
-#[derive(Debug, Default)]
-pub(super) struct LeftOpen {
-    session: Option<String>,
-    /// A session was asked for, and the answer never came.
-    maybe: bool,
-    uploads: Vec<Unfinished>,
 }
 
 /// Ends what was left open, as far as the player answers. With `resume` the last
@@ -90,6 +83,18 @@ fn close_left(client: &Client, serial: &str, resume: bool) -> Result<()> {
         true => Err(Trouble::new(Kind::Away, "the Walkman does not answer")),
         false => Ok(()),
     }
+}
+
+/// Ends what a sync left open when the app was gone before it could, so that
+/// the player does not wait for it. It looks for new songs then, if there are.
+pub(super) fn close_from_before(serial: &str) {
+    if !left::take(serial, false) {
+        return;
+    }
+    if let Ok(client) = client(serial) {
+        let _ = close_left(&client, serial, true);
+    }
+    left::release(serial);
 }
 
 /// Drops the uploads that were kept to go on with, those that `which` picks: the
@@ -160,11 +165,16 @@ pub fn is_lost(e: &io::Error) -> bool {
 /// Opens a session, if the storage is still as it was listed.
 pub fn begin(on: &Target) -> io::Result<()> {
     let (serial, storage, _) = place(on.folder())?;
-    let id = patiently(serial, storage, &mut |c| {
+    stop::check(serial).map_err(io::Error::other)?;
+    left::take(serial, true);
+    let opened = patiently(serial, storage, &mut |c| {
         close_left(c, serial, true)?;
         open(c, serial, storage)
-    })
-    .map_err(io::Error::other)?;
+    });
+    let id = opened.map_err(|t| {
+        left::release(serial);
+        io::Error::other(t)
+    })?;
     if let Some(player) = known().players.get_mut(serial) {
         player.session = Some(Session {
             storage,
@@ -173,6 +183,7 @@ pub fn begin(on: &Target) -> io::Result<()> {
             lost: None,
         });
     }
+    left::write(serial);
     Ok(())
 }
 
@@ -261,6 +272,12 @@ pub fn finish(on: &Target) -> Finished {
     let Ok((serial, storage, _)) = place(on.folder()) else {
         return Finished::Unchanged;
     };
+    let finished = end(serial, storage);
+    left::release(serial);
+    finished
+}
+
+fn end(serial: &str, storage: Storage) -> Finished {
     let session = known()
         .players
         .get_mut(serial)
@@ -334,6 +351,8 @@ fn change<T>(
     if let Some(session) = session.filter(|s| s.storage == storage) {
         match &made {
             Ok(_) => session.changed = true,
+            // the record of what was done is still to be saved
+            Err(why) if why.kind == Kind::Stopped => {}
             Err(why) if change::ends_all(why.kind) => session.lost = Some(why.clone()),
             Err(_) => {}
         }
@@ -460,6 +479,8 @@ fn come_back(serial: &str, storage: Storage) -> Result<()> {
     let began = Instant::now();
     let back = loop {
         match look_for(serial, storage) {
+            // the user waits for the end
+            Err(t) if is_away(t.kind) && stop::is_wanted(serial) => break Err(t),
             Err(t) if is_away(t.kind) && began.elapsed() < BACK => std::thread::sleep(PAUSE),
             Err(t) if is_away(t.kind) => {
                 break Err(Trouble::new(
@@ -497,6 +518,8 @@ fn keep_session(serial: &str, id: Option<String>) {
     if let Some(session) = player.and_then(|p| p.session.as_mut()) {
         session.id = id;
     }
+    drop(known);
+    left::write(serial);
 }
 
 /// A path as the player spells it, and whether a file has it. The service tells
@@ -591,10 +614,14 @@ pub fn size(path: &str) -> Option<u64> {
 /// Sends a file of this computer. `progress` hears how much the player has.
 pub fn send(from: &str, to: &str, progress: &mut dyn FnMut(u64)) -> io::Result<u64> {
     let (serial, storage, rel) = place(to)?;
+    stop::check(serial).map_err(io::Error::other)?;
     let sent = settled(serial, storage, to, rel).and_then(|(rel, there)| {
-        let mut go_on = |bytes| {
-            progress(bytes);
-            true
+        let mut go_on = |step: Step| {
+            match step {
+                Step::Begun(upload) => note_upload(serial, upload),
+                Step::Has(bytes) => progress(bytes),
+            }
+            stop::goes_on(serial)
         };
         let size = upload_to(serial, storage, &rel, there, &mut |client, place, left| {
             upload::send(client, Path::new(from), place, left, &mut go_on)
@@ -603,6 +630,12 @@ pub fn send(from: &str, to: &str, progress: &mut dyn FnMut(u64)) -> io::Result<u
         Ok(size)
     });
     sent.map_err(io::Error::other)
+}
+
+/// The app may end before the upload does.
+fn note_upload(serial: &str, upload: &Unfinished) {
+    known().sending.insert(serial.to_string(), upload.clone());
+    left::write(serial);
 }
 
 type Upload<'a> =
@@ -653,8 +686,9 @@ fn upload_to(
             }
         })
     });
+    let mut known = known();
+    known.sending.remove(serial);
     if let (Err(_), Some(left)) = (&sent, left) {
-        let mut known = known();
         let open = known.left_open.entry(serial.to_string()).or_default();
         open.uploads.push(*left);
     }
@@ -664,6 +698,9 @@ fn upload_to(
 /// Writes a text file, in place of one that is there.
 pub fn write_text(path: &str, body: &str) -> io::Result<()> {
     let (serial, storage, rel) = place(path)?;
+    if !rel.starts_with('.') {
+        stop::check(serial).map_err(io::Error::other)?;
+    }
     if rel == MANIFEST_NAME {
         if let Some(player) = known().players.get_mut(serial) {
             let read = player.read.entry(storage.name()).or_default();
@@ -673,7 +710,12 @@ pub fn write_text(path: &str, body: &str) -> io::Result<()> {
     let written = settled(serial, storage, path, rel).and_then(|(rel, _)| {
         let write = |rel: &str| {
             upload_to(serial, storage, rel, true, &mut |client, place, left| {
-                upload::send_text(client, body, place, left)
+                upload::send_text(client, body, place, left, &mut |step| {
+                    if let Step::Begun(upload) = step {
+                        note_upload(serial, upload);
+                    }
+                    true
+                })
             })
         };
         if !rel.starts_with('.') {
@@ -705,6 +747,7 @@ pub fn write_text(path: &str, body: &str) -> io::Result<()> {
 /// Moves a file to the player's trash. One that is not there is removed already.
 pub fn remove(path: &str) -> io::Result<()> {
     let (serial, storage, rel) = place(path)?;
+    stop::check(serial).map_err(io::Error::other)?;
     let removed = spelled(&walked(path), rel).and_then(|(rel, _)| {
         let removed = change(serial, storage, &mut |client, session| {
             let_go(client, serial, &|u| u.is_for(storage, &rel))?;
@@ -727,6 +770,7 @@ pub fn rename(from: &str, to: &str) -> io::Result<()> {
             "files cannot be moved between the storages over Wi-Fi",
         ));
     }
+    stop::check(serial).map_err(io::Error::other)?;
     let size = size(from).unwrap_or_default();
     let moved = (|| {
         let (new, _) = settled(serial, storage, to, new)?;

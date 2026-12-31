@@ -200,6 +200,7 @@ From then on it is found by itself when it is not plugged in, also at a new addr
 
 - **Songs a sync removes go to the Walkman's trash** and take space there until you empty it on the Walkman's web page. Media Ferry never empties it.
 - **If the Wi-Fi drops,** a sync waits up to two minutes and goes on where it was. If it takes longer, the sync stops and says so; preview and sync again for the rest.
+- **To stop a sync,** press `q`. Media Ferry leaves out the rest, tells the Walkman that the sync is over, and then quits; press `q` again to quit at once. If the app was closed in another way, it ends that sync the next time it finds the Walkman. What was done stays; preview and sync again for the rest.
 - **An approval lasts 30 days.** Then Media Ferry asks for a new one.
 - **To end it,** press `d`, choose the Walkman and press `f`, or use Settings ▸ Player ▸ **Forget it on Wi-Fi**. This withdraws the approval on the Walkman and removes it here. If the Walkman does not answer, withdraw it on its web page. A Walkman that was also plugged in before keeps its chosen music and settings here; for one that never was, they are forgotten too.
 - After a sync the Walkman looks for the new songs. Just after it was unplugged it is still busy with a scan of its own; Media Ferry waits for that first, for up to 15 minutes. If its library shows far fewer than are on it, Media Ferry says so. The files are there all the same.

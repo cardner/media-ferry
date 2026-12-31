@@ -9,6 +9,7 @@ use super::tests::test_config;
 use super::*;
 use crate::credentials::walkman_field;
 use crate::likes::{Entry, LibraryIndex, Session, State};
+use crate::musicos::player;
 use crate::musicos::stand_in::{Fault, StandIn};
 use crate::selection::Rule;
 use crate::song_key::{track_key, TrackMeta};
@@ -388,7 +389,7 @@ fn a_sync_that_was_cut_off_goes_on_the_next_time() {
         assert!(both.walkman.file("/sd/Same/Album/1.flac").is_some());
 
         both.walkman.now(Fault::None);
-        crate::musicos::player::expect(&both.walkman.serial);
+        player::expect(&both.walkman.serial);
         let logs = synced(&mut both.wifi);
         assert!(!logs.contains("Stopped"), "{logs}");
         nothing_to_do(&mut both.wifi);
@@ -738,7 +739,7 @@ fn what_a_cut_off_sync_left_open_is_closed_by_the_next() {
     cut_off(&mut both.wifi);
     assert!(both.walkman.session_open() && both.walkman.upload_open());
     both.walkman.now(Fault::None);
-    crate::musicos::player::expect(&both.walkman.serial);
+    player::expect(&both.walkman.serial);
     let logs = synced(&mut both.wifi);
     assert!(!logs.contains("failed"), "{logs}");
     assert!(!both.walkman.session_open() && !both.walkman.upload_open());
@@ -992,7 +993,7 @@ fn the_next_sync_goes_on_with_a_cut_off_song() {
     assert!(logs.contains("was not back after"), "{logs}");
     assert!(both.walkman.upload_open());
     both.walkman.now(Fault::None);
-    crate::musicos::player::expect(&both.walkman.serial);
+    player::expect(&both.walkman.serial);
     let logs = synced(&mut both.wifi);
     assert!(!logs.contains("failed"), "{logs}");
     assert_large_songs(&both);
@@ -1013,7 +1014,7 @@ fn a_cut_off_song_that_changed_is_sent_anew() {
         write(&song, &vec![4; LARGE + n]);
     }
     both.walkman.now(Fault::None);
-    crate::musicos::player::expect(&both.walkman.serial);
+    player::expect(&both.walkman.serial);
     let logs = synced(&mut both.wifi);
     assert!(!logs.contains("failed"), "{logs}");
     for n in 0..3 {
@@ -1044,26 +1045,26 @@ fn the_screen_can_tell_that_a_sync_waits() {
     let mut both = with_large_songs(Fault::LeavesInLarge);
     let serial = both.walkman.serial.clone();
     let folder = format!("musicos://{serial}/sd");
-    assert!(!crate::musicos::player::is_waited_for(&serial));
+    assert!(!player::is_waited_for(&serial));
     let sync = std::thread::spawn(move || {
         cut_off(&mut both.wifi);
         both
     });
     let mut waited = false;
     while !sync.is_finished() {
-        if crate::musicos::player::is_waited_for(&serial) {
+        if player::is_waited_for(&serial) {
             waited = true;
             // the space is asked for meanwhile, and does not end the sync
             let space = storage::disk_usage(&folder);
             // or it has ended by now
-            let waits = crate::musicos::player::is_waited_for(&serial);
+            let waits = player::is_waited_for(&serial);
             assert!(space.is_some() || !waits);
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     sync.join().unwrap();
     assert!(waited);
-    assert!(!crate::musicos::player::is_waited_for(&serial));
+    assert!(!player::is_waited_for(&serial));
 }
 
 /// Another device has its old address, and says 404 to every question.
@@ -1091,7 +1092,7 @@ fn a_session_that_could_not_be_ended_keeps_no_sync_out() {
 /// It answers again, and the app looks for it at once.
 fn again(both: &Both) {
     both.walkman.now(Fault::None);
-    crate::musicos::player::expect(&both.walkman.serial);
+    player::expect(&both.walkman.serial);
 }
 
 #[test]
@@ -1200,7 +1201,7 @@ fn a_player_that_stays_away_is_waited_for_once() {
     let mut both = with_large_songs(Fault::LeavesInLarge);
     both.list("Waits.m3u8", &["Large/Album/0.flac"]);
     cut_off(&mut both.wifi);
-    let waits = crate::musicos::player::WAITS.lock().unwrap();
+    let waits = player::WAITS.lock().unwrap();
     let ours = waits.iter().filter(|s| **s == both.walkman.serial);
     assert_eq!(ours.count(), 1);
 }
@@ -1351,7 +1352,7 @@ fn likes_are_a_playlist_that_is_read_back() {
     // one was taken off the list on the Walkman, and one song was removed
     walkman.put(LIKED, b"#EXTM3U\nWhat now\xef\x80\xa5/Album/1.flac\n");
     walkman.remove("/sd/Changed/Album/1.flac");
-    crate::musicos::player::forget(&walkman.serial);
+    player::forget(&walkman.serial);
     both.apply(&mut wifi);
     assert_eq!(both.liked_now(), ["Changed", "New", "What now?"]);
 }
@@ -1460,7 +1461,7 @@ fn another_cards_list_unlikes_nothing() {
     both.apply(&mut wifi);
     let folder = wifi.dest_drive();
     let usual = (0..9).map(|n| format!("Other/{n}.flac")).collect();
-    crate::musicos::player::compare_card(&folder, &usual);
+    player::compare_card(&folder, &usual);
     assert!(storage::has_other_card(&folder));
     both.walkman.put(LIKED, b"#EXTM3U\nSame/Album/1.flac\n");
     both.apply(&mut wifi);
@@ -1856,4 +1857,118 @@ fn a_list_with_unknown_folders_unlikes_nothing() {
     both.walkman.put(LIKED, list);
     both.apply(&mut wifi);
     assert_eq!(both.liked_now(), ["Changed", "Recorded", "Same"]);
+}
+
+/// Syncs, and calls `during` in the middle of the second large song.
+fn sync_with(both: &mut Both, during: &mut dyn FnMut()) -> confirmed::Outcome {
+    let config = &mut both.wifi;
+    let preview = confirmed::preview(config, 0, &mut |_, _, _| {});
+    let removed = preview.report.stale_files.iter();
+    let shown = removed.map(|r| storage::fold_rel(r)).collect();
+    let (mut began, mut told) = (None, false);
+    let progress = &mut |line: &str, done: u64, _: u64| {
+        if line.contains("Large/Album/1.flac") {
+            let began = *began.get_or_insert(done);
+            if done > began && !told {
+                told = true;
+                during();
+            }
+        }
+    };
+    confirmed::sync(config, &shown, None, 0, &mut |_| {}, progress)
+}
+
+#[test]
+fn a_sync_that_the_user_ends_leaves_nothing_open() {
+    let mut both = with_large_songs(Fault::None);
+    let serial = both.walkman.serial.clone();
+    assert!(!player::stop(&serial), "none runs yet");
+    let mut stop = || assert!(player::stop(&serial));
+    let confirmed::Outcome::CutOff(logs) = sync_with(&mut both, &mut stop) else {
+        panic!("it was ended");
+    };
+    let logs = logs.join("\n");
+    assert!(
+        logs.contains("Stopped, as you asked. What was done"),
+        "{logs}"
+    );
+    assert!(logs.contains("not copied: you stopped it"), "{logs}");
+    assert!(!logs.contains("could not be saved"), "{logs}");
+    assert!(!both.walkman.session_open() && !both.walkman.upload_open());
+    let song = |n| both.walkman.file(&format!("/sd/Large/Album/{n}.flac"));
+    assert!(song(0).is_some() && song(1).is_none() && song(2).is_none());
+    // the record has what was done, and only that
+    let record = both.on_player(&format!("/sd/{RECORD}"));
+    assert_eq!(record.matches("Large").count(), 1, "{record}");
+    assert!(!record.contains("Gone"), "{record}");
+    // and it was told to look for the songs
+    let asked = both.walkman.asked();
+    assert!(asked.iter().any(|a| a.ends_with("/commit")), "{asked:?}");
+    assert!(!player::stop(&serial), "it has ended");
+
+    let logs = synced(&mut both.wifi);
+    assert!(!logs.contains("failed"), "{logs}");
+    assert_large_songs(&both);
+    nothing_to_do(&mut both.wifi);
+}
+
+/// The user does not wait for a player that is gone.
+#[test]
+fn a_sync_that_waits_for_the_player_can_be_ended() {
+    let mut both = with_large_songs(Fault::LeavesInLarge);
+    let serial = both.walkman.serial.clone();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                if player::is_waited_for(&serial) {
+                    player::stop(&serial);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        });
+        let logs = cut_off(&mut both.wifi);
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(!logs.contains("was not back after"), "{logs}");
+    });
+    again(&both);
+    synced(&mut both.wifi);
+    assert_large_songs(&both);
+}
+
+/// The app is gone in the middle of a song.
+fn crashed() -> Both {
+    let mut both = with_large_songs(Fault::None);
+    let serial = both.walkman.serial.clone();
+    let sync = std::panic::AssertUnwindSafe(|| {
+        sync_with(&mut both, &mut || std::panic::resume_unwind(Box::new(())));
+    });
+    assert!(std::panic::catch_unwind(sync).is_err());
+    player::crash(&serial);
+    assert!(both.walkman.session_open() && both.walkman.upload_open());
+    both
+}
+
+#[test]
+fn what_a_crash_left_open_is_ended_when_the_player_is_found() {
+    let mut both = crashed();
+    let _ = both.wifi.refresh_drives();
+    assert!(!both.walkman.session_open(), "before any sync");
+    let logs = synced(&mut both.wifi);
+    assert!(!logs.contains("failed"), "{logs}");
+    assert_large_songs(&both);
+    assert!(sent_again(&both) < PIECE, "it goes on with the song");
+    assert!(!both.walkman.session_open() && !both.walkman.upload_open());
+    nothing_to_do(&mut both.wifi);
+}
+
+/// Another copy of the app syncs: its session is none of ours to end.
+#[test]
+fn a_sync_of_another_copy_of_the_app_goes_on() {
+    let mut both = crashed();
+    let other = player::held_elsewhere(&both.walkman.serial);
+    let _ = both.wifi.refresh_drives();
+    assert!(both.wifi.settings.wifi_route().is_some());
+    assert!(both.walkman.session_open());
+    drop(other);
 }

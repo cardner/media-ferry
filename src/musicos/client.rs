@@ -56,6 +56,8 @@ pub enum Kind {
     Full,
     /// So little is free that the player lets nothing be removed or moved.
     Stuck,
+    /// The user ended the sync.
+    Stopped,
     Other,
 }
 

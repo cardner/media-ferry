@@ -223,6 +223,9 @@ pub(super) fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
     if route.is_some_and(|r| player::is_waited_for(&r.serial)) {
         p.message = "The Walkman went away; waiting for it to come back".into();
     }
+    if app.stopping {
+        p.message = "Stopping: telling the Walkman that the sync is over".into();
+    }
     let show_dest = p.dest_total > 0;
     let top_h = meter_stack_height(show_dest).min(area.height.saturating_sub(8));
     let split = Layout::default()
@@ -269,9 +272,10 @@ pub(super) fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
     // Newest first, so the current file stays under the bar that names it and
     // a short box cuts off the oldest.
     let block = widgets::feed(
-        match p.kind == TaskKind::Update {
-            true => "recent — esc cancel",
-            false => "recent — q quit",
+        match (p.kind, app.stopping) {
+            (TaskKind::Update, _) => "recent — esc cancel",
+            (_, true) => "recent — q quit at once",
+            (_, false) => "recent — q quit",
         },
         LINE,
     );

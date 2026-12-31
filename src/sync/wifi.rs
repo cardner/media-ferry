@@ -10,7 +10,7 @@ use super::config::AppConfig;
 use super::plan::LibraryPlan;
 use super::result::SyncResult;
 use crate::likes::{ApplyResult, Session};
-use crate::musicos::player::{self, Finished};
+use crate::musicos::player::{self, Finished, Syncing};
 use crate::playlists::{self, Origin};
 use crate::storage::{self, target::Target};
 use crate::util::ProgressFn;
@@ -36,15 +36,28 @@ pub(super) fn is_over_wifi(config: &AppConfig) -> bool {
     config.settings.wifi_route().is_some()
 }
 
+/// While this is there, quitting the app ends the sync first.
+fn syncing(config: &AppConfig) -> Option<Syncing> {
+    let route = config.settings.wifi_route()?;
+    Some(Syncing::with(&route.serial))
+}
+
+/// Whether a sync may take its next step: not when the user ends it.
+pub(super) fn goes_on(config: &AppConfig) -> bool {
+    let route = config.settings.wifi_route();
+    route.is_none_or(|r| player::goes_on(&r.serial))
+}
+
 /// Runs the steps that change the player in a session, if it is on Wi-Fi.
 pub(super) fn in_session(
     config: &AppConfig,
     progress: ProgressFn,
     steps: &mut dyn FnMut(ProgressFn) -> SyncResult,
 ) -> SyncResult {
+    let _syncing = syncing(config);
     let (mut result, ended) = session(config, progress, steps);
     if let Some((on, looking)) = ended {
-        if let Some(line) = wait_for_songs(&on, looking, progress) {
+        if let Some(line) = wait_for_songs(config, &on, looking, progress) {
             result.log(line);
         }
     }
@@ -58,6 +71,7 @@ pub fn apply_likes(
     likes: &mut Session,
     progress: ProgressFn,
 ) -> (ApplyResult, Vec<String>) {
+    let _syncing = syncing(config);
     let mut applied = ApplyResult::default();
     let (result, _) = session(config, progress, &mut |progress| {
         applied = likes.apply(false, &mut |msg| progress(msg, 0, 0));
@@ -95,7 +109,17 @@ fn session(
         }
     };
     let mut result = steps(progress);
-    match player::finish(&on) {
+    let finished = player::finish(&on);
+    let route = config.settings.wifi_route();
+    let stopped = route.is_some_and(|r| player::was_stopped(&r.serial));
+    if stopped && !matches!(finished, Finished::Lost(_)) {
+        result.stopped = true;
+        result.log(match finished {
+            Finished::Unchanged => "Stopped, as you asked. Nothing was changed.",
+            _ => "Stopped, as you asked. What was done before that stays; preview and sync again for the rest.",
+        });
+    }
+    match finished {
         Finished::Unchanged => {}
         Finished::Changed { looking } => return (result, Some((on, looking))),
         Finished::Lost(why) => {
@@ -111,7 +135,12 @@ fn session(
 
 /// Waits until the player has looked for the new songs, or until that takes too
 /// long. Gives what the user should know of it.
-fn wait_for_songs(on: &Target, looking: bool, progress: ProgressFn) -> Option<String> {
+fn wait_for_songs(
+    config: &AppConfig,
+    on: &Target,
+    looking: bool,
+    progress: ProgressFn,
+) -> Option<String> {
     let mut began = Instant::now();
     let (mut looking, mut asked, mut idle) = (looking, 0, 0);
     let look = loop {
@@ -123,6 +152,16 @@ fn wait_for_songs(on: &Target, looking: bool, progress: ProgressFn) -> Option<St
             ))
             }
         };
+        if !goes_on(config) {
+            let looks = looking || player::ask_to_look(on).is_ok();
+            return Some(
+                match looks {
+                    true => "The Walkman looks for the new songs by itself.",
+                    false => "The Walkman is busy with an earlier scan, which may miss the new songs. When that is done, start a library scan on it.",
+                }
+                .into(),
+            );
+        }
         let shown = match look.running && !looking {
             true => "The Walkman ends an earlier scan, then looks for the new songs",
             false => "The Walkman looks for the new songs",

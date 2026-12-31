@@ -145,8 +145,10 @@ fn sync_walkman(
     let stale = &report.stale_files;
     let result = wifi::in_session(config, progress, &mut |progress| {
         let mut result = sync_files(config, report, plan, jobs, stale, Vec::new(), progress);
-        progress("Walkman: syncing likes", 0, 0);
-        likes(&mut result);
+        if wifi::goes_on(config) {
+            progress("Walkman: syncing likes", 0, 0);
+            likes(&mut result);
+        }
         result
     });
     refresh_dest_usage(config);
@@ -269,6 +271,9 @@ fn sync_files(
         deferred.partition(|rel| new_names.contains(&same(rel)));
     if !renamed.is_empty() {
         forget_names(config, &renamed);
+    }
+    if !wifi::goes_on(config) {
+        return result;
     }
     if !deferred.is_empty() {
         let leftovers = cleanup_stale_files(config, &deferred, false, false, progress);
