@@ -619,6 +619,19 @@ mod tests {
         assert_eq!(client.storages().unwrap_err().kind, Kind::SignedOut);
     }
 
+    /// On one that is used again no time limit holds, and a player that switched
+    /// itself off was waited for without end.
+    #[test]
+    fn each_request_has_its_own_connection() {
+        let (address, made) = http::keeps_open::serve(4);
+        let line = Line::to(&address).unwrap();
+        for agent in [&line.quick, &line.patient, &line.quick, &line.patient] {
+            let said = agent.get(&line.base).call().unwrap();
+            assert_eq!(said.into_string().unwrap(), "{}");
+        }
+        assert_eq!(made.load(std::sync::atomic::Ordering::SeqCst), 4);
+    }
+
     #[test]
     fn storages_that_are_there_are_told() {
         let player = StandIn::new(Fault::None);
